@@ -8,6 +8,10 @@
 override CARGO := cargo
 override MSRV := $(shell sed -n 's/^rust-version = "\([^"]*\)"/\1/p' Cargo.toml)
 QUIRE ?= quire
+TRACE_ARGS ?= --id FR-005-AC-1
+MATRIX_FORMAT ?= json
+WORKSPACE_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+
 # --locked only when no local patch is active: a patch rewrites the resolution.
 LOCKED ?= $(if $(wildcard .cargo/config.toml),,--locked)
 
@@ -31,6 +35,8 @@ help:
 	@echo "  make tools            - Install the host tools the tests drive (llvm-tools, cargo-llvm-cov, Kani)"
 	@echo "  make msrv             - Check the crate with Rust $(MSRV)"
 	@echo "  make spec             - Quire-validate the specification"
+	@echo "  make trace            - Inspect a requirement or source file (TRACE_ARGS)"
+	@echo "  make matrix           - Compute requirement coverage (MATRIX_FORMAT=json)"
 	@echo "  make clean            - cargo clean"
 	@echo "  make deny             - Run all configured cargo-deny checks"
 	@echo "  make rustdoc          - Build warning-free API documentation"
@@ -41,6 +47,13 @@ help:
 # =============================================================================
 # Format / Lint / Test
 # =============================================================================
+
+.PHONY: trace matrix
+trace:
+	$(QUIRE) trace --scope "$(WORKSPACE_ROOT)" $(TRACE_ARGS)
+
+matrix:
+	$(QUIRE) matrix --scope "$(WORKSPACE_ROOT)" --format "$(MATRIX_FORMAT)"
 
 .PHONY: fmt
 fmt:

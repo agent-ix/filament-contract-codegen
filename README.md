@@ -155,7 +155,8 @@ real-Kani lane. CI workflows are manual-only, so run the gate locally before
 opening a pull request.
 
 The requirements, architecture and decisions are in [`spec/`](spec/) and
-[`plan/`](plan/). See [CONTRIBUTING.md](CONTRIBUTING.md) and
+[`plan/`](plan/). Use [requirement traceability](docs/traceability.md) to inspect
+code claims and compute the coverage matrix. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 [AGENTS.md](AGENTS.md). Contributions need the [CLA](CLA.md). Agent-assisted contributions must meet the same traceability and testing requirements. A human approves every release.
 
 
