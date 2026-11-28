@@ -422,6 +422,7 @@ mod tests {
                 outcome: ProcessOutcome::Completed {
                     success: true,
                     exit_code: Some(0),
+                    signal: None,
                 },
             },
         )

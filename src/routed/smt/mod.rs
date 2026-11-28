@@ -20,6 +20,7 @@ use crate::kani::run::process::{
 pub use crate::kani::run::process::ProcessLimits;
 
 pub mod temporal;
+pub mod z3;
 
 /// The per-query resource limit reached by a solver invocation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

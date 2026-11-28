@@ -194,7 +194,8 @@ fn completed_run_retains_exact_selection_limits_and_raw_output() {
         execution.process().outcome,
         ProcessOutcome::Completed {
             success: true,
-            exit_code: Some(0)
+            exit_code: Some(0),
+            ..
         }
     ));
     assert_eq!(
@@ -277,7 +278,8 @@ fn excess_input_and_malformed_output_never_become_unsat() {
         failed.process().outcome,
         ProcessOutcome::Completed {
             success: false,
-            exit_code: Some(1)
+            exit_code: Some(1),
+            ..
         }
     ));
 }

@@ -5,7 +5,10 @@ use std::{
     fmt, io,
     io::{Read, Write},
     num::NonZeroUsize,
-    os::{fd::AsFd, unix::process::CommandExt},
+    os::{
+        fd::AsFd,
+        unix::process::{CommandExt, ExitStatusExt},
+    },
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -65,6 +68,8 @@ pub(crate) enum LaunchOutcome {
         exited_successfully: bool,
         /// `ExitStatus::code()`.
         exit_code: Option<i32>,
+        /// Terminating signal when the child was killed by one.
+        terminating_signal: Option<i32>,
         /// The two streams, each whole. The only copy: the merged text classification reads
         /// is built from it by [`CapturedStreams::merged_text`].
         streams: CapturedStreams,
@@ -472,6 +477,7 @@ fn run_monitored_with(
         WaitConclusion::Completed => LaunchOutcome::Completed {
             exited_successfully: reaped.success(),
             exit_code: reaped.code(),
+            terminating_signal: reaped.signal(),
             streams: CapturedStreams {
                 stdout: partial_stdout
                     .take()
@@ -1028,10 +1034,12 @@ mod tests {
             LaunchOutcome::Completed {
                 exited_successfully,
                 exit_code,
+                terminating_signal,
                 streams,
             } => {
                 assert!(!exited_successfully);
                 assert_eq!(exit_code, Some(3));
+                assert_eq!(terminating_signal, None);
                 assert_eq!(streams.stdout, b"out");
                 assert_eq!(streams.stderr, b"err");
                 assert_eq!(streams.merged_text(), "out\nerr");

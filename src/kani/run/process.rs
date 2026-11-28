@@ -13,6 +13,7 @@ use crate::kani::run::launch::{
 };
 use filament_contract_ir::kani::KaniCancellationSource;
 use filament_exact::{Cancel, CancelCause};
+use ix_trace_rs::implements;
 
 /// Finite limits for one direct child invocation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,6 +54,8 @@ pub enum ProcessOutcome {
         success: bool,
         /// Numeric exit status when the operating system supplies one.
         exit_code: Option<i32>,
+        /// Terminating signal when the child was killed by one.
+        signal: Option<i32>,
     },
     /// The deadline was reached.
     TimedOut,
@@ -145,6 +148,7 @@ impl std::error::Error for ProcessError {
 }
 
 /// Execute one bounded child with exact stdin and separate output streams.
+#[implements("FR-045-AC-3")]
 pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, ProcessError> {
     let ProcessRequest {
         executable,
@@ -224,6 +228,7 @@ pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, Proces
             LaunchOutcome::Completed {
                 exited_successfully,
                 exit_code,
+                terminating_signal,
                 streams,
             },
             input_failure,
@@ -233,6 +238,7 @@ pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, Proces
                 None => ProcessOutcome::Completed {
                     success: exited_successfully,
                     exit_code,
+                    signal: terminating_signal,
                 },
             },
             Some(streams),
@@ -294,7 +300,9 @@ mod tests {
         assert_eq!(run.stdout.as_deref(), Some(bytes.as_slice()));
         assert_eq!(run.stderr.as_deref(), Some(b"".as_slice()));
         match run.outcome {
-            ProcessOutcome::Completed { success, exit_code } => {
+            ProcessOutcome::Completed {
+                success, exit_code, ..
+            } => {
                 assert!(success);
                 assert_eq!(exit_code, Some(0));
             }
