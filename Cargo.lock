@@ -473,6 +473,7 @@ dependencies = [
  "filament-semantic-value",
  "filament-specification-qualification 0.1.1 (git+https://github.com/agent-ix/filament-specification?rev=3200a4ed7f18fbbf5d934c22d3c3fa467914ddca)",
  "filament-verification-contracts",
+ "fsl-cst",
  "fsl-eval",
  "fsl-package",
  "fsl-replay",
