@@ -205,6 +205,7 @@ pub(crate) fn term_name(term: &CheckedTerm) -> &'static str {
         CheckedTerm::NominalBody(_) => "nominal_body",
         CheckedTerm::ImplementationGuarantee { .. } => "implementation_guarantee",
         CheckedTerm::ComponentComposition { .. } => "component_composition",
+        CheckedTerm::ModelCorrespondence { .. } => "model_correspondence",
     }
 }
 
