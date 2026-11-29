@@ -133,7 +133,6 @@ pub(super) fn observe(
         assert_ne!(changed, original, "kill a real generated arithmetic body");
         fs::write(path, changed).unwrap();
     }
-    let deps = target.join("debug/deps");
     let exact = super::native_driver_artifacts::dependency("filament_exact");
     let arguments = plan
         .operands()
@@ -151,10 +150,13 @@ pub(super) fn observe(
         .arg(scratch.0.join("driver.rs"))
         .arg("--extern")
         .arg(format!("filament_exact={}", exact.display()))
-        .arg("-L")
-        .arg(format!("dependency={}", deps.display()))
         .arg("-o")
         .arg(&binary);
+    for path in super::native_driver_artifacts::dependency_search_paths() {
+        compile
+            .arg("-L")
+            .arg(format!("dependency={}", path.display()));
+    }
     let compile = output_with_deadline(compile, Duration::from_secs(120));
     assert!(
         compile.status.success(),

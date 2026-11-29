@@ -38,12 +38,7 @@ impl Drop for Scratch {
 
 pub(super) fn dependency(name: &str) -> PathBuf {
     let executable = std::env::current_exe().expect("running integration executable");
-    let profile = executable
-        .ancestors()
-        .find(|ancestor| {
-            ancestor.join(".fingerprint").is_dir() && ancestor.join("deps").is_dir()
-        })
-        .expect("Cargo profile directory for running integration executable");
+    let profile = profile_dir(&executable);
     let deps = profile.join("deps");
     let executable_name = executable.file_stem().unwrap().to_str().unwrap();
     let hash = executable_name
@@ -144,6 +139,38 @@ pub(super) fn dependency(name: &str) -> PathBuf {
         panic!("one exact compiled dependency {name} for {executable_name}: {artifacts:?}");
     };
     artifact.clone()
+}
+
+/// Returns all Cargo dependency search paths for the running test's profile.
+/// Cargo's build-dir layout puts each crate's artifacts in its own `out` directory.
+pub(super) fn dependency_search_paths() -> Vec<PathBuf> {
+    let executable = std::env::current_exe().expect("running integration executable");
+    let profile = profile_dir(&executable);
+    let mut paths = vec![profile.join("deps")];
+    if let Ok(packages) = fs::read_dir(profile.join("build")) {
+        for package in packages.flatten() {
+            let Ok(builds) = fs::read_dir(package.path()) else {
+                continue;
+            };
+            for build in builds.flatten() {
+                let output = build.path().join("out");
+                if output.is_dir() {
+                    paths.push(output);
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn profile_dir(executable: &Path) -> PathBuf {
+    executable
+        .ancestors()
+        .find(|ancestor| {
+            ancestor.join(".fingerprint").is_dir() && ancestor.join("deps").is_dir()
+        })
+        .expect("Cargo profile directory for running integration executable")
+        .to_owned()
 }
 
 /// Use the toolchain that compiled this test, rather than a changed ambient default.
