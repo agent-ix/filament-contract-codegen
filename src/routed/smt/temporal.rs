@@ -419,7 +419,7 @@ mod tests {
         map_proof_outcome, run_and_settle_temporal_smt_proof, TemporalProofQuery,
         TemporalSmtProofResult,
     };
-    use crate::kani::run::process::{ProcessLimits, ProcessOutcome, ProcessRun};
+    use crate::kani::run::process::{ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun};
     use crate::routed::smt::SolverStatus;
 
     struct NoAtomLetters;
@@ -831,6 +831,22 @@ mod tests {
         }
     }
 
+    fn completed_process(request: ProcessRequest, stdout: &[u8]) -> ProcessRun {
+        ProcessRun {
+            executable: request.executable,
+            arguments: request.arguments,
+            limits: request.limits,
+            started: true,
+            stdout: Some(stdout.to_vec()),
+            stderr: Some(Vec::new()),
+            outcome: ProcessOutcome::Completed {
+                success: true,
+                exit_code: Some(0),
+                signal: None,
+            },
+        }
+    }
+
     #[trace("TC-041", "FR-030-AC-19", "FSpec-FR-127-AC-14")]
     #[test]
     fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proof() {
@@ -1008,6 +1024,13 @@ mod tests {
             settlement.fsl_settlement.cross_check(),
             Some(&settlement.cross_check.run)
         );
+        assert_eq!(
+            settlement.terminal,
+            TerminalValue::Proved {
+                basis: fsl_replay::ProofBasis::Inductive { depth: 1 },
+                certification: fsl_replay::Certification::Uncertified,
+            }
+        );
         assert_eq!(invocations.len(), 4);
         for (index, (cvc5, z3)) in settlement
             .queries
@@ -1025,6 +1048,208 @@ mod tests {
             assert_eq!(invocations[index + 2].1, z3.query_bytes);
             assert_eq!(invocations[index + 2].2, limits);
         }
+    }
+
+    #[trace("TC-041", "FR-030-AC-21", "FR-030-AC-22")]
+    #[test]
+    fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
+        let fixture = TemporalRequestFixture::new();
+        let request = fixture.request();
+        let z3_selection = super::super::z3::Z3SolverSelection {
+            executable: PathBuf::from("/test/z3"),
+            arguments: Vec::new(),
+        };
+
+        for (z3_output, expected_verdict) in [
+            (b"unsat\n".as_slice(), fsl_replay::CrossCheckVerdict::Proved),
+            (b"sat\n".as_slice(), fsl_replay::CrossCheckVerdict::Refuted),
+        ] {
+            let result = super::run_and_settle_temporal_smt_proof_with(
+                &request,
+                fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+                PathBuf::from("/test/cvc5").as_path(),
+                &[],
+                Some(&z3_selection),
+                process_limits(),
+                &CertificateCheckLimits::default(),
+                &fsl_replay::Cancel::new(),
+                |request| {
+                    let stdout = if request.executable == PathBuf::from("/test/z3") {
+                        z3_output
+                    } else {
+                        b"unsat\n"
+                    };
+                    Ok(completed_process(request, stdout))
+                },
+            )
+            .expect("both completed solvers produce typed route evidence");
+            let TemporalSmtProofResult::Settled(settlement) = result else {
+                panic!("a cvc5 Unsat result settles: {result:?}");
+            };
+            assert!(matches!(
+                &settlement.cross_check.run,
+                fsl_replay::CrossCheckRun::Ran(check)
+                    if check.tool == "z3" && check.verdict == expected_verdict
+            ));
+            assert_eq!(
+                settlement.fsl_settlement.cross_check(),
+                Some(&settlement.cross_check.run)
+            );
+            match expected_verdict {
+                fsl_replay::CrossCheckVerdict::Proved => assert_eq!(
+                    settlement.terminal,
+                    TerminalValue::Proved {
+                        basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
+                        certification: fsl_replay::Certification::Uncertified,
+                    }
+                ),
+                fsl_replay::CrossCheckVerdict::Refuted => assert!(matches!(
+                    settlement.terminal,
+                    TerminalValue::Inconclusive(
+                        fsl_replay::InconclusiveCause::CrossCheckDisagreement {
+                            tool,
+                            primary: fsl_replay::CrossCheckVerdict::Proved,
+                            cross_check: fsl_replay::CrossCheckVerdict::Refuted,
+                        }
+                    ) if tool == "z3"
+                )),
+                fsl_replay::CrossCheckVerdict::Inconclusive => {
+                    panic!("the table has no inconclusive Z3 response")
+                }
+            }
+        }
+
+        let result = super::run_and_settle_temporal_smt_proof_with(
+            &request,
+            fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            PathBuf::from("/test/cvc5").as_path(),
+            &[],
+            None,
+            process_limits(),
+            &CertificateCheckLimits::default(),
+            &fsl_replay::Cancel::new(),
+            |request| Ok(completed_process(request, b"unsat\n")),
+        )
+        .expect("the missing optional Z3 input remains a settled proof");
+        let TemporalSmtProofResult::Settled(settlement) = result else {
+            panic!("cvc5 Unsat settles without Z3: {result:?}");
+        };
+        assert_eq!(
+            settlement.cross_check.run,
+            fsl_replay::CrossCheckRun::Absent {
+                tool: "z3".to_owned()
+            }
+        );
+        assert_eq!(
+            settlement.fsl_settlement.cross_check(),
+            Some(&settlement.cross_check.run)
+        );
+        assert_eq!(
+            settlement.terminal,
+            TerminalValue::Proved {
+                basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
+                certification: fsl_replay::Certification::Uncertified,
+            }
+        );
+    }
+
+    #[trace("TC-041", "FR-030-AC-20", "FR-030-AC-21", "FR-030-AC-22")]
+    #[test]
+    fn temporal_route_certificate_rejection_keeps_priority_over_z3_disagreement() {
+        let fixture = TemporalRequestFixture::new();
+        let request = fixture.request();
+        let z3_selection = super::super::z3::Z3SolverSelection {
+            executable: PathBuf::from("/test/z3"),
+            arguments: Vec::new(),
+        };
+        let result = super::run_and_settle_temporal_smt_proof_with(
+            &request,
+            fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            PathBuf::from("/test/cvc5").as_path(),
+            &[
+                OsString::from("--dump-proofs"),
+                OsString::from("--proof-format-mode=alethe"),
+            ],
+            Some(&z3_selection),
+            process_limits(),
+            &CertificateCheckLimits::default(),
+            &fsl_replay::Cancel::new(),
+            |request| {
+                let stdout = if request.executable == PathBuf::from("/test/z3") {
+                    b"sat\n".as_slice()
+                } else {
+                    b"unsat\n((step t0 (cl (= x x)) :rule poly_simp))\n"
+                };
+                Ok(completed_process(request, stdout))
+            },
+        )
+        .expect("both solvers complete with a rejected certificate");
+        let TemporalSmtProofResult::Settled(settlement) = result else {
+            panic!("the cvc5 proof reaches certificate checking: {result:?}");
+        };
+
+        assert!(matches!(
+            settlement.terminal,
+            TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
+                rule: fsl_replay::CertificateRule::NotRefutation,
+                ..
+            })
+        ));
+        assert!(matches!(
+            &settlement.cross_check.run,
+            fsl_replay::CrossCheckRun::Ran(check)
+                if check.verdict == fsl_replay::CrossCheckVerdict::Refuted
+        ));
+        assert_eq!(
+            settlement.fsl_settlement.cross_check(),
+            Some(&settlement.cross_check.run)
+        );
+    }
+
+    #[trace("TC-041", "FR-030-AC-21", "FR-030-AC-22")]
+    #[test]
+    fn temporal_sat_without_model_replay_remains_nonproof_evidence() {
+        let fixture = TemporalRequestFixture::new();
+        let request = fixture.request();
+        let z3_selection = super::super::z3::Z3SolverSelection {
+            executable: PathBuf::from("/test/z3"),
+            arguments: Vec::new(),
+        };
+        let result = super::run_and_settle_temporal_smt_proof_with(
+            &request,
+            fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            PathBuf::from("/test/cvc5").as_path(),
+            &[],
+            Some(&z3_selection),
+            process_limits(),
+            &CertificateCheckLimits::default(),
+            &fsl_replay::Cancel::new(),
+            |request| {
+                let stdout = if request.executable == PathBuf::from("/test/z3") {
+                    b"sat\n".as_slice()
+                } else {
+                    b"sat\n"
+                };
+                Ok(completed_process(request, stdout))
+            },
+        )
+        .expect("solver counterexample status remains typed process evidence");
+        let TemporalSmtProofResult::NonProof {
+            queries,
+            status,
+            cross_check,
+        } = result
+        else {
+            panic!("a SAT result without a replay is never terminal Refuted: {result:?}");
+        };
+        assert_eq!(status, SolverStatus::Sat);
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].status(), SolverStatus::Sat);
+        assert!(matches!(
+            cross_check.run,
+            fsl_replay::CrossCheckRun::Ran(check)
+                if check.verdict == fsl_replay::CrossCheckVerdict::Refuted
+        ));
     }
 
     #[trace("TC-041", "FR-030-AC-19", "FSpec-FR-127-AC-14")]
