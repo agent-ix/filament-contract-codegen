@@ -12,46 +12,17 @@ use std::{
 };
 
 use filament_exact::Cancel;
+use ix_trace_rs::implements;
 
 use crate::kani::run::process::{
     run_bounded_process, ProcessError, ProcessOutcome, ProcessRequest, ProcessRun,
 };
 
 pub use crate::kani::run::process::ProcessLimits;
+pub use fsl_replay::SolverStatus;
 
 pub mod temporal;
-
-/// The per-query resource limit reached by a solver invocation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReachedLimit {
-    /// The FSL-authored query exceeds the caller's input byte ceiling.
-    InputBytes,
-    /// The process exceeded its wall-clock deadline.
-    WallClock,
-    /// Captured stdout or stderr exceeded its byte ceiling.
-    OutputBytes,
-}
-
-/// A solver invocation's observed response or typed non-success.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SolverStatus {
-    /// The solver answered `sat`; a FSL-owned reconstruction is still required.
-    Sat,
-    /// The solver answered `unsat` for this query only.
-    Unsat,
-    /// The solver answered `unknown`.
-    Unknown,
-    /// The selected solver executable was unavailable.
-    MissingTool,
-    /// CG stopped the invocation at the named limit.
-    Stopped(ReachedLimit),
-    /// The process output did not contain one well-formed result.
-    MalformedResponse,
-    /// The process failed independently of a reached resource limit.
-    ProcessFailed,
-    /// Caller cancellation stopped this query before a complete response.
-    Cancelled,
-}
+pub mod z3;
 
 /// The exact FSL-owned selection and query bytes requested by the caller.
 ///
@@ -173,6 +144,7 @@ fn next_attempt() -> Result<NonZeroU64, SolverRunError> {
 /// Invoke the selected solver directly for exactly one FSL-authored query.
 ///
 /// This records a solver response; it never constructs a FSL outcome.
+#[implements("FR-045-AC-3")]
 pub fn run_solver_query<Product, Item, Instance, Kind>(
     selection: QuerySelection<Product, Item, Instance, Kind>,
     executable: PathBuf,
@@ -205,9 +177,11 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
     };
     let status = match &process.outcome {
         ProcessOutcome::MissingTool => SolverStatus::MissingTool,
-        ProcessOutcome::InputOverLimit => SolverStatus::Stopped(ReachedLimit::InputBytes),
-        ProcessOutcome::TimedOut => SolverStatus::Stopped(ReachedLimit::WallClock),
-        ProcessOutcome::OutputOverLimit { .. } => SolverStatus::Stopped(ReachedLimit::OutputBytes),
+        ProcessOutcome::InputOverLimit => SolverStatus::StoppedAtInputLimit,
+        ProcessOutcome::TimedOut => SolverStatus::StoppedAtWallClockLimit,
+        ProcessOutcome::OutputOverLimit { .. } => SolverStatus::StoppedAtOutputLimit,
+        ProcessOutcome::MemoryLimitExceeded => SolverStatus::StoppedAtMemoryLimit,
+        ProcessOutcome::MemoryObservationFailed { .. } => SolverStatus::ProcessFailed,
         ProcessOutcome::Cancelled { .. } => SolverStatus::Cancelled,
         ProcessOutcome::Completed { success: true, .. } => process
             .stdout
@@ -453,7 +427,10 @@ pub fn classify_pair<Product: Eq, Item: Eq, Instance: Eq, Kind: Eq>(
             status,
             SolverStatus::Unknown
                 | SolverStatus::MissingTool
-                | SolverStatus::Stopped(_)
+                | SolverStatus::StoppedAtInputLimit
+                | SolverStatus::StoppedAtWallClockLimit
+                | SolverStatus::StoppedAtOutputLimit
+                | SolverStatus::StoppedAtMemoryLimit
                 | SolverStatus::MalformedResponse
                 | SolverStatus::ProcessFailed
                 | SolverStatus::Cancelled

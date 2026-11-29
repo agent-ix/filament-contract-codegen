@@ -1520,6 +1520,7 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
             exited_successfully,
             exit_code,
             streams,
+            ..
         } => Ok(Concluded::Completed {
             exited_successfully,
             exit_code,
@@ -1749,6 +1750,7 @@ mod tests {
                 LaunchOutcome::Completed {
                     exited_successfully: true,
                     exit_code: Some(0),
+                    terminating_signal: None,
                     streams: CapturedStreams::default(),
                 },
                 Some(&report("Success", checks)),
@@ -3639,6 +3641,7 @@ exec sleep 45
                     stderr: std::sync::Arc::new(SystemPoll),
                     teardown: std::sync::Arc::clone(&real.teardown),
                     peak: std::sync::Arc::clone(&real.peak),
+                    process_group_memory: std::sync::Arc::clone(&real.process_group_memory),
                 }),
             );
             std::thread::scope(|scope| {

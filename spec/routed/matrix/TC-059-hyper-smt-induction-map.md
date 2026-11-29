@@ -42,15 +42,22 @@ executable; synthetic solver stdout supplies no execution credit for it.
    stale response association. Assert distinct typed run evidence and no
    CG terminal proof or refutation. FSL reconstruction/replay alone can
    turn a base candidate into a decisive product path (FR-045-AC-2).
-4. Use a selected nonexistent executable and finite input-byte, wall-clock
-   and capture limits. Assert `MissingTool` before any answer, an
-   input-byte refusal before spawn, and `Stopped`
-   with the reached limit for each limit case. Check that one process gets
-   only its own exact query on stdin, captures only its own stdout/stderr,
-   and retains the selected executable, arguments, limits, completion and
-   any emitted model/proof bytes. Neither refusal is `Unsat`; the reached
-   resource limit is handed to FSL FR-182 V-7 as incomplete
-   (FR-045-AC-2, AC-3).
+4. Use a selected nonexistent executable and finite input-byte, wall-clock,
+   capture and optional memory limits. Assert `MissingTool` before any answer
+   and an input-byte refusal before spawn. With `memory_bytes: None`, verify
+   that CG imposes no memory ceiling and that no default cap is applied.
+   Configure the same memory-byte value for cvc5 and Z3, then exceed it in
+   each owned invocation. Assert independent per-invocation accounting,
+   `StoppedAtMemoryLimit` typed non-proof evidence, termination of the
+   invocation's process group, and retention of that evidence in the run
+   record. Verify FSL settles each memory-cap stop to `Inconclusive`, never
+   as a solver proof. For wall-clock and capture limit cases, assert `Stopped`
+   with the reached limit and process-group termination. Check that one
+   process gets only its own exact query on stdin, captures only its own
+   stdout/stderr, and retains the selected executable, arguments, limits,
+   completion and any emitted model/proof bytes. No stop is `Unsat`; input,
+   wall-clock and capture stops reach FSL FR-182 V-7 as incomplete, while the
+   memory stop settles to `Inconclusive` (FR-045-AC-2, AC-3).
 5. Through the production driver, take the selected refinement key and row
    count from its replay-owned request. Pre-encode every query before any solver
    launch; preserve a real `any`-row encoding refusal and pre-encoding
@@ -127,7 +134,10 @@ executable; synthetic solver stdout supplies no execution credit for it.
 Only two completed, correctly associated `Unsat` records make FSL induction
 eligible. Every other response, encoding refusal, missing tool or reached
 limit remains typed non-proof evidence with the available identities and
-depth. CG does not mint FSL outcome types, certificates or terminal records.
+depth. Input-byte, wall-clock and captured-output stops reach FSL as
+incomplete; a retained `StoppedAtMemoryLimit` record settles to FSL
+`Inconclusive`. An absent memory limit imposes no CG runner ceiling and no
+default cap. CG does not mint FSL outcome types, certificates or terminal records.
 For refinement, only a complete set of correctly associated completed `Unsat`
 records with present query and proof fields yields the deterministic FSL
 adapter handoff. Refusal cases retain their distinct typed reasons. A present

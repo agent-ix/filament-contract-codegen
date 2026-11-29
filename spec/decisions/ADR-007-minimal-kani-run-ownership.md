@@ -40,6 +40,13 @@ bound its time and clean up its processes; it is not expected to be a sandbox.
 
 The runner is minimal and sandbox-free.
 
+ADR-007's no-runner-memory-cap decision governs the Kani execution launcher
+only. It does not govern the separate bounded SMT `ProcessLimits` runner under
+[FR-045](../routed/functional/FR-045-hyper-smt-induction-map.md), which may
+enforce an optional caller-selected `memory_bytes` ceiling for each solver
+invocation; when absent, that runner imposes no memory ceiling. Kani behavior
+is unchanged.
+
 1. CG starts Kani as the leader of its own process group, keeps the wall-clock timeout, and on
    timeout, output overflow or normal exit kills that process group, signalling it before the
    launcher is reaped so that the unreaped launcher still reserves the group id. The kill reaches

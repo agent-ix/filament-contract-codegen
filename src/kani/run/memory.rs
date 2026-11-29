@@ -1,14 +1,61 @@
-//! Peak memory the caller's environment provides for a finished run (FR-028-AC-21, ADR-007).
+//! Kani peak-memory evidence and the separate SMT invocation memory sampler.
 //!
-//! The runner measures no memory itself and enforces no cap: the caller's environment (a cgroup,
-//! `systemd-run`, a container) owns the cap. A [`PeakMemorySource`] is the seam through which an
-//! environment reports the largest resident set of any one process of a finished run. A run
-//! whose environment provides no peak records none; no estimate, zero or launcher-only figure
-//! stands in for it.
+//! Kani execution reports a peak only when its caller's environment provides one; this module's
+//! [`PeakMemorySource`] does not measure or enforce a Kani cap. The bounded SMT process runner may
+//! independently sample its owned process group when the caller supplies a memory ceiling.
 
-use std::fmt::Debug;
+use std::{fmt::Debug, io, process::Command};
 
+use ix_trace_rs::implements;
 use serde::Serialize;
+
+/// Samples the resident bytes of one owned process group for a caller-selected SMT ceiling.
+pub(super) trait ProcessGroupMemorySource: Debug + Send + Sync {
+    /// Sum the resident set of all processes in `process_group`.
+    fn resident_bytes(&self, process_group: u32) -> io::Result<u64>;
+}
+
+/// Cross-platform resident-set sampler used only when an SMT caller selects a memory ceiling.
+#[derive(Debug)]
+pub(super) struct SystemProcessGroupMemory;
+
+impl ProcessGroupMemorySource for SystemProcessGroupMemory {
+    #[implements("FR-045-AC-3")]
+    fn resident_bytes(&self, process_group: u32) -> io::Result<u64> {
+        let output = Command::new("/bin/ps")
+            .args(["-A", "-o", "pgid=,rss="])
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other("ps could not inspect process memory"));
+        }
+        let text = std::str::from_utf8(&output.stdout)
+            .map_err(|_| io::Error::other("ps returned non-UTF-8 process memory data"))?;
+        text.lines().try_fold(0_u64, |total, line| {
+            let mut fields = line.split_ascii_whitespace();
+            let Some(group) = fields.next() else {
+                return Ok(total);
+            };
+            let Some(rss_kib) = fields.next() else {
+                return Ok(total);
+            };
+            let group = group
+                .parse::<u32>()
+                .map_err(|_| io::Error::other("ps returned an invalid process-group id"))?;
+            if group != process_group {
+                return Ok(total);
+            }
+            let rss_kib = rss_kib
+                .parse::<u64>()
+                .map_err(|_| io::Error::other("ps returned an invalid resident-set size"))?;
+            let rss_bytes = rss_kib
+                .checked_mul(1024)
+                .ok_or_else(|| io::Error::other("resident-set size overflowed bytes"))?;
+            total
+                .checked_add(rss_bytes)
+                .ok_or_else(|| io::Error::other("process-group resident-set sum overflowed"))
+        })
+    }
+}
 
 /// The unit a [`PeakMemorySource`] reports in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

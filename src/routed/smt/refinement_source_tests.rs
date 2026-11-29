@@ -292,6 +292,7 @@ fn source_records_with_rows(row_count: usize, reverse: bool) -> (Vec<Expected>, 
                     input_bytes: NonZeroUsize::new(1 << 20).expect("limit"),
                     wall_clock: Duration::from_secs(5),
                     output_bytes: NonZeroUsize::new(1 << 20).expect("limit"),
+                    memory_bytes: None,
                 },
                 Cancel::new(),
             )
@@ -470,6 +471,7 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
                     input_bytes: NonZeroUsize::new(16 << 20).expect("finite"),
                     wall_clock: Duration::from_secs(60),
                     output_bytes: NonZeroUsize::new(64 << 20).expect("finite"),
+                    memory_bytes: None,
                 },
                 &cancel,
             )
@@ -578,6 +580,7 @@ fn production_refinement_zero_rows_preserves_missing_tool() {
                     input_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
                     wall_clock: Duration::from_secs(1),
                     output_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
+                    memory_bytes: None,
                 },
                 &cancel,
             )
@@ -628,6 +631,7 @@ fn production_refinement_source_permutation_preserves_named_query_associations()
                         input_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
                         wall_clock: Duration::from_secs(5),
                         output_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
+                        memory_bytes: None,
                     },
                     &cancel,
                 )
@@ -745,6 +749,7 @@ fn production_refinement_retains_completed_records_after_a_later_mechanism_error
                     input_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
                     wall_clock: Duration::from_secs(5),
                     output_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
+                    memory_bytes: None,
                 },
                 &cancel,
             );
