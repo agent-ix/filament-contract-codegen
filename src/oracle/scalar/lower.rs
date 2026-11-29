@@ -558,7 +558,9 @@ pub(super) fn references(term: Option<&CheckedTerm>, id: &CheckedNodeId) -> bool
             | CheckedTerm::Refinement { .. }
             | CheckedTerm::NominalBody(_)
             | CheckedTerm::ImplementationGuarantee { .. }
-            | CheckedTerm::ComponentComposition { .. },
+            | CheckedTerm::ComponentComposition { .. }
+            // Its rows are scalar literals and type-table ids, never `reference` terms.
+            | CheckedTerm::ModelCorrespondence { .. },
         )
         | None => false,
     }
