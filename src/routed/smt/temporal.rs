@@ -275,7 +275,7 @@ fn run_and_settle_temporal_smt_proof_with(
 }
 
 impl TemporalProofQuery {
-    #[implements("FR-045-AC-3")]
+    #[implements("FR-045-AC-3", "FR-290-AC-16")]
     fn new(
         kind: SmtQueryKind,
         attempt: NonZeroU64,
@@ -885,7 +885,7 @@ mod tests {
         );
     }
 
-    #[trace("FR-045-AC-2", "FR-045-AC-3", "TC-059")]
+    #[trace("FR-045-AC-2", "FR-045-AC-3", "FR-290-AC-16", "TC-059")]
     #[test]
     fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
         let fixture = TemporalRequestFixture::new();
@@ -943,7 +943,7 @@ mod tests {
         );
     }
 
-    #[trace("FR-290-AC-21")]
+    #[trace("FR-290-AC-16", "FR-290-AC-21", "TC-1642")]
     #[test]
     fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
         let fixture = TemporalRequestFixture::new();

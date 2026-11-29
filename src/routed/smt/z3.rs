@@ -122,7 +122,7 @@ pub(super) fn run_z3_cross_check_with(
     })
 }
 
-#[implements("FR-290-AC-21", "FR-045-AC-3")]
+#[implements("FR-290-AC-16", "FR-290-AC-21", "FR-045-AC-3")]
 fn status_for_process(process: &ProcessRun) -> (SolverStatus, Option<i32>) {
     match &process.outcome {
         ProcessOutcome::MissingTool => (SolverStatus::MissingTool, None),
