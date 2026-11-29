@@ -17,7 +17,9 @@ use rustix::{
     time::Timespec,
 };
 
-use super::memory::{NoPeakMemory, PeakMemorySource};
+use super::memory::{
+    NoPeakMemory, PeakMemorySource, ProcessGroupMemorySource, SystemProcessGroupMemory,
+};
 
 /// Poll a real capture pipe; the caller retains the descriptor and lifecycle.
 pub(super) trait PollOperation: Debug + Send + Sync {
@@ -92,6 +94,7 @@ pub(super) struct LaunchOwners {
     pub(super) stderr: Arc<dyn PollOperation>,
     pub(super) teardown: Arc<dyn LaunchTeardown>,
     pub(super) peak: Arc<dyn PeakMemorySource>,
+    pub(super) process_group_memory: Arc<dyn ProcessGroupMemorySource>,
 }
 
 impl LaunchOwners {
@@ -104,6 +107,7 @@ impl LaunchOwners {
                 stderr: Arc::new(SystemPoll),
                 teardown: Arc::new(SystemTeardown),
                 peak: Arc::new(NoPeakMemory),
+                process_group_memory: Arc::new(SystemProcessGroupMemory),
             })
         }))
     }
@@ -115,6 +119,22 @@ impl LaunchOwners {
             stderr: Arc::clone(&self.stderr),
             teardown: Arc::clone(&self.teardown),
             peak,
+            process_group_memory: Arc::clone(&self.process_group_memory),
+        })
+    }
+
+    /// The same launch dependencies with an injected process-group memory source.
+    #[cfg(test)]
+    pub(super) fn with_process_group_memory(
+        &self,
+        process_group_memory: Arc<dyn ProcessGroupMemorySource>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            stdout: Arc::clone(&self.stdout),
+            stderr: Arc::clone(&self.stderr),
+            teardown: Arc::clone(&self.teardown),
+            peak: Arc::clone(&self.peak),
+            process_group_memory,
         })
     }
 }

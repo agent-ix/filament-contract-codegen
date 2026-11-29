@@ -3,13 +3,14 @@
 use std::{
     ffi::OsString,
     fmt, io,
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
     time::{Duration, Instant},
 };
 
 use crate::kani::run::launch::{
     failure_phase, run_bounded_process_internal, CaptureStream, LaunchFailurePhase, LaunchOutcome,
+    MemoryStop,
 };
 use filament_contract_ir::kani::KaniCancellationSource;
 use filament_exact::{Cancel, CancelCause};
@@ -24,6 +25,9 @@ pub struct ProcessLimits {
     pub wall_clock: Duration,
     /// Maximum bytes retained from each of stdout and stderr.
     pub output_bytes: NonZeroUsize,
+    /// Optional resident-memory ceiling for this direct process-group invocation.
+    /// `None` means the runner imposes no memory ceiling.
+    pub memory_bytes: Option<NonZeroU64>,
 }
 
 /// A direct child invocation, with no shell or command-string interpretation.
@@ -63,6 +67,13 @@ pub enum ProcessOutcome {
     OutputOverLimit {
         /// The stream that exceeded its limit.
         stream: CaptureStream,
+    },
+    /// The owned process group exceeded its caller-selected memory ceiling.
+    MemoryLimitExceeded,
+    /// Memory use could not be sampled while enforcing the caller's ceiling.
+    MemoryObservationFailed {
+        /// Why memory use could not be sampled.
+        detail: String,
     },
     /// One output stream could not be read whole.
     OutputUnread {
@@ -150,6 +161,13 @@ impl std::error::Error for ProcessError {
 /// Execute one bounded child with exact stdin and separate output streams.
 #[implements("FR-045-AC-3")]
 pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, ProcessError> {
+    run_bounded_process_with_owners(request, crate::kani::run::owners::LaunchOwners::real())
+}
+
+fn run_bounded_process_with_owners(
+    request: ProcessRequest,
+    owners: std::sync::Arc<crate::kani::run::owners::LaunchOwners>,
+) -> Result<ProcessRun, ProcessError> {
     let ProcessRequest {
         executable,
         arguments,
@@ -213,6 +231,8 @@ pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, Proces
         limits.output_bytes.get(),
         deadline,
         &cancel,
+        limits.memory_bytes.map(NonZeroU64::get),
+        &owners,
     )
     .map_err(|error| ProcessError::Io {
         phase: match failure_phase(&error) {
@@ -223,43 +243,51 @@ pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, Proces
         },
         source: error,
     })?;
-    let (outcome, completed_streams) = match (run.outcome, run.input_failure) {
-        (
-            LaunchOutcome::Completed {
-                exited_successfully,
-                exit_code,
-                terminating_signal,
-                streams,
-            },
-            input_failure,
-        ) => (
-            match input_failure {
-                Some(detail) => ProcessOutcome::InputUnread { detail },
-                None => ProcessOutcome::Completed {
-                    success: exited_successfully,
+    let (outcome, completed_streams) = match run.memory_stop {
+        Some(MemoryStop::Exceeded) => (ProcessOutcome::MemoryLimitExceeded, None),
+        Some(MemoryStop::ObservationFailed { detail }) => {
+            (ProcessOutcome::MemoryObservationFailed { detail }, None)
+        }
+        None => match (run.outcome, run.input_failure) {
+            (
+                LaunchOutcome::Completed {
+                    exited_successfully,
                     exit_code,
-                    signal: terminating_signal,
+                    terminating_signal,
+                    streams,
                 },
-            },
-            Some(streams),
-        ),
-        (LaunchOutcome::OutputOverLimit { stream, .. }, _) => {
-            (ProcessOutcome::OutputOverLimit { stream }, None)
-        }
-        (LaunchOutcome::OutputUnread { stream, detail }, _) => {
-            (ProcessOutcome::OutputUnread { stream, detail }, None)
-        }
-        (LaunchOutcome::Cancelled { source }, _) => (
-            ProcessOutcome::Cancelled {
-                source: match source {
-                    KaniCancellationSource::Requested => CancelCause::Requested,
-                    KaniCancellationSource::Deadline => CancelCause::Deadline,
+                input_failure,
+            ) => (
+                match input_failure {
+                    Some(detail) => ProcessOutcome::InputUnread { detail },
+                    None => ProcessOutcome::Completed {
+                        success: exited_successfully,
+                        exit_code,
+                        signal: terminating_signal,
+                    },
                 },
-            },
-            None,
-        ),
-        (LaunchOutcome::TimedOut, Some(detail)) => (ProcessOutcome::InputUnread { detail }, None),
-        (LaunchOutcome::TimedOut, None) => (ProcessOutcome::TimedOut, None),
+                Some(streams),
+            ),
+            (LaunchOutcome::OutputOverLimit { stream, .. }, _) => {
+                (ProcessOutcome::OutputOverLimit { stream }, None)
+            }
+            (LaunchOutcome::OutputUnread { stream, detail }, _) => {
+                (ProcessOutcome::OutputUnread { stream, detail }, None)
+            }
+            (LaunchOutcome::Cancelled { source }, _) => (
+                ProcessOutcome::Cancelled {
+                    source: match source {
+                        KaniCancellationSource::Requested => CancelCause::Requested,
+                        KaniCancellationSource::Deadline => CancelCause::Deadline,
+                    },
+                },
+                None,
+            ),
+            (LaunchOutcome::TimedOut, Some(detail)) => {
+                (ProcessOutcome::InputUnread { detail }, None)
+            }
+            (LaunchOutcome::TimedOut, None) => (ProcessOutcome::TimedOut, None),
+        },
     };
     let (stdout, stderr) = match completed_streams {
         Some(streams) => (Some(streams.stdout), Some(streams.stderr)),
@@ -270,7 +298,13 @@ pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, Proces
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+
     use super::*;
+    use crate::kani::run::{memory::ProcessGroupMemorySource, owners::LaunchOwners};
     use ix_trace_rs::trace;
 
     fn limits(input_bytes: usize, output_bytes: usize) -> ProcessLimits {
@@ -278,7 +312,90 @@ mod tests {
             input_bytes: NonZeroUsize::new(input_bytes).unwrap(),
             wall_clock: Duration::from_secs(5),
             output_bytes: NonZeroUsize::new(output_bytes).unwrap(),
+            memory_bytes: None,
         }
+    }
+
+    #[derive(Debug)]
+    struct OverMemoryLimit {
+        samples: AtomicUsize,
+        resident_bytes: u64,
+        process_group: Mutex<Option<u32>>,
+    }
+
+    impl ProcessGroupMemorySource for OverMemoryLimit {
+        fn resident_bytes(&self, process_group: u32) -> io::Result<u64> {
+            self.samples.fetch_add(1, Ordering::Relaxed);
+            *self.process_group.lock().expect("group lock") = Some(process_group);
+            Ok(self.resident_bytes)
+        }
+    }
+
+    #[trace("FR-045-AC-3", "TC-059")]
+    #[test]
+    fn memory_over_limit_stops_and_reaps_the_owned_process_group() {
+        let sampler = Arc::new(OverMemoryLimit {
+            samples: AtomicUsize::new(0),
+            resident_bytes: 1025,
+            process_group: Mutex::new(None),
+        });
+        let owners = LaunchOwners::real().with_process_group_memory(sampler.clone());
+        let mut bounds = limits(1, 64);
+        bounds.wall_clock = Duration::from_secs(5);
+        bounds.memory_bytes = Some(NonZeroU64::new(1024).expect("memory cap is positive"));
+        let run = run_bounded_process_with_owners(
+            ProcessRequest {
+                executable: "/bin/sleep".into(),
+                arguments: vec!["30".into()],
+                stdin: vec![],
+                limits: bounds,
+                cancel: Cancel::new(),
+            },
+            owners,
+        )
+        .unwrap();
+
+        assert!(run.started);
+        assert!(sampler.samples.load(Ordering::Relaxed) > 0);
+        assert!(matches!(run.outcome, ProcessOutcome::MemoryLimitExceeded));
+        let group = sampler
+            .process_group
+            .lock()
+            .expect("group lock")
+            .expect("the owned group was sampled");
+        assert!(rustix::process::test_kill_process_group(
+            rustix::process::Pid::from_raw(group as i32).expect("valid process-group id")
+        )
+        .is_err());
+    }
+
+    #[trace("FR-045-AC-3", "TC-059")]
+    #[test]
+    fn absent_memory_limit_does_not_sample_or_impose_a_runner_ceiling() {
+        let sampler = Arc::new(OverMemoryLimit {
+            samples: AtomicUsize::new(0),
+            resident_bytes: u64::MAX,
+            process_group: Mutex::new(None),
+        });
+        let owners = LaunchOwners::real().with_process_group_memory(sampler.clone());
+        let run = run_bounded_process_with_owners(
+            ProcessRequest {
+                executable: "/usr/bin/true".into(),
+                arguments: Vec::new(),
+                stdin: Vec::new(),
+                limits: limits(1, 64),
+                cancel: Cancel::new(),
+            },
+            owners,
+        )
+        .unwrap();
+
+        assert!(run.started);
+        assert_eq!(sampler.samples.load(Ordering::Relaxed), 0);
+        assert!(matches!(
+            run.outcome,
+            ProcessOutcome::Completed { success: true, .. }
+        ));
     }
 
     #[trace("FR-045-AC-3")]

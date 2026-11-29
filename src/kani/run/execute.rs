@@ -3641,6 +3641,7 @@ exec sleep 45
                     stderr: std::sync::Arc::new(SystemPoll),
                     teardown: std::sync::Arc::clone(&real.teardown),
                     peak: std::sync::Arc::clone(&real.peak),
+                    process_group_memory: std::sync::Arc::clone(&real.process_group_memory),
                 }),
             );
             std::thread::scope(|scope| {

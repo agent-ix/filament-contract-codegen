@@ -9,7 +9,7 @@ use filament_exact::Cancel;
 use ix_trace_rs::trace;
 
 use super::{
-    classify_pair, run_solver_query, PairEvidence, QueryAssociation, QuerySelection, ReachedLimit,
+    classify_pair, run_solver_query, PairEvidence, QueryAssociation, QuerySelection,
     SolverExecution, SolverStatus,
 };
 use crate::kani::run::process::{ProcessLimits, ProcessOutcome};
@@ -34,6 +34,7 @@ fn limits(input_bytes: usize) -> ProcessLimits {
         input_bytes: NonZeroUsize::new(input_bytes).expect("nonzero"),
         wall_clock: Duration::from_secs(5),
         output_bytes: NonZeroUsize::new(1024).expect("nonzero"),
+        memory_bytes: None,
     }
 }
 
@@ -178,7 +179,7 @@ fn responses_remain_nonterminal_evidence() {
             Some(&stopped),
             Some(&step_unsat)
         ),
-        PairEvidence::NonProof(SolverStatus::Stopped(ReachedLimit::InputBytes))
+        PairEvidence::NonProof(SolverStatus::StoppedAtInputLimit)
     );
 }
 
@@ -222,10 +223,7 @@ fn excess_input_and_malformed_output_never_become_unsat() {
     )
     .expect("input preflight");
     assert!(!blocked.process().started);
-    assert_eq!(
-        blocked.query().status,
-        SolverStatus::Stopped(ReachedLimit::InputBytes)
-    );
+    assert_eq!(blocked.query().status, SolverStatus::StoppedAtInputLimit);
     assert!(matches!(
         blocked.process().outcome,
         ProcessOutcome::InputOverLimit

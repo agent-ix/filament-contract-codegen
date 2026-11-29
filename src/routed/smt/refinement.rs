@@ -335,7 +335,7 @@ mod tests {
     };
     use crate::{
         kani::run::process::{ProcessLimits, ProcessOutcome},
-        routed::smt::{run_solver_query, QuerySelection, ReachedLimit, SolverStatus},
+        routed::smt::{run_solver_query, QuerySelection, SolverStatus},
     };
 
     type Run = RefinementRun<&'static str, [&'static str; 2]>;
@@ -372,6 +372,7 @@ mod tests {
                 input_bytes: NonZeroUsize::new(1024).expect("limit"),
                 wall_clock: Duration::from_secs(5),
                 output_bytes: NonZeroUsize::new(1024).expect("limit"),
+                memory_bytes: None,
             },
             Cancel::new(),
         )
@@ -667,7 +668,7 @@ mod tests {
             (
                 "cat >/dev/null; printf 'unsat\\n(extra)'",
                 2,
-                SolverStatus::Stopped(ReachedLimit::OutputBytes),
+                SolverStatus::StoppedAtOutputLimit,
             ),
         ] {
             let query = b"selected canonical query".to_vec();
@@ -686,6 +687,7 @@ mod tests {
                     input_bytes: NonZeroUsize::new(1024).expect("limit"),
                     wall_clock: Duration::from_secs(5),
                     output_bytes: NonZeroUsize::new(output_limit).expect("limit"),
+                    memory_bytes: None,
                 },
                 Cancel::new(),
             )
@@ -728,6 +730,7 @@ mod tests {
                 input_bytes: NonZeroUsize::new(256 * 1024).expect("limit"),
                 wall_clock: Duration::from_secs(5),
                 output_bytes: NonZeroUsize::new(1024).expect("limit"),
+                memory_bytes: None,
             },
             Cancel::new(),
         )

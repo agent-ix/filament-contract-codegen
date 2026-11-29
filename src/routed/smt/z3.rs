@@ -10,7 +10,7 @@ use fsl_replay::{CrossCheck, CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
 use ix_trace_rs::implements;
 
 use super::{
-    ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, SolverStatus, parse_solver_status,
+    parse_solver_status, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, SolverStatus,
 };
 
 /// A Z3 invocation's kind, exact FSL query, and interpreted status.
@@ -75,7 +75,7 @@ pub fn run_z3_cross_check(
     )
 }
 
-#[implements("FR-290-AC-21")]
+#[implements("FR-290-AC-21", "FR-045-AC-3")]
 pub(super) fn run_z3_cross_check_with(
     encoded: &[(SmtQueryKind, Vec<u8>)],
     selection: Option<&Z3SolverSelection>,
@@ -122,18 +122,15 @@ pub(super) fn run_z3_cross_check_with(
     })
 }
 
-#[implements("FR-290-AC-21")]
+#[implements("FR-290-AC-21", "FR-045-AC-3")]
 fn status_for_process(process: &ProcessRun) -> (SolverStatus, Option<i32>) {
     match &process.outcome {
         ProcessOutcome::MissingTool => (SolverStatus::MissingTool, None),
-        ProcessOutcome::InputOverLimit => {
-            (SolverStatus::Stopped(super::ReachedLimit::InputBytes), None)
-        }
-        ProcessOutcome::TimedOut => (SolverStatus::Stopped(super::ReachedLimit::WallClock), None),
-        ProcessOutcome::OutputOverLimit { .. } => (
-            SolverStatus::Stopped(super::ReachedLimit::OutputBytes),
-            None,
-        ),
+        ProcessOutcome::InputOverLimit => (SolverStatus::StoppedAtInputLimit, None),
+        ProcessOutcome::TimedOut => (SolverStatus::StoppedAtWallClockLimit, None),
+        ProcessOutcome::OutputOverLimit { .. } => (SolverStatus::StoppedAtOutputLimit, None),
+        ProcessOutcome::MemoryLimitExceeded => (SolverStatus::StoppedAtMemoryLimit, None),
+        ProcessOutcome::MemoryObservationFailed { .. } => (SolverStatus::ProcessFailed, None),
         ProcessOutcome::Cancelled { .. } => (SolverStatus::Cancelled, None),
         ProcessOutcome::Completed { success: true, .. } if process.started => (
             process
@@ -218,11 +215,11 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::{
-        Z3Invocation, Z3QueryResult, run_encoded_queries, run_z3_cross_check, status_for_process,
+        run_encoded_queries, run_z3_cross_check, status_for_process, Z3Invocation, Z3QueryResult,
     };
     use crate::kani::run::process::{
-        ProcessError, ProcessFailurePhase, ProcessOutcome, ProcessRequest, ProcessRun,
-        run_bounded_process,
+        run_bounded_process, ProcessError, ProcessFailurePhase, ProcessOutcome, ProcessRequest,
+        ProcessRun,
     };
     use crate::routed::smt::{ProcessLimits, SolverStatus};
 
@@ -288,6 +285,7 @@ mod tests {
                 input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
                 wall_clock: Duration::from_secs(1),
                 output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: None,
             },
             &filament_exact::Cancel::new(),
         );
@@ -344,14 +342,26 @@ mod tests {
     #[test]
     fn z3_double_has_no_sat_means_non_unsat_results_are_inconclusive() {
         let double = Z3Double::new(vec![
-            Some(SolverStatus::Stopped(
-                crate::routed::smt::ReachedLimit::WallClock,
-            )),
+            Some(SolverStatus::StoppedAtWallClockLimit),
             Some(SolverStatus::Unsat),
         ]);
         let result = run_encoded_queries(encoded(), |query| double.invoke(query));
         assert_eq!(verdict(&result), Some(CrossCheckVerdict::Inconclusive));
         let _query_shape: Vec<Z3QueryResult> = result.queries;
+    }
+
+    #[trace("FR-290-AC-21", "TC-059", "FR-045-AC-3")]
+    #[test]
+    fn z3_memory_limit_stop_is_typed_and_aggregates_as_inconclusive() {
+        let double = Z3Double::new(vec![
+            Some(SolverStatus::StoppedAtMemoryLimit),
+            Some(SolverStatus::Unsat),
+        ]);
+        let result = run_encoded_queries(encoded(), |query| double.invoke(query));
+
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Inconclusive));
+        assert_eq!(result.queries.len(), 2);
+        assert_eq!(result.queries[0].status, SolverStatus::StoppedAtMemoryLimit);
     }
 
     #[trace("FR-290-AC-21")]
@@ -369,6 +379,7 @@ mod tests {
                 input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
                 wall_clock: Duration::from_secs(5),
                 output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: None,
             },
             cancel: filament_exact::Cancel::new(),
         })
@@ -459,6 +470,7 @@ mod tests {
                     input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
                     wall_clock: Duration::from_secs(1),
                     output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                    memory_bytes: None,
                 },
                 &filament_exact::Cancel::new(),
                 move |_request| {
@@ -492,6 +504,7 @@ mod tests {
                 input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
                 wall_clock: Duration::from_secs(1),
                 output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: None,
             },
             &filament_exact::Cancel::new(),
             |_request| {
@@ -518,6 +531,7 @@ mod tests {
                 input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
                 wall_clock: Duration::from_secs(1),
                 output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: None,
             },
             started: false,
             stdout: None,

@@ -20,12 +20,13 @@ use std::{
 };
 
 use super::{
-    memory::MemoryObservation,
+    memory::{MemoryObservation, ProcessGroupMemorySource},
     owners::{LaunchOwners, PollOperation},
 };
 
 use filament_contract_ir::kani::KaniCancellationSource;
 use filament_exact::{Cancel, CancelCause};
+use ix_trace_rs::implements;
 
 use rustix::{
     event::{PollFd, PollFlags},
@@ -255,6 +256,14 @@ pub(crate) struct SharedLaunch {
     pub(crate) input_failure: Option<String>,
     pub(crate) partial_stdout: Option<Vec<u8>>,
     pub(crate) partial_stderr: Option<Vec<u8>>,
+    /// An SMT-only memory stop, kept out of Kani's launch outcome path.
+    pub(crate) memory_stop: Option<MemoryStop>,
+}
+
+#[derive(Debug)]
+pub(crate) enum MemoryStop {
+    Exceeded,
+    ObservationFailed { detail: String },
 }
 
 impl SharedLaunch {
@@ -266,12 +275,14 @@ impl SharedLaunch {
             input_failure: None,
             partial_stdout: None,
             partial_stderr: None,
+            memory_stop: None,
         }
     }
 }
 
 /// Run a direct selected executable through the same group-owned launcher as Kani.
-pub(crate) fn run_bounded_process_internal(
+#[implements("FR-045-AC-3")]
+pub(super) fn run_bounded_process_internal(
     executable: &Path,
     arguments: &[std::ffi::OsString],
     input: Vec<u8>,
@@ -279,6 +290,8 @@ pub(crate) fn run_bounded_process_internal(
     output_limit: usize,
     deadline: Instant,
     cancel: &Cancel,
+    memory_limit_bytes: Option<u64>,
+    owners: &LaunchOwners,
 ) -> io::Result<SharedLaunch> {
     let mut command = Command::new(executable);
     command.args(arguments);
@@ -287,10 +300,11 @@ pub(crate) fn run_bounded_process_internal(
         wall_clock,
         Some(deadline),
         cancel,
-        &LaunchOwners::real(),
+        owners,
         Some(input),
         output_limit,
         NonZeroUsize::MIN,
+        memory_limit_bytes,
     )
 }
 
@@ -312,6 +326,7 @@ pub(super) fn run_bounded_launcher(
         None,
         CAPTURE_LIMIT.saturating_mul(harnesses.get()),
         harnesses,
+        None,
     )?;
     let memory = match run.launcher {
         Some(launcher) => MemoryObservation::observe(owners.peak.as_ref(), launcher),
@@ -341,11 +356,13 @@ fn run_monitored(
         None,
         CAPTURE_LIMIT.saturating_mul(harnesses.get()),
         harnesses,
+        None,
     )
     .map(|run| run.outcome)
 }
 
 #[allow(clippy::too_many_arguments)] // Existing launch owners and resource boundaries stay explicit.
+#[implements("FR-045-AC-3")]
 fn run_monitored_with(
     mut command: Command,
     timeout: Duration,
@@ -355,6 +372,7 @@ fn run_monitored_with(
     input: Option<Vec<u8>>,
     limit: usize,
     harnesses: NonZeroUsize,
+    memory_limit_bytes: Option<u64>,
 ) -> io::Result<SharedLaunch> {
     let shared_process = input.is_some();
     // The launcher leads a new process group: one group signal reaches every descendant.
@@ -417,7 +435,14 @@ fn run_monitored_with(
         None => (None, None),
     };
 
-    let exited = wait_until(&child, deadline, &flags.failed, cancel);
+    let exited = wait_until(
+        &child,
+        deadline,
+        &flags.failed,
+        cancel,
+        memory_limit_bytes,
+        owners.process_group_memory.as_ref(),
+    );
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
     // reserves the group id (FR-017-AC-68).
@@ -454,6 +479,15 @@ fn run_monitored_with(
     }
     let exited =
         exited.map_err(|error| staged_error(LaunchFailurePhase::Wait, error, shared_process))?;
+    let memory_stop = match &exited {
+        WaitConclusion::MemoryLimitExceeded => Some(MemoryStop::Exceeded),
+        WaitConclusion::MemoryObservationFailed { detail } => Some(MemoryStop::ObservationFailed {
+            detail: detail.clone(),
+        }),
+        WaitConclusion::Completed | WaitConclusion::TimedOut | WaitConclusion::Cancelled { .. } => {
+            None
+        }
+    };
     let reaped =
         reaped.map_err(|error| staged_error(LaunchFailurePhase::Wait, error, shared_process))?;
 
@@ -469,6 +503,7 @@ fn run_monitored_with(
                 input_failure,
                 partial_stdout,
                 partial_stderr,
+                memory_stop,
             });
         }
     }
@@ -489,6 +524,9 @@ fn run_monitored_with(
         },
         WaitConclusion::TimedOut => LaunchOutcome::TimedOut,
         WaitConclusion::Cancelled { source } => LaunchOutcome::Cancelled { source },
+        WaitConclusion::MemoryLimitExceeded | WaitConclusion::MemoryObservationFailed { .. } => {
+            LaunchOutcome::TimedOut
+        }
     };
     Ok(SharedLaunch {
         outcome,
@@ -497,6 +535,7 @@ fn run_monitored_with(
         input_failure,
         partial_stdout,
         partial_stderr,
+        memory_stop,
     })
 }
 
@@ -542,17 +581,22 @@ enum WaitConclusion {
     Completed,
     TimedOut,
     Cancelled { source: KaniCancellationSource },
+    MemoryLimitExceeded,
+    MemoryObservationFailed { detail: String },
 }
 
 /// Polls the unreaped launcher until it exits, the deadline passes, a capture fails or the
 /// caller cancels. An exited launcher remains unreaped until the group has been signalled:
 /// otherwise its pid, the group id, could be recycled and a later signal could reach an
 /// unrelated group.
+#[implements("FR-045-AC-3")]
 fn wait_until(
     child: &Child,
     deadline: Option<Instant>,
     failed: &AtomicBool,
     cancel: &Cancel,
+    memory_limit_bytes: Option<u64>,
+    memory_source: &dyn ProcessGroupMemorySource,
 ) -> io::Result<WaitConclusion> {
     let pid = i32::try_from(child.id())
         .ok()
@@ -573,7 +617,22 @@ fn wait_until(
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
             Ok(Some(_)) => return Ok(WaitConclusion::Completed),
-            Ok(None) | Err(Errno::INTR) => {}
+            Ok(None) => {
+                if let Some(limit) = memory_limit_bytes {
+                    match memory_source.resident_bytes(child.id()) {
+                        Ok(resident_bytes) if resident_bytes > limit => {
+                            return Ok(WaitConclusion::MemoryLimitExceeded);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            return Ok(WaitConclusion::MemoryObservationFailed {
+                                detail: error.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            Err(Errno::INTR) => {}
             Err(errno) => return Err(errno.into()),
         }
         thread::sleep(LAUNCHER_POLL_INTERVAL);
@@ -781,11 +840,14 @@ mod tests {
         )
         .unwrap()
         .is_some());
+        let owners = LaunchOwners::real();
         let conclusion = wait_until(
             &child,
             Some(deadline),
             &AtomicBool::new(false),
             &Cancel::new(),
+            None,
+            owners.process_group_memory.as_ref(),
         )
         .unwrap();
         SystemTeardown.signal_group(&mut child);
@@ -1714,6 +1776,7 @@ mod tests {
             stderr: Arc::clone(&real.stderr),
             teardown: Arc::clone(recorder) as Arc<dyn LaunchTeardown>,
             peak: Arc::clone(&real.peak),
+            process_group_memory: Arc::clone(&real.process_group_memory),
         }
     }
 

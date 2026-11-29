@@ -10,6 +10,7 @@ use std::{
 };
 
 use filament_exact::Cancel;
+use ix_trace_rs::implements;
 
 use crate::kani::run::process::ProcessError;
 use fsl_replay::{
@@ -18,8 +19,8 @@ use fsl_replay::{
 };
 
 use super::{
-    ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, ReachedLimit, SolverRunError,
-    SolverStatus, captured_alethe_proof, next_attempt, parse_solver_status,
+    captured_alethe_proof, next_attempt, parse_solver_status, ProcessLimits, ProcessOutcome,
+    ProcessRequest, ProcessRun, SolverRunError, SolverStatus,
 };
 
 /// A genuine FSL query and the direct process invocation that answered it.
@@ -81,7 +82,7 @@ pub enum TemporalSmtProofResult {
         queries: Vec<TemporalProofQuery>,
         /// The first query that did not supply an `Unsat` response.
         status: SolverStatus,
-        /// The separate Z3 cross-check evidence; FSL settlement is unchanged.
+        /// The separate Z3 cross-check evidence supplied to FSL on proof outcomes.
         cross_check: super::z3::Z3CrossCheckResult,
     },
     /// FSL accepted the mapped proof basis and certificate for settlement.
@@ -108,8 +109,10 @@ pub struct TemporalSmtProofSettlement {
     pub terminal: TerminalValue,
     /// The genuine solver invocations that supplied the certificate fields.
     pub queries: Vec<TemporalProofQuery>,
-    /// The separate Z3 cross-check evidence; FSL settlement is unchanged.
+    /// The separate Z3 cross-check evidence supplied to FSL settlement.
     pub cross_check: super::z3::Z3CrossCheckResult,
+    /// FSL's settlement carrying the same cross-check run for FR-290.
+    pub fsl_settlement: fsl_replay::SmtProofSettlement,
 }
 
 /// Why the production adapter could not prepare or execute a temporal query.
@@ -162,7 +165,8 @@ impl std::error::Error for TemporalSmtProofError {
 ///
 /// CG creates no terminal value itself: non-proof process results remain
 /// typed evidence, and every proof outcome is settled by
-/// [`fsl_replay::settle_smt_proof`].
+/// [`fsl_replay::settle_smt_proof_with_evidence`].
+#[implements("FR-290-AC-21", "FR-045-AC-3")]
 pub fn run_and_settle_temporal_smt_proof(
     request: &CertificateRequest<'_>,
     basis: SmtProofBasis,
@@ -186,6 +190,7 @@ pub fn run_and_settle_temporal_smt_proof(
     )
 }
 
+#[implements("FR-290-AC-21", "FR-045-AC-3")]
 fn run_and_settle_temporal_smt_proof_with(
     request: &CertificateRequest<'_>,
     basis: SmtProofBasis,
@@ -250,18 +255,27 @@ fn run_and_settle_temporal_smt_proof_with(
             cross_check,
         });
     };
-    let terminal = fsl_replay::settle_smt_proof(request, &outcome, certificate_limits, cancel);
+    let fsl_settlement = fsl_replay::settle_smt_proof_with_evidence(
+        request,
+        &outcome,
+        Some(cross_check.run.clone()),
+        certificate_limits,
+        cancel,
+    );
+    let terminal = fsl_settlement.value().clone();
     Ok(TemporalSmtProofResult::Settled(Box::new(
         TemporalSmtProofSettlement {
             outcome,
             terminal,
             queries,
             cross_check,
+            fsl_settlement,
         },
     )))
 }
 
 impl TemporalProofQuery {
+    #[implements("FR-045-AC-3")]
     fn new(
         kind: SmtQueryKind,
         attempt: NonZeroU64,
@@ -270,11 +284,11 @@ impl TemporalProofQuery {
     ) -> Self {
         let mut status = match &process.outcome {
             ProcessOutcome::MissingTool => SolverStatus::MissingTool,
-            ProcessOutcome::InputOverLimit => SolverStatus::Stopped(ReachedLimit::InputBytes),
-            ProcessOutcome::TimedOut => SolverStatus::Stopped(ReachedLimit::WallClock),
-            ProcessOutcome::OutputOverLimit { .. } => {
-                SolverStatus::Stopped(ReachedLimit::OutputBytes)
-            }
+            ProcessOutcome::InputOverLimit => SolverStatus::StoppedAtInputLimit,
+            ProcessOutcome::TimedOut => SolverStatus::StoppedAtWallClockLimit,
+            ProcessOutcome::OutputOverLimit { .. } => SolverStatus::StoppedAtOutputLimit,
+            ProcessOutcome::MemoryLimitExceeded => SolverStatus::StoppedAtMemoryLimit,
+            ProcessOutcome::MemoryObservationFailed { .. } => SolverStatus::ProcessFailed,
             ProcessOutcome::Cancelled { .. } => SolverStatus::Cancelled,
             ProcessOutcome::Completed { success: true, .. } if process.started => process
                 .stdout
@@ -402,8 +416,8 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::{
-        TemporalProofQuery, TemporalSmtProofResult, map_proof_outcome,
-        run_and_settle_temporal_smt_proof,
+        map_proof_outcome, run_and_settle_temporal_smt_proof, TemporalProofQuery,
+        TemporalSmtProofResult,
     };
     use crate::kani::run::process::{ProcessLimits, ProcessOutcome, ProcessRun};
     use crate::routed::smt::SolverStatus;
@@ -467,6 +481,7 @@ mod tests {
                     input_bytes: NonZeroUsize::new(4096).expect("positive input limit"),
                     wall_clock: Duration::from_secs(1),
                     output_bytes: NonZeroUsize::new(4096).expect("positive output limit"),
+                    memory_bytes: None,
                 },
                 started: true,
                 stdout: Some(response.to_vec()),
@@ -556,13 +571,11 @@ mod tests {
 
         let malformed = query(kind, b"unsat\n((step t0 (cl) :rule hole))\n(extra)\n");
         assert_eq!(malformed.status(), SolverStatus::MalformedResponse);
-        assert!(
-            map_proof_outcome(
-                fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
-                &[malformed]
-            )
-            .is_none()
-        );
+        assert!(map_proof_outcome(
+            fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            &[malformed]
+        )
+        .is_none());
     }
 
     struct TemporalRequestFixture {
@@ -749,28 +762,26 @@ mod tests {
                     },
                     emit: fsl_package::EmitLimits::new(1 << 20),
                 },
-                proof_bounds: vec![
-                    ProofBound::new(
-                        DomainKey::Node {
-                            node: fsl_replay::NodeKey::new(
-                                "test/temporal-smt",
-                                vec![
-                                    fsl_replay::PathSegment::Text("relation".to_owned()),
-                                    fsl_replay::PathSegment::Text("population".to_owned()),
-                                    fsl_replay::PathSegment::Text(
-                                        "ix://test/temporal-smt/gadgets".to_owned(),
-                                    ),
-                                ],
-                                0,
-                            )
-                            .expect("the population identity is a valid node key"),
-                            path: Vec::new(),
-                        },
-                        Some(DomainKind::Population),
-                        FiniteBound::Cardinality { maximum: 1 },
-                    )
-                    .expect("the proof subject has a finite population bound"),
-                ],
+                proof_bounds: vec![ProofBound::new(
+                    DomainKey::Node {
+                        node: fsl_replay::NodeKey::new(
+                            "test/temporal-smt",
+                            vec![
+                                fsl_replay::PathSegment::Text("relation".to_owned()),
+                                fsl_replay::PathSegment::Text("population".to_owned()),
+                                fsl_replay::PathSegment::Text(
+                                    "ix://test/temporal-smt/gadgets".to_owned(),
+                                ),
+                            ],
+                            0,
+                        )
+                        .expect("the population identity is a valid node key"),
+                        path: Vec::new(),
+                    },
+                    Some(DomainKind::Population),
+                    FiniteBound::Cardinality { maximum: 1 },
+                )
+                .expect("the proof subject has a finite population bound")],
             }
         }
 
@@ -816,6 +827,7 @@ mod tests {
             input_bytes: NonZeroUsize::new(1 << 20).expect("positive input limit"),
             wall_clock: Duration::from_secs(2),
             output_bytes: NonZeroUsize::new(1 << 20).expect("positive output limit"),
+            memory_bytes: None,
         }
     }
 
@@ -850,19 +862,83 @@ mod tests {
             settlement.queries[0].kind(),
             fsl_replay::SmtQueryKind::Unrolling { depth: 3 }
         );
-        assert!(
-            settlement
-                .queries
-                .iter()
-                .all(|query| { query.status() == SolverStatus::Unsat && query.process().started })
-        );
+        assert!(settlement
+            .queries
+            .iter()
+            .all(|query| { query.status() == SolverStatus::Unsat && query.process().started }));
         assert_eq!(settlement.queries[0].query_bytes(), expected_query);
         assert!(settlement.outcome.certificate.is_none());
+        assert_eq!(
+            settlement.fsl_settlement.cross_check(),
+            Some(&settlement.cross_check.run)
+        );
+        assert!(matches!(
+            settlement.fsl_settlement.cross_check(),
+            Some(fsl_replay::CrossCheckRun::Absent { tool }) if tool == "z3"
+        ));
         assert_eq!(
             settlement.terminal,
             TerminalValue::Proved {
                 basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
                 certification: fsl_replay::Certification::Uncertified,
+            }
+        );
+    }
+
+    #[trace("FR-045-AC-2", "FR-045-AC-3", "TC-059")]
+    #[test]
+    fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
+        let fixture = TemporalRequestFixture::new();
+        let request = fixture.request();
+        let expected_query = fsl_replay::encode_smt_query(
+            &request.subject,
+            request.item,
+            fsl_replay::SmtQueryKind::Unrolling { depth: 3 },
+            &request.smt_encoding,
+        )
+        .expect("the FSL clause has a canonical temporal query");
+        let mut limits = process_limits();
+        limits.memory_bytes = Some(NonZeroU64::new(1024).expect("positive memory cap"));
+        let result = super::run_and_settle_temporal_smt_proof_with(
+            &request,
+            fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            PathBuf::from("/test/cvc5").as_path(),
+            &[],
+            None,
+            limits,
+            &CertificateCheckLimits::default(),
+            &fsl_replay::Cancel::new(),
+            |process_request| {
+                Ok(ProcessRun {
+                    executable: process_request.executable,
+                    arguments: process_request.arguments,
+                    limits: process_request.limits,
+                    started: true,
+                    stdout: Some(b"partial output".to_vec()),
+                    stderr: Some(Vec::new()),
+                    outcome: ProcessOutcome::MemoryLimitExceeded,
+                })
+            },
+        )
+        .expect("memory stops remain typed process evidence");
+        let TemporalSmtProofResult::NonProof {
+            queries,
+            status,
+            cross_check,
+        } = result
+        else {
+            panic!("a memory stop cannot produce proof settlement: {result:?}");
+        };
+
+        assert_eq!(status, SolverStatus::StoppedAtMemoryLimit);
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].query_bytes(), expected_query);
+        assert_eq!(queries[0].status(), SolverStatus::StoppedAtMemoryLimit);
+        assert!(queries[0].proof_bytes().is_none());
+        assert_eq!(
+            cross_check.run,
+            fsl_replay::CrossCheckRun::Absent {
+                tool: "z3".to_owned()
             }
         );
     }
@@ -876,6 +952,8 @@ mod tests {
             executable: PathBuf::from("/test/z3"),
             arguments: Vec::new(),
         };
+        let mut limits = process_limits();
+        limits.memory_bytes = Some(NonZeroU64::new(64 << 20).expect("positive memory cap"));
         let mut invocations = Vec::new();
         let result = super::run_and_settle_temporal_smt_proof_with(
             &request,
@@ -883,13 +961,14 @@ mod tests {
             PathBuf::from("/test/cvc5").as_path(),
             &[],
             Some(&z3_selection),
-            process_limits(),
+            limits,
             &CertificateCheckLimits::default(),
             &fsl_replay::Cancel::new(),
             |process_request| {
                 invocations.push((
                     process_request.executable.clone(),
                     process_request.stdin.clone(),
+                    process_request.limits,
                 ));
                 Ok(ProcessRun {
                     executable: process_request.executable,
@@ -925,6 +1004,10 @@ mod tests {
                 ..
             })
         ));
+        assert_eq!(
+            settlement.fsl_settlement.cross_check(),
+            Some(&settlement.cross_check.run)
+        );
         assert_eq!(invocations.len(), 4);
         for (index, (cvc5, z3)) in settlement
             .queries
@@ -937,8 +1020,10 @@ mod tests {
             assert_eq!(cvc5.query_bytes(), z3.query_bytes);
             assert_eq!(invocations[index].0, PathBuf::from("/test/cvc5"));
             assert_eq!(invocations[index].1, cvc5.query_bytes());
+            assert_eq!(invocations[index].2, limits);
             assert_eq!(invocations[index + 2].0, PathBuf::from("/test/z3"));
             assert_eq!(invocations[index + 2].1, z3.query_bytes);
+            assert_eq!(invocations[index + 2].2, limits);
         }
     }
 
@@ -1015,12 +1100,10 @@ mod tests {
             panic!("an Unsat run with a captured proof reaches FSL: {result:?}");
         };
         assert_eq!(settlement.queries.len(), 1);
-        assert!(
-            settlement
-                .queries
-                .iter()
-                .all(|query| query.proof_bytes().is_some())
-        );
+        assert!(settlement
+            .queries
+            .iter()
+            .all(|query| query.proof_bytes().is_some()));
         assert!(matches!(
             settlement.terminal,
             TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
