@@ -558,7 +558,8 @@ fn live_runner_refuses_decoded_input_over_limit_before_campaign() {
     use fsl_replay::spine::{write_clause_run_result, ClauseDisposition, ClauseRunReport};
     use fsl_replay::SettlementBasis;
 
-    let (package, generated) = generate(&projection("coverage/decoded-limit", &expressions(), true));
+    let (package, generated) =
+        generate(&projection("coverage/decoded-limit", &expressions(), true));
     let wire = write_clause_run_result(&ClauseRunReport {
         disposition: ClauseDisposition::MissingName {
             name: "Absent".to_owned(),

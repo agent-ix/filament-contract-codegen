@@ -195,7 +195,10 @@ pub(crate) fn run_live_bound_coverage_with<R>(
     let generated = match generated {
         BoundOracleGeneration::Generated(generated) => generated,
         BoundOracleGeneration::NoExecutable(_) => {
-            return Ok((failed_run(native, LiveBoundCoverageError::NoExecutable), None));
+            return Ok((
+                failed_run(native, LiveBoundCoverageError::NoExecutable),
+                None,
+            ));
         }
     };
 

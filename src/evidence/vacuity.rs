@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
 use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
 
 use crate::core::source_map::SourceProbe;
 
