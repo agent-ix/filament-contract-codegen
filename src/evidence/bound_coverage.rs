@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use filament_contract_model::{
     BooleanOperator, BoundPackage, ClauseRef, Expression, ExpressionKind,
 };
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 use crate::{
@@ -137,6 +138,29 @@ pub fn analyze_bound_coverage(
     generated: &BoundOracleGeneration,
     inputs: BoundCoverageInputs<'_>,
 ) -> BoundCoverageAnalysis {
+    analyze_bound_coverage_inner(package, generated, inputs, false)
+}
+
+/// Analyze export bytes captured from the live runner's direct LLVM child stream.
+///
+/// The caller must hold the private producer context. Unlike the detached compatibility API,
+/// the manifest association is established by that invocation's exact command and private
+/// working directory; an export's self-declared cargo metadata is checked when present.
+#[implements("FR-004-AC-10")]
+pub(crate) fn analyze_live_bound_coverage(
+    package: &BoundPackage,
+    generated: &BoundOracleGeneration,
+    inputs: BoundCoverageInputs<'_>,
+) -> BoundCoverageAnalysis {
+    analyze_bound_coverage_inner(package, generated, inputs, true)
+}
+
+fn analyze_bound_coverage_inner(
+    package: &BoundPackage,
+    generated: &BoundOracleGeneration,
+    inputs: BoundCoverageInputs<'_>,
+    live_producer: bool,
+) -> BoundCoverageAnalysis {
     let mut body = ObservationBody {
         format: BOUND_COVERAGE_FORMAT,
         state: BoundAnalysisState::InvalidInput,
@@ -147,7 +171,7 @@ pub fn analyze_bound_coverage(
         clauses: Vec::new(),
         diagnostics: Vec::new(),
     };
-    if let Err(error) = analyze_inner(package, generated, &inputs, &mut body) {
+    if let Err(error) = analyze_inner(package, generated, &inputs, &mut body, live_producer) {
         body.state = state_for(&error);
         body.population = "not_emitted";
         body.clauses.clear();
@@ -180,6 +204,7 @@ fn analyze_inner(
     generated: &BoundOracleGeneration,
     inputs: &BoundCoverageInputs<'_>,
     body: &mut ObservationBody,
+    live_producer: bool,
 ) -> Result<(), CoverageDiagnostic> {
     if inputs.source_root.len() > MAX_SOURCE_ROOT_BYTES {
         return Err(diag(
@@ -221,7 +246,13 @@ fn analyze_inner(
     let maps = check_maps(package, generated)?;
     let coverage = inputs
         .llvm_export
-        .map(|bytes| parse_llvm_coverage(bytes, &root))
+        .map(|bytes| {
+            if live_producer {
+                crate::evidence::vacuity::parse_live_llvm_coverage(bytes, &root)
+            } else {
+                parse_llvm_coverage(bytes, &root)
+            }
+        })
         .transpose()?;
     if let Some(coverage) = &coverage {
         let expected: BTreeSet<_> = generated

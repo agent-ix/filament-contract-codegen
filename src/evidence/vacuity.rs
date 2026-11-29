@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use ix_trace_rs::implements;
 
 use crate::core::source_map::SourceProbe;
 
@@ -134,7 +135,7 @@ impl Segment {
 struct Export {
     #[serde(rename = "type")]
     kind: String,
-    cargo_llvm_cov: Producer,
+    cargo_llvm_cov: Option<Producer>,
     data: Vec<ExportData>,
 }
 
@@ -221,6 +222,28 @@ pub fn parse_llvm_coverage(
     bytes: &[u8],
     source_root: &str,
 ) -> Result<LlvmCoverage, CoverageDiagnostic> {
+    parse_llvm_coverage_inner(bytes, source_root, true, false)
+}
+
+/// Parse exact LLVM export bytes captured by the private live campaign runner.
+///
+/// LLVM's own export has no `cargo_llvm_cov.manifest_path` wrapper member. In this route the
+/// manifest is associated through the runner-owned executable, profile and package directory;
+/// a wrapper member, if present, must still agree with that directory.
+#[implements("FR-004-AC-10")]
+pub(crate) fn parse_live_llvm_coverage(
+    bytes: &[u8],
+    source_root: &str,
+) -> Result<LlvmCoverage, CoverageDiagnostic> {
+    parse_llvm_coverage_inner(bytes, source_root, false, true)
+}
+
+fn parse_llvm_coverage_inner(
+    bytes: &[u8],
+    source_root: &str,
+    require_cargo_manifest: bool,
+    live_producer: bool,
+) -> Result<LlvmCoverage, CoverageDiagnostic> {
     if bytes.len() > MAX_COVERAGE_BYTES {
         return Err(diagnostic(
             CoverageErrorCode::ResourceLimitExceeded,
@@ -245,11 +268,22 @@ pub fn parse_llvm_coverage(
             ),
         ));
     }
-    if normalize_path(&export.cargo_llvm_cov.manifest_path)? != format!("{root}/Cargo.toml") {
-        return Err(diagnostic(
-            CoverageErrorCode::InvalidPath,
-            "producer manifest does not match source root",
-        ));
+    match export.cargo_llvm_cov {
+        Some(producer)
+            if normalize_path(&producer.manifest_path)? != format!("{root}/Cargo.toml") =>
+        {
+            return Err(diagnostic(
+                CoverageErrorCode::InvalidPath,
+                "producer manifest does not match source root",
+            ));
+        }
+        None if require_cargo_manifest => {
+            return Err(diagnostic(
+                CoverageErrorCode::MalformedExport,
+                "cargo-llvm-cov export is missing producer manifest metadata",
+            ));
+        }
+        _ => {}
     }
     if export.data.is_empty() {
         return Err(diagnostic(
@@ -271,7 +305,20 @@ pub fn parse_llvm_coverage(
                 ));
             }
             validate_segments(&file.segments)?;
-            let normalized = normalize_path(&file.filename)?;
+            let normalized = match normalize_path(&file.filename) {
+                Ok(normalized) => normalized,
+                Err(error)
+                    if live_producer
+                        && error.code == CoverageErrorCode::InvalidPath
+                        && file.filename.split('/').any(|part| part == "..") =>
+                {
+                    // LLVM includes external runtime/dependency sources with parent-relative
+                    // paths. They cannot identify a generated artifact, so omit them. A generated
+                    // source with such a spelling consequently remains unobserved.
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let relative = if normalized.starts_with('/') {
                 let Some(relative) = normalized.strip_prefix(&format!("{root}/")) else {
                     continue;

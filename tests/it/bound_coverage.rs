@@ -428,6 +428,172 @@ fn complete_bound_package_is_observed_against_actual_native_llvm() {
     );
 }
 
+#[test]
+#[trace("TC-006", "FR-004-AC-10", "FR-004-AC-14")]
+fn live_generated_campaign_binds_only_its_direct_export() {
+    use filament_contract_codegen::{
+        run_live_bound_coverage, LiveBoundCoverageLimits, LiveFslOutcomeKind,
+    };
+
+    let (package, generated) = generate(&projection("coverage/live-binding", &expressions(), true));
+    let fsl_command_error = serde_json::to_vec(&json!({
+        "format": "native-run-result/2",
+        "stage": "profile",
+        "code": "unknown_edition",
+        "message": "profile command failed",
+        "details": {"phase": "profile", "code": "unknown_edition", "path": "program.native"},
+        "basis": "unavailable"
+    }))
+    .unwrap();
+
+    let run = run_live_bound_coverage(
+        &package,
+        &generated,
+        fsl_command_error.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 4096,
+            max_decoded_working_bytes: 64 * 1024,
+        },
+    )
+    .expect("the generated campaign and LLVM export run in one invocation");
+
+    assert_eq!(run.fsl_outcome_kind(), LiveFslOutcomeKind::CommandError);
+    assert!(run.producer_was_live());
+    assert!(!run.has_qualified_measurements());
+    assert!(run.analysis().is_none());
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-10", "FR-004-AC-14")]
+fn live_generated_campaign_returns_clause_observations_without_a_receipt() {
+    use filament_contract_codegen::{
+        run_live_bound_coverage, BoundAnalysisState, LiveBoundCoverageLimits, LiveFslOutcomeKind,
+    };
+    use fsl_replay::spine::{write_clause_run_result, ClauseDisposition, ClauseRunReport};
+    use fsl_replay::SettlementBasis;
+
+    let (package, generated) = generate(&projection("coverage/live-clause", &expressions(), true));
+    let wire = write_clause_run_result(&ClauseRunReport {
+        disposition: ClauseDisposition::MissingName {
+            name: "Absent".to_owned(),
+        },
+        usage: Default::default(),
+        basis: SettlementBasis::Unavailable,
+        witness: None,
+        state_clause_counterexample: None,
+        frame_field_values: None,
+        consequent_source_events: Default::default(),
+        finite_window: None,
+        counterexample: None,
+        decisive: None,
+        authenticated_temporal_selection: None,
+        refused_at: None,
+        ledger: None,
+    })
+    .unwrap();
+
+    let run = run_live_bound_coverage(
+        &package,
+        &generated,
+        wire.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 4096,
+            max_decoded_working_bytes: 64 * 1024,
+        },
+    )
+    .expect("the producer binds the exact source, profile, and export chain");
+
+    assert_eq!(run.fsl_outcome_kind(), LiveFslOutcomeKind::Clause);
+    assert!(run.producer_was_live());
+    assert!(!run.has_qualified_measurements());
+    let analysis = run
+        .analysis()
+        .expect("a clause result retains observations");
+    assert_eq!(
+        analysis.state(),
+        BoundAnalysisState::Complete,
+        "{}",
+        String::from_utf8_lossy(&analysis.to_json_bytes().unwrap())
+    );
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-14")]
+fn live_runner_refuses_encoded_input_over_limit_before_decoding() {
+    use std::io::Read as _;
+
+    use filament_contract_codegen::{
+        run_live_bound_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits,
+    };
+
+    let (package, generated) = generate(&projection("coverage/input-limit", &expressions(), true));
+    let result = run_live_bound_coverage(
+        &package,
+        &generated,
+        std::io::repeat(0).take(32),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 8,
+            max_decoded_working_bytes: 1024,
+        },
+    );
+    let Err(error) = result else {
+        panic!("the runner must refuse before parsing an over-limit input");
+    };
+
+    assert!(matches!(
+        error,
+        LiveBoundCoverageError::EncodedInputLimit {
+            actual: 9,
+            limit: 8
+        }
+    ));
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-14")]
+fn live_runner_refuses_decoded_input_over_limit_before_campaign() {
+    use filament_contract_codegen::{
+        run_live_bound_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits,
+    };
+    use fsl_replay::spine::{write_clause_run_result, ClauseDisposition, ClauseRunReport};
+    use fsl_replay::SettlementBasis;
+
+    let (package, generated) = generate(&projection("coverage/decoded-limit", &expressions(), true));
+    let wire = write_clause_run_result(&ClauseRunReport {
+        disposition: ClauseDisposition::MissingName {
+            name: "Absent".to_owned(),
+        },
+        usage: Default::default(),
+        basis: SettlementBasis::Unavailable,
+        witness: None,
+        state_clause_counterexample: None,
+        frame_field_values: None,
+        consequent_source_events: Default::default(),
+        finite_window: None,
+        counterexample: None,
+        decisive: None,
+        authenticated_temporal_selection: None,
+        refused_at: None,
+        ledger: None,
+    })
+    .unwrap();
+
+    let result = run_live_bound_coverage(
+        &package,
+        &generated,
+        wire.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 4096,
+            max_decoded_working_bytes: 1,
+        },
+    );
+    let Err(error) = result else {
+        panic!("the strict FSL reader must refuse decoded work above the limit");
+    };
+
+    assert!(matches!(error, LiveBoundCoverageError::FslWire(_)));
+}
+
 #[trace("TC-006", "FR-004-AC-3", "FR-004-AC-7", "FR-004-AC-9")]
 #[test]
 fn complete_population_is_measured_but_never_run_qualified() {
