@@ -38,8 +38,13 @@ impl Drop for Scratch {
 
 pub(super) fn dependency(name: &str) -> PathBuf {
     let executable = std::env::current_exe().expect("running integration executable");
-    let deps = executable.parent().expect("Cargo deps directory");
-    let profile = deps.parent().expect("Cargo profile directory");
+    let profile = executable
+        .ancestors()
+        .find(|ancestor| {
+            ancestor.join(".fingerprint").is_dir() && ancestor.join("deps").is_dir()
+        })
+        .expect("Cargo profile directory for running integration executable");
+    let deps = profile.join("deps");
     let executable_name = executable.file_stem().unwrap().to_str().unwrap();
     let hash = executable_name
         .strip_prefix("it-")
