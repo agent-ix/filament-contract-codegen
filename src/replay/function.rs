@@ -11,17 +11,15 @@
 use std::{collections::BTreeMap, fmt};
 
 use filament_semantic_value::{catalog::Category, supplied_stop::SuppliedLimits};
-use fsl_cst::ParserContext;
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
-    call_site, replay, witness_entry_name, BackendId, CallSite, CallSiteRefusal,
-    CanonicalAssignment, DeclaredDomain, DependencyEntryWire, DependencyInput,
-    DependencyInputRefusal, DisagreementCause, EnvelopeSource, FunctionSite, Identifier,
-    MalformedTranscript, NoPayload, NodeKey, NodeWireError, OccurrenceKey, QualifiedName,
-    ReplayLimits, ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource, ReplayTarget,
-    RequestTargetWire, ScalarLimits, SourceIdentity, StateEnvironment, SuppliedLibrary,
-    ValueParitySite, Witness, WitnessArmResult, WitnessEnvelope, WitnessPacket, WitnessRefusal,
-    WitnessSettlement, WitnessValue,
+    replay, witness_entry_name, BackendId, CallSite, CallSiteRefusal, CanonicalAssignment,
+    DeclaredDomain, DependencyEntryWire, DependencyInput, DependencyInputRefusal,
+    DisagreementCause, EnvelopeSource, FunctionSite, Identifier, MalformedTranscript, NoPayload,
+    NodeKey, NodeWireError, OccurrenceKey, QualifiedName, ReplayLimits, ReplayRefusal,
+    ReplayRequestWire, ReplayResult, ReplaySource, ReplayTarget, RequestTargetWire, ScalarLimits,
+    SourceIdentity, StateEnvironment, SuppliedLibrary, ValueParitySite, Witness, WitnessArmResult,
+    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement, WitnessValue,
 };
 
 use crate::{
@@ -691,21 +689,20 @@ impl ReplayPackage {
         let identifier = Identifier::new(function).map_err(|_| invalid())?;
         let selection = QualifiedName::new(vec![identifier]).map_err(|_| invalid())?;
         let source = &inputs.source;
-        let parser_context = ParserContext::new();
-        let site = call_site(
-            &parser_context,
-            source.source_identity(),
-            fsl_replay::CallSiteUnit::new(
-                inputs.package_name.clone(),
-                &source.identity,
-                &source.bytes,
-            ),
-            [],
-            &dependency_input,
-            &clocks,
-            &selection,
-        )
-        .map_err(ReplayPackageError::CallSite)?;
+        let site = crate::call_site_context()
+            .call_site(
+                source.source_identity(),
+                fsl_replay::CallSiteUnit::new(
+                    inputs.package_name.clone(),
+                    &source.identity,
+                    &source.bytes,
+                ),
+                [],
+                &dependency_input,
+                &clocks,
+                &selection,
+            )
+            .map_err(ReplayPackageError::CallSite)?;
         // `DependencyInput::new` and `call_site` admitted these sources before a replay
         // request exists. Keep their identity and order independently of `inputs.wire`.
         let selected_dependencies = inputs

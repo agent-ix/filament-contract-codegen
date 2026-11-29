@@ -10,12 +10,11 @@
 //! invents no value for any field.
 
 use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
-use fsl_cst::ParserContext;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
-    call_site, AnchorKind, ClauseName, ClauseSelectionInput, EnvelopeSource, QualifiedName,
-    ReplayPackage, ReplaySource, ReplayTargetMembers, RequestTargetWire, SelectedAnchor,
-    SelectedObject, StateClauseCounterexample, WitnessPacket, WitnessValue,
+    AnchorKind, ClauseName, ClauseSelectionInput, EnvelopeSource, QualifiedName, ReplayPackage,
+    ReplaySource, ReplayTargetMembers, RequestTargetWire, SelectedAnchor, SelectedObject,
+    StateClauseCounterexample, WitnessPacket, WitnessValue,
 };
 use quire_canonical::FixedShape;
 use serde::Serialize;
@@ -361,21 +360,20 @@ impl StateClauseReplay {
         } = inputs;
         let (run, dependencies, clocks) =
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
-        let parser_context = ParserContext::new();
-        let located = call_site(
-            &parser_context,
-            run.source.source_identity(),
-            fsl_replay::CallSiteUnit::new(
-                package.name().to_owned(),
-                &run.source.identity,
-                &run.source.bytes,
-            ),
-            packages.iter().map(|package| package.bytes.as_slice()),
-            &dependencies,
-            &clocks,
-            &clause,
-        )
-        .map_err(StateClauseReplayError::CallSite)?;
+        let located = crate::call_site_context()
+            .call_site(
+                run.source.source_identity(),
+                fsl_replay::CallSiteUnit::new(
+                    package.name().to_owned(),
+                    &run.source.identity,
+                    &run.source.bytes,
+                ),
+                packages.iter().map(|package| package.bytes.as_slice()),
+                &dependencies,
+                &clocks,
+                &clause,
+            )
+            .map_err(StateClauseReplayError::CallSite)?;
         let raw_package = ReplayPackage::read(&located.package, u64::MAX)
             .map_err(StateClauseReplayError::RawPackage)?;
         let site = located.site;
