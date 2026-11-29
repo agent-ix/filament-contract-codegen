@@ -592,7 +592,13 @@ fn live_runner_refuses_decoded_input_over_limit_before_campaign() {
         panic!("the strict FSL reader must refuse decoded work above the limit");
     };
 
-    assert!(matches!(error, LiveBoundCoverageError::FslWire(_)));
+    assert!(matches!(
+        error,
+        LiveBoundCoverageError::DecodedWorkingByteLimit {
+            required: 2..,
+            bound: 1
+        }
+    ));
 }
 
 #[trace("TC-006", "FR-004-AC-3", "FR-004-AC-7", "FR-004-AC-9")]

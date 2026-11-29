@@ -14,7 +14,9 @@ use std::{
 };
 
 use filament_contract_model::BoundPackage;
-use fsl_replay::spine::{read_native_run_result_bounded, NativeRunLimits, NativeRunResult};
+use fsl_replay::spine::{
+    read_native_run_result_bounded, NativeRunLimits, NativeRunReadError, NativeRunResult,
+};
 use ix_trace_rs::implements;
 use serde_json::Value;
 use syn::{FnArg, Item, Type};
@@ -65,6 +67,14 @@ pub enum LiveBoundCoverageError {
         actual: usize,
         /// Caller-supplied maximum encoded input length.
         limit: usize,
+    },
+    /// FSL refused the document because decoding would exceed the caller's working-byte bound.
+    #[error("decoded working-byte limit exceeded: {required} bytes > {bound} bytes")]
+    DecodedWorkingByteLimit {
+        /// FSL's measured cumulative decoded working bytes including refused growth.
+        required: u64,
+        /// Caller-supplied maximum decoded working bytes.
+        bound: u64,
     },
     /// FSL refused the original wire document under its strict bounded reader.
     #[error("FSL native-run-result/2 refusal: {0}")]
@@ -191,7 +201,12 @@ pub(crate) fn run_live_bound_coverage_with<R>(
             max_working_bytes: limits.max_decoded_working_bytes,
         },
     )
-    .map_err(|error| LiveBoundCoverageError::FslWire(error.to_string()))?;
+    .map_err(|error| match error {
+        NativeRunReadError::WorkingBytes { bound, required } => {
+            LiveBoundCoverageError::DecodedWorkingByteLimit { required, bound }
+        }
+        error => LiveBoundCoverageError::FslWire(error.to_string()),
+    })?;
     let generated = match generated {
         BoundOracleGeneration::Generated(generated) => generated,
         BoundOracleGeneration::NoExecutable(_) => {
