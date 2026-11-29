@@ -1074,13 +1074,12 @@ mod tests {
                 &CertificateCheckLimits::default(),
                 &fsl_replay::Cancel::new(),
                 |request| {
-                    let stdout = if request.executable.as_os_str()
-                        == std::ffi::OsStr::new("/test/z3")
-                    {
-                        z3_output
-                    } else {
-                        b"unsat\n"
-                    };
+                    let stdout =
+                        if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
+                            z3_output
+                        } else {
+                            b"unsat\n"
+                        };
                     Ok(completed_process(request, stdout))
                 },
             )
@@ -1177,9 +1176,7 @@ mod tests {
             &CertificateCheckLimits::default(),
             &fsl_replay::Cancel::new(),
             |request| {
-                let stdout = if request.executable.as_os_str()
-                    == std::ffi::OsStr::new("/test/z3")
-                {
+                let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
                     b"sat\n".as_slice()
                 } else {
                     b"unsat\n((step t0 (cl (= x x)) :rule poly_simp))\n"
@@ -1229,9 +1226,7 @@ mod tests {
             &CertificateCheckLimits::default(),
             &fsl_replay::Cancel::new(),
             |request| {
-                let stdout = if request.executable.as_os_str()
-                    == std::ffi::OsStr::new("/test/z3")
-                {
+                let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
                     b"sat\n".as_slice()
                 } else {
                     b"sat\n"
