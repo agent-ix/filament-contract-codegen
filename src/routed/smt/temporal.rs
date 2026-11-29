@@ -1211,6 +1211,8 @@ mod tests {
             panic!("the cvc5 proof reaches certificate checking: {result:?}");
         };
 
+        assert_eq!(settlement.queries.len(), 1);
+        assert_eq!(settlement.queries[0].status(), SolverStatus::Unsat);
         assert!(matches!(
             settlement.terminal,
             TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
@@ -1223,6 +1225,8 @@ mod tests {
             fsl_replay::CrossCheckRun::Ran(check)
                 if check.verdict == fsl_replay::CrossCheckVerdict::Refuted
         ));
+        assert_eq!(settlement.cross_check.queries.len(), 1);
+        assert_eq!(settlement.cross_check.queries[0].status, SolverStatus::Sat);
         assert_eq!(
             settlement.fsl_settlement.cross_check(),
             Some(&settlement.cross_check.run)
