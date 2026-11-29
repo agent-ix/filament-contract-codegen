@@ -50,11 +50,20 @@ pub(super) fn dependency(name: &str) -> PathBuf {
         .strip_prefix("it-")
         .expect("integration test artifact hash");
     let fingerprints = profile.join(".fingerprint");
+    let legacy_owner = fingerprints
+        .join(format!("filament-contract-codegen-{hash}"))
+        .join("test-integration-test-it.json");
+    let build_owner = executable
+        .parent()
+        .and_then(Path::parent)
+        .map(|directory| directory.join("fingerprint/test-integration-test-it.json"));
+    let owner_path = [Some(legacy_owner), build_owner]
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_file())
+        .expect("running test Cargo fingerprint");
     let owner: serde_json::Value = serde_json::from_slice(
-        &fs::read(fingerprints.join(format!(
-            "filament-contract-codegen-{hash}/test-integration-test-it.json"
-        )))
-        .expect("running test Cargo fingerprint"),
+        &fs::read(owner_path).expect("running test Cargo fingerprint"),
     )
     .unwrap();
     let matches = owner["deps"]
@@ -69,9 +78,26 @@ pub(super) fn dependency(name: &str) -> PathBuf {
     let expected = dependency[3]
         .as_u64()
         .expect("Cargo dependency fingerprint");
+    let mut fingerprint_directories: Vec<_> = fs::read_dir(&fingerprints)
+        .unwrap()
+        .map(|directory| directory.unwrap().path())
+        .collect();
+    if let Ok(packages) = fs::read_dir(profile.join("build")) {
+        for package in packages.flatten() {
+            let Ok(builds) = fs::read_dir(package.path()) else {
+                continue;
+            };
+            for build in builds.flatten() {
+                let directory = build.path().join("fingerprint");
+                if directory.is_dir() {
+                    fingerprint_directories.push(directory);
+                }
+            }
+        }
+    }
+
     let mut artifacts = Vec::new();
-    for directory in fs::read_dir(&fingerprints).unwrap() {
-        let directory = directory.unwrap().path();
+    for directory in fingerprint_directories {
         let marker = directory.join(format!("lib-{name}"));
         let Ok(contents) = fs::read_to_string(&marker) else {
             continue;
@@ -89,12 +115,15 @@ pub(super) fn dependency(name: &str) -> PathBuf {
         }
         let suffix = directory
             .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .rsplit_once('-')
-            .unwrap()
-            .1;
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('-').map(|(_, suffix)| suffix))
+            .or_else(|| {
+                directory
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|name| name.to_str())
+            })
+            .expect("Cargo dependency fingerprint hash");
         let artifact = deps.join(format!("lib{name}-{suffix}.rlib"));
         if artifact.is_file() {
             artifacts.push(artifact);
