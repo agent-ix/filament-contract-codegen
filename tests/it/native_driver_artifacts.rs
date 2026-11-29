@@ -57,10 +57,9 @@ pub(super) fn dependency(name: &str) -> PathBuf {
         .flatten()
         .find(|path| path.is_file())
         .expect("running test Cargo fingerprint");
-    let owner: serde_json::Value = serde_json::from_slice(
-        &fs::read(owner_path).expect("running test Cargo fingerprint"),
-    )
-    .unwrap();
+    let owner: serde_json::Value =
+        serde_json::from_slice(&fs::read(owner_path).expect("running test Cargo fingerprint"))
+            .unwrap();
     let matches = owner["deps"]
         .as_array()
         .unwrap()
@@ -120,16 +119,15 @@ pub(super) fn dependency(name: &str) -> PathBuf {
             })
             .expect("Cargo dependency fingerprint hash");
         let artifact_name = format!("lib{name}-{suffix}.rlib");
-        let artifact_directory = if directory.file_name().and_then(|name| name.to_str())
-            == Some("fingerprint")
-        {
-            directory
-                .parent()
-                .expect("Cargo build fingerprint directory")
-                .join("out")
-        } else {
-            deps.clone()
-        };
+        let artifact_directory =
+            if directory.file_name().and_then(|name| name.to_str()) == Some("fingerprint") {
+                directory
+                    .parent()
+                    .expect("Cargo build fingerprint directory")
+                    .join("out")
+            } else {
+                deps.clone()
+            };
         let artifact = artifact_directory.join(artifact_name);
         if artifact.is_file() {
             artifacts.push(artifact);
@@ -166,9 +164,7 @@ pub(super) fn dependency_search_paths() -> Vec<PathBuf> {
 fn profile_dir(executable: &Path) -> PathBuf {
     executable
         .ancestors()
-        .find(|ancestor| {
-            ancestor.join(".fingerprint").is_dir() && ancestor.join("deps").is_dir()
-        })
+        .find(|ancestor| ancestor.join(".fingerprint").is_dir() && ancestor.join("deps").is_dir())
         .expect("Cargo profile directory for running integration executable")
         .to_owned()
 }
