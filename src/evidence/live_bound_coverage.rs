@@ -491,6 +491,47 @@ impl<'a> LiveInvocation<'a> {
                 "rustc did not report a host target".to_owned(),
             ));
         }
+        let clause = self.generated.clauses().first().ok_or_else(|| {
+            LiveBoundCoverageError::Unsupported("generated population has no clauses".to_owned())
+        })?;
+        let source = association_artifact(&self.artifacts, &clause.bundle().rust.path);
+        let map = association_artifact(&self.artifacts, &clause.bundle().source_map.path);
+        let expected_source = ArtifactAssociation {
+            path: &clause.bundle().rust.path,
+            bytes: clause.bundle().rust.contents.as_bytes(),
+        };
+        let expected_map = ArtifactAssociation {
+            path: &clause.bundle().source_map.path,
+            bytes: clause.bundle().source_map.contents.as_bytes(),
+        };
+        validate_producer_binding(ProducerBinding {
+            run_root: &self.scratch.path,
+            package_root: &self.package_root,
+            campaign_executable: Some(&executable),
+            campaign: ProcessAssociation {
+                child_present: self.campaign_child.is_some(),
+                succeeded: self.campaign_status.is_some_and(|status| status.success()),
+            },
+            source,
+            expected_source,
+            map,
+            expected_map,
+            profile_root: Some(&profile_root),
+            profiles: Some(&profiles),
+            merged_profile: Some(&merged_profile),
+            merge: ProcessAssociation {
+                child_present: self.merge_child.is_some(),
+                succeeded: self.merge_status.is_some_and(|status| status.success()),
+            },
+            export_executable: Some(&llvm_tools.join("llvm-cov")),
+            export: ProcessAssociation {
+                child_present: self.export_child.is_some(),
+                succeeded: self.export_status.is_some_and(|status| status.success()),
+            },
+            export_bytes: self.export_bytes.as_deref(),
+            version_executable: Some(&llvm_tools.join("llvm-cov")),
+            tool_version: Some(&self.export_tool_version),
+        })?;
         Ok(())
     }
 
@@ -842,6 +883,148 @@ fn verify_child_handle(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct ProcessAssociation {
+    child_present: bool,
+    succeeded: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ArtifactAssociation<'a> {
+    path: &'a str,
+    bytes: &'a [u8],
+}
+
+struct ProducerBinding<'a> {
+    run_root: &'a Path,
+    package_root: &'a Path,
+    campaign_executable: Option<&'a Path>,
+    campaign: ProcessAssociation,
+    source: Option<ArtifactAssociation<'a>>,
+    expected_source: ArtifactAssociation<'a>,
+    map: Option<ArtifactAssociation<'a>>,
+    expected_map: ArtifactAssociation<'a>,
+    profile_root: Option<&'a Path>,
+    profiles: Option<&'a [PathBuf]>,
+    merged_profile: Option<&'a Path>,
+    merge: ProcessAssociation,
+    export_executable: Option<&'a Path>,
+    export: ProcessAssociation,
+    export_bytes: Option<&'a [u8]>,
+    version_executable: Option<&'a Path>,
+    tool_version: Option<&'a str>,
+}
+
+#[implements("FR-004-AC-10")]
+fn validate_producer_binding(binding: ProducerBinding<'_>) -> Result<(), LiveBoundCoverageError> {
+    let fail = |association, detail: &str| LiveBoundCoverageError::Producer {
+        association,
+        detail: detail.to_owned(),
+    };
+    let target_root = binding.run_root.join("target");
+    if !binding.package_root.starts_with(binding.run_root)
+        || binding
+            .campaign_executable
+            .is_none_or(|path| !path.starts_with(&target_root))
+        || !binding.campaign.child_present
+        || !binding.campaign.succeeded
+    {
+        return Err(fail(
+            "campaign run",
+            "campaign is missing or belongs to another run",
+        ));
+    }
+    if !binding.source.is_some_and(|source| {
+        source.path == binding.expected_source.path && source.bytes == binding.expected_source.bytes
+    }) {
+        return Err(fail(
+            "generated source",
+            "source path or bytes differ from generation",
+        ));
+    }
+    if !binding.map.is_some_and(|map| {
+        map.path == binding.expected_map.path && map.bytes == binding.expected_map.bytes
+    }) {
+        return Err(fail(
+            "generated source map",
+            "map path or bytes differ from generation",
+        ));
+    }
+    let profile_root = binding
+        .profile_root
+        .ok_or_else(|| fail("campaign profile", "fresh profile directory is missing"))?;
+    if !profile_root.starts_with(binding.run_root.join("profiles")) {
+        return Err(fail(
+            "campaign profile",
+            "profile directory belongs to another run",
+        ));
+    }
+    let profiles = binding
+        .profiles
+        .filter(|profiles| !profiles.is_empty())
+        .ok_or_else(|| fail("campaign profile", "campaign produced no private profiles"))?;
+    if profiles.iter().any(|profile| {
+        !profile.starts_with(profile_root)
+            || profile
+                .extension()
+                .is_none_or(|extension| extension != "profraw")
+    }) {
+        return Err(fail(
+            "campaign profile",
+            "profile path is foreign or malformed",
+        ));
+    }
+    let merged_profile = binding
+        .merged_profile
+        .ok_or_else(|| fail("profile merge", "merged profile is missing"))?;
+    if !merged_profile.starts_with(binding.run_root)
+        || !binding.merge.child_present
+        || !binding.merge.succeeded
+    {
+        return Err(fail(
+            "profile merge child",
+            "merge is missing, foreign, or unsuccessful",
+        ));
+    }
+    let export_executable = binding
+        .export_executable
+        .ok_or_else(|| fail("LLVM export child", "export executable is missing"))?;
+    if !binding.export.child_present || !binding.export.succeeded {
+        return Err(fail(
+            "LLVM export child",
+            "export child is missing or unsuccessful",
+        ));
+    }
+    if binding.export_bytes.is_none_or(<[u8]>::is_empty) {
+        return Err(fail(
+            "LLVM export child stdout",
+            "direct export stream is missing or empty",
+        ));
+    }
+    if binding.version_executable != Some(export_executable)
+        || binding.tool_version.is_none_or(str::is_empty)
+    {
+        return Err(fail(
+            "LLVM tool/version",
+            "export tool identity or version is missing or mismatched",
+        ));
+    }
+    Ok(())
+}
+
+fn association_artifact<'a>(
+    artifacts: &'a [OwnedArtifact],
+    path: &str,
+) -> Option<ArtifactAssociation<'a>> {
+    artifacts
+        .iter()
+        .find(|artifact| artifact.path == path)
+        .map(|artifact| ArtifactAssociation {
+            path: &artifact.path,
+            bytes: &artifact.bytes,
+        })
+}
+
 #[implements("FR-004-AC-14")]
 fn read_limited_wire(
     mut reader: impl Read,
@@ -888,4 +1071,123 @@ fn spawn_capture(command: &mut Command) -> io::Result<(Child, Vec<u8>, Vec<u8>)>
         .join()
         .map_err(|_| io::Error::other("stderr reader panicked"))??;
     Ok((child, stdout, stderr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[ix_trace_rs::trace("TC-006", "FR-004-AC-10")]
+    #[test]
+    fn producer_binding_refuses_replaced_or_missing_associations_before_analysis() {
+        let run_root = PathBuf::from("/private/run");
+        let package_root = run_root.join("package");
+        let campaign_executable = run_root.join("target/debug/live_campaign");
+        let profile_root = run_root.join("profiles");
+        let profiles = vec![profile_root.join("123.profraw")];
+        let foreign_profiles = vec![PathBuf::from("/foreign/123.profraw")];
+        let merged_profile = run_root.join("merged.profdata");
+        let llvm_cov = PathBuf::from("/toolchain/bin/llvm-cov");
+        let source_path = "src/generated/clause.rs";
+        let source_bytes = b"generated source";
+        let map_path = "src/generated/clause.map.json";
+        let map_bytes = b"generated map";
+        let matched = || ProducerBinding {
+            run_root: &run_root,
+            package_root: &package_root,
+            campaign_executable: Some(&campaign_executable),
+            campaign: ProcessAssociation {
+                child_present: true,
+                succeeded: true,
+            },
+            source: Some(ArtifactAssociation {
+                path: source_path,
+                bytes: source_bytes,
+            }),
+            expected_source: ArtifactAssociation {
+                path: source_path,
+                bytes: source_bytes,
+            },
+            map: Some(ArtifactAssociation {
+                path: map_path,
+                bytes: map_bytes,
+            }),
+            expected_map: ArtifactAssociation {
+                path: map_path,
+                bytes: map_bytes,
+            },
+            profile_root: Some(&profile_root),
+            profiles: Some(&profiles),
+            merged_profile: Some(&merged_profile),
+            merge: ProcessAssociation {
+                child_present: true,
+                succeeded: true,
+            },
+            export_executable: Some(&llvm_cov),
+            export: ProcessAssociation {
+                child_present: true,
+                succeeded: true,
+            },
+            export_bytes: Some(b"llvm export"),
+            version_executable: Some(&llvm_cov),
+            tool_version: Some("LLVM version 19"),
+        };
+        let assert_refuses =
+            |binding, expected_association| match validate_producer_binding(binding) {
+                Err(LiveBoundCoverageError::Producer { association, .. }) => {
+                    assert_eq!(association, expected_association);
+                }
+                result => panic!("expected refusal for {expected_association}, got {result:?}"),
+            };
+
+        assert!(validate_producer_binding(matched()).is_ok());
+
+        let mut replaced_run = matched();
+        replaced_run.package_root = Path::new("/foreign/package");
+        assert_refuses(replaced_run, "campaign run");
+        let mut omitted_run = matched();
+        omitted_run.campaign.child_present = false;
+        assert_refuses(omitted_run, "campaign run");
+
+        let mut replaced_source = matched();
+        replaced_source.source = Some(ArtifactAssociation {
+            path: "src/generated/other.rs",
+            bytes: source_bytes,
+        });
+        assert_refuses(replaced_source, "generated source");
+        let mut omitted_source = matched();
+        omitted_source.source = None;
+        assert_refuses(omitted_source, "generated source");
+
+        let mut replaced_map = matched();
+        replaced_map.map = Some(ArtifactAssociation {
+            path: map_path,
+            bytes: b"foreign map",
+        });
+        assert_refuses(replaced_map, "generated source map");
+        let mut omitted_map = matched();
+        omitted_map.map = None;
+        assert_refuses(omitted_map, "generated source map");
+
+        let mut replaced_profile = matched();
+        replaced_profile.profiles = Some(&foreign_profiles);
+        assert_refuses(replaced_profile, "campaign profile");
+        let mut omitted_profile = matched();
+        omitted_profile.profiles = None;
+        assert_refuses(omitted_profile, "campaign profile");
+
+        let mut omitted_export_child = matched();
+        omitted_export_child.export.child_present = false;
+        assert_refuses(omitted_export_child, "LLVM export child");
+        let mut omitted_export_stream = matched();
+        omitted_export_stream.export_bytes = None;
+        assert_refuses(omitted_export_stream, "LLVM export child stdout");
+
+        let mut replaced_tool = matched();
+        replaced_tool.version_executable = Some(Path::new("/foreign/llvm-cov"));
+        assert_refuses(replaced_tool, "LLVM tool/version");
+        let mut omitted_version = matched();
+        omitted_version.tool_version = None;
+        assert_refuses(omitted_version, "LLVM tool/version");
+    }
 }
