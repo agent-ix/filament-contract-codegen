@@ -38,20 +38,28 @@ impl Drop for Scratch {
 
 pub(super) fn dependency(name: &str) -> PathBuf {
     let executable = std::env::current_exe().expect("running integration executable");
-    let deps = executable.parent().expect("Cargo deps directory");
-    let profile = deps.parent().expect("Cargo profile directory");
+    let profile = profile_dir(&executable);
+    let deps = profile.join("deps");
     let executable_name = executable.file_stem().unwrap().to_str().unwrap();
     let hash = executable_name
         .strip_prefix("it-")
         .expect("integration test artifact hash");
     let fingerprints = profile.join(".fingerprint");
-    let owner: serde_json::Value = serde_json::from_slice(
-        &fs::read(fingerprints.join(format!(
-            "filament-contract-codegen-{hash}/test-integration-test-it.json"
-        )))
-        .expect("running test Cargo fingerprint"),
-    )
-    .unwrap();
+    let legacy_owner = fingerprints
+        .join(format!("filament-contract-codegen-{hash}"))
+        .join("test-integration-test-it.json");
+    let build_owner = executable
+        .parent()
+        .and_then(Path::parent)
+        .map(|directory| directory.join("fingerprint/test-integration-test-it.json"));
+    let owner_path = [Some(legacy_owner), build_owner]
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_file())
+        .expect("running test Cargo fingerprint");
+    let owner: serde_json::Value =
+        serde_json::from_slice(&fs::read(owner_path).expect("running test Cargo fingerprint"))
+            .unwrap();
     let matches = owner["deps"]
         .as_array()
         .unwrap()
@@ -64,9 +72,26 @@ pub(super) fn dependency(name: &str) -> PathBuf {
     let expected = dependency[3]
         .as_u64()
         .expect("Cargo dependency fingerprint");
+    let mut fingerprint_directories: Vec<_> = fs::read_dir(&fingerprints)
+        .unwrap()
+        .map(|directory| directory.unwrap().path())
+        .collect();
+    if let Ok(packages) = fs::read_dir(profile.join("build")) {
+        for package in packages.flatten() {
+            let Ok(builds) = fs::read_dir(package.path()) else {
+                continue;
+            };
+            for build in builds.flatten() {
+                let directory = build.path().join("fingerprint");
+                if directory.is_dir() {
+                    fingerprint_directories.push(directory);
+                }
+            }
+        }
+    }
+
     let mut artifacts = Vec::new();
-    for directory in fs::read_dir(&fingerprints).unwrap() {
-        let directory = directory.unwrap().path();
+    for directory in fingerprint_directories {
         let marker = directory.join(format!("lib-{name}"));
         let Ok(contents) = fs::read_to_string(&marker) else {
             continue;
@@ -84,13 +109,26 @@ pub(super) fn dependency(name: &str) -> PathBuf {
         }
         let suffix = directory
             .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .rsplit_once('-')
-            .unwrap()
-            .1;
-        let artifact = deps.join(format!("lib{name}-{suffix}.rlib"));
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('-').map(|(_, suffix)| suffix))
+            .or_else(|| {
+                directory
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|name| name.to_str())
+            })
+            .expect("Cargo dependency fingerprint hash");
+        let artifact_name = format!("lib{name}-{suffix}.rlib");
+        let artifact_directory =
+            if directory.file_name().and_then(|name| name.to_str()) == Some("fingerprint") {
+                directory
+                    .parent()
+                    .expect("Cargo build fingerprint directory")
+                    .join("out")
+            } else {
+                deps.clone()
+            };
+        let artifact = artifact_directory.join(artifact_name);
         if artifact.is_file() {
             artifacts.push(artifact);
         }
@@ -99,6 +137,36 @@ pub(super) fn dependency(name: &str) -> PathBuf {
         panic!("one exact compiled dependency {name} for {executable_name}: {artifacts:?}");
     };
     artifact.clone()
+}
+
+/// Returns all Cargo dependency search paths for the running test's profile.
+/// Cargo's build-dir layout puts each crate's artifacts in its own `out` directory.
+pub(super) fn dependency_search_paths() -> Vec<PathBuf> {
+    let executable = std::env::current_exe().expect("running integration executable");
+    let profile = profile_dir(&executable);
+    let mut paths = vec![profile.join("deps")];
+    if let Ok(packages) = fs::read_dir(profile.join("build")) {
+        for package in packages.flatten() {
+            let Ok(builds) = fs::read_dir(package.path()) else {
+                continue;
+            };
+            for build in builds.flatten() {
+                let output = build.path().join("out");
+                if output.is_dir() {
+                    paths.push(output);
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn profile_dir(executable: &Path) -> PathBuf {
+    executable
+        .ancestors()
+        .find(|ancestor| ancestor.join(".fingerprint").is_dir() && ancestor.join("deps").is_dir())
+        .expect("Cargo profile directory for running integration executable")
+        .to_owned()
 }
 
 /// Use the toolchain that compiled this test, rather than a changed ambient default.

@@ -139,15 +139,17 @@ fn main() {{
         "match outcome { exact::Outcome::",
     );
     fs::write(scratch.0.join("driver.rs"), program).unwrap();
-    let deps = target.join("debug/deps");
     let mut command = Command::new("timeout");
     command
         .args(["180", "rustc", "--edition=2021", "--cap-lints=allow"])
         .arg(scratch.0.join("driver.rs"))
-        .arg("-L")
-        .arg(format!("dependency={}", deps.display()))
         .arg("-o")
         .arg(scratch.0.join("driver"));
+    for path in super::native_driver_artifacts::dependency_search_paths() {
+        command
+            .arg("-L")
+            .arg(format!("dependency={}", path.display()));
+    }
     for name in [
         "filament_exact",
         "filament_semantic_value",
