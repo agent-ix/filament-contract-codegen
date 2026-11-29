@@ -1109,7 +1109,7 @@ mod tests {
             match expected_verdict {
                 fsl_replay::CrossCheckVerdict::Proved => assert_eq!(
                     record.value(),
-                    TerminalValue::Proved {
+                    &TerminalValue::Proved {
                         basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
                         certification: fsl_replay::Certification::Uncertified,
                     }
@@ -1169,7 +1169,7 @@ mod tests {
         );
         assert_eq!(
             record.value(),
-            TerminalValue::Proved {
+            &TerminalValue::Proved {
                 basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
                 certification: fsl_replay::Certification::Uncertified,
             }
