@@ -125,6 +125,13 @@ crate only, `fsl-replay`. Its tests also use
 It is used by [filament-driver](https://github.com/agent-ix/filament-driver) and
 [filament-integration](https://github.com/agent-ix/filament-integration).
 
+## Dependency versions
+
+Before the alpha cut, pin each Agent IX Git dependency to a full commit revision
+from `main`. Package-manager pins are also allowed where published. At the cut,
+per-crate release tags become the supported form. Existing tags remain and may
+lag `main`; check the latest tag before choosing one.
+
 ## Building and testing
 
 The minimum Rust version is declared by `rust-version` in `Cargo.toml`. The
