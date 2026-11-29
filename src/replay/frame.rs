@@ -22,7 +22,7 @@ use filament_contract_model::{CheckedPackageLockV2, CheckedPackageV2, ContractSo
 use filament_exact::NodeKey;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
-    call_site_with_default_context as call_site, replay_frame, CallSiteRefusal, ClaimedChange,
+    replay_frame, CallSiteRefusal, ClaimedChange,
     DocumentRef, EmptyQualifiedName, EnvelopeSource, FrameCounterexample, FrameOperation,
     FrameReplayResult, MalformedTranscript, OccurrenceKey, OperationName, OperationSite,
     ReplayLimits, ReplayRefusal, ReplayRequest, ReplayRequestWire, ReplaySource,
@@ -766,7 +766,7 @@ impl FrameReplay {
         let (check_text, values) = decoded_state(&harness, &playback, limits)?;
         let (run, dependencies, clocks) = run.admit().map_err(FrameReplayError::Dependencies)?;
         let replay_limits = run.replay_limits;
-        let located = call_site(
+        let located = crate::call_site_context().call_site(
             run.source.source_identity(),
             fsl_replay::CallSiteUnit::new(
                 run.package_name.clone(),

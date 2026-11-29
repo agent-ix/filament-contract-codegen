@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, fmt};
 use filament_semantic_value::{catalog::Category, supplied_stop::SuppliedLimits};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
-    call_site_with_default_context as call_site, replay, witness_entry_name, BackendId, CallSite,
+    replay, witness_entry_name, BackendId, CallSite,
     CallSiteRefusal, CanonicalAssignment, DeclaredDomain, DependencyEntryWire, DependencyInput,
     DependencyInputRefusal, DisagreementCause, EnvelopeSource, FunctionSite, Identifier,
     MalformedTranscript, NoPayload, NodeKey, NodeWireError, OccurrenceKey, QualifiedName,
@@ -690,7 +690,7 @@ impl ReplayPackage {
         let identifier = Identifier::new(function).map_err(|_| invalid())?;
         let selection = QualifiedName::new(vec![identifier]).map_err(|_| invalid())?;
         let source = &inputs.source;
-        let site = call_site(
+        let site = crate::call_site_context().call_site(
             source.source_identity(),
             fsl_replay::CallSiteUnit::new(
                 inputs.package_name.clone(),

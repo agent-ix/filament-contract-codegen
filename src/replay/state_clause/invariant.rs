@@ -12,7 +12,7 @@
 use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
-    call_site_with_default_context as call_site, AnchorKind, ClauseName, ClauseSelectionInput,
+    AnchorKind, ClauseName, ClauseSelectionInput,
     EnvelopeSource, QualifiedName, ReplayPackage, ReplaySource, ReplayTargetMembers,
     RequestTargetWire, SelectedAnchor, SelectedObject, StateClauseCounterexample, WitnessPacket,
     WitnessValue,
@@ -361,7 +361,7 @@ impl StateClauseReplay {
         } = inputs;
         let (run, dependencies, clocks) =
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
-        let located = call_site(
+        let located = crate::call_site_context().call_site(
             run.source.source_identity(),
             fsl_replay::CallSiteUnit::new(
                 package.name().to_owned(),

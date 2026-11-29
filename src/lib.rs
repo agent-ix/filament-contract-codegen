@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+use ix_trace_rs::implements;
+
 // Integration fixture modules name this crate as an external dependency.
 #[cfg(test)]
 extern crate self as filament_contract_codegen;
@@ -48,6 +50,16 @@ pub use kani::run::process;
 mod routed;
 // CG-owned solver run evidence, implemented in the routed subsystem.
 pub use routed::smt;
+// One caller-owned default parser context for this process entry point.
+static CALL_SITE_CONTEXT: std::sync::OnceLock<fsl_replay::CallSiteContext> =
+    std::sync::OnceLock::new();
+
+/// Returns the replay parser context reused by this process entry point.
+#[implements("NFR-141-AC-10")]
+pub(crate) fn call_site_context() -> &'static fsl_replay::CallSiteContext {
+    CALL_SITE_CONTEXT.get_or_init(fsl_replay::CallSiteContext::new)
+}
+
 // The replay subsystem.
 mod replay;
 // The evidence subsystem.

@@ -29,7 +29,7 @@ use std::{collections::BTreeMap, fmt};
 use filament_contract_model::{CheckedModelFieldsError, CheckedNodeId, CheckedPackageV2};
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
-    call_site_with_default_context as call_site, derive_state_clause_witness, replay_state_clause,
+    derive_state_clause_witness, replay_state_clause,
     CallSiteRefusal, ClauseName, ClauseSelectionInput, DeclaredDomain, DerivationRefusal,
     DocumentRef, DomainKey, DomainKind, EmptyQualifiedName, EnvelopeSource, FiniteBound, Integer,
     MalformedTranscript, OperationName, ProofBound, ProofBoundRefusal, QualifiedName,
@@ -659,7 +659,7 @@ impl StateClauseReplay {
         } = inputs;
         let (run, dependencies, clocks) =
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
-        let located = call_site(
+        let located = crate::call_site_context().call_site(
             run.source.source_identity(),
             fsl_replay::CallSiteUnit::new(
                 package.name().to_owned(),
