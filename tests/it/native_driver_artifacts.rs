@@ -124,7 +124,18 @@ pub(super) fn dependency(name: &str) -> PathBuf {
                     .and_then(|name| name.to_str())
             })
             .expect("Cargo dependency fingerprint hash");
-        let artifact = deps.join(format!("lib{name}-{suffix}.rlib"));
+        let artifact_name = format!("lib{name}-{suffix}.rlib");
+        let artifact_directory = if directory.file_name().and_then(|name| name.to_str())
+            == Some("fingerprint")
+        {
+            directory
+                .parent()
+                .expect("Cargo build fingerprint directory")
+                .join("out")
+        } else {
+            deps.clone()
+        };
+        let artifact = artifact_directory.join(artifact_name);
         if artifact.is_file() {
             artifacts.push(artifact);
         }
