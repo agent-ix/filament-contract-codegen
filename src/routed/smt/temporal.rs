@@ -409,9 +409,9 @@ mod tests {
     };
     use fsl_replay::spine::{self, DependencyInput, ParseRequest};
     use fsl_replay::{
-        CertificateCheckLimits, CertificateRequest, DomainKey, DomainKind, FiniteBound,
-        ModelCheckItem, ProofBound, ProofFormat, RefutedQuery, SmtEncodingLimits, SpineLimits,
-        TerminalValue,
+        BackendId, CertificateCheckLimits, CertificateRequest, DomainKey, DomainKind, FiniteBound,
+        ModelCheckItem, ProofBound, ProofFormat, RefutedQuery, RequestIndex, SmtEncodingLimits,
+        SpineLimits, TerminalRecord, TerminalValue,
     };
     use ix_trace_rs::trace;
 
@@ -1096,16 +1096,26 @@ mod tests {
                 settlement.fsl_settlement.cross_check(),
                 Some(&settlement.cross_check.run)
             );
+            assert_eq!(
+                settlement.terminal,
+                settlement.fsl_settlement.value().clone()
+            );
+            let record = TerminalRecord::from_smt_settlement(
+                RequestIndex::new(0),
+                BackendId::new("cvc5"),
+                &settlement.fsl_settlement,
+            )
+            .expect("FSL's FR-290 table settles the cross-check beside its proof");
             match expected_verdict {
                 fsl_replay::CrossCheckVerdict::Proved => assert_eq!(
-                    settlement.terminal,
+                    record.value(),
                     TerminalValue::Proved {
                         basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
                         certification: fsl_replay::Certification::Uncertified,
                     }
                 ),
                 fsl_replay::CrossCheckVerdict::Refuted => assert!(matches!(
-                    settlement.terminal,
+                    record.value(),
                     TerminalValue::Inconclusive(
                         fsl_replay::InconclusiveCause::CrossCheckDisagreement {
                             tool,
@@ -1145,8 +1155,20 @@ mod tests {
             settlement.fsl_settlement.cross_check(),
             Some(&settlement.cross_check.run)
         );
+        let record = TerminalRecord::from_smt_settlement(
+            RequestIndex::new(0),
+            BackendId::new("cvc5"),
+            &settlement.fsl_settlement,
+        )
+        .expect("FSL preserves the proof when its optional cross-check is absent");
         assert_eq!(
-            settlement.terminal,
+            record.cross_check_warning(),
+            Some(fsl_replay::RecordedWarning::CrossCheckAbsent {
+                tool: "z3".to_owned()
+            })
+        );
+        assert_eq!(
+            record.value(),
             TerminalValue::Proved {
                 basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
                 certification: fsl_replay::Certification::Uncertified,
