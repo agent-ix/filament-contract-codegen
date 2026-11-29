@@ -29,13 +29,13 @@ use std::{collections::BTreeMap, fmt};
 use filament_contract_model::{CheckedModelFieldsError, CheckedNodeId, CheckedPackageV2};
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
-    derive_state_clause_witness, replay_state_clause,
-    CallSiteRefusal, ClauseName, ClauseSelectionInput, DeclaredDomain, DerivationRefusal,
-    DocumentRef, DomainKey, DomainKind, EmptyQualifiedName, EnvelopeSource, FiniteBound, Integer,
-    MalformedTranscript, OperationName, ProofBound, ProofBoundRefusal, QualifiedName,
-    ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource, ReplayTargetMembers,
-    RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample, StateClauseReplayResult,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement, WitnessValue,
+    derive_state_clause_witness, replay_state_clause, CallSiteRefusal, ClauseName,
+    ClauseSelectionInput, DeclaredDomain, DerivationRefusal, DocumentRef, DomainKey, DomainKind,
+    EmptyQualifiedName, EnvelopeSource, FiniteBound, Integer, MalformedTranscript, OperationName,
+    ProofBound, ProofBoundRefusal, QualifiedName, ReplayRefusal, ReplayRequestWire, ReplayResult,
+    ReplaySource, ReplayTargetMembers, RequestTargetWire, SeparatingWitnessRecord,
+    StateClauseCounterexample, StateClauseReplayResult, WitnessEnvelope, WitnessPacket,
+    WitnessRefusal, WitnessSettlement, WitnessValue,
 };
 use quire_canonical::{Encode, FixedShape, ReadError};
 use serde::{Deserialize, Serialize};
@@ -659,19 +659,20 @@ impl StateClauseReplay {
         } = inputs;
         let (run, dependencies, clocks) =
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
-        let located = crate::call_site_context().call_site(
-            run.source.source_identity(),
-            fsl_replay::CallSiteUnit::new(
-                package.name().to_owned(),
-                &run.source.identity,
-                &run.source.bytes,
-            ),
-            packages.iter().map(|package| package.bytes.as_slice()),
-            &dependencies,
-            &clocks,
-            &clause,
-        )
-        .map_err(StateClauseReplayError::CallSite)?;
+        let located = crate::call_site_context()
+            .call_site(
+                run.source.source_identity(),
+                fsl_replay::CallSiteUnit::new(
+                    package.name().to_owned(),
+                    &run.source.identity,
+                    &run.source.bytes,
+                ),
+                packages.iter().map(|package| package.bytes.as_slice()),
+                &dependencies,
+                &clocks,
+                &clause,
+            )
+            .map_err(StateClauseReplayError::CallSite)?;
         let raw_package = fsl_replay::ReplayPackage::read(&located.package, u64::MAX)
             .map_err(StateClauseReplayError::RawPackage)?;
         let site = located.site;
