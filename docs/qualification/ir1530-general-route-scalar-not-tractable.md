@@ -179,16 +179,28 @@ no harness.
   say that every spelling at `binary32` timed out: the `nearest-even` harnesses of `add`, `sub` and
   `mul` at `binary32` are Verified, and the row is refused because an arithmetic operation is a
   supported row only when all three of its harnesses are (filament-exact FR-405 Behavior 15).
-- The rows carry no Kani, CBMC or solver version: the versions are optional in the table schema,
-  and none is recorded for this evidence (QSL-406, EA-49).
+- The original TC-953 rows did not record Kani, CBMC or solver versions. IR-1568's aggregate rows
+  now record the tool versions from the fresh kernel-2 member runs.
 
 Kani's symbolic `f32` division is bit-wrong at `0x800000A9 / 0x9C873333` (the correct result is
 `0x1BA00000`), which is why the `div` row has no host-division reference.
 
-## Status at the kernel-2 pins (IR-1566, owner IR-1568)
+## Status at the kernel-2 pins (IR-1566, IR-1568)
 
-All 74 rows of `ir1530-general-route-scalar-table.json` are recorded at `kernel_version` 1, and CG now links filament-exact
-with `KERNEL_VERSION` 2. FR-056-AC-7 ignores a row whose kernel version differs, so `shipped_general_route_scalar()`
-currently refuses no clause: `decide` returns Run for every request, and the 31 `not_tractable` rows (FR-056-AC-15) are inert, so a
-known-intractable clause runs until its Kani timeout. The rows are re-measured under kernel 2 by IR-1568; their version
-fields are not edited without that measurement.
+IR-1568 remeasured all 74 Kani rows against filament-exact revision
+`55faa981d137831c0192d3820082eeb3cc8965fd` (`KERNEL_VERSION` 2). The table records the kernel-2
+version on each Kani row and on the three retained Decimal Verus rows. Kani, CBMC and CaDiCaL
+versions and the 16 GiB ix-build cap are recorded with the Kani evidence. No kernel-version source
+constant was changed.
+
+Rows 1, 7, 8 and 9 use the original general-route shapes: row 1 is `x - y` over two `Int[0, 9]`
+operands at unwind 3; rows 7–9 use the symbolic 4-bit `Int[-8, 7]` operands at unwind 10, with row
+8's Euclidean remainder and row 9's Euclidean modulo. The original row-1 subtraction test had been
+moved to the native route; IR-1568 restored only a small ignored timeout reproducer for its original
+shape. Rows 8–9 use matching ignored reproducers beside the existing row-7 division reproducer.
+All three timed out at 600 s under kernel 2, with measured peaks recorded in the JSON table.
+
+Rows 2–6 remain general-route float refusal aggregates. They have no independent general-route
+Kani runners; IR-1568 refreshed each peak from the maximum of its freshly measured kernel-2 native
+float member rows, and retained the 600 s not-tractable threshold. The three Decimal rows retain
+their Verus evidence, confirmed by source comparison against the pinned kernel-2 revision.

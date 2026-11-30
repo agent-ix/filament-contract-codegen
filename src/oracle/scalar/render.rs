@@ -24,6 +24,7 @@ use filament_exact::{
     IntegerInterval, OrderingOperator, RoundingMode, TextProfile,
 };
 use filament_semantic_value::declaration::EqualityOperator;
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -198,9 +199,6 @@ impl SourceBuilder {
         if self.functions.contains("enum_owner::") {
             source.push_str("use filament_semantic_value::enumeration as enum_owner;\n");
         }
-        if self.functions.contains("scalar_owner::") {
-            source.push_str("use filament_contract_runtime::scalar as scalar_owner;\n");
-        }
         if self.needs_integer {
             source.push_str(INTEGER_HELPER);
         }
@@ -261,6 +259,7 @@ impl SourceBuilder {
         ))
     }
 
+    #[implements("FR-031-AC-26")]
     fn body(&mut self, operation: &ExactScalarOperation) -> Result<Body, OracleGenerationError> {
         Ok(match operation {
             ExactScalarOperation::Boolean { operator, right_may_stop } => {
@@ -271,15 +270,15 @@ impl SourceBuilder {
                     BooleanOperator::Implies => (binary("bool"), "Implies(left, right)"),
                 };
                 let (parameters, call) = if *right_may_stop {
-                    let (kind, decided, result) = match operator {
-                        BooleanOperator::And => ("And", "!left", false),
-                        BooleanOperator::Or => ("Or", "left", true),
-                        BooleanOperator::Implies => ("Implies", "!left", true),
+                    let (decided, result) = match operator {
+                        BooleanOperator::And => ("!left", false),
+                        BooleanOperator::Or => ("left", true),
+                        BooleanOperator::Implies => ("!left", true),
                         BooleanOperator::Not => return Err(OracleGenerationError::unknown_variant("BooleanOperator")),
                     };
                     (
                         vec![("left", "bool"), ("right", "impl FnOnce(&mut rt::Meter) -> rt::Outcome<bool>")],
-                        format!("if {decided} {{\n        return Ok(match rt::retain_boolean({result}, meter) {{\n            Ok(value) => rt::Outcome::Completed(value),\n            Err(incomplete) => rt::Outcome::Incomplete(incomplete),\n        }});\n    }}\n    let right = right(meter);\n    Ok(scalar_owner::evaluate_boolean_short_circuit(scalar_owner::ShortCircuitConnective::{kind}, left, || right, meter))"),
+                        format!("if {decided} {{\n        return Ok(match rt::retain_boolean({result}, meter) {{\n            Ok(value) => rt::Outcome::Completed(value),\n            Err(incomplete) => rt::Outcome::Incomplete(incomplete),\n        }});\n    }}\n    let right = right(meter);\n    Ok(match right {{\n        rt::Outcome::Completed(value) => match rt::retain_boolean(value, meter) {{\n            Ok(value) => rt::Outcome::Completed(value),\n            Err(incomplete) => rt::Outcome::Incomplete(incomplete),\n        }},\n        outcome => outcome,\n    }})"),
                     )
                 } else {
                     (parameters, format!("Ok(rt::evaluate_boolean(rt::BooleanConnective::{connective}, meter))"))

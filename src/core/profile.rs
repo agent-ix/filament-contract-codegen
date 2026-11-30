@@ -63,10 +63,11 @@ mod tests {
     };
     use ix_trace_rs::trace;
 
-    #[trace("FR-014-AC-8", "TC-024")]
+    #[trace("TC-024")]
     #[test]
-    fn runtime_boolean_outcome_has_the_kernel_type() {
-        use filament_exact::{Meter, Outcome, ScalarLimits};
+    fn runtime_boolean_outcome_uses_runtime_kernel_identity() {
+        // Runtime's residue keeps its own kernel pin; native oracle manifests use the direct pin.
+        use filament_exact_runtime::{Meter, Outcome, ScalarLimits};
 
         fn accepts_kernel_outcome(_: Outcome<bool>) {}
 
@@ -91,7 +92,7 @@ mod tests {
         accepts_kernel_outcome(produced);
     }
 
-    #[trace("TC-024", "TC-029", "TC-031")]
+    #[trace("FR-014-AC-8", "FR-031-AC-22", "TC-024", "TC-029", "TC-031")]
     #[test]
     fn tc_024_oracle_manifest_names_the_runtime_and_kernel_by_rev_never_by_branch() {
         let manifest = oracle_crate_manifest("probe-crate");
