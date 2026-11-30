@@ -13,7 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use filament_contract_model::BoundPackage;
+use filament_contract_model::{BoundPackage, CheckedPackageV2};
 use fsl_replay::spine::{
     read_native_run_result_bounded, NativeRunLimits, NativeRunReadError, NativeRunResult,
 };
@@ -26,6 +26,14 @@ use crate::{
         analyze_live_bound_coverage, ArtifactBytes, BoundCoverageAnalysis, BoundCoverageInputs,
     },
     oracle::bound_v1::{BoundOracleGeneration, GeneratedBoundOracles},
+    strategy::{
+        bound::population::Population,
+        v2_numeric::{
+            generate_v2_numeric_strategy, V2NumericBundle, V2NumericIdentity, V2NumericPolicy,
+            V2NumericRequest,
+        },
+        v2_selected_claim::V2SelectedClaimKey,
+    },
     write_bundle_atomic,
 };
 
@@ -82,6 +90,9 @@ pub enum LiveBoundCoverageError {
     /// A package had no generated executable population.
     #[error("live coverage requires a generated executable population")]
     NoExecutable,
+    /// The `/2` result does not name the admitted V2 package and selected claim.
+    #[error("FSL run identity does not match the selected V2 campaign: {0}")]
+    V2IdentityMismatch(&'static str),
     /// Generated artifacts could not be represented as a runnable native campaign.
     #[error("generated campaign is unsupported: {0}")]
     Unsupported(String),
@@ -111,6 +122,46 @@ pub struct LiveBoundCoverageRun {
     campaign_succeeded: bool,
     export_tool_version: String,
     producer_error: Option<LiveBoundCoverageError>,
+}
+
+/// Public producer result from one V2 campaign invocation.
+///
+/// The checked selection and FSL run identity were matched before campaign launch. This result
+/// keeps the strict FSL variant and selected V2 identity, but carries no qualification token.
+pub struct LiveV2NumericCoverageRun {
+    fsl_result: NativeRunResult,
+    identity: V2NumericIdentity,
+    campaign_succeeded: bool,
+    export_tool_version: String,
+    producer_error: Option<LiveBoundCoverageError>,
+}
+
+impl LiveV2NumericCoverageRun {
+    /// The exact V2 checked identity used to generate this invocation's campaign.
+    #[must_use]
+    pub fn identity(&self) -> &V2NumericIdentity {
+        &self.identity
+    }
+
+    /// The FSL result variant decoded from the original bounded `/2` bytes.
+    #[must_use]
+    pub fn fsl_result(&self) -> &NativeRunResult {
+        &self.fsl_result
+    }
+
+    /// Whether the same invocation's campaign, merge, and export completed.
+    #[must_use]
+    pub fn producer_was_live(&self) -> bool {
+        self.campaign_succeeded
+            && !self.export_tool_version.is_empty()
+            && self.producer_error.is_none()
+    }
+
+    /// Producer refusal, if identity matching or the live chain did not complete.
+    #[must_use]
+    pub fn producer_error(&self) -> Option<&LiveBoundCoverageError> {
+        self.producer_error.as_ref()
+    }
 }
 
 impl LiveBoundCoverageRun {
@@ -178,6 +229,420 @@ pub fn run_live_bound_coverage(
         (kind, invocation.original_wire().len())
     })
     .map(|(run, _)| run)
+}
+
+/// Run a live campaign generated directly from one admitted V2 package and selected claim.
+///
+/// Unlike the legacy V1 route, this path keeps the checked clause, claim owner, occurrence,
+/// package name, and complete lock together through generation. Before launching the campaign,
+/// FSL's strict `/2` result must carry the same package identity and the exact selected clause
+/// claim occurrence. The private producer chain then executes only this generated V2 bundle.
+#[ix_trace_rs::trace("TC-006", "FR-004-AC-10", "FR-011-AC-18")]
+#[implements("FR-004-AC-10")]
+pub fn run_live_v2_numeric_coverage(
+    package: &CheckedPackageV2,
+    key: V2SelectedClaimKey<'_>,
+    population: Population,
+    policy: V2NumericPolicy,
+    fsl_wire: impl Read,
+    limits: LiveBoundCoverageLimits,
+) -> Result<LiveV2NumericCoverageRun, LiveBoundCoverageError> {
+    let wire = read_limited_wire(fsl_wire, limits.max_encoded_input_bytes)?;
+    let native = read_native_run_result_bounded(
+        &wire,
+        NativeRunLimits {
+            max_input_bytes: u64::try_from(limits.max_encoded_input_bytes).unwrap_or(u64::MAX),
+            max_working_bytes: limits.max_decoded_working_bytes,
+        },
+    )
+    .map_err(|error| match error {
+        NativeRunReadError::WorkingBytes { bound, required } => {
+            LiveBoundCoverageError::DecodedWorkingByteLimit { required, bound }
+        }
+        error => LiveBoundCoverageError::FslWire(error.to_string()),
+    })?;
+    let generated = generate_v2_numeric_strategy(&V2NumericRequest {
+        package,
+        key,
+        population,
+        policy,
+        process_source: None,
+    })
+    .map_err(|diagnostic| {
+        LiveBoundCoverageError::Unsupported(format!(
+            "V2 selected campaign refused at {} ({:?})",
+            diagnostic.path, diagnostic.code
+        ))
+    })?;
+    validate_v2_run_identity(package, &native, &generated.identity)?;
+    let identity = generated.identity.clone();
+    let (campaign_succeeded, export_tool_version, producer_error) =
+        run_v2_producers(&generated, &wire)?;
+    Ok(LiveV2NumericCoverageRun {
+        fsl_result: native,
+        identity,
+        campaign_succeeded,
+        export_tool_version,
+        producer_error,
+    })
+}
+
+#[implements("FR-004-AC-10")]
+fn validate_v2_run_identity(
+    package: &CheckedPackageV2,
+    result: &NativeRunResult,
+    expected: &V2NumericIdentity,
+) -> Result<(), LiveBoundCoverageError> {
+    let NativeRunResult::Clause(record) = result else {
+        return Err(LiveBoundCoverageError::V2IdentityMismatch(
+            "selected campaign requires a clause-run result",
+        ));
+    };
+    let result_package = record
+        .package_id()
+        .ok_or(LiveBoundCoverageError::V2IdentityMismatch(
+            "clause run has no package_id",
+        ))?;
+    let actual_package = canonical_identity(result_package)?;
+    let expected_package = canonical_identity(&expected.source)?;
+    if actual_package != expected_package {
+        return Err(LiveBoundCoverageError::V2IdentityMismatch(
+            "package name or complete lock differs",
+        ));
+    }
+    let claim = record
+        .claim()
+        .ok_or(LiveBoundCoverageError::V2IdentityMismatch(
+            "clause run has no driven claim",
+        ))?;
+    let graph = fsl_replay::WireGraph::new(
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .map(|node| &node.node_id),
+    )
+    .map_err(|_| {
+        LiveBoundCoverageError::V2IdentityMismatch(
+            "checked package graph cannot resolve FSL structural identities",
+        )
+    })?;
+    let expected_node = graph.key(&expected.clause).map_err(|_| {
+        LiveBoundCoverageError::V2IdentityMismatch(
+            "selected checked clause cannot resolve to an FSL structural identity",
+        )
+    })?;
+    if claim.node() != &expected_node {
+        return Err(LiveBoundCoverageError::V2IdentityMismatch(
+            "claim node differs from selected checked clause",
+        ));
+    }
+    let origin = claim.origin();
+    if origin.role().as_str() != "claim"
+        || origin.ordinal() != expected.occurrence.ordinal
+        || expected.occurrence.role != filament_contract_model::CheckedOccurrenceRole::Claim
+    {
+        return Err(LiveBoundCoverageError::V2IdentityMismatch(
+            "claim role or ordinal differs from selected checked occurrence",
+        ));
+    }
+    Ok(())
+}
+
+#[implements("FR-004-AC-10")]
+fn canonical_identity<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, LiveBoundCoverageError> {
+    let value = serde_json::to_value(value).map_err(|error| {
+        LiveBoundCoverageError::Unsupported(format!("identity serialization failed: {error}"))
+    })?;
+    quire_canonical::to_vec(&value, quire_canonical::Limits::new(1 << 20)).map_err(|error| {
+        LiveBoundCoverageError::Unsupported(format!("identity canonicalization failed: {error}"))
+    })
+}
+
+#[implements("FR-004-AC-10")]
+fn run_v2_producers(
+    generated: &V2NumericBundle,
+    original_wire: &[u8],
+) -> Result<(bool, String, Option<LiveBoundCoverageError>), LiveBoundCoverageError> {
+    let result = run_v2_producer_chain(generated, original_wire);
+    match result {
+        Ok(tool_version) => Ok((true, tool_version, None)),
+        Err(error) => Ok((false, String::new(), Some(error))),
+    }
+}
+
+#[implements("FR-004-AC-10")]
+fn run_v2_producer_chain(
+    generated: &V2NumericBundle,
+    original_wire: &[u8],
+) -> Result<String, LiveBoundCoverageError> {
+    if original_wire.is_empty() {
+        return Err(LiveBoundCoverageError::Producer {
+            association: "original FSL wire input",
+            detail: "the strict reader admitted no bytes".to_owned(),
+        });
+    }
+    let scratch = PrivateRunDirectory::new()?;
+    let package_root = scratch.path.join("package");
+    write_bundle_atomic(&generated.artifacts, &package_root).map_err(|error| {
+        LiveBoundCoverageError::Producer {
+            association: "generated V2 source/map publication",
+            detail: error.message,
+        }
+    })?;
+    fs::create_dir_all(package_root.join("tests"))?;
+    fs::write(
+        package_root.join("tests/live_campaign.rs"),
+        make_v2_campaign_harness()?,
+    )?;
+    fs::write(package_root.join("Cargo.toml"), v2_campaign_manifest())?;
+    fs::write(
+        package_root.join("Cargo.lock"),
+        include_str!("../../Cargo.lock"),
+    )?;
+
+    let profile_root = scratch.path.join("profiles");
+    fs::create_dir(&profile_root)?;
+    if fs::read_dir(&profile_root)?.next().is_some() {
+        return Err(LiveBoundCoverageError::Producer {
+            association: "fresh profile directory",
+            detail: "profile directory was not empty before V2 campaign launch".to_owned(),
+        });
+    }
+    let target = scratch.path.join("target");
+    let (rust_toolchain, host, llvm_tools) = llvm_tools()?;
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let build = Command::new(cargo)
+        .args([
+            "test",
+            "--manifest-path",
+            package_root.join("Cargo.toml").to_str().ok_or_else(|| {
+                LiveBoundCoverageError::Unsupported("non-UTF-8 package path".to_owned())
+            })?,
+            "--test",
+            "live_campaign",
+            "--no-run",
+            "--message-format=json",
+            "-j",
+            "4",
+        ])
+        .current_dir(&package_root)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_PROFILE_TEST_DEBUG", "0")
+        .env("CARGO_INCREMENTAL", "0")
+        .env("RUSTFLAGS", "-C instrument-coverage")
+        .env("RUSTUP_TOOLCHAIN", &rust_toolchain)
+        .output()?;
+    if !build.status.success() {
+        return Err(process_error("V2 campaign compilation", &build.stderr));
+    }
+    let executable = test_executable(&build.stdout)?;
+    let profile_pattern = profile_root.join("%p-%m.profraw");
+    let mut campaign = Command::new(&executable)
+        .args(["--test-threads=1"])
+        .current_dir(&package_root)
+        .env("LLVM_PROFILE_FILE", profile_pattern)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let campaign_status = campaign.wait()?;
+    if !campaign_status.success() {
+        return Err(LiveBoundCoverageError::Producer {
+            association: "V2 campaign child",
+            detail: format!("generated V2 campaign exited with {campaign_status}"),
+        });
+    }
+    let artifacts = generated
+        .artifacts
+        .artifacts()
+        .iter()
+        .map(|artifact| OwnedArtifact {
+            path: artifact.path.clone(),
+            bytes: artifact.contents.as_bytes().to_vec(),
+        })
+        .collect::<Vec<_>>();
+    verify_artifacts_unchanged(&package_root, &artifacts)?;
+    let profiles = fs::read_dir(&profile_root)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "profraw")
+        })
+        .collect::<Vec<_>>();
+    if profiles.is_empty() {
+        return Err(LiveBoundCoverageError::Producer {
+            association: "V2 campaign profile output",
+            detail: "campaign produced no private raw profile".to_owned(),
+        });
+    }
+    let merged_profile = scratch.path.join("merged.profdata");
+    let mut merge = Command::new(llvm_tools.join("llvm-profdata"))
+        .arg("merge")
+        .arg("-sparse")
+        .args(&profiles)
+        .arg("-o")
+        .arg(&merged_profile)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let merge_stderr = merge
+        .stderr
+        .take()
+        .map(read_pipe)
+        .transpose()?
+        .unwrap_or_default();
+    let merge_status = merge.wait()?;
+    if !merge_status.success() {
+        return Err(process_error("V2 profile merge", &merge_stderr));
+    }
+    let version_output = Command::new(llvm_tools.join("llvm-cov"))
+        .arg("--version")
+        .output()?;
+    if !version_output.status.success() {
+        return Err(process_error("llvm-cov version", &version_output.stderr));
+    }
+    let tool_version = String::from_utf8_lossy(&version_output.stdout)
+        .trim()
+        .to_owned();
+    let (mut export, stdout, stderr) = spawn_capture(
+        Command::new(llvm_tools.join("llvm-cov"))
+            .arg("export")
+            .arg(&executable)
+            .arg(format!("-instr-profile={}", merged_profile.display()))
+            .current_dir(&package_root),
+    )?;
+    let export_status = export.wait()?;
+    if !export_status.success() {
+        return Err(process_error("V2 LLVM export", &stderr));
+    }
+    if stdout.is_empty() {
+        return Err(LiveBoundCoverageError::Producer {
+            association: "V2 LLVM export child stdout",
+            detail: "export child returned an empty direct output stream".to_owned(),
+        });
+    }
+    verify_child_handle(
+        Some(&mut campaign),
+        Some(campaign_status),
+        "V2 campaign child",
+    )?;
+    let mut merge_child = merge;
+    verify_child_handle(
+        Some(&mut merge_child),
+        Some(merge_status),
+        "V2 profile merge",
+    )?;
+    verify_child_handle(Some(&mut export), Some(export_status), "V2 LLVM export")?;
+    if host.is_empty() {
+        return Err(LiveBoundCoverageError::Unsupported(
+            "rustc did not report a host target".to_owned(),
+        ));
+    }
+    let source = generated
+        .artifacts
+        .artifacts()
+        .iter()
+        .find(|artifact| artifact.path.ends_with(".rs"))
+        .ok_or_else(|| {
+            LiveBoundCoverageError::Unsupported("V2 source artifact is missing".into())
+        })?;
+    let map = generated
+        .artifacts
+        .artifacts()
+        .iter()
+        .find(|artifact| artifact.path.ends_with(".json"))
+        .ok_or_else(|| LiveBoundCoverageError::Unsupported("V2 source map is missing".into()))?;
+    validate_producer_binding(ProducerBinding {
+        run_root: &scratch.path,
+        package_root: &package_root,
+        campaign_executable: Some(&executable),
+        campaign: ProcessAssociation {
+            child_present: true,
+            succeeded: campaign_status.success(),
+        },
+        source: Some(ArtifactAssociation {
+            path: &source.path,
+            bytes: source.contents.as_bytes(),
+        }),
+        expected_source: ArtifactAssociation {
+            path: &source.path,
+            bytes: source.contents.as_bytes(),
+        },
+        map: Some(ArtifactAssociation {
+            path: &map.path,
+            bytes: map.contents.as_bytes(),
+        }),
+        expected_map: ArtifactAssociation {
+            path: &map.path,
+            bytes: map.contents.as_bytes(),
+        },
+        profile_root: Some(&profile_root),
+        profiles: Some(&profiles),
+        merged_profile: Some(&merged_profile),
+        merge: ProcessAssociation {
+            child_present: true,
+            succeeded: merge_status.success(),
+        },
+        export_executable: Some(&llvm_tools.join("llvm-cov")),
+        export: ProcessAssociation {
+            child_present: true,
+            succeeded: export_status.success(),
+        },
+        export_bytes: Some(&stdout),
+        version_executable: Some(&llvm_tools.join("llvm-cov")),
+        tool_version: Some(&tool_version),
+    })?;
+    Ok(tool_version)
+}
+
+#[implements("FR-004-AC-10")]
+fn make_v2_campaign_harness() -> Result<String, LiveBoundCoverageError> {
+    let harness = r#"
+#[path = "../src/generated/v2_numeric.rs"]
+mod generated;
+
+#[test]
+fn selected_v2_campaign_runs_population_and_census() {
+    let config = proptest::test_runner::Config {
+        cases: 32,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        ..proptest::test_runner::Config::default()
+    };
+    let mut runner = proptest::test_runner::TestRunner::new_with_rng(
+        config,
+        proptest::test_runner::TestRng::deterministic_rng(
+            proptest::test_runner::RngAlgorithm::ChaCha,
+        ),
+    );
+    let mut report = filament_contract_runtime::CampaignReport::new(
+        generated::V2_NUMERIC_IDENTITY,
+    );
+    generated::run_v2_numeric_population(&mut runner, &mut report)
+        .expect("generated V2 population campaign");
+    let mut census_report = filament_contract_runtime::CampaignReport::new(
+        generated::V2_NUMERIC_IDENTITY,
+    );
+    generated::run_v2_numeric_census(&mut census_report)
+        .expect("generated V2 census campaign");
+}
+"#;
+    syn::parse_file(harness).map_err(|error| {
+        LiveBoundCoverageError::Unsupported(format!("V2 campaign harness parse: {error}"))
+    })?;
+    Ok(harness.to_owned())
+}
+
+#[implements("FR-004-AC-10")]
+fn v2_campaign_manifest() -> String {
+    format!(
+        "[package]\nname = \"cg-live-v2-numeric-campaign\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\nproptest = \"=1.12.0\"\nfilament-contract-runtime = {{ {}, features = [\"exact\"] }}\nfilament-exact = {{ {} }}\nfilament-semantic-value = {{ {} }}\n\n[workspace]\n",
+        crate::RUNTIME_DEPENDENCY_SOURCE,
+        crate::EXACT_DEPENDENCY_SOURCE,
+        crate::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+    )
 }
 
 /// Run one producer invocation and call an in-crate consumer before its private context expires.

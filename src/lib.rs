@@ -174,8 +174,8 @@ pub use evidence::bound_coverage::{
 };
 
 pub use evidence::live_bound_coverage::{
-    run_live_bound_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits, LiveBoundCoverageRun,
-    LiveFslOutcomeKind,
+    run_live_bound_coverage, run_live_v2_numeric_coverage, LiveBoundCoverageError,
+    LiveBoundCoverageLimits, LiveBoundCoverageRun, LiveFslOutcomeKind, LiveV2NumericCoverageRun,
 };
 
 pub use evidence::vacuity::{
