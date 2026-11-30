@@ -1083,9 +1083,49 @@ fn tc_070_the_embedded_general_route_table_is_the_docs_file() {
     assert_eq!(from_file.rows().len(), 77);
 }
 
-/// One expected native float or rational row of the kernel's records (filament-exact TC-953 and
-/// TC-956 at 85034c5c): operation ids, `max_operand_bits`, whether `tractable`, wall seconds (or the
-/// limit) in milliseconds, `memory.peak` bytes and the harness id.
+/// FR-056-AC-15: each Kani row ships fresh kernel-2 measurement evidence, and each
+/// Decimal row retains its kernel-2 Verus proof evidence.
+#[trace("TC-070", "FR-056-AC-15")]
+#[test]
+fn tc_070_every_shipped_row_carries_current_kernel_evidence() {
+    let table = general_scalar_table();
+    let rows = table.rows();
+    assert_eq!(rows.len(), 77);
+    for (index, row) in rows.iter().enumerate() {
+        let context = format!("table row {index}");
+        assert_eq!(row.kernel_version, KERNEL_VERSION, "{context}");
+        let provenance = row.provenance.as_deref().expect("row provenance");
+        if index < 74 {
+            assert!(row.wall_seconds.is_some(), "{context}");
+            assert!(row.peak_bytes.is_some(), "{context}");
+            assert_eq!(row.kani_version.as_deref(), Some("0.68.0"), "{context}");
+            assert_eq!(row.cbmc_version.as_deref(), Some("6.11.0"), "{context}");
+            assert_eq!(
+                row.solver_version.as_deref(),
+                Some("cadical-3.0.0"),
+                "{context}"
+            );
+            let current_evidence = if (2..=6).contains(&index) {
+                provenance.contains("IR-1568 kernel-2 aggregate refreshed")
+            } else {
+                provenance.contains("IR-1568 kernel-2 remeasurement")
+            };
+            assert!(current_evidence, "{context}: {provenance}");
+        } else {
+            assert_eq!(row.wall_seconds, None, "{context}");
+            assert_eq!(row.peak_bytes, None, "{context}");
+            assert!(row.verus_proof.is_some(), "{context}");
+            assert!(
+                provenance.contains("IR-1568 kernel-2 source comparison"),
+                "{context}: {provenance}"
+            );
+        }
+    }
+}
+
+/// One expected native float or rational row freshly measured against kernel 2:
+/// operation ids, `max_operand_bits`, whether `tractable`, Kani verification time (or the limit) in
+/// milliseconds, ix-build's measured peak bytes and the harness id.
 type NativeRow = (&'static [&'static str], u32, bool, u64, u64, &'static str);
 
 const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
@@ -1093,80 +1133,80 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         &["filament.op.ieee.float32.negate"],
         32,
         true,
-        4900,
-        630960128,
+        6571,
+        966098944,
         "native_float_kani_proofs::float32_negate",
     ),
     (
         &["filament.op.ieee.float32.add"],
         32,
         true,
-        54100,
-        978960384,
+        123364,
+        613896192,
         "native_float_kani_proofs::float32_add_nearest_even",
     ),
     (
         &["filament.op.ieee.float32.add"],
         32,
         true,
-        36800,
-        1077317632,
+        86737,
+        740663296,
         "native_float_kani_proofs::float32_add_exact",
     ),
     (
         &["filament.op.ieee.float32.add"],
         32,
         true,
-        15800,
-        1079701504,
+        32181,
+        961310720,
         "native_float_kani_proofs::float32_add_directed",
     ),
     (
         &["filament.op.ieee.float32.sub"],
         32,
         true,
-        51200,
-        971542528,
+        121957,
+        589770752,
         "native_float_kani_proofs::float32_subtract_nearest_even",
     ),
     (
         &["filament.op.ieee.float32.sub"],
         32,
         true,
-        36500,
-        1071677440,
+        88368,
+        882655232,
         "native_float_kani_proofs::float32_subtract_exact",
     ),
     (
         &["filament.op.ieee.float32.sub"],
         32,
         true,
-        16300,
-        1088585728,
+        29251,
+        617271296,
         "native_float_kani_proofs::float32_subtract_directed",
     ),
     (
         &["filament.op.ieee.float32.mul"],
         32,
         true,
-        19800,
-        906743808,
+        44832,
+        683048960,
         "native_float_kani_proofs::float32_multiply_nearest_even",
     ),
     (
         &["filament.op.ieee.float32.mul"],
         32,
         true,
-        72700,
-        925429760,
+        63517,
+        589205504,
         "native_float_kani_proofs::float32_multiply_exact",
     ),
     (
         &["filament.op.ieee.float32.mul"],
         32,
         true,
-        14600,
-        943497216,
+        31910,
+        899956736,
         "native_float_kani_proofs::float32_multiply_directed",
     ),
     (
@@ -1174,7 +1214,7 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         32,
         false,
         600000,
-        671797248,
+        632139776,
         "native_float_kani_proofs::float32_divide_nearest_even",
     ),
     (
@@ -1182,15 +1222,15 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         32,
         false,
         1800000,
-        657661952,
+        675479552,
         "native_float_kani_proofs::float32_divide_exact",
     ),
     (
         &["filament.op.ieee.float32.div"],
         32,
         true,
-        188500,
-        1062281216,
+        569459,
+        956645376,
         "native_float_kani_proofs::float32_divide_directed",
     ),
     (
@@ -1198,23 +1238,23 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         32,
         false,
         600000,
-        773021696,
+        737837056,
         "native_float_kani_proofs::float32_square_root_nearest_even",
     ),
     (
         &["filament.op.ieee.float32.sqrt"],
         32,
         true,
-        33200,
-        1402953728,
+        65873,
+        1189478400,
         "native_float_kani_proofs::float32_square_root_exact",
     ),
     (
         &["filament.op.ieee.float32.sqrt"],
         32,
         true,
-        18400,
-        1149845504,
+        34185,
+        814198784,
         "native_float_kani_proofs::float32_square_root_directed",
     ),
     (
@@ -1222,103 +1262,103 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         32,
         false,
         600000,
-        656998400,
+        626147328,
         "native_float_kani_proofs::float32_fused_multiply_add_nearest_even",
     ),
     (
         &["filament.op.ieee.float32.fma"],
         32,
-        true,
-        667500,
-        1238626304,
+        false,
+        900000,
+        663633920,
         "native_float_kani_proofs::float32_fused_multiply_add_exact",
     ),
     (
         &["filament.op.ieee.float32.fma"],
         32,
         true,
-        20100,
-        1310621696,
+        59588,
+        792317952,
         "native_float_kani_proofs::float32_fused_multiply_add_directed",
     ),
     (
         &["filament.op.ieee.numeric_equal"],
         32,
         true,
-        4700,
-        603648000,
+        9581,
+        572624896,
         "native_float_kani_proofs::float32_numeric_equal",
     ),
     (
         &["filament.op.ieee.total_order"],
         32,
         true,
-        4800,
-        603582464,
+        7718,
+        582041600,
         "native_float_kani_proofs::float32_total_order",
     ),
     (
         &["filament.op.ieee.bit_identical"],
         32,
         true,
-        4400,
-        604430336,
+        5488,
+        571891712,
         "native_float_kani_proofs::float32_bit_identical",
     ),
     (
         &["filament.op.ieee.float64.negate"],
         64,
         true,
-        4900,
-        632463360,
+        8635,
+        604315648,
         "native_float_kani_proofs::float64_negate",
     ),
     (
         &["filament.op.ieee.float64.add"],
         64,
-        true,
-        384100,
-        946696192,
+        false,
+        600000,
+        580726784,
         "native_float_kani_proofs::float64_add_nearest_even",
     ),
     (
         &["filament.op.ieee.float64.add"],
         64,
-        true,
-        197700,
-        1062014976,
+        false,
+        600000,
+        618541056,
         "native_float_kani_proofs::float64_add_exact",
     ),
     (
         &["filament.op.ieee.float64.add"],
         64,
         true,
-        17400,
-        1029165056,
+        58485,
+        853499904,
         "native_float_kani_proofs::float64_add_directed",
     ),
     (
         &["filament.op.ieee.float64.sub"],
         64,
-        true,
-        384800,
-        929964032,
+        false,
+        600000,
+        589815808,
         "native_float_kani_proofs::float64_subtract_nearest_even",
     ),
     (
         &["filament.op.ieee.float64.sub"],
         64,
         true,
-        213700,
-        1023115264,
+        554433,
+        1127952384,
         "native_float_kani_proofs::float64_subtract_exact",
     ),
     (
         &["filament.op.ieee.float64.sub"],
         64,
         true,
-        17300,
-        1100574720,
+        51844,
+        767057920,
         "native_float_kani_proofs::float64_subtract_directed",
     ),
     (
@@ -1326,23 +1366,23 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         64,
         false,
         600000,
-        605556736,
+        579092480,
         "native_float_kani_proofs::float64_multiply_nearest_even",
     ),
     (
         &["filament.op.ieee.float64.mul"],
         64,
-        true,
-        56000,
-        924803072,
+        false,
+        600000,
+        792559616,
         "native_float_kani_proofs::float64_multiply_exact",
     ),
     (
         &["filament.op.ieee.float64.mul"],
         64,
         true,
-        14800,
-        990892032,
+        40766,
+        739790848,
         "native_float_kani_proofs::float64_multiply_directed",
     ),
     (
@@ -1350,23 +1390,23 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         64,
         false,
         600000,
-        714432512,
+        680087552,
         "native_float_kani_proofs::float64_divide_nearest_even",
     ),
     (
         &["filament.op.ieee.float64.div"],
         64,
         false,
-        1800000,
-        757579776,
+        600000,
+        892669952,
         "native_float_kani_proofs::float64_divide_exact",
     ),
     (
         &["filament.op.ieee.float64.div"],
         64,
         false,
-        1800000,
-        709488640,
+        600000,
+        725876736,
         "native_float_kani_proofs::float64_divide_directed",
     ),
     (
@@ -1374,23 +1414,23 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         64,
         false,
         600000,
-        953933824,
+        1079201792,
         "native_float_kani_proofs::float64_square_root_nearest_even",
     ),
     (
         &["filament.op.ieee.float64.sqrt"],
         64,
         false,
-        1800000,
-        925200384,
+        600000,
+        1116200960,
         "native_float_kani_proofs::float64_square_root_exact",
     ),
     (
         &["filament.op.ieee.float64.sqrt"],
         64,
         true,
-        25500,
-        1216454656,
+        89085,
+        1041088512,
         "native_float_kani_proofs::float64_square_root_directed",
     ),
     (
@@ -1398,169 +1438,168 @@ const NATIVE_FLOAT_AND_RATIONAL_ROWS: [NativeRow; 58] = [
         64,
         false,
         600000,
-        669093888,
+        808816640,
         "native_float_kani_proofs::float64_fused_multiply_add_nearest_even",
     ),
     (
         &["filament.op.ieee.float64.fma"],
         64,
         false,
-        1800000,
-        650145792,
+        600000,
+        757301248,
         "native_float_kani_proofs::float64_fused_multiply_add_exact",
     ),
     (
         &["filament.op.ieee.float64.fma"],
         64,
         true,
-        25000,
-        1320718336,
+        57333,
+        853835776,
         "native_float_kani_proofs::float64_fused_multiply_add_directed",
     ),
     (
         &["filament.op.ieee.numeric_equal"],
         64,
         true,
-        4900,
-        603418624,
+        7681,
+        574824448,
         "native_float_kani_proofs::float64_numeric_equal",
     ),
     (
         &["filament.op.ieee.total_order"],
         64,
         true,
-        4600,
-        602357760,
+        7096,
+        573857792,
         "native_float_kani_proofs::float64_total_order",
     ),
     (
         &["filament.op.ieee.bit_identical"],
         64,
         true,
-        4400,
-        601038848,
+        6686,
+        570900480,
         "native_float_kani_proofs::float64_bit_identical",
     ),
     (
         &["filament.native.rational.from_i64_parts"],
         64,
         false,
-        900000,
-        2147209216,
+        600000,
+        1952727040,
         "native_rational_from_i64_parts_matches_reference",
     ),
     (
         &["filament.op.rational.eq"],
         8,
         true,
-        41200,
-        1460588544,
+        117628,
+        1520787456,
         "native_rational_equal_cg_domain_matches_reference",
     ),
     (
         &["filament.op.rational.lt", "filament.op.rational.le"],
         8,
         true,
-        67400,
-        1909317632,
+        343255,
+        1780178944,
         "native_rational_order_cg_domain_matches_reference",
     ),
     (
         &["filament.op.rational.mul"],
         8,
         true,
-        132200,
-        3492552704,
+        306894,
+        3526934528,
         "native_rational_multiply_cg_domain_matches_reference",
     ),
     (
         &["filament.op.rational.add"],
         8,
-        true,
-        280700,
-        3560067072,
+        false,
+        600000,
+        3645960192,
         "native_rational_add_cg_domain_matches_reference",
     ),
     (
         &["filament.op.rational.sub"],
         8,
-        true,
-        300400,
-        3591430144,
+        false,
+        600000,
+        3701538304,
         "native_rational_subtract_cg_domain_matches_reference",
     ),
     (
         &["filament.op.rational.sub"],
         8,
-        true,
-        330200,
-        4093837312,
+        false,
+        600000,
+        4163788800,
         "native_rational_subtract_cg_domain_from_i64_parts_matches_reference",
     ),
     (
         &["filament.op.rational.add"],
         8,
-        true,
-        348800,
-        6649708544,
+        false,
+        600000,
+        6558097408,
         "native_rational_add_is_commutative_over_cg_domain",
     ),
     (
         &["filament.op.rational.add"],
         8,
-        true,
-        348400,
-        6830206976,
+        false,
+        600000,
+        6888947712,
         "native_rational_add_is_commutative_from_i64_parts_over_cg_domain",
     ),
     (
         &["filament.op.rational.eq"],
         64,
         false,
-        900000,
-        1389637632,
+        600000,
+        1515999232,
         "native_rational_equal_full_i64_matches_reference",
     ),
     (
         &["filament.op.rational.lt", "filament.op.rational.le"],
         64,
         false,
-        900000,
-        1860517888,
+        600000,
+        1912053760,
         "native_rational_order_full_i64_matches_reference",
     ),
     (
         &["filament.op.rational.add"],
         64,
         false,
-        900000,
-        15523975168,
+        600000,
+        15615692800,
         "native_rational_add_full_i64_matches_reference",
     ),
     (
         &["filament.op.rational.sub"],
         64,
         false,
-        900000,
-        15575470080,
+        600000,
+        15593037824,
         "native_rational_subtract_full_i64_matches_reference",
     ),
     (
         &["filament.op.rational.mul"],
         64,
         false,
-        900000,
-        15391862784,
+        600000,
+        15407640576,
         "native_rational_multiply_full_i64_matches_reference",
     ),
 ];
 
-/// FR-056-AC-15 (IR-260, IR-258, IR-854): the 58 native-route float and rational rows copied from
-/// the kernel's TC-953 and TC-956 records are, in order after the 16 earlier rows, exactly the
-/// expected list: operation ids, width, verdict, wall or limit, peak and harness id. A row
-/// with a wrong width, operation id, peak or wall, or without its harness id in its
-/// `provenance`, fails. The counts of the records (44 float rows, 32 of them VERIFIED; 14 rational
-/// rows, 8 VERIFIED) are asserted as well.
+/// FR-056-AC-15: the 58 native-route float and rational rows freshly measured against
+/// kernel 2 are, in order after the 16 earlier rows, exactly the expected list: operation ids,
+/// width, verdict, Kani verification time or timeout limit, peak and harness id. A row with a
+/// wrong width, operation id, peak or time, or without its IR-1568 provenance and harness id fails.
+/// The measured tractable counts (27 float rows, 3 rational rows) are asserted as well.
 #[trace("TC-070", "FR-056-AC-15")]
 #[test]
 fn tc_070_the_shipped_table_holds_the_kernel_native_float_and_rational_rows() {
@@ -1596,7 +1635,9 @@ fn tc_070_the_shipped_table_holds_the_kernel_native_float_and_rational_rows() {
             .as_deref()
             .expect("a native row names its record");
         assert!(
-            provenance.contains("85034c5c") && provenance.contains(&format!("harness {harness};")),
+            provenance.contains("IR-1568 kernel-2 remeasurement")
+                && provenance.contains("55faa981d137831c0192d3820082eeb3cc8965fd")
+                && provenance.contains(&format!("harness {harness};")),
             "{context}"
         );
         assert!(
@@ -1605,7 +1646,7 @@ fn tc_070_the_shipped_table_holds_the_kernel_native_float_and_rational_rows() {
         );
         if !tractable {
             assert!(
-                provenance.contains("claims no Kani proof")
+                provenance.contains("no proof verdict")
                     && !provenance.contains("deductive lane")
                     && !provenance.contains("owner IR-"),
                 "{context}"
@@ -1621,7 +1662,7 @@ fn tc_070_the_shipped_table_holds_the_kernel_native_float_and_rational_rows() {
         .iter()
         .all(|row| !row.0[0].starts_with("filament.op.ieee.")));
     let tractable = |rows: &[NativeRow]| rows.iter().filter(|row| row.2).count();
-    assert_eq!((tractable(float), tractable(rational)), (32, 8));
+    assert_eq!((tractable(float), tractable(rational)), (27, 3));
 }
 
 /// The theorems of the kernel's TC-953 record, as CG's own pinned copy; a float row that cites one the record
