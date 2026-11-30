@@ -58,6 +58,8 @@ syn = { version = "2.0.119", features = ["full", "visit"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
+# Runtime and generated native oracles use distinct filament-exact source identities.
+filament-exact-runtime = { package = "filament-exact", version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "55faa981d137831c0192d3820082eeb3cc8965fd" }
 fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "ebb77c2303e14868c9b4d52d2dd77af53c783830" }
 fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "ebb77c2303e14868c9b4d52d2dd77af53c783830" }
 fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "ebb77c2303e14868c9b4d52d2dd77af53c783830" }

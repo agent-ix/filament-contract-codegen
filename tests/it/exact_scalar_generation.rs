@@ -3318,7 +3318,7 @@ fn tc_024_derivation_refuses_what_it_cannot_derive_with_a_typed_reason() {
 
 /// Every checked Boolean and integer equality identity derives, confirms and emits the runtime
 /// operator rather than retaining the old operation-not-derivable disposition.
-#[trace("FR-014-AC-35", "TC-024")]
+#[trace("FR-014-AC-35", "FR-031-AC-26", "TC-024")]
 #[test]
 fn tc_024_boolean_and_integer_equality_nodes_generate_confirmed_runtime_oracles() {
     let package = derivation_package().admit();
@@ -3357,7 +3357,9 @@ fn tc_024_boolean_and_integer_equality_nodes_generate_confirmed_runtime_oracles(
     }
     let source = contents(&oracles, "src/lib.rs");
     assert!(source.contains("rt::evaluate_boolean("));
-    assert!(source.contains("scalar_owner::evaluate_boolean_short_circuit("));
+    assert!(!source.contains("filament_contract_runtime::scalar"));
+    assert!(source.contains("match right {"));
+    assert!(source.contains("rt::retain_boolean(value, meter)"));
     assert!(source.contains("impl FnOnce(&mut rt::Meter) -> rt::Outcome<bool>"));
     assert!(source.contains("let right = right(meter);"));
     assert!(source.contains(".check_equality("));
