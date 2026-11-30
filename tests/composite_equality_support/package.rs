@@ -2202,14 +2202,18 @@ mod fixture_identity_tests {
         assert_eq!(first.path, second.path);
         assert_eq!((first.ordinal, second.ordinal), (0, 3));
         assert_eq!(node(&raw, &first)["dependencies"], json!([second]));
-        assert_eq!(node(&raw, &second)["dependencies"], json!([first]));
+        let expected_operand = code_id(parameter_code(T_BOOLEAN));
+        assert_eq!(
+            node(&raw, &second)["dependencies"],
+            json!([expected_operand])
+        );
         assert_eq!(
             node(&raw, &first)["body"]["arguments"][0]["target"],
             json!(second)
         );
         assert_eq!(
             node(&raw, &second)["body"]["arguments"][0]["target"],
-            json!(code_id(parameter_code(T_BOOLEAN)))
+            json!(expected_operand)
         );
 
         let (admitted, ids) = builder.admit_resolved();
@@ -2239,6 +2243,7 @@ mod fixture_identity_tests {
             .expect("second group member");
         assert_eq!(second_checked.recursion_group.as_deref(), Some("draft"));
         assert_eq!(second_checked.node_id, second);
+        assert_eq!(second_checked.dependencies, vec![expected_operand.clone()]);
         let CheckedTerm::Application {
             arguments: second_arguments,
             ..
@@ -2246,7 +2251,6 @@ mod fixture_identity_tests {
         else {
             panic!("second group member is not an application")
         };
-        let expected_operand = code_id(parameter_code(T_BOOLEAN));
         assert!(matches!(
             second_arguments.first(),
             Some(CheckedTerm::Reference { target }) if target == &expected_operand
