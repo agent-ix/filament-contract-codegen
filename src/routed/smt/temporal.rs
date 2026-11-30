@@ -190,7 +190,7 @@ pub fn run_and_settle_temporal_smt_proof(
     )
 }
 
-#[implements("FR-290-AC-21", "FR-045-AC-3")]
+#[implements("FR-290-AC-21", "FR-045-AC-3", "FR-290-AC-16")]
 fn run_and_settle_temporal_smt_proof_with(
     request: &CertificateRequest<'_>,
     basis: SmtProofBasis,
@@ -1050,7 +1050,7 @@ mod tests {
         }
     }
 
-    #[trace("TC-041", "FR-030-AC-21", "FR-030-AC-22")]
+    #[trace("TC-041", "FR-030-AC-21", "FR-030-AC-22", "FR-290-AC-16")]
     #[test]
     fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         let fixture = TemporalRequestFixture::new();
