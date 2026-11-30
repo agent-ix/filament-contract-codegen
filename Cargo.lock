@@ -469,7 +469,7 @@ version = "0.1.0"
 dependencies = [
  "filament-checked",
  "filament-contract-ir",
- "filament-contract-model",
+ "filament-contract-model 0.1.2 (git+https://github.com/agent-ix/filament-contract-ir?rev=cbe61d18769be6ea61bf758fc807226fda39633b)",
  "filament-contract-runtime",
  "filament-eval",
  "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=55faa981d137831c0192d3820082eeb3cc8965fd)",
@@ -503,9 +503,9 @@ dependencies = [
 [[package]]
 name = "filament-contract-ir"
 version = "0.1.5"
-source = "git+https://github.com/agent-ix/filament-contract-ir?rev=ad4b133a0c43510f310cd992d1d657401edf6594#ad4b133a0c43510f310cd992d1d657401edf6594"
+source = "git+https://github.com/agent-ix/filament-contract-ir?rev=cbe61d18769be6ea61bf758fc807226fda39633b#cbe61d18769be6ea61bf758fc807226fda39633b"
 dependencies = [
- "filament-contract-model",
+ "filament-contract-model 0.1.2 (git+https://github.com/agent-ix/filament-contract-ir?rev=cbe61d18769be6ea61bf758fc807226fda39633b)",
  "ix-trace-rs 0.1.2",
  "serde",
  "serde_json",
@@ -516,6 +516,32 @@ dependencies = [
 name = "filament-contract-model"
 version = "0.1.2"
 source = "git+https://github.com/agent-ix/filament-contract-ir?rev=ad4b133a0c43510f310cd992d1d657401edf6594#ad4b133a0c43510f310cd992d1d657401edf6594"
+dependencies = [
+ "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=804138f0845ac16a1740a6315cd8bd57289c1e3f)",
+ "filament-semantic-value 0.1.5 (git+https://github.com/agent-ix/filament-semantic-value?rev=8c4aa62e02dcd10442197622900a5f92eaf95594)",
+ "filament-verification-contracts",
+ "filament-walk",
+ "ix-trace-rs 0.1.2",
+ "jsonschema 0.17.1",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "quire-canonical",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_stacker",
+ "sha2",
+ "stacker",
+ "thiserror",
+ "unicode-ident",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "filament-contract-model"
+version = "0.1.2"
+source = "git+https://github.com/agent-ix/filament-contract-ir?rev=cbe61d18769be6ea61bf758fc807226fda39633b#cbe61d18769be6ea61bf758fc807226fda39633b"
 dependencies = [
  "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=804138f0845ac16a1740a6315cd8bd57289c1e3f)",
  "filament-semantic-value 0.1.5 (git+https://github.com/agent-ix/filament-semantic-value?rev=8c4aa62e02dcd10442197622900a5f92eaf95594)",
@@ -791,7 +817,7 @@ version = "0.3.0"
 source = "git+https://github.com/agent-ix/filament-spec-language?rev=bc12608983bd44b22373312b07dd370b73b530ea#bc12608983bd44b22373312b07dd370b73b530ea"
 dependencies = [
  "filament-checked",
- "filament-contract-model",
+ "filament-contract-model 0.1.2 (git+https://github.com/agent-ix/filament-contract-ir?rev=ad4b133a0c43510f310cd992d1d657401edf6594)",
  "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=804138f0845ac16a1740a6315cd8bd57289c1e3f)",
  "filament-semantic-value 0.1.5 (git+https://github.com/agent-ix/filament-semantic-value?rev=8c4aa62e02dcd10442197622900a5f92eaf95594)",
  "fsl-foundation",
@@ -810,7 +836,7 @@ source = "git+https://github.com/agent-ix/filament-spec-language?rev=bc12608983b
 dependencies = [
  "base64 0.22.1",
  "filament-checked",
- "filament-contract-model",
+ "filament-contract-model 0.1.2 (git+https://github.com/agent-ix/filament-contract-ir?rev=ad4b133a0c43510f310cd992d1d657401edf6594)",
  "filament-eval",
  "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=804138f0845ac16a1740a6315cd8bd57289c1e3f)",
  "filament-observation",
@@ -860,7 +886,7 @@ dependencies = [
  "agent-ix-extraction-frontend",
  "agent-ix-semantic-ir",
  "filament-checked",
- "filament-contract-model",
+ "filament-contract-model 0.1.2 (git+https://github.com/agent-ix/filament-contract-ir?rev=ad4b133a0c43510f310cd992d1d657401edf6594)",
  "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=804138f0845ac16a1740a6315cd8bd57289c1e3f)",
  "filament-semantic-value 0.1.5 (git+https://github.com/agent-ix/filament-semantic-value?rev=8c4aa62e02dcd10442197622900a5f92eaf95594)",
  "filament-walk",
