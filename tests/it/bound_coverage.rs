@@ -672,6 +672,31 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
         Err(LiveBoundCoverageError::V2IdentityMismatch(_))
     ));
 
+    // Keep the admitted package, selected structural node, and claim role exact;
+    // only the occurrence ordinal differs in this valid /2 identity.
+    let wrong_ordinal = OccurrenceKey::new(
+        node.clone(),
+        Origin::new(
+            Role::new("claim"),
+            occurrence
+                .ordinal
+                .checked_add(1)
+                .expect("test occurrence ordinal has room"),
+        ),
+    );
+    let wrong_ordinal_wire = make_wire(package_source.clone(), wrong_ordinal);
+    assert!(matches!(
+        run_live_v2_numeric_coverage(
+            &package,
+            selection,
+            Population::Broad,
+            policy,
+            wrong_ordinal_wire.as_slice(),
+            limits,
+        ),
+        Err(LiveBoundCoverageError::V2IdentityMismatch(_))
+    ));
+
     // Change the occurrence role only; package and structural claim remain exact.
     let wrong_role = OccurrenceKey::new(
         node,
