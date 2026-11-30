@@ -8,12 +8,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 14602888806,
+    "peak_bytes": 4078628864,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
     "solver_version": "cadical-3.0.0",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record IR-1530; harness kani_obligations::ir1530_probe_general_route_two_bit_add; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 4078628864 bytes."
   },
   {
     "operation_ids": [
@@ -24,12 +25,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 15000000000,
+    "peak_bytes": 5487124480,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
     "solver_version": "cadical-3.0.0",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record IR-1530; harness kani_obligations::ir1530_probe_general_route_four_bit_subtraction; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 5487124480 bytes."
   },
   {
     "operation_ids": [
@@ -43,9 +45,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 22906421248,
+    "peak_bytes": 1127952384,
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0",
+    "provenance": "IR-1568 kernel-2 aggregate refreshed (2026-11-30) from native float rows 17-22 and 39-44 (add/sub); the maximum peak among the measured native kernel-2 float harnesses is 1127952384 bytes. The general-route float rows have no independent Kani harness; this aggregate retains the original IR-1530 general-route refusal. Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0, generator 0.1.0, filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; serial ix-build measurements used a 16 GiB memory cap; member timeouts reached 600 s."
   },
   {
     "operation_ids": [
@@ -57,9 +63,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 23159287808,
+    "peak_bytes": 899956736,
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0",
+    "provenance": "IR-1568 kernel-2 aggregate refreshed (2026-11-30) from native float rows 23-25 and 45-47 (multiply); the maximum peak among the measured native kernel-2 float harnesses is 899956736 bytes. The general-route float rows have no independent Kani harness; this aggregate retains the original IR-1530 general-route refusal. Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0, generator 0.1.0, filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; serial ix-build measurements used a 16 GiB memory cap; member timeouts reached 600 s."
   },
   {
     "operation_ids": [
@@ -71,9 +81,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 22179082240,
+    "peak_bytes": 956645376,
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0",
+    "provenance": "IR-1568 kernel-2 aggregate refreshed (2026-11-30) from native float rows 26-28 and 48-50 (divide); the maximum peak among the measured native kernel-2 float harnesses is 956645376 bytes. The general-route float rows have no independent Kani harness; this aggregate retains the original IR-1530 general-route refusal. Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0, generator 0.1.0, filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; serial ix-build measurements used a 16 GiB memory cap; member timeouts reached 600 s."
   },
   {
     "operation_ids": [
@@ -85,9 +99,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 21968105472,
+    "peak_bytes": 1189478400,
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0",
+    "provenance": "IR-1568 kernel-2 aggregate refreshed (2026-11-30) from native float rows 29-31 and 51-53 (square root); the maximum peak among the measured native kernel-2 float harnesses is 1189478400 bytes. The general-route float rows have no independent Kani harness; this aggregate retains the original IR-1530 general-route refusal. Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0, generator 0.1.0, filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; serial ix-build measurements used a 16 GiB memory cap; member timeouts reached 600 s."
   },
   {
     "operation_ids": [
@@ -99,9 +117,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 22985097216,
+    "peak_bytes": 853835776,
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0",
+    "provenance": "IR-1568 kernel-2 aggregate refreshed (2026-11-30) from native float rows 32-34 and 54-56 (fused multiply-add); the maximum peak among the measured native kernel-2 float harnesses is 853835776 bytes. The general-route float rows have no independent Kani harness; this aggregate retains the original IR-1530 general-route refusal. Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0, generator 0.1.0, filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; serial ix-build measurements used a 16 GiB memory cap; member timeouts reached 600 s."
   },
   {
     "operation_ids": [
@@ -112,9 +134,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 8579940352,
+    "peak_bytes": 4463996928,
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record IR-854; harness integer_division_harness::general_route_symbolic_divisor_4_bit_floor_div_times_out; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 4463996928 bytes."
   },
   {
     "operation_ids": [
@@ -125,9 +151,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 8547880960,
+    "peak_bytes": 6426050560,
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record IR-854; harness integer_division_harness::general_route_symbolic_divisor_4_bit_euclidean_rem_times_out; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 6426050560 bytes."
   },
   {
     "operation_ids": [
@@ -138,9 +168,13 @@
     "collection_bound": null,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 8538312704,
+    "peak_bytes": 6260703232,
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record IR-854; harness integer_division_harness::general_route_symbolic_divisor_4_bit_euclidean_mod_times_out; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 6260703232 bytes."
   },
   {
     "operation_ids": [
@@ -150,11 +184,14 @@
     "collection_bound": null,
     "max_operand_bits": 8,
     "verdict": "tractable",
-    "wall_seconds": 52.3,
-    "peak_bytes": 1836098519,
-    "provenance": "filament-exact TC-957 evidence record (IR-1541, filament-exact #171): the kernel's own harnesses, not CG-generated ones; copied. The symbolic-divisor figure is the least tractable profile and member. generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it.",
+    "wall_seconds": 100.076,
+    "peak_bytes": 1809580032,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-957; harness native_integer::division_proofs::euclid_quotient_sym_w8; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 100.076 s; ix-build measured peak 1809580032 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -165,8 +202,8 @@
     "max_operand_bits": 16,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 1836098519,
-    "provenance": "filament-exact TC-957 evidence record (IR-1541, filament-exact #171): the kernel's own harnesses, not CG-generated ones; copied. The symbolic-divisor figure is the least tractable profile and member. generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it.",
+    "peak_bytes": 1808343040,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-957; harness native_integer::division_proofs::floor_quotient_sym_w16; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1808343040 bytes.",
     "verus_proof": {
       "records": [
         "FR-409-AC-11",
@@ -186,7 +223,10 @@
       "run": "make verus on the whole crate: 221 verified, 0 errors; scripts/ir1556_verus_mutants.py: unmutated copy verified, 10 of 10 mutants killed by a failed postcondition, none UNRELIABLE (TC-957 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -196,11 +236,14 @@
     "collection_bound": null,
     "max_operand_bits": 8,
     "verdict": "tractable",
-    "wall_seconds": 88.2,
-    "peak_bytes": 2448131359,
-    "provenance": "filament-exact TC-957 evidence record (IR-1541, filament-exact #171): the kernel's own harnesses, not CG-generated ones; copied. The symbolic-divisor figure is the least tractable profile and member. generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it.",
+    "wall_seconds": 190.925,
+    "peak_bytes": 2407641088,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-957; harness native_integer::division_proofs::euclid_remainder_sym_w8; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 190.925 s; ix-build measured peak 2407641088 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -211,8 +254,8 @@
     "max_operand_bits": 16,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 2437393940,
-    "provenance": "filament-exact TC-957 evidence record (IR-1541, filament-exact #171): the kernel's own harnesses, not CG-generated ones; copied. The symbolic-divisor figure is the least tractable profile and member. generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it.",
+    "peak_bytes": 2407108608,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-957; harness native_integer::division_proofs::euclid_remainder_sym_w16; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 2407108608 bytes.",
     "verus_proof": {
       "records": [
         "FR-409-AC-11",
@@ -232,7 +275,10 @@
       "run": "make verus on the whole crate: 221 verified, 0 errors; scripts/ir1556_verus_mutants.py: unmutated copy verified, 10 of 10 mutants killed by a failed postcondition, none UNRELIABLE (TC-957 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -242,11 +288,14 @@
     "collection_bound": null,
     "max_operand_bits": 8,
     "verdict": "tractable",
-    "wall_seconds": 64.7,
-    "peak_bytes": 2426656522,
-    "provenance": "filament-exact TC-957 evidence record (IR-1541, filament-exact #171): the kernel's own harnesses, not CG-generated ones; copied. The symbolic-divisor figure is the least tractable profile and member. generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it.",
+    "wall_seconds": 251.597,
+    "peak_bytes": 2410655744,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-957; harness native_integer::division_proofs::modulo_sym_w8; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 251.597 s; ix-build measured peak 2410655744 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -257,8 +306,8 @@
     "max_operand_bits": 16,
     "verdict": "not_tractable",
     "wall_seconds": 600,
-    "peak_bytes": 2426656522,
-    "provenance": "filament-exact TC-957 evidence record (IR-1541, filament-exact #171): the kernel's own harnesses, not CG-generated ones; copied. The symbolic-divisor figure is the least tractable profile and member. generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it.",
+    "peak_bytes": 2407624704,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-957; harness native_integer::division_proofs::modulo_sym_w16; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 2407624704 bytes.",
     "verus_proof": {
       "records": [
         "FR-409-AC-11",
@@ -278,7 +327,10 @@
       "run": "make verus on the whole crate: 221 verified, 0 errors; scripts/ir1556_verus_mutants.py: unmutated copy verified, 10 of 10 mutants killed by a failed postcondition, none UNRELIABLE (TC-957 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -288,11 +340,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 4.9,
-    "peak_bytes": 630960128,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Negate Binary32 n/a, harness native_float_kani_proofs::float32_negate; VERIFIED, covers reached (Kani verification time 1.6 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 6.571,
+    "peak_bytes": 966098944,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_negate; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 6.571 s; ix-build measured peak 966098944 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -302,11 +357,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 54.1,
-    "peak_bytes": 978960384,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Add Binary32 NearestEven, harness native_float_kani_proofs::float32_add_nearest_even; VERIFIED, covers reached (Kani verification time 51.0 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 123.364,
+    "peak_bytes": 613896192,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_add_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 123.364 s; ix-build measured peak 613896192 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -316,11 +374,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 36.8,
-    "peak_bytes": 1077317632,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Add Binary32 Exact, harness native_float_kani_proofs::float32_add_exact; VERIFIED, covers reached (Kani verification time 32.2 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 86.737,
+    "peak_bytes": 740663296,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_add_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 86.737 s; ix-build measured peak 740663296 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -330,11 +391,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 15.8,
-    "peak_bytes": 1079701504,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Add Binary32 directed and nearest-away, harness native_float_kani_proofs::float32_add_directed; VERIFIED, covers reached (Kani verification time 12.8 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 32.181,
+    "peak_bytes": 961310720,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_add_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 32.181 s; ix-build measured peak 961310720 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -344,11 +408,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 51.2,
-    "peak_bytes": 971542528,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Subtract Binary32 NearestEven, harness native_float_kani_proofs::float32_subtract_nearest_even; VERIFIED, covers reached (Kani verification time 48.1 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 121.957,
+    "peak_bytes": 589770752,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_subtract_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 121.957 s; ix-build measured peak 589770752 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -358,11 +425,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 36.5,
-    "peak_bytes": 1071677440,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Subtract Binary32 Exact, harness native_float_kani_proofs::float32_subtract_exact; VERIFIED, covers reached (Kani verification time 33.5 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 88.368,
+    "peak_bytes": 882655232,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_subtract_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 88.368 s; ix-build measured peak 882655232 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -372,11 +442,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 16.3,
-    "peak_bytes": 1088585728,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Subtract Binary32 directed and nearest-away, harness native_float_kani_proofs::float32_subtract_directed; VERIFIED, covers reached (Kani verification time 13.2 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 29.251,
+    "peak_bytes": 617271296,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_subtract_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 29.251 s; ix-build measured peak 617271296 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -386,11 +459,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 19.8,
-    "peak_bytes": 906743808,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Multiply Binary32 NearestEven, harness native_float_kani_proofs::float32_multiply_nearest_even; VERIFIED, covers reached (Kani verification time 16.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 44.832,
+    "peak_bytes": 683048960,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_multiply_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 44.832 s; ix-build measured peak 683048960 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -400,11 +476,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 72.7,
-    "peak_bytes": 925429760,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Multiply Binary32 Exact, harness native_float_kani_proofs::float32_multiply_exact; VERIFIED, covers reached (Kani verification time 69.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 63.517,
+    "peak_bytes": 589205504,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_multiply_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 63.517 s; ix-build measured peak 589205504 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -414,11 +493,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 14.6,
-    "peak_bytes": 943497216,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Multiply Binary32 directed and nearest-away, harness native_float_kani_proofs::float32_multiply_directed; VERIFIED, covers reached (Kani verification time 11.5 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 31.91,
+    "peak_bytes": 899956736,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_multiply_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 31.91 s; ix-build measured peak 899956736 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -428,9 +510,9 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "not_tractable",
-    "wall_seconds": 600.0,
-    "peak_bytes": 671797248,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Divide Binary32 NearestEven, harness native_float_kani_proofs::float32_divide_nearest_even; timeout, no verdict, solver hang (probe limit, not extended; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 632139776,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_divide_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 632139776 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -453,7 +535,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -463,9 +548,9 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "not_tractable",
-    "wall_seconds": 1800.0,
-    "peak_bytes": 657661952,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Divide Binary32 Exact, harness native_float_kani_proofs::float32_divide_exact; timeout, no verdict, solver hang (limit, after a 600 s probe that timed out; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 1800,
+    "peak_bytes": 675479552,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_divide_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 1800 s, no proof verdict; ix-build measured peak 675479552 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -488,7 +573,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -498,11 +586,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 188.5,
-    "peak_bytes": 1062281216,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Divide Binary32 directed and nearest-away, harness native_float_kani_proofs::float32_divide_directed; VERIFIED, covers reached (Kani verification time 185.3 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 569.459,
+    "peak_bytes": 956645376,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_divide_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 569.459 s; ix-build measured peak 956645376 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -512,9 +603,9 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "not_tractable",
-    "wall_seconds": 600.0,
-    "peak_bytes": 773021696,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): SquareRoot Binary32 NearestEven, harness native_float_kani_proofs::float32_square_root_nearest_even; timeout, no verdict, solver hang (probe limit, not extended; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 737837056,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_square_root_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 737837056 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -538,7 +629,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -548,11 +642,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 33.2,
-    "peak_bytes": 1402953728,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): SquareRoot Binary32 Exact, harness native_float_kani_proofs::float32_square_root_exact; VERIFIED, covers reached (Kani verification time 30.1 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 65.873,
+    "peak_bytes": 1189478400,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_square_root_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 65.873 s; ix-build measured peak 1189478400 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -562,11 +659,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 18.4,
-    "peak_bytes": 1149845504,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): SquareRoot Binary32 directed and nearest-away, harness native_float_kani_proofs::float32_square_root_directed; VERIFIED, covers reached (Kani verification time 15.2 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 34.185,
+    "peak_bytes": 814198784,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_square_root_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 34.185 s; ix-build measured peak 814198784 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -576,9 +676,9 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "not_tractable",
-    "wall_seconds": 600.0,
-    "peak_bytes": 656998400,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): FusedMultiplyAdd Binary32 NearestEven, harness native_float_kani_proofs::float32_fused_multiply_add_nearest_even; timeout, no verdict, solver hang (probe limit, not extended; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 626147328,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_fused_multiply_add_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 626147328 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -601,7 +701,27 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
+  },
+  {
+    "operation_ids": [
+      "filament.op.ieee.float32.fma"
+    ],
+    "route": "native",
+    "collection_bound": null,
+    "max_operand_bits": 32,
+    "verdict": "not_tractable",
+    "wall_seconds": 900,
+    "peak_bytes": 663633920,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_fused_multiply_add_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 900 s, no proof verdict; ix-build measured peak 663633920 bytes.",
+    "generator_version": "0.1.0",
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -611,25 +731,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 667.5,
-    "peak_bytes": 1238626304,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): FusedMultiplyAdd Binary32 Exact, harness native_float_kani_proofs::float32_fused_multiply_add_exact; VERIFIED, covers reached (Kani verification time 664.4 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 59.588,
+    "peak_bytes": 792317952,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_fused_multiply_add_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 59.588 s; ix-build measured peak 792317952 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
-  },
-  {
-    "operation_ids": [
-      "filament.op.ieee.float32.fma"
-    ],
-    "route": "native",
-    "collection_bound": null,
-    "max_operand_bits": 32,
-    "verdict": "tractable",
-    "wall_seconds": 20.1,
-    "peak_bytes": 1310621696,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): FusedMultiplyAdd Binary32 directed and nearest-away, harness native_float_kani_proofs::float32_fused_multiply_add_directed; VERIFIED, covers reached (Kani verification time 17.0 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
-    "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -639,11 +748,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 4.7,
-    "peak_bytes": 603648000,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): NumericEqual Binary32 n/a, harness native_float_kani_proofs::float32_numeric_equal; VERIFIED, covers reached (Kani verification time 1.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 9.581,
+    "peak_bytes": 572624896,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_numeric_equal; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 9.581 s; ix-build measured peak 572624896 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -653,11 +765,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 4.8,
-    "peak_bytes": 603582464,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): TotalOrder Binary32 n/a, harness native_float_kani_proofs::float32_total_order; VERIFIED, covers reached (Kani verification time 1.6 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 7.718,
+    "peak_bytes": 582041600,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_total_order; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 7.718 s; ix-build measured peak 582041600 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -667,11 +782,14 @@
     "collection_bound": null,
     "max_operand_bits": 32,
     "verdict": "tractable",
-    "wall_seconds": 4.4,
-    "peak_bytes": 604430336,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): BitIdentical Binary32 n/a, harness native_float_kani_proofs::float32_bit_identical; VERIFIED, covers reached (Kani verification time 1.5 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 5.488,
+    "peak_bytes": 571891712,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_bit_identical; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 5.488 s; ix-build measured peak 571891712 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -681,11 +799,48 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 4.9,
-    "peak_bytes": 632463360,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Negate Binary64 n/a, harness native_float_kani_proofs::float64_negate; VERIFIED, covers reached (Kani verification time 1.6 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 8.635,
+    "peak_bytes": 604315648,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_negate; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 8.635 s; ix-build measured peak 604315648 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
+  },
+  {
+    "operation_ids": [
+      "filament.op.ieee.float64.add"
+    ],
+    "route": "native",
+    "collection_bound": null,
+    "max_operand_bits": 64,
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 580726784,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_add_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 580726784 bytes.",
+    "generator_version": "0.1.0",
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
+  },
+  {
+    "operation_ids": [
+      "filament.op.ieee.float64.add"
+    ],
+    "route": "native",
+    "collection_bound": null,
+    "max_operand_bits": 64,
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 618541056,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_add_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 618541056 bytes.",
+    "generator_version": "0.1.0",
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -695,39 +850,31 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 384.1,
-    "peak_bytes": 946696192,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Add Binary64 NearestEven, harness native_float_kani_proofs::float64_add_nearest_even; VERIFIED, covers reached (Kani verification time 381.0 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 58.485,
+    "peak_bytes": 853499904,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_add_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 58.485 s; ix-build measured peak 853499904 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
-      "filament.op.ieee.float64.add"
+      "filament.op.ieee.float64.sub"
     ],
     "route": "native",
     "collection_bound": null,
     "max_operand_bits": 64,
-    "verdict": "tractable",
-    "wall_seconds": 197.7,
-    "peak_bytes": 1062014976,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Add Binary64 Exact, harness native_float_kani_proofs::float64_add_exact; VERIFIED, covers reached (Kani verification time 194.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 589815808,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_subtract_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 589815808 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
-  },
-  {
-    "operation_ids": [
-      "filament.op.ieee.float64.add"
-    ],
-    "route": "native",
-    "collection_bound": null,
-    "max_operand_bits": 64,
-    "verdict": "tractable",
-    "wall_seconds": 17.4,
-    "peak_bytes": 1029165056,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Add Binary64 directed and nearest-away, harness native_float_kani_proofs::float64_add_directed; VERIFIED, covers reached (Kani verification time 14.3 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
-    "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -737,11 +884,14 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 384.8,
-    "peak_bytes": 929964032,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Subtract Binary64 NearestEven, harness native_float_kani_proofs::float64_subtract_nearest_even; VERIFIED, covers reached (Kani verification time 381.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 554.433,
+    "peak_bytes": 1127952384,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_subtract_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 554.433 s; ix-build measured peak 1127952384 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -751,25 +901,14 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 213.7,
-    "peak_bytes": 1023115264,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Subtract Binary64 Exact, harness native_float_kani_proofs::float64_subtract_exact; VERIFIED, covers reached (Kani verification time 210.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 51.844,
+    "peak_bytes": 767057920,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_subtract_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 51.844 s; ix-build measured peak 767057920 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
-  },
-  {
-    "operation_ids": [
-      "filament.op.ieee.float64.sub"
-    ],
-    "route": "native",
-    "collection_bound": null,
-    "max_operand_bits": 64,
-    "verdict": "tractable",
-    "wall_seconds": 17.3,
-    "peak_bytes": 1100574720,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Subtract Binary64 directed and nearest-away, harness native_float_kani_proofs::float64_subtract_directed; VERIFIED, covers reached (Kani verification time 14.0 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
-    "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -779,9 +918,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 600.0,
-    "peak_bytes": 605556736,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Multiply Binary64 NearestEven, harness native_float_kani_proofs::float64_multiply_nearest_even; timeout, no verdict, solver hang (probe limit, not extended; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 579092480,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_multiply_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 579092480 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -804,7 +943,27 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
+  },
+  {
+    "operation_ids": [
+      "filament.op.ieee.float64.mul"
+    ],
+    "route": "native",
+    "collection_bound": null,
+    "max_operand_bits": 64,
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 792559616,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_multiply_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 792559616 bytes.",
+    "generator_version": "0.1.0",
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -814,25 +973,14 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 56.0,
-    "peak_bytes": 924803072,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Multiply Binary64 Exact, harness native_float_kani_proofs::float64_multiply_exact; VERIFIED, covers reached (Kani verification time 52.9 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 40.766,
+    "peak_bytes": 739790848,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_multiply_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 40.766 s; ix-build measured peak 739790848 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
-  },
-  {
-    "operation_ids": [
-      "filament.op.ieee.float64.mul"
-    ],
-    "route": "native",
-    "collection_bound": null,
-    "max_operand_bits": 64,
-    "verdict": "tractable",
-    "wall_seconds": 14.8,
-    "peak_bytes": 990892032,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Multiply Binary64 directed and nearest-away, harness native_float_kani_proofs::float64_multiply_directed; VERIFIED, covers reached (Kani verification time 11.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
-    "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -842,9 +990,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 600.0,
-    "peak_bytes": 714432512,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Divide Binary64 NearestEven, harness native_float_kani_proofs::float64_divide_nearest_even; timeout, no verdict, solver hang (probe limit, not extended; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 680087552,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_divide_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 680087552 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -867,7 +1015,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -877,9 +1028,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 1800.0,
-    "peak_bytes": 757579776,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Divide Binary64 Exact, harness native_float_kani_proofs::float64_divide_exact; timeout, no verdict, solver hang (limit, after a 600 s probe that timed out; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 892669952,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_divide_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 892669952 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -902,7 +1053,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -912,9 +1066,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 1800.0,
-    "peak_bytes": 709488640,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): Divide Binary64 directed and nearest-away, harness native_float_kani_proofs::float64_divide_directed; timeout, no verdict, solver hang (limit, after a 600 s probe that timed out; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 725876736,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_divide_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 725876736 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -937,7 +1091,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -947,9 +1104,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 600.0,
-    "peak_bytes": 953933824,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): SquareRoot Binary64 NearestEven, harness native_float_kani_proofs::float64_square_root_nearest_even; timeout, no verdict, solver hang (probe limit, not extended; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 1079201792,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_square_root_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1079201792 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -973,7 +1130,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -983,9 +1143,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 1800.0,
-    "peak_bytes": 925200384,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): SquareRoot Binary64 Exact, harness native_float_kani_proofs::float64_square_root_exact; timeout, no verdict, solver hang (limit, after a 600 s probe that timed out; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 1116200960,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_square_root_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1116200960 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1009,7 +1169,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1019,11 +1182,14 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 25.5,
-    "peak_bytes": 1216454656,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): SquareRoot Binary64 directed and nearest-away, harness native_float_kani_proofs::float64_square_root_directed; VERIFIED, covers reached (Kani verification time 22.4 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 89.085,
+    "peak_bytes": 1041088512,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_square_root_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 89.085 s; ix-build measured peak 1041088512 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1033,9 +1199,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 600.0,
-    "peak_bytes": 669093888,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): FusedMultiplyAdd Binary64 NearestEven, harness native_float_kani_proofs::float64_fused_multiply_add_nearest_even; timeout, no verdict, solver hang (probe limit, not extended; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 808816640,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_fused_multiply_add_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 808816640 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1058,7 +1224,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1068,9 +1237,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 1800.0,
-    "peak_bytes": 650145792,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): FusedMultiplyAdd Binary64 Exact, harness native_float_kani_proofs::float64_fused_multiply_add_exact; timeout, no verdict, solver hang (limit, after a 600 s probe that timed out; killed, no verdict); claims no Kani proof; the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 757301248,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_fused_multiply_add_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 757301248 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1093,7 +1262,10 @@
       "run": "make verus on the whole crate: 396 verified, 0 errors; scripts/ir1551_verus_mutants.py: unmutated copy verified, 33 of 33 mutants killed by a failed proof obligation, none UNRELIABLE (TC-953 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1103,11 +1275,14 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 25.0,
-    "peak_bytes": 1320718336,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): FusedMultiplyAdd Binary64 directed and nearest-away, harness native_float_kani_proofs::float64_fused_multiply_add_directed; VERIFIED, covers reached (Kani verification time 21.5 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 57.333,
+    "peak_bytes": 853835776,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_fused_multiply_add_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 57.333 s; ix-build measured peak 853835776 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1117,11 +1292,14 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 4.9,
-    "peak_bytes": 603418624,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): NumericEqual Binary64 n/a, harness native_float_kani_proofs::float64_numeric_equal; VERIFIED, covers reached (Kani verification time 1.9 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 7.681,
+    "peak_bytes": 574824448,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_numeric_equal; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 7.681 s; ix-build measured peak 574824448 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1131,11 +1309,14 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 4.6,
-    "peak_bytes": 602357760,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): TotalOrder Binary64 n/a, harness native_float_kani_proofs::float64_total_order; VERIFIED, covers reached (Kani verification time 1.6 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 7.096,
+    "peak_bytes": 573857792,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_total_order; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 7.096 s; ix-build measured peak 573857792 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1145,11 +1326,14 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "tractable",
-    "wall_seconds": 4.4,
-    "peak_bytes": 601038848,
-    "provenance": "filament-exact TC-953 evidence record (FR-405, filament-exact #172, merged as 85034c5c): BitIdentical Binary64 n/a, harness native_float_kani_proofs::float64_bit_identical; VERIFIED, covers reached (Kani verification time 1.5 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 6.686,
+    "peak_bytes": 570900480,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_bit_identical; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 6.686 s; ix-build measured peak 570900480 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1159,9 +1343,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 900.0,
-    "peak_bytes": 2147209216,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_from_i64_parts_matches_reference; full i64 domain; TIMED OUT at 900 s (limit; killed, no verdict); claims no Kani proof; number theory or wide multiplier, the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at. The operation id names the subject (the carrier's admission from i64 parts), which is not a catalog operation.",
+    "wall_seconds": 600,
+    "peak_bytes": 1952727040,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_from_i64_parts_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1952727040 bytes.",
     "verus_proof": {
       "records": [
         "FR-408-AC-13",
@@ -1182,7 +1366,10 @@
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1192,11 +1379,14 @@
     "collection_bound": null,
     "max_operand_bits": 8,
     "verdict": "tractable",
-    "wall_seconds": 41.2,
-    "peak_bytes": 1460588544,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_equal_cg_domain_matches_reference; CG domain (magnitudes below 256); VERIFIED, covers reached (2 of 2) (Kani verification time 35.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 117.628,
+    "peak_bytes": 1520787456,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_equal_cg_domain_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 117.628 s; ix-build measured peak 1520787456 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1207,11 +1397,14 @@
     "collection_bound": null,
     "max_operand_bits": 8,
     "verdict": "tractable",
-    "wall_seconds": 67.4,
-    "peak_bytes": 1909317632,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_order_cg_domain_matches_reference; CG domain (magnitudes below 256); VERIFIED, covers reached (2 of 2) (Kani verification time 59.2 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 343.255,
+    "peak_bytes": 1780178944,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_order_cg_domain_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 343.255 s; ix-build measured peak 1780178944 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1221,11 +1414,14 @@
     "collection_bound": null,
     "max_operand_bits": 8,
     "verdict": "tractable",
-    "wall_seconds": 132.2,
-    "peak_bytes": 3492552704,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_multiply_cg_domain_matches_reference; CG domain (magnitudes below 256); VERIFIED, covers reached (3 of 3) (Kani verification time 128.9 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 306.894,
+    "peak_bytes": 3526934528,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_multiply_cg_domain_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; VERIFIED; Kani verification time 306.894 s; ix-build measured peak 3526934528 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1234,12 +1430,15 @@
     "route": "native",
     "collection_bound": null,
     "max_operand_bits": 8,
-    "verdict": "tractable",
-    "wall_seconds": 280.7,
-    "peak_bytes": 3560067072,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_add_cg_domain_matches_reference; CG domain (magnitudes below 256); VERIFIED, covers reached (3 of 3) (Kani verification time 277.7 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 3645960192,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_add_cg_domain_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 3645960192 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1248,12 +1447,15 @@
     "route": "native",
     "collection_bound": null,
     "max_operand_bits": 8,
-    "verdict": "tractable",
-    "wall_seconds": 300.4,
-    "peak_bytes": 3591430144,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_subtract_cg_domain_matches_reference; CG domain (magnitudes below 256); VERIFIED, covers reached (3 of 3) (Kani verification time 297.4 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 3701538304,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_subtract_cg_domain_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 3701538304 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1262,12 +1464,15 @@
     "route": "native",
     "collection_bound": null,
     "max_operand_bits": 8,
-    "verdict": "tractable",
-    "wall_seconds": 330.2,
-    "peak_bytes": 4093837312,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_subtract_cg_domain_from_i64_parts_matches_reference; CG domain (magnitudes below 256); VERIFIED, covers reached (3 of 3) (Kani verification time 327.3 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 4163788800,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_subtract_cg_domain_from_i64_parts_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 4163788800 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1276,12 +1481,15 @@
     "route": "native",
     "collection_bound": null,
     "max_operand_bits": 8,
-    "verdict": "tractable",
-    "wall_seconds": 348.8,
-    "peak_bytes": 6649708544,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_add_is_commutative_over_cg_domain; CG domain (magnitudes below 256); VERIFIED, covers reached (1 of 1) (Kani verification time 342.6 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 6558097408,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_add_is_commutative_over_cg_domain; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 6558097408 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1290,12 +1498,15 @@
     "route": "native",
     "collection_bound": null,
     "max_operand_bits": 8,
-    "verdict": "tractable",
-    "wall_seconds": 348.4,
-    "peak_bytes": 6830206976,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_add_is_commutative_from_i64_parts_over_cg_domain; CG domain (magnitudes below 256); VERIFIED, covers reached (1 of 1) (Kani verification time 345.8 s); the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "verdict": "not_tractable",
+    "wall_seconds": 600,
+    "peak_bytes": 6888947712,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_add_is_commutative_from_i64_parts_over_cg_domain; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 6888947712 bytes.",
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1305,9 +1516,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 900.0,
-    "peak_bytes": 1389637632,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_equal_full_i64_matches_reference; full i64 domain; TIMED OUT at 900 s (limit; killed, no verdict); claims no Kani proof; number theory or wide multiplier, the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 1515999232,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_equal_full_i64_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1515999232 bytes.",
     "verus_proof": {
       "records": [
         "FR-408-AC-13",
@@ -1327,7 +1538,10 @@
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1338,9 +1552,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 900.0,
-    "peak_bytes": 1860517888,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_order_full_i64_matches_reference; full i64 domain; TIMED OUT at 900 s (limit; killed, no verdict); claims no Kani proof; number theory or wide multiplier, the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 1912053760,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_order_full_i64_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1912053760 bytes.",
     "verus_proof": {
       "records": [
         "FR-408-AC-13",
@@ -1359,7 +1573,10 @@
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1369,9 +1586,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 900.0,
-    "peak_bytes": 15523975168,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_add_full_i64_matches_reference; full i64 domain; TIMED OUT at 900 s (limit; killed, no verdict); claims no Kani proof; number theory or wide multiplier, the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 15615692800,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_add_full_i64_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 15615692800 bytes.",
     "verus_proof": {
       "records": [
         "FR-408-AC-13",
@@ -1392,7 +1609,10 @@
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1402,9 +1622,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 900.0,
-    "peak_bytes": 15575470080,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_subtract_full_i64_matches_reference; full i64 domain; TIMED OUT at 900 s (limit; killed, no verdict); claims no Kani proof; number theory or wide multiplier, the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 15593037824,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_subtract_full_i64_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 15593037824 bytes.",
     "verus_proof": {
       "records": [
         "FR-408-AC-13",
@@ -1425,7 +1645,10 @@
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1435,9 +1658,9 @@
     "collection_bound": null,
     "max_operand_bits": 64,
     "verdict": "not_tractable",
-    "wall_seconds": 900.0,
-    "peak_bytes": 15391862784,
-    "provenance": "filament-exact TC-956 evidence record (FR-408, filament-exact #172, merged as 85034c5c): harness native_rational_multiply_full_i64_matches_reference; full i64 domain; TIMED OUT at 900 s (limit; killed, no verdict); claims no Kani proof; number theory or wide multiplier, the Verus proof recorded in verus_proof covers part of it and the remainder is not scheduled; the kernel's own harness, copied; generator_version and kernel_version are CG's current ones so the row is current, not the CG build that measured it. wall_seconds is the wall time of the whole cargo kani invocation, or the limit the run was killed at.",
+    "wall_seconds": 600,
+    "peak_bytes": 15407640576,
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-956; harness native_rational_multiply_full_i64_matches_reference; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 15407640576 bytes.",
     "verus_proof": {
       "records": [
         "FR-408-AC-13",
@@ -1458,7 +1681,10 @@
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "solver_version": "cadical-3.0.0"
   },
   {
     "operation_ids": [
@@ -1470,7 +1696,7 @@
     "verdict": "verus_proved",
     "wall_seconds": null,
     "peak_bytes": null,
-    "provenance": "filament-exact TC-950 Verus record (FR-402 Behavior 11, AC-13 to AC-15, filament-exact #186): the native Decimal constructor and normalized view, over the production functions from_bindings, admits, admits_normalized, normalized, normalized_pair and strip_zeros. The kernel's Kani harnesses for these subjects never returned (FR-403 Status: at 600 s, the six operation harnesses at 19 GiB or more of memory, above the 16 GiB ceiling of FR-028, the constructor, normalized view and ordering harnesses stalled in their final solver query) and were removed, so the row carries no wall_seconds or peak_bytes. A verus_proved row never refuses a clause: when the decimal carrier reaches the decider (IR-259 owns that), a 128-bit decimal clause that reaches Kani needs its own not_tractable row; this row does not make one unnecessary. max_operand_bits is the width of the proved coefficient domain (signed 128 bits). generator_version and kernel_version are CG's current ones so the row is current, not the CG build that proved it. The operation id of a subject row names the subject, which is not a catalog operation.",
+    "provenance": "filament-exact TC-950 Verus record (FR-402 Behavior 11, AC-13 to AC-15, filament-exact #186): the native Decimal constructor and normalized view, over the production functions from_bindings, admits, admits_normalized, normalized, normalized_pair and strip_zeros. The kernel's Kani harnesses for these subjects never returned (FR-403 Status: at 600 s, the six operation harnesses at 19 GiB or more of memory, above the 16 GiB ceiling of FR-028, the constructor, normalized view and ordering harnesses stalled in their final solver query) and were removed, so the row carries no wall_seconds or peak_bytes. A verus_proved row never refuses a clause: when the decimal carrier reaches the decider (IR-259 owns that), a 128-bit decimal clause that reaches Kani needs its own not_tractable row; this row does not make one unnecessary. max_operand_bits is the width of the proved coefficient domain (signed 128 bits). IR-1568 kernel-2 source comparison (2026-11-30): the Verus proof subjects remain present under filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; no new Verus run was performed. The operation id of a subject row names the subject, which is not a catalog operation.",
     "verus_proof": {
       "records": [
         "FR-402-AC-13",
@@ -1493,7 +1719,7 @@
       "run": "make verus on the whole crate: 440 verified, 0 errors; scripts/ir1554_verus_mutants.py: unmutated copy verified, 12 of 12 mutants killed by a failed proof obligation, none UNRELIABLE (TC-950 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2
   },
   {
     "operation_ids": [
@@ -1510,7 +1736,7 @@
     "verdict": "verus_proved",
     "wall_seconds": null,
     "peak_bytes": null,
-    "provenance": "filament-exact TC-951 Verus record (FR-403 Behavior 41, AC-15 and AC-16, filament-exact #188): the six native Decimal operations Add, Subtract, Multiply, Divide, Negate and Round, over the production functions capacity, lift_fits, shifted, plan_combine, plan_multiply, plan_unary, plan_divide, reduce_quotient, plan, round_units, tie, strip_twos, strip_five, strip_fives, loss_record, exact_tail, rounding_tail, place_scaled, place_quotient, admit, settle, bits_of and digits_of. Round has no catalog operation id, so its subject id filament.native.decimal.round is listed. The kernel's Kani harnesses for these subjects never returned (FR-403 Status: at 600 s, the six operation harnesses at 19 GiB or more of memory, above the 16 GiB ceiling of FR-028, the constructor, normalized view and ordering harnesses stalled in their final solver query) and were removed, so the row carries no wall_seconds or peak_bytes. A verus_proved row never refuses a clause: when the decimal carrier reaches the decider (IR-259 owns that), a 128-bit decimal clause that reaches Kani needs its own not_tractable row; this row does not make one unnecessary. max_operand_bits is the width of the proved coefficient domain (signed 128 bits). generator_version and kernel_version are CG's current ones so the row is current, not the CG build that proved it. The operation id of a subject row names the subject, which is not a catalog operation.",
+    "provenance": "filament-exact TC-951 Verus record (FR-403 Behavior 41, AC-15 and AC-16, filament-exact #188): the six native Decimal operations Add, Subtract, Multiply, Divide, Negate and Round, over the production functions capacity, lift_fits, shifted, plan_combine, plan_multiply, plan_unary, plan_divide, reduce_quotient, plan, round_units, tie, strip_twos, strip_five, strip_fives, loss_record, exact_tail, rounding_tail, place_scaled, place_quotient, admit, settle, bits_of and digits_of. Round has no catalog operation id, so its subject id filament.native.decimal.round is listed. The kernel's Kani harnesses for these subjects never returned (FR-403 Status: at 600 s, the six operation harnesses at 19 GiB or more of memory, above the 16 GiB ceiling of FR-028, the constructor, normalized view and ordering harnesses stalled in their final solver query) and were removed, so the row carries no wall_seconds or peak_bytes. A verus_proved row never refuses a clause: when the decimal carrier reaches the decider (IR-259 owns that), a 128-bit decimal clause that reaches Kani needs its own not_tractable row; this row does not make one unnecessary. max_operand_bits is the width of the proved coefficient domain (signed 128 bits). IR-1568 kernel-2 source comparison (2026-11-30): the Verus proof subjects remain present under filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; no new Verus run was performed. The operation id of a subject row names the subject, which is not a catalog operation.",
     "verus_proof": {
       "records": [
         "FR-403-AC-15",
@@ -1543,7 +1769,7 @@
       "run": "make verus on the whole crate: 630 verified, 0 errors; scripts/ir1555_verus_mutants.py: unmutated copy verified, 53 of 53 mutants killed by a failed proof obligation, none UNRELIABLE (TC-951 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2
   },
   {
     "operation_ids": [
@@ -1558,7 +1784,7 @@
     "verdict": "verus_proved",
     "wall_seconds": null,
     "peak_bytes": null,
-    "provenance": "filament-exact TC-951 Verus record (FR-403 Behavior 41, AC-15 and AC-16, filament-exact #188): the native Decimal ordering, over the production functions compare_shifted_magnitude, widening_mul, compare_magnitudes and order_values. Equality and inequality are not in this row. The kernel's Kani harnesses for these subjects never returned (FR-403 Status: at 600 s, the six operation harnesses at 19 GiB or more of memory, above the 16 GiB ceiling of FR-028, the constructor, normalized view and ordering harnesses stalled in their final solver query) and were removed, so the row carries no wall_seconds or peak_bytes. A verus_proved row never refuses a clause: when the decimal carrier reaches the decider (IR-259 owns that), a 128-bit decimal clause that reaches Kani needs its own not_tractable row; this row does not make one unnecessary. max_operand_bits is the width of the proved coefficient domain (signed 128 bits). generator_version and kernel_version are CG's current ones so the row is current, not the CG build that proved it. The operation id of a subject row names the subject, which is not a catalog operation.",
+    "provenance": "filament-exact TC-951 Verus record (FR-403 Behavior 41, AC-15 and AC-16, filament-exact #188): the native Decimal ordering, over the production functions compare_shifted_magnitude, widening_mul, compare_magnitudes and order_values. Equality and inequality are not in this row. The kernel's Kani harnesses for these subjects never returned (FR-403 Status: at 600 s, the six operation harnesses at 19 GiB or more of memory, above the 16 GiB ceiling of FR-028, the constructor, normalized view and ordering harnesses stalled in their final solver query) and were removed, so the row carries no wall_seconds or peak_bytes. A verus_proved row never refuses a clause: when the decimal carrier reaches the decider (IR-259 owns that), a 128-bit decimal clause that reaches Kani needs its own not_tractable row; this row does not make one unnecessary. max_operand_bits is the width of the proved coefficient domain (signed 128 bits). IR-1568 kernel-2 source comparison (2026-11-30): the Verus proof subjects remain present under filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; no new Verus run was performed. The operation id of a subject row names the subject, which is not a catalog operation.",
     "verus_proof": {
       "records": [
         "FR-403-AC-15",
@@ -1582,6 +1808,6 @@
       "run": "make verus on the whole crate: 630 verified, 0 errors; scripts/ir1555_verus_mutants.py: unmutated copy verified, 53 of 53 mutants killed by a failed proof obligation, none UNRELIABLE (TC-951 Verus record)."
     },
     "generator_version": "0.1.0",
-    "kernel_version": 1
+    "kernel_version": 2
   }
 ]

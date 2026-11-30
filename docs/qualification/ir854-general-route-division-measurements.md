@@ -121,4 +121,8 @@ without its zero arm (74.1 s, `2, 0`). The four mutants and the healthy run toge
 7228067840 bytes in the scope. AC-7's native minimum (the 8-bit constant divisor, every operation and
 law) is met by CG's own harnesses.
 
-The general-route rows above are unchanged: the same 8-bit constant divisor did not finish there.
+The rows above preserve the original kernel-1 measurements. IR-1568 remeasured the table's 4-bit
+general-route representatives under filament-exact revision `55faa981d137831c0192d3820082eeb3cc8965fd`
+(`KERNEL_VERSION` 2): floor `div`, Euclidean `rem`, and Euclidean `mod` each ended in the expected
+600 s timeout. These serial Kani 0.68.0 / CBMC 6.11.0 / CaDiCaL 3.0.0 runs used ix-build with a
+16 GiB cap; their fresh wall limits, peaks and reproducer names are recorded on table rows 7–9.

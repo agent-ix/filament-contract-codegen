@@ -1607,11 +1607,47 @@ fn general_route_symbolic_divisor_4_bit_floor_div_times_out() {
     );
 }
 
+/// Timeout reproducer for symbolic 4-bit Euclidean remainder.
+#[trace("TC-071", "FR-057-AC-9")]
+#[test]
+#[ignore = "tractability measurement: run serially through ix-build with the 16 GiB Kani cap"]
+fn general_route_symbolic_divisor_4_bit_euclidean_rem_times_out() {
+    expect_timed_out(
+        &Shape {
+            profile: DivisionProfile::Euclidean,
+            operation: "rem",
+            left: (-8, 7),
+            right: (-8, 7),
+            narrow: None,
+            unwind: 10,
+        },
+        "ir854-sym4-rem-euclidean",
+    );
+}
+
+/// Timeout reproducer for symbolic 4-bit Euclidean modulo.
+#[trace("TC-071", "FR-057-AC-9")]
+#[test]
+#[ignore = "tractability measurement: run serially through ix-build with the 16 GiB Kani cap"]
+fn general_route_symbolic_divisor_4_bit_euclidean_mod_times_out() {
+    expect_timed_out(
+        &Shape {
+            profile: DivisionProfile::Euclidean,
+            operation: "mod",
+            left: (-8, 7),
+            right: (-8, 7),
+            narrow: None,
+            unwind: 10,
+        },
+        "ir854-sym4-mod-euclidean",
+    );
+}
+
 const SHIPPED_TABLE: &str = "docs/qualification/ir1530-general-route-scalar-table.json";
 
 /// FR-057-AC-9: the measured general-route division shapes are `not_tractable` rows of the single
-/// shipped scalar table at their smallest failing width, each with its `route`, no tool version
-/// and no `divisor_constant` extension (the rows show no split: no constant-divisor shape was
+/// shipped scalar table at their smallest failing width, each with its route and Kani tool versions,
+/// with no `divisor_constant` extension (the rows show no split: no constant-divisor shape was
 /// measured `Verified`).
 #[trace("TC-071", "FR-057-AC-9")]
 #[test]
@@ -1635,29 +1671,26 @@ fn the_shipped_table_holds_the_measured_division_rows_with_their_route() {
         let row = rows[0];
         assert_eq!(row["route"], "general");
         assert_eq!(row["verdict"], "not_tractable");
+        assert_eq!(row["kernel_version"], 2, "{row}");
         assert_eq!(
             row["max_operand_bits"], 4,
             "the smallest listed symbolic width"
         );
         assert_eq!(row["wall_seconds"], 600);
         assert!(row["peak_bytes"].as_u64().is_some_and(|peak| peak > 0));
-        for field in [
-            "kani_version",
-            "cbmc_version",
-            "solver_version",
-            "divisor_constant",
-        ] {
-            assert!(row.get(field).is_none(), "{field} in {row}");
-        }
+        assert_eq!(row["kani_version"], "0.68.0", "{row}");
+        assert_eq!(row["cbmc_version"], "6.11.0", "{row}");
+        assert_eq!(row["solver_version"], "cadical-3.0.0", "{row}");
+        assert!(row.get("divisor_constant").is_none(), "{row}");
     }
     filament_contract_codegen::TractabilityTable::shipped_general_route_scalar()
         .expect("the embedded table loads with the division rows");
 }
 
-/// FR-057-AC-7: the native-route rows copied from the kernel's measured record (FR-409, TC-957)
-/// are in the shipped table with their required `route`: per operation one `tractable` row at the
-/// 8-bit symbolic width every profile verified, and one `not_tractable` row at the smallest
-/// symbolic width that timed out under any profile. They refuse only native-route clauses.
+/// FR-057-AC-7: the native-route rows freshly measured against kernel 2 are in the shipped table
+/// with their required route: per operation one `tractable` row at the 8-bit symbolic width every
+/// profile verified, and one `not_tractable` row at the smallest symbolic width that timed out
+/// under any profile. They refuse only native-route clauses.
 #[trace("TC-071", "FR-057-AC-7")]
 #[test]
 fn the_shipped_table_holds_the_kernel_native_division_rows_on_the_native_route() {
@@ -1688,9 +1721,11 @@ fn the_shipped_table_holds_the_kernel_native_division_rows_on_the_native_route()
             assert!(
                 row.provenance
                     .as_deref()
-                    .is_some_and(|text| text.contains("TC-957") && text.contains("copied")),
-                "a native row names the kernel record it was copied from: {row:?}"
+                    .is_some_and(|text| text.contains("IR-1568 kernel-2 remeasurement")
+                        && text.contains("TC-957")),
+                "a native row names its kernel-2 measurement and original record: {row:?}"
             );
+            assert_eq!(row.kernel_version, 2, "{row:?}");
         }
         assert_eq!(timed_out.wall_seconds.unwrap().millis(), 600_000);
         for features_route in [IntegerRoute::Native, IntegerRoute::General] {
