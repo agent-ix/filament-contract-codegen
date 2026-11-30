@@ -30,7 +30,7 @@ pub(crate) fn encode_original_package_bytes(
     encode_checked_package_v2_with_path_condition_frames(
         original.name(),
         original.lock(),
-        original.graph(),
+        &original.graph().to_owned_wire(),
         CheckedPackageSourceCorrespondenceRef {
             source_map: original.source_map(),
             refinement_step_rows: original.refinement_step_rows(),

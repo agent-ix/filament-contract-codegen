@@ -605,7 +605,7 @@ fn reader_refuses_a_package_without_its_checked_term_sidecar() {
     let bytes = encode_checked_package_v2(
         original.name(),
         original.lock(),
-        original.graph(),
+        &original.graph().to_owned_wire(),
         CheckedPackageSourceCorrespondenceRef {
             source_map: original.source_map(),
             refinement_step_rows: original.refinement_step_rows(),

@@ -427,7 +427,7 @@ mod tests {
     impl fsl_eval::model_subject::ModelLetters for NoAtomLetters {
         fn atom(
             &self,
-            _atom: fsl_semantics::check::FormulaNodeId,
+            _atom: filament_checked::model::temporal::FormulaNodeId,
             _instance: &fsl_eval::model_subject::ModelInstance,
             _state: &fsl_eval::simulation::model::ModelSimState,
             _meter: &mut filament_exact::Meter,
@@ -455,7 +455,7 @@ mod tests {
 
         fn reads(
             &self,
-            _atom: fsl_semantics::check::FormulaNodeId,
+            _atom: filament_checked::model::temporal::FormulaNodeId,
         ) -> Result<
             std::collections::BTreeSet<fsl_semantics::check::footprint::SymbolicLocation>,
             fsl_semantics::check::footprint::FootprintRefusal,
