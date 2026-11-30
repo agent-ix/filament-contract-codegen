@@ -2260,13 +2260,13 @@ mod fixture_identity_tests {
         missing["semantic_graph"]["nodes"]
             .as_array_mut()
             .unwrap()
-            .retain(|node| node["node_id"] != json!(first));
+            .retain(|node| node["node_id"] != json!(second));
         missing["source_map"]
             .as_array_mut()
             .unwrap()
-            .retain(|entry| entry["node_id"] != json!(first));
+            .retain(|entry| entry["node_id"] != json!(second));
         let CheckedPackageV2ReadResult::Refused(refusal) = read_mutated_wire(missing) else {
-            panic!("a missing group member must not be admitted")
+            panic!("a missing referenced group member must not be admitted")
         };
         assert_eq!(
             refusal.code,
