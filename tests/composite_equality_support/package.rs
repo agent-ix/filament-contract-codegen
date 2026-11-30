@@ -2147,15 +2147,11 @@ mod fixture_identity_tests {
             "binary",
             binary_body(T_BOOLEAN, T_BOOLEAN),
         );
+        // Keep the group nonrecursive: FR-038-AC-638 rejects expression-only cycles.
         builder.application_code(
             BYTE_CHAIN_BASE + 1,
             "binary",
-            application(
-                "binary",
-                equality_operation("boolean"),
-                T_BOOLEAN,
-                vec![reference_to(&key(BYTE_CHAIN_BASE)); 2],
-            ),
+            binary_body(T_BOOLEAN, T_BOOLEAN),
         );
         builder.set_body(
             BYTE_CHAIN_BASE,
@@ -2213,26 +2209,48 @@ mod fixture_identity_tests {
         );
         assert_eq!(
             node(&raw, &second)["body"]["arguments"][0]["target"],
-            json!(first)
+            json!(code_id(parameter_code(T_BOOLEAN)))
         );
 
         let (admitted, ids) = builder.admit_resolved();
         assert_eq!(ids.resolve(&second), second);
         let nodes = &admitted.resolved_graph().nodes;
-        for (id, target) in [(&first, &second), (&second, &first)] {
-            let checked = nodes
-                .iter()
-                .find(|node| &node.node_id == id)
-                .expect("group member");
-            assert_eq!(checked.recursion_group.as_deref(), Some("draft"));
-            assert_eq!(checked.dependencies, vec![(*target).clone()]);
-            let CheckedTerm::Application { arguments, .. } = &checked.body else {
-                panic!("group member is not an application")
-            };
-            assert!(
-                matches!(arguments.first(), Some(CheckedTerm::Reference { target: actual }) if actual == target)
-            );
-        }
+        let first_checked = nodes
+            .iter()
+            .find(|node| node.node_id == first)
+            .expect("first group member");
+        assert_eq!(first_checked.recursion_group.as_deref(), Some("draft"));
+        assert_eq!(first_checked.dependencies, vec![second.clone()]);
+        let CheckedTerm::Application {
+            arguments: first_arguments,
+            ..
+        } = &first_checked.body
+        else {
+            panic!("first group member is not an application")
+        };
+        assert!(matches!(
+            first_arguments.first(),
+            Some(CheckedTerm::Reference { target }) if target == &second
+        ));
+
+        let second_checked = nodes
+            .iter()
+            .find(|node| node.node_id == second)
+            .expect("second group member");
+        assert_eq!(second_checked.recursion_group.as_deref(), Some("draft"));
+        assert_eq!(second_checked.node_id, second);
+        let CheckedTerm::Application {
+            arguments: second_arguments,
+            ..
+        } = &second_checked.body
+        else {
+            panic!("second group member is not an application")
+        };
+        let expected_operand = code_id(parameter_code(T_BOOLEAN));
+        assert!(matches!(
+            second_arguments.first(),
+            Some(CheckedTerm::Reference { target }) if target == &expected_operand
+        ));
 
         let mut missing = raw.clone();
         missing["semantic_graph"]["nodes"]
