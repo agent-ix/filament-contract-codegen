@@ -181,9 +181,9 @@ fn public_v2_integer_literals_preserve_owner_semantics_and_every_denial_prefix()
             Twin::with_balance_condition(&case.source).emitted_package("BalanceNeverDrops");
         if criterion == "FR-014-AC-54" {
             assert!(
-                package.graph().nodes.iter().any(|candidate| {
+                package.graph().nodes().any(|candidate| {
                     matches!(
-                        &candidate.body,
+                        candidate.resolved_body(),
                         filament_contract_model::CheckedTerm::Application { operation, .. }
                             if operation.identity() == Some("filament.op.numeric.narrow")
                     )

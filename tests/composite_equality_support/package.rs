@@ -59,7 +59,7 @@ impl FixtureIds {
     pub fn resolve(&self, node: &CheckedNodeId) -> CheckedNodeId {
         let mut node = node.clone();
         if node.package.as_ref() == BASE_PACKAGE_NAME {
-            node.package = self.package_name.clone();
+            node.package = self.package_name.clone().into();
         }
         for segment in &mut node.path {
             if let CheckedNodePathSegment::Node(child) = segment {
