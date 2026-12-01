@@ -66,8 +66,8 @@ mod tests {
     #[trace("TC-024")]
     #[test]
     fn runtime_boolean_outcome_uses_runtime_kernel_identity() {
-        // Runtime's residue keeps its own kernel pin; native oracle manifests use the direct pin.
-        use filament_exact_runtime::{Meter, Outcome, ScalarLimits};
+        // Runtime and native oracle manifests share the direct Exact #208 identity.
+        use filament_exact::{Meter, Outcome, ScalarLimits};
 
         fn accepts_kernel_outcome(_: Outcome<bool>) {}
 
