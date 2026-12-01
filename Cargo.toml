@@ -60,7 +60,6 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 [dev-dependencies]
 # The temporal formula ids fsl-eval's traits take; the same revision as filament-eval.
 filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "ccd7226a6c73a5d51eb0de8e0c79e94514ddd0d8" }
-# Runtime and generated native oracles use distinct filament-exact source identities.
 filament-exact-runtime = { package = "filament-exact", version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "55faa981d137831c0192d3820082eeb3cc8965fd" }
 fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4fe6bda48c69cc80b78485fcc72843581059d87e" }
 fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4fe6bda48c69cc80b78485fcc72843581059d87e" }
