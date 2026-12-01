@@ -173,6 +173,11 @@ pub use evidence::bound_coverage::{
     BoundCoverageInputs, BOUND_COVERAGE_FORMAT, BOUND_COVERAGE_SCHEMA, MAX_ANALYSIS_BYTES,
 };
 
+pub use evidence::live_bound_coverage::{
+    run_live_bound_coverage, run_live_v2_numeric_coverage, LiveBoundCoverageError,
+    LiveBoundCoverageLimits, LiveBoundCoverageRun, LiveFslOutcomeKind, LiveV2NumericCoverageRun,
+};
+
 pub use evidence::vacuity::{
     classify_clause, parse_llvm_coverage, ClauseCoverage, CoverageDiagnostic, CoverageErrorCode,
     LlvmCoverage, ProbeObservation, MAX_COVERAGE_BYTES,

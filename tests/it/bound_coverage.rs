@@ -428,6 +428,379 @@ fn complete_bound_package_is_observed_against_actual_native_llvm() {
     );
 }
 
+#[test]
+#[trace("TC-006", "FR-004-AC-10", "FR-004-AC-14")]
+fn live_generated_campaign_binds_only_its_direct_export() {
+    use filament_contract_codegen::{
+        run_live_bound_coverage, LiveBoundCoverageLimits, LiveFslOutcomeKind,
+    };
+
+    let (package, generated) = generate(&projection("coverage/live-binding", &expressions(), true));
+    let fsl_command_error = serde_json::to_vec(&json!({
+        "format": "native-run-result/2",
+        "stage": "profile",
+        "cause": "unsupported-selection",
+        "code": "unknown_edition",
+        "message": "profile command failed",
+        "details": {"phase": "profile", "code": "unknown_edition", "path": "program.native"},
+        "basis": "unavailable"
+    }))
+    .unwrap();
+
+    let run = run_live_bound_coverage(
+        &package,
+        &generated,
+        fsl_command_error.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 4096,
+            max_decoded_working_bytes: 64 * 1024,
+        },
+    )
+    .expect("the generated campaign and LLVM export run in one invocation");
+
+    assert_eq!(run.fsl_outcome_kind(), LiveFslOutcomeKind::CommandError);
+    assert!(run.producer_was_live());
+    assert!(!run.has_qualified_measurements());
+    assert!(run.analysis().is_none());
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-10", "FR-004-AC-14")]
+fn live_generated_campaign_returns_clause_observations_without_a_receipt() {
+    use filament_contract_codegen::{
+        run_live_bound_coverage, BoundAnalysisState, LiveBoundCoverageLimits, LiveFslOutcomeKind,
+    };
+    use fsl_replay::spine::{write_clause_run_result, ClauseDisposition, ClauseRunReport};
+    use fsl_replay::SettlementBasis;
+
+    let (package, generated) = generate(&projection("coverage/live-clause", &expressions(), true));
+    let wire = write_clause_run_result(&ClauseRunReport {
+        binding: None,
+        disposition: ClauseDisposition::MissingName {
+            name: "Absent".to_owned(),
+        },
+        usage: Default::default(),
+        basis: SettlementBasis::Unavailable,
+        witness: None,
+        state_clause_counterexample: None,
+        frame_field_values: None,
+        consequent_source_events: Default::default(),
+        finite_window: None,
+        counterexample: None,
+        decisive: None,
+        authenticated_temporal_selection: None,
+        refused_at: None,
+        ledger: None,
+    })
+    .unwrap();
+
+    let run = run_live_bound_coverage(
+        &package,
+        &generated,
+        wire.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 4096,
+            max_decoded_working_bytes: 64 * 1024,
+        },
+    )
+    .expect("the producer binds the exact source, profile, and export chain");
+
+    assert_eq!(run.fsl_outcome_kind(), LiveFslOutcomeKind::Clause);
+    assert!(run.producer_was_live());
+    assert!(!run.has_qualified_measurements());
+    let analysis = run
+        .analysis()
+        .expect("a clause result retains observations");
+    assert_eq!(
+        analysis.state(),
+        BoundAnalysisState::Complete,
+        "{}",
+        String::from_utf8_lossy(&analysis.to_json_bytes().unwrap())
+    );
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-10", "FR-011-AC-18")]
+fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
+    use filament_contract_codegen::{
+        run_live_v2_numeric_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits, Population,
+        V2NumericPolicy, V2SelectedClaimKey,
+    };
+    use fsl_replay::spine::{
+        write_clause_run_result, ClauseDisposition, ClauseRunReport, RunBinding,
+    };
+    use fsl_replay::SettlementBasis;
+    use fsl_replay::{OccurrenceKey, Origin, Role, WireGraph};
+
+    let make_wire = |package_id, claim| {
+        write_clause_run_result(&ClauseRunReport {
+            binding: Some(Box::new(RunBinding {
+                package_id,
+                claim: Some(claim),
+            })),
+            disposition: ClauseDisposition::MissingName {
+                name: "Absent".to_owned(),
+            },
+            usage: Default::default(),
+            basis: SettlementBasis::Unavailable,
+            witness: None,
+            state_clause_counterexample: None,
+            frame_field_values: None,
+            consequent_source_events: Default::default(),
+            finite_window: None,
+            counterexample: None,
+            decisive: None,
+            authenticated_temporal_selection: None,
+            refused_at: None,
+            ledger: None,
+        })
+        .expect("strict native-run-result/2 writer")
+    };
+
+    let (package, clause, occurrence) =
+        super::v2_integer_comparison_admission::admitted("self.balance >= pre(self.balance)");
+    let graph = WireGraph::new(
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .map(|node| &node.node_id),
+    )
+    .expect("the admitted checked graph resolves its own identities");
+    let node = graph
+        .key(&clause)
+        .expect("selected clause has an FSL structural node key");
+    let package_source = filament_contract_model::ContractSourceV1 {
+        name: package.name().to_owned().into(),
+        lock: package.lock().clone(),
+    };
+    let claim = OccurrenceKey::new(
+        node.clone(),
+        Origin::new(Role::new("claim"), occurrence.ordinal),
+    );
+    let wire = make_wire(package_source.clone(), claim.clone());
+
+    let run = run_live_v2_numeric_coverage(
+        &package,
+        V2SelectedClaimKey {
+            clause: &clause,
+            claim_owner: &clause,
+            occurrence: &occurrence,
+        },
+        Population::Broad,
+        V2NumericPolicy {
+            minimum_accepted_cases: 0,
+            minimum_rejected_cases: 0,
+            maximum_discarded_cases: 0,
+        },
+        wire.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 16 * 1024,
+            max_decoded_working_bytes: 256 * 1024,
+        },
+    )
+    .expect("the driven /2 claim matches the admitted V2 campaign selection");
+
+    assert!(run.producer_was_live(), "{:?}", run.producer_error());
+    assert_eq!(run.identity().clause, clause);
+    assert_eq!(run.identity().occurrence, occurrence);
+
+    let (foreign_package, foreign_clause, _) =
+        super::v2_integer_comparison_admission::admitted("self.balance > pre(self.balance)");
+    assert_ne!(foreign_clause, clause);
+    let foreign_graph = WireGraph::new(
+        foreign_package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .map(|node| &node.node_id),
+    )
+    .expect("foreign admitted graph resolves its own identities");
+    let foreign_node = foreign_graph
+        .key(&foreign_clause)
+        .expect("foreign selected clause has an FSL structural node key");
+    let selection = V2SelectedClaimKey {
+        clause: &clause,
+        claim_owner: &clause,
+        occurrence: &occurrence,
+    };
+    let limits = LiveBoundCoverageLimits {
+        max_encoded_input_bytes: 16 * 1024,
+        max_decoded_working_bytes: 256 * 1024,
+    };
+    let policy = V2NumericPolicy {
+        minimum_accepted_cases: 0,
+        minimum_rejected_cases: 0,
+        maximum_discarded_cases: 0,
+    };
+
+    // Change one locked package field only; the selected claim remains exact.
+    let mut foreign_lock = package.lock().clone();
+    foreign_lock.required_features.push("forged-feature".into());
+    let foreign_source = filament_contract_model::ContractSourceV1 {
+        name: package.name().to_owned().into(),
+        lock: foreign_lock,
+    };
+    let foreign_package_wire = make_wire(foreign_source, claim.clone());
+    assert!(matches!(
+        run_live_v2_numeric_coverage(
+            &package,
+            selection,
+            Population::Broad,
+            policy,
+            foreign_package_wire.as_slice(),
+            limits,
+        ),
+        Err(LiveBoundCoverageError::V2IdentityMismatch(_))
+    ));
+
+    // Change the structural claim only; the admitted package remains exact.
+    let foreign_claim = OccurrenceKey::new(
+        foreign_node,
+        Origin::new(Role::new("claim"), occurrence.ordinal),
+    );
+    let foreign_claim_wire = make_wire(package_source.clone(), foreign_claim);
+    assert!(matches!(
+        run_live_v2_numeric_coverage(
+            &package,
+            selection,
+            Population::Broad,
+            policy,
+            foreign_claim_wire.as_slice(),
+            limits,
+        ),
+        Err(LiveBoundCoverageError::V2IdentityMismatch(_))
+    ));
+
+    // Keep the admitted package, selected structural node, and claim role exact;
+    // only the occurrence ordinal differs in this valid /2 identity.
+    let wrong_ordinal = OccurrenceKey::new(
+        node.clone(),
+        Origin::new(
+            Role::new("claim"),
+            occurrence
+                .ordinal
+                .checked_add(1)
+                .expect("test occurrence ordinal has room"),
+        ),
+    );
+    let wrong_ordinal_wire = make_wire(package_source.clone(), wrong_ordinal);
+    assert!(matches!(
+        run_live_v2_numeric_coverage(
+            &package,
+            selection,
+            Population::Broad,
+            policy,
+            wrong_ordinal_wire.as_slice(),
+            limits,
+        ),
+        Err(LiveBoundCoverageError::V2IdentityMismatch(_))
+    ));
+
+    // Change the occurrence role only; package and structural claim remain exact.
+    let wrong_role = OccurrenceKey::new(
+        node,
+        Origin::new(Role::new("expression"), occurrence.ordinal),
+    );
+    let wrong_role_wire = make_wire(package_source, wrong_role);
+    assert!(matches!(
+        run_live_v2_numeric_coverage(
+            &package,
+            selection,
+            Population::Broad,
+            policy,
+            wrong_role_wire.as_slice(),
+            limits,
+        ),
+        Err(LiveBoundCoverageError::FslWire(_))
+    ));
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-14")]
+fn live_runner_refuses_encoded_input_over_limit_before_decoding() {
+    use std::io::Read as _;
+
+    use filament_contract_codegen::{
+        run_live_bound_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits,
+    };
+
+    let (package, generated) = generate(&projection("coverage/input-limit", &expressions(), true));
+    let result = run_live_bound_coverage(
+        &package,
+        &generated,
+        std::io::repeat(0).take(32),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 8,
+            max_decoded_working_bytes: 1024,
+        },
+    );
+    let Err(error) = result else {
+        panic!("the runner must refuse before parsing an over-limit input");
+    };
+
+    assert!(matches!(
+        error,
+        LiveBoundCoverageError::EncodedInputLimit {
+            actual: 9,
+            limit: 8
+        }
+    ));
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-14")]
+fn live_runner_refuses_decoded_input_over_limit_before_campaign() {
+    use filament_contract_codegen::{
+        run_live_bound_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits,
+    };
+    use fsl_replay::spine::{write_clause_run_result, ClauseDisposition, ClauseRunReport};
+    use fsl_replay::SettlementBasis;
+
+    let (package, generated) =
+        generate(&projection("coverage/decoded-limit", &expressions(), true));
+    let wire = write_clause_run_result(&ClauseRunReport {
+        binding: None,
+        disposition: ClauseDisposition::MissingName {
+            name: "Absent".to_owned(),
+        },
+        usage: Default::default(),
+        basis: SettlementBasis::Unavailable,
+        witness: None,
+        state_clause_counterexample: None,
+        frame_field_values: None,
+        consequent_source_events: Default::default(),
+        finite_window: None,
+        counterexample: None,
+        decisive: None,
+        authenticated_temporal_selection: None,
+        refused_at: None,
+        ledger: None,
+    })
+    .unwrap();
+
+    let result = run_live_bound_coverage(
+        &package,
+        &generated,
+        wire.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 4096,
+            max_decoded_working_bytes: 1,
+        },
+    );
+    let Err(error) = result else {
+        panic!("the strict FSL reader must refuse decoded work above the limit");
+    };
+
+    assert!(matches!(
+        error,
+        LiveBoundCoverageError::DecodedWorkingByteLimit {
+            required: 2..,
+            bound: 1
+        }
+    ));
+}
+
 #[trace("TC-006", "FR-004-AC-3", "FR-004-AC-7", "FR-004-AC-9")]
 #[test]
 fn complete_population_is_measured_but_never_run_qualified() {

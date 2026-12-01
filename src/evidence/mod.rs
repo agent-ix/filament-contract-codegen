@@ -6,6 +6,7 @@
 // Complete bound observations; V1 input until rebased.
 // Implements: FR-004 (complete domain observations, always unqualified).
 pub(crate) mod bound_coverage;
+pub(crate) mod live_bound_coverage;
 // Bounded LLVM observation primitives; no aggregate coverage verdict.
 // Implements: FR-004 (bounded observation primitives; no aggregate coverage verdict).
 pub(crate) mod vacuity;
