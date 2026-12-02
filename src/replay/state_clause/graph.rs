@@ -12,6 +12,7 @@
 //! them, and FSL refuses a snapshot that names an object type, population or relationship the
 //! recompiled package does not declare.
 
+use ix_trace_rs::implements;
 
 use filament_contract_model::{
     CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedOccurrence,
@@ -416,6 +417,7 @@ impl StateClauseReplay {
     /// [`StateClauseReplayError`] when no witness was decoded, the lock's dependencies are not
     /// admitted, FSL does not compile the unit or find the clause, the clause node is not the one
     /// FSL names, or a document or the transcript is not admitted.
+    #[implements("FR-039-AC-12")]
     pub fn new_graph_invariant(
         inputs: GraphReplayInputs<'_>,
     ) -> Result<Self, StateClauseReplayError> {

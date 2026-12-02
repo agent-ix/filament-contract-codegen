@@ -9,6 +9,7 @@
 //! caller supplied in [`InvariantReplayInputs::unread_values`] (FR-024-AC-58, IR-1512). This module
 //! invents no value for any field.
 
+use ix_trace_rs::implements;
 
 use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
 use fsl_package::ObligationIdentity;
@@ -338,6 +339,7 @@ impl StateClauseReplay {
     /// compile the unit or find the clause, the clause node is not the one FSL names, a drawn
     /// field has no playback value, a playback name is undeclared or repeated, a value is outside
     /// its field's range, or the document or the transcript is not admitted.
+    #[implements("FR-024-AC-66", "FR-039-AC-12")]
     pub fn new_invariant(
         inputs: InvariantReplayInputs<'_>,
     ) -> Result<Self, StateClauseReplayError> {

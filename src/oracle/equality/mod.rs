@@ -89,6 +89,7 @@ use crate::core::profile::equality_oracle_crate_manifest;
 use crate::oracle::checked_graph::{CheckedGraph as Graph, GraphBody};
 use crate::oracle::claim::{ClaimDisposition, ClaimMap, OracleGenerationError, UpstreamBlocker};
 use crate::oracle::direct_unsupported_form;
+use ix_trace_rs::implements;
 
 #[cfg(test)]
 use filament_contract_model::ProtocolCorrelationProvenance;
@@ -798,6 +799,7 @@ pub(crate) fn encode_original_package(
 /// publication bounds, claim-map serialization, or an unknown Contract Runtime
 /// `#[non_exhaustive]` variant. Item-specific problems are refusals in the
 /// claim map.
+#[implements("FR-039-AC-12")]
 pub fn generate_composite_equality_oracles(
     package: &ContractPackageV1,
     original: Option<&CheckedPackageV2>,

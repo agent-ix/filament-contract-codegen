@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use ix_trace_rs::implements;
 
 use filament_exact::Integer;
 use fsl_replay::{WitnessField, WitnessSlot, WitnessValue};
@@ -597,6 +598,7 @@ impl Builder<'_> {
 
     /// The value of `ty`, consuming the leaves of `ty` in call order. A subtree whose condition
     /// failed is consumed too and yields a placeholder the caller discards.
+    #[implements("FR-033-AC-5", "FR-039-AC-12")]
     fn build(&mut self, ty: &RecordedType) -> Result<WitnessValue, RebuildFailure> {
         let placeholder = WitnessValue::Boolean(false);
         match ty {

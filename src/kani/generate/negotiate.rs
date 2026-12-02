@@ -77,6 +77,7 @@ use crate::kani::generate::graph::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+use ix_trace_rs::implements;
 
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedSemanticNodeV2,
@@ -1006,6 +1007,7 @@ fn classify<'a>(
     }
 }
 
+#[implements("FR-015-AC-135", "FR-015-AC-136", "FR-039-AC-12")]
 fn classify_v2_clause<'a>(
     lookup: &mut CheckedLookup<'a>,
     clause: &'a CheckedNodeId,

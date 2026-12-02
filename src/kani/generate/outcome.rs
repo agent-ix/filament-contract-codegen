@@ -8,6 +8,7 @@ use filament_contract_model::{
     CheckedSourceMapEntry, ContractPackageV1,
 };
 use fsl_package::ObligationIdentity;
+use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
 
 use crate::{
@@ -30,6 +31,7 @@ pub const MAX_OBLIGATION_ITEMS: usize = 256;
 pub const MAX_OBLIGATION_UNWIND: u32 = 1024;
 
 /// Render the complete structural node path without recursive formatting.
+#[implements("FR-039-AC-12")]
 pub(super) fn node_label(node: &CheckedNodeId) -> impl std::fmt::Display + '_ {
     struct Label<'a>(&'a CheckedNodeId);
 
@@ -54,8 +56,10 @@ pub(super) fn node_label(node: &CheckedNodeId) -> impl std::fmt::Display + '_ {
 mod structural_label_tests {
     use super::node_label;
     use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment};
+    use ix_trace_rs::trace;
     use std::sync::Arc;
 
+    #[trace("FR-039-AC-12")]
     #[test]
     fn structural_labels_preserve_keys_and_keep_the_invalid_path_text() {
         use CheckedNodePathSegment::{Dependency, Index, Name, Node, Operand};

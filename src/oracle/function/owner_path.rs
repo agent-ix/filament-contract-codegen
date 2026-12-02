@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! FR-021: apply a generated body through FSL's retained checked closure.
 
+use ix_trace_rs::implements;
 
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageV2, ContractSourceKeyV1,
@@ -256,6 +257,7 @@ fn map_begin_refusal(cause: ApplicationBeginRefusal) -> ExactFunctionRefusal {
 }
 
 /// Resolve an IR node in its admitted source graph, without inventing an identity.
+#[implements("FR-039-AC-12")]
 pub fn checked_function_key(
     package: &CheckedPackageV2,
     node: &CheckedNodeId,
