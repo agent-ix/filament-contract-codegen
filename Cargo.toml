@@ -34,7 +34,7 @@ filament-semantic-value = { version = "0.1.5", git = "https://github.com/agent-i
 filament-contract-ir = { version = "0.1.5", git = "https://github.com/agent-ix/filament-contract-ir", rev = "aa1f968fbeee55992d2ecd54abf435968425cfe7" }
 # The IR root crate supplies Kani outcomes; model API consumers pin its own public crate revision.
 filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-ir", rev = "aa1f968fbeee55992d2ecd54abf435968425cfe7" }
-filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "ddfce2b0ff8a76941171439b8c001db2f173e0ba" }
+filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "f58514a505126f8d0bfe871bbf6334e8a222d08c" }
 # fsl-replay is the admitted-context facade; fsl-package supplies its structural identities.
 # replay adapter in src/replay/function.rs builds its requests from `call_site` and the crate's own
 # re-exports and goes through its `replay` entry. Cargo.lock records the selected public source.
@@ -69,7 +69,7 @@ proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 jsonschema = { version = "0.17.1", default-features = false, features = ["draft202012"] }
 proptest = { version = "1.5.0", default-features = false, features = ["std"] }
 sha2 = "0.10.9"
-filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "ddfce2b0ff8a76941171439b8c001db2f173e0ba", features = ["proptest", "exact"] }
+filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "f58514a505126f8d0bfe871bbf6334e8a222d08c", features = ["proptest", "exact"] }
 # The home of the checked-operation catalog Contract IR validates against; tests select law
 # definitions from it instead of copying them.
 filament-verification-contracts = { version = "0.2.1", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "16ba4da3141b524305d49cb630f30ac4d20f2881" }
