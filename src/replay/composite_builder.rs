@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+
 use filament_contract_model::{
     CheckedCompositeOperandDomain, CheckedCompositeOperandError, CheckedCompositeOperands,
     CheckedCompositeOperator, CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole,
@@ -29,8 +30,6 @@ use fsl_replay::{
     WitnessRefusal,
 };
 use fsl_replay::{replay_composite_parity, CompositeParityReport};
-
-use crate::core::ir::node_key::checked_node_key;
 
 use super::{
     composite::{
@@ -484,7 +483,7 @@ pub(crate) fn wire_node(
 ) -> Result<filament_exact::NodeKey, CompositeBuildError> {
     let key = ContractSourceKeyV1::from_v2_request(source, node)
         .ok_or(CompositeBuildError::NodeIdentity)?;
-    checked_node_key(key.structural_key()).ok_or(CompositeBuildError::NodeIdentity)
+    fsl_replay::structural_key(key.structural_key()).map_err(|_| CompositeBuildError::NodeIdentity)
 }
 
 pub(crate) fn origin(occurrence: &CheckedOccurrence) -> Origin {

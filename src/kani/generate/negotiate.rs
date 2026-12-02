@@ -77,6 +77,7 @@ use crate::kani::generate::graph::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedSemanticNodeV2,
     CheckedSourceMapEntry, CheckedTerm, ContractPackageV1, ContractSourceV1, StateClauseKind,
@@ -1049,7 +1050,7 @@ fn classify_v2_clause<'a>(
             Some(_)
                 if package
                     .structural_key(clause)
-                    .and_then(crate::core::ir::node_key::checked_node_key)
+                    .and_then(|id| fsl_replay::structural_key(id).ok())
                     .as_ref()
                     != Some(claim.obligation.node()) =>
             {
@@ -2336,7 +2337,7 @@ mod tests {
             .nodes
             .iter()
             .find(|node| {
-                crate::core::ir::node_key::checked_node_key(&node.node_id).as_ref()
+                fsl_replay::structural_key(&node.node_id).ok().as_ref()
                     == Some(&located.site.function)
             })
             .unwrap()

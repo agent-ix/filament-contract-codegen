@@ -269,7 +269,8 @@ pub(crate) mod fixture {
                     nodes
                         .iter()
                         .filter_map(|(id, _)| {
-                            crate::core::ir::node_key::checked_node_key(id)
+                            fsl_replay::structural_key(id)
+                                .ok()
                                 .map(|key| ((*id).clone(), key))
                         })
                         .collect(),

@@ -9,6 +9,7 @@
 //! caller supplied in [`InvariantReplayInputs::unread_values`] (FR-024-AC-58, IR-1512). This module
 //! invents no value for any field.
 
+
 use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
@@ -26,10 +27,7 @@ use super::{
     StateClauseReplayError, StateObjectAddress,
 };
 use crate::{
-    core::ir::{
-        clause::{read_clause, ClauseGraphView},
-        node_key::checked_node_key,
-    },
+    core::ir::clause::{read_clause, ClauseGraphView},
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         identity::{
@@ -379,7 +377,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(checked_node_key)
+            .and_then(|id| fsl_replay::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {

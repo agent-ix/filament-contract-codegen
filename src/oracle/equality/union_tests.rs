@@ -44,9 +44,7 @@ fn closure(package: &CheckedPackageV2, context: &fsl_replay::AdmittedContext) ->
         .resolved_graph()
         .nodes
         .iter()
-        .find(|node| {
-            crate::core::ir::node_key::checked_node_key(&node.node_id).as_ref() == Some(root.node())
-        })
+        .find(|node| fsl_replay::structural_key(&node.node_id).ok().as_ref() == Some(root.node()))
         .expect("original Union node")
         .node_id
         .clone();
@@ -240,10 +238,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .resolved_graph()
         .nodes
         .iter()
-        .find(|node| {
-            crate::core::ir::node_key::checked_node_key(&node.node_id).as_ref()
-                == Some(shape.node())
-        })
+        .find(|node| fsl_replay::structural_key(&node.node_id).ok().as_ref() == Some(shape.node()))
         .unwrap();
     let unchanged = environment(&healthy).union_key(shape.key().clone());
     for form in ["record", "tuple"] {
@@ -277,8 +272,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .push(filament_contract_model::CheckedNodePathSegment::Name(
             "unknown".into(),
         ));
-    let unknown_key = crate::core::ir::node_key::checked_node_key(&unknown.node_id)
-        .expect("structural unknown key");
+    let unknown_key = fsl_replay::structural_key(&unknown.node_id).expect("structural unknown key");
     assert_eq!(
         admitted::resolve_composite(
             &context,
@@ -295,10 +289,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .resolved_graph()
         .nodes
         .iter()
-        .find(|node| {
-            crate::core::ir::node_key::checked_node_key(&node.node_id).as_ref()
-                == Some(marker.key())
-        })
+        .find(|node| fsl_replay::structural_key(&node.node_id).ok().as_ref() == Some(marker.key()))
         .expect("genuine enum key")
         .node_id
         .clone();

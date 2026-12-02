@@ -89,6 +89,7 @@ use crate::core::profile::equality_oracle_crate_manifest;
 use crate::oracle::checked_graph::{CheckedGraph as Graph, GraphBody};
 use crate::oracle::claim::{ClaimDisposition, ClaimMap, OracleGenerationError, UpstreamBlocker};
 use crate::oracle::direct_unsupported_form;
+
 #[cfg(test)]
 use filament_contract_model::ProtocolCorrelationProvenance;
 use filament_contract_model::{
@@ -889,7 +890,8 @@ pub fn generate_composite_equality_oracles(
     };
 
     let structural_source_id = |id: &CheckedNodeId| {
-        crate::core::ir::node_key::checked_node_key(id)
+        fsl_replay::structural_key(id)
+            .ok()
             .and_then(|key| source_keys.get(&key).map(|id| (*id).clone()))
             .ok_or(OracleGenerationError::InvalidPlanState)
     };
@@ -3219,9 +3221,7 @@ mod tests {
         let list_closure =
             resolve_shape_with_context(Some(&context), nodes, &list.node_id).unwrap();
         let list_key = context
-            .composite_declaration(
-                &crate::core::ir::node_key::checked_node_key(&list.node_id).unwrap(),
-            )
+            .composite_declaration(&fsl_replay::structural_key(&list.node_id).unwrap())
             .unwrap()
             .key()
             .clone();
@@ -3235,9 +3235,7 @@ mod tests {
         let tree_closure =
             resolve_shape_with_context(Some(&context), nodes, &tree.node_id).unwrap();
         let tree_key = context
-            .composite_declaration(
-                &crate::core::ir::node_key::checked_node_key(&tree.node_id).unwrap(),
-            )
+            .composite_declaration(&fsl_replay::structural_key(&tree.node_id).unwrap())
             .unwrap()
             .key()
             .clone();

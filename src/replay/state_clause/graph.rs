@@ -12,6 +12,7 @@
 //! them, and FSL refuses a snapshot that names an object type, population or relationship the
 //! recompiled package does not declare.
 
+
 use filament_contract_model::{
     CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedPackageV2,
@@ -33,7 +34,7 @@ use super::{
     StateClauseHarnessMember, StateClauseReplay, StateClauseReplayError,
 };
 use crate::{
-    core::{canonical::preimage_value, ir::node_key::checked_node_key},
+    core::canonical::preimage_value,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         identity::{KaniGraphObligationHarness, ObligationBinding, GRAPH_ASSERTION_MESSAGE},
@@ -455,7 +456,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(checked_node_key)
+            .and_then(|id| fsl_replay::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {

@@ -106,6 +106,100 @@ fn flags_identity() -> KaniShadowHarness {
     generate(&corpus(), FLAGS_EQUAL)
 }
 
+#[test]
+fn recorded_composite_structural_keys_preserve_components_and_refuse_nonstructural_segments() {
+    use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_exact::{NodeKey, PathSegment};
+    use std::sync::Arc;
+
+    use CheckedNodePathSegment::{Dependency, Index, Name, Node, Operand};
+    let id = |path| CheckedNodeId {
+        package: "recorded".into(),
+        path,
+        ordinal: 7,
+    };
+    let child = Arc::new(CheckedNodeId {
+        package: "child".into(),
+        path: vec![Name("leaf".into())],
+        ordinal: 11,
+    });
+    let child_key = NodeKey::new("child", vec![PathSegment::Text("leaf".into())], 11)
+        .expect("the hand-stated child key");
+    let mut rows = vec![
+        (
+            id(vec![Name("name".into())]),
+            Some(
+                NodeKey::new("recorded", vec![PathSegment::Text("name".into())], 7)
+                    .expect("the hand-stated name key"),
+            ),
+        ),
+        (
+            id(vec![Node(Arc::clone(&child)), Node(child)]),
+            Some(
+                NodeKey::new(
+                    "recorded",
+                    vec![
+                        PathSegment::Node(child_key.clone()),
+                        PathSegment::Node(child_key),
+                    ],
+                    7,
+                )
+                .expect("the hand-stated shared-operand key"),
+            ),
+        ),
+    ];
+    for segment in [
+        Index(0),
+        Operand(0),
+        Dependency {
+            package: "dependency".into(),
+            node: 0,
+        },
+    ] {
+        rows.push((id(vec![segment.clone()]), None));
+        rows.push((id(vec![Node(Arc::new(id(vec![segment])))]), None));
+    }
+
+    let harness = flags_identity();
+    let mut entries = flags(true, 1, 0, 2);
+    entries.extend(flags(false, 2, 1, 0));
+    reconstruct(&harness.identity, &entries).expect("the original recorded closure reconstructs");
+    for (node, expected) in rows {
+        let mut identity = harness.identity.clone();
+        let composite = identity.composite.as_mut().expect("a composite identity");
+        let filament_contract_codegen::RecordedType::Composite { key } =
+            &composite.operand_types.left
+        else {
+            panic!("Flags is a recorded composite");
+        };
+        let key = key.clone();
+        let declaration = composite
+            .declarations
+            .iter_mut()
+            .find(|declaration| declaration.key == key)
+            .expect("the Flags declaration");
+        declaration.node_id = node.clone();
+        match expected {
+            Some(expected) => {
+                let operands = reconstruct(&identity, &entries)
+                    .unwrap_or_else(|error| panic!("{node:?}: {error:?}"));
+                for operand in &operands {
+                    let WitnessValue::Record { declaration, .. } = operand else {
+                        panic!("Flags rebuilds as a record");
+                    };
+                    assert_eq!(declaration, &expected, "{node:?}");
+                }
+            }
+            None => {
+                let error = reconstruct(&identity, &entries)
+                    .expect_err("a nonstructural declaration identity refuses");
+                assert_eq!(error.code, "cg_composite_declaration_key", "{node:?}");
+                assert_eq!(error.context, key, "{node:?}");
+            }
+        }
+    }
+}
+
 #[trace("TC-048", "FR-025-AC-9")]
 #[test]
 fn tc_048_every_supported_identity_records_node_path_kind_and_bounds_that_pass_the_binding_check() {

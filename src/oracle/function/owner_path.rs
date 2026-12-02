@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! FR-021: apply a generated body through FSL's retained checked closure.
 
+
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageV2, ContractSourceKeyV1,
 };
@@ -261,8 +262,8 @@ pub fn checked_function_key(
 ) -> Result<NodeKey, CheckedFunctionError> {
     let key = ContractSourceKeyV1::from_v2_request(package, node)
         .ok_or(CheckedFunctionError::InvalidIdentity)?;
-    crate::core::ir::node_key::checked_node_key(key.structural_key())
-        .ok_or(CheckedFunctionError::InvalidIdentity)
+    fsl_replay::structural_key(key.structural_key())
+        .map_err(|_| CheckedFunctionError::InvalidIdentity)
 }
 
 fn owner_name(package: &CheckedPackageV2) -> Result<LibraryName, CheckedFunctionError> {

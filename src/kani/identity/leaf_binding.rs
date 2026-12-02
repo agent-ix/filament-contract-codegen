@@ -9,13 +9,13 @@
 
 use std::collections::BTreeSet;
 
+
 use filament_exact::Integer;
 use fsl_replay::{WitnessField, WitnessSlot, WitnessValue};
 
 use serde::Serialize;
 
 use crate::{
-    core::ir::node_key::checked_node_key,
     kani::identity::shadow::{
         CompositeIdentity, LeafKind, LeafRecord, OperandSource, PinnedLeaf, ShadowIdentity,
     },
@@ -622,8 +622,8 @@ impl Builder<'_> {
                     .iter()
                     .find(|declaration| &declaration.key == key)
                     .ok_or_else(|| self.fail("cg_composite_declaration_unknown", key))?;
-                let node = checked_node_key(&declaration.node_id)
-                    .ok_or_else(|| self.fail("cg_composite_declaration_key", key))?;
+                let node = fsl_replay::structural_key(&declaration.node_id)
+                    .map_err(|_| self.fail("cg_composite_declaration_key", key))?;
                 let mut slots = Vec::new();
                 let mut live = true;
                 for member in &declaration.members {
