@@ -239,6 +239,18 @@ for package meaning or a source of native bounds.
 | FR-039-AC-10 | Given a bound driver item followed by an excluded accounting-only position, a selected conversion context root outside the preceding item's contiguous span yields typed `IncompleteContext` for that item when the complete root sequence is otherwise valid. A context-only root directly after the excluded position and before the next bound driver item is orphaned and causes a typed whole-request correspondence refusal before any artifact, even when its accounting position and source-bound structural key match. A conversion root immediately before the excluded position remains in the preceding item's span. | Test |
 | FR-039-AC-11 | Generated scalar, composite equality and exact function claims each serialize `contract_package_identity` equal to the admitted FR-330 `package.source` structural package name plus complete lock, replacing the removed `ContractPackageV1.identity()` accessor, and `node_id` equal to the original requested V2 `CheckedNodeId`, including graph-local indexes; their containing claim-map entries use that same `node_id`, with no generated-claim `ir_id` key or second public V1 node identity. CG matches the request to V1 accounting through equal source-bound structural keys resolved by `ContractSourceKeyV1::from_v2_request(source, request)` and `ContractPackageV1::source_key_at`, even when raw V2 and V1 indexes differ. Each claim retains exact `semantic_type`, admitted `source_map`, family-specific provenance, and `package_id` denoting the originating checked package; each serializes typed `claims`, `bounds` and `dependencies`. The same requested node in two genuinely admitted source packages with the same name but different locks has a different claim identity; different requested nodes in one admitted source package also differ. A different package name requires a correspondingly different requested node ID and also changes the pair. A body-only change under the same source-bound structural identity is still checked against the admitted body. A downstream consumer joins a claim to its admitted meaning by the pair and uses request index only to distinguish repeated positions. | Test |
 
+### Shared structural conversion
+
+CG SHALL convert structural `CheckedNodeId` values through
+`fsl_replay::structural_key`, without a second segment-conversion algorithm.
+Existing caller refusals and diagnostic labels SHALL remain unchanged.
+Document and node-held references SHALL still be resolved by their owning
+package before structural conversion; this rule admits no new segment form.
+
+| ID | Criteria | Verification |
+| --- | --- | --- |
+| FR-039-AC-12 | Through diagnostic node labeling and recorded-composite operand reconstruction, Name and nested Node segments preserve every package, path segment and ordinal. An Index, Operand or Dependency segment, directly or inside a Node segment, gives no structural key. A diagnostic keeps `<package>:[invalid path]:<ordinal>` on refusal; a recorded composite keeps `cg_composite_declaration_key` with that declaration's key as context. These consumers use `fsl_replay::structural_key`; CG contains no second structural segment converter, and its typed-node source renderer is unchanged. | Test and Inspection |
+
 ## Verification
 
 ### Reader-refusal analysis
