@@ -90,6 +90,7 @@ fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
         clocks: Default::default(),
         decode_limits: FUNCTION_PLAYBACK_LIMITS,
         package_name: "skeleton-spine".to_owned(),
+        invocation: crate::test_invocation_ref(),
         source: locked(IDENTITY, source.as_bytes()),
         dependencies,
         accounting_limits: UNLIMITED,

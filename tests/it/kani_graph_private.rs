@@ -365,6 +365,7 @@ fn graph_inputs_for<'a>(
             clocks: Default::default(),
             decode_limits: UNBOUNDED,
             package_name: "graph".to_owned(),
+            invocation: crate::test_invocation_ref(),
             source: LockedSource {
                 authority: AUTHORITY.to_owned(),
                 identity: UNIT.to_owned(),

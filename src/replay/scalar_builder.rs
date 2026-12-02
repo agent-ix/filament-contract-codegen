@@ -484,6 +484,8 @@ pub(crate) fn same_wire(left: &ReplayRequestWire, right: &ReplayRequestWire) -> 
         dependencies,
         replay_target,
         source,
+        invocation,
+        source_invocation,
         certificate,
         obligation_identity,
         backend,
@@ -501,6 +503,8 @@ pub(crate) fn same_wire(left: &ReplayRequestWire, right: &ReplayRequestWire) -> 
         && dependencies == &right.dependencies
         && replay_target == &right.replay_target
         && source == &right.source
+        && invocation == &right.invocation
+        && source_invocation == &right.source_invocation
         && certificate == &right.certificate
         && obligation_identity == &right.obligation_identity
         && backend == &right.backend

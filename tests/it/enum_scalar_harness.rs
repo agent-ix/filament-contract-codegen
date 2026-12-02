@@ -607,6 +607,7 @@ fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
                 values: 16,
             },
             package_name: "admitted-enums".to_owned(),
+            invocation: crate::test_invocation_ref(),
             source: filament_contract_codegen::LockedSource {
                 authority: "test".to_owned(),
                 identity: "admitted-enums.native".to_owned(),

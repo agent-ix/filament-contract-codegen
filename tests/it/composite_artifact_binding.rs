@@ -51,6 +51,7 @@ fn context(
                 values: 2,
             },
             package_name: "composite-agreement".to_owned(),
+            invocation: crate::test_invocation_ref(),
             source: source(),
             dependencies: vec![],
             accounting_limits: limits(),

@@ -15,12 +15,14 @@ use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
     replay, witness_entry_name, BackendId, CallSite, CallSiteRefusal, CanonicalAssignment,
     DeclaredDomain, DependencyEntryWire, DependencyInput, DependencyInputRefusal,
-    DisagreementCause, EnvelopeSource, FunctionSite, Identifier, MalformedTranscript, NoPayload,
-    NodeKey, NodeWireError, OccurrenceKey, QualifiedName, ReplayLimits, ReplayRefusal,
-    ReplayRequestWire, ReplayResult, ReplaySource, ReplayTarget, RequestTargetWire, ScalarLimits,
-    SourceIdentity, StateEnvironment, SuppliedLibrary, ValueParitySite, Witness, WitnessArmResult,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement, WitnessValue,
+    DisagreementCause, EnvelopeSource, FunctionSite, Identifier, InvocationDocumentRef,
+    MalformedTranscript, NoPayload, NodeKey, NodeWireError, OccurrenceKey, QualifiedName,
+    ReplayLimits, ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource, ReplayTarget,
+    RequestTargetWire, ScalarLimits, SourceIdentity, StateEnvironment, SuppliedLibrary,
+    ValueParitySite, Witness, WitnessArmResult, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+    WitnessSettlement, WitnessValue,
 };
+use ix_trace_rs::implements;
 
 use crate::{
     kani::generate::corpus::bounded_kani_corpus::BoundedCorpusCase,
@@ -52,6 +54,7 @@ pub(crate) struct ReplayHarnessIdentity {
     package_name: String,
     package_bytes: Vec<u8>,
     source_identity: SourceIdentity,
+    invocation: InvocationDocumentRef,
     function: NodeKey,
     declaration: OccurrenceKey,
 }
@@ -64,10 +67,12 @@ impl ReplayHarnessIdentity {
         )
     }
 
+    #[implements("FR-024-AC-79")]
     pub(crate) fn matches_package(&self, package: &ReplayPackage) -> bool {
         self.package_name == package.inputs.package_name
             && self.package_bytes == package.site.package
             && self.source_identity == package.inputs.source.source_identity()
+            && self.invocation == package.inputs.invocation
             && self.function == package.site.site.function
             && self.declaration == package.site.site.declaration
     }
@@ -366,6 +371,9 @@ pub struct ReplayInputs {
     pub package_name: String,
     /// The proved unit's source.
     pub source: LockedSource,
+    /// The caller-selected invocation document for this function replay. This is passed through
+    /// unchanged; it is not inferred from the function name, source identity or witness.
+    pub invocation: InvocationDocumentRef,
     /// The proved package lock's dependency selections, each with its own source.
     pub dependencies: Vec<DependencyLock>,
     /// The limits the replay run itself is charged against.
@@ -499,6 +507,7 @@ impl ReplayInputs {
     /// The request FSL replays: this lock's structural package reference, selecting
     /// `selected`, replaying `source`, with `documents` provided beside the unit's and the
     /// dependencies' sources.
+    #[implements("FR-024-AC-79")]
     pub(crate) fn wire(
         &self,
         package: fsl_replay::ReplayPackage,
@@ -507,6 +516,9 @@ impl ReplayInputs {
         obligation_identity: ObligationIdentity,
         documents: &[&[u8]],
     ) -> ReplayRequestWire {
+        let source_invocation =
+            matches!(&source, ReplaySource::Witness(_) | ReplaySource::Input(_))
+                .then(|| self.invocation.clone());
         let dependencies = self
             .dependencies
             .iter()
@@ -537,6 +549,8 @@ impl ReplayInputs {
             dependencies,
             replay_target,
             source,
+            invocation: Some(self.invocation.clone()),
+            source_invocation,
             certificate: None,
             obligation_identity,
             backend: BACKEND_IDENTITY.to_owned(),
@@ -598,6 +612,7 @@ struct KaniProofBinding {
     package_name: String,
     package_bytes: Vec<u8>,
     source_identity: SourceIdentity,
+    invocation: InvocationDocumentRef,
     function: NodeKey,
     declaration: OccurrenceKey,
 }
@@ -804,18 +819,21 @@ impl ReplayPackage {
             package_name: self.inputs.package_name.clone(),
             package_bytes: self.site.package.clone(),
             source_identity: self.inputs.source.source_identity(),
+            invocation: self.inputs.invocation.clone(),
             function: self.site.site.function.clone(),
             declaration: self.site.site.declaration.clone(),
         });
         Ok(self)
     }
 
+    #[implements("FR-024-AC-79")]
     fn matches_kani_identity(&self, identity: &KaniObligationIdentity) -> bool {
         self.kani_binding.as_ref().is_some_and(|binding| {
             &binding.identity == identity
                 && binding.package_name == self.inputs.package_name
                 && binding.package_bytes == self.site.package
                 && binding.source_identity == self.inputs.source.source_identity()
+                && binding.invocation == self.inputs.invocation
                 && binding.function == self.site.site.function
                 && binding.declaration == self.site.site.declaration
         })
@@ -833,6 +851,7 @@ impl ReplayPackage {
     ///
     /// The returned identity retains FSL's package, function and declaration identities. Passing
     /// it to a different package is rejected by [`replay_harness_counterexample`].
+    #[implements("FR-024-AC-79")]
     pub(crate) fn harness_identity(
         &self,
         module_symbol: Option<crate::core::identity::ModuleSymbol>,
@@ -850,6 +869,7 @@ impl ReplayPackage {
             package_name: self.inputs.package_name.clone(),
             package_bytes: self.site.package.clone(),
             source_identity: self.inputs.source.source_identity(),
+            invocation: self.inputs.invocation.clone(),
             function: self.site.site.function.clone(),
             declaration: self.site.site.declaration.clone(),
         })
@@ -1271,19 +1291,22 @@ pub enum BoundedCorpusReplayError {
 impl BoundedCorpusCase {
     /// Replays bounded, parsed Kani counterexample playback against this case's retained FSL package.
     ///
-    /// The caller parses the complete captured text through [`crate::parse_assertion_playback`].
+    /// The caller supplies the selected invocation document reference and parses the complete
+    /// captured text through [`crate::parse_assertion_playback`].
     /// The package is compiled from the generated unit and imported dependency source each time;
     /// the harness identity is then tied to FSL's selected function site. The replay checks the
     /// parsed source length and value count against `limits` before native execution.
     // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
     #[allow(clippy::result_large_err)]
+    #[implements("FR-024-AC-79")]
     pub fn replay_counterexample(
         &self,
+        invocation: InvocationDocumentRef,
         playback: &Playback<'_>,
         limits: WitnessDecodeLimits,
     ) -> Result<ReplayVerdict, BoundedCorpusReplayError> {
-        let package =
-            compile_corpus_fsl_package(self, limits).map_err(BoundedCorpusReplayError::Package)?;
+        let package = compile_corpus_fsl_package(self, limits, invocation)
+            .map_err(BoundedCorpusReplayError::Package)?;
         if !package.source_matches(self.artifacts.fsl_source.contents.as_bytes()) {
             return Err(BoundedCorpusReplayError::SourceMismatch);
         }
@@ -1298,8 +1321,12 @@ impl BoundedCorpusCase {
     // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
     #[allow(clippy::result_large_err)]
     pub(crate) fn fsl_source_matches_case_claim(&self) -> Result<bool, BoundedCorpusReplayError> {
-        let package = compile_corpus_fsl_package(self, unbounded_decode_limits())
-            .map_err(BoundedCorpusReplayError::Package)?;
+        let package = compile_corpus_fsl_package(
+            self,
+            unbounded_decode_limits(),
+            crate::test_invocation_ref(),
+        )
+        .map_err(BoundedCorpusReplayError::Package)?;
         if !package.source_matches(self.artifacts.fsl_source.contents.as_bytes()) {
             return Err(BoundedCorpusReplayError::SourceMismatch);
         }
@@ -1319,13 +1346,21 @@ impl BoundedCorpusCase {
         &self,
         other: &Self,
     ) -> Result<bool, BoundedCorpusReplayError> {
-        let package = compile_corpus_fsl_package(self, unbounded_decode_limits())
-            .map_err(BoundedCorpusReplayError::Package)?;
+        let package = compile_corpus_fsl_package(
+            self,
+            unbounded_decode_limits(),
+            crate::test_invocation_ref(),
+        )
+        .map_err(BoundedCorpusReplayError::Package)?;
         let identity = package
             .harness_identity(None, self.harness_symbol.clone(), Vec::new())
             .map_err(|error| BoundedCorpusReplayError::Replay(SpineReplayError::Identity(error)))?;
-        let other = compile_corpus_fsl_package(other, unbounded_decode_limits())
-            .map_err(BoundedCorpusReplayError::Package)?;
+        let other = compile_corpus_fsl_package(
+            other,
+            unbounded_decode_limits(),
+            crate::test_invocation_ref(),
+        )
+        .map_err(BoundedCorpusReplayError::Package)?;
         Ok(!identity.matches_package(&other))
     }
 
@@ -1337,13 +1372,21 @@ impl BoundedCorpusCase {
         playback: &Playback<'_>,
         other: &Self,
     ) -> Result<bool, BoundedCorpusReplayError> {
-        let package = compile_corpus_fsl_package(self, unbounded_decode_limits())
-            .map_err(BoundedCorpusReplayError::Package)?;
+        let package = compile_corpus_fsl_package(
+            self,
+            unbounded_decode_limits(),
+            crate::test_invocation_ref(),
+        )
+        .map_err(BoundedCorpusReplayError::Package)?;
         let identity = package
             .harness_identity(None, self.harness_symbol.clone(), Vec::new())
             .map_err(|error| BoundedCorpusReplayError::Replay(SpineReplayError::Identity(error)))?;
-        let other = compile_corpus_fsl_package(other, unbounded_decode_limits())
-            .map_err(BoundedCorpusReplayError::Package)?;
+        let other = compile_corpus_fsl_package(
+            other,
+            unbounded_decode_limits(),
+            crate::test_invocation_ref(),
+        )
+        .map_err(BoundedCorpusReplayError::Package)?;
         replay_harness_counterexample(&identity, playback, &other)
             .map(|verdict| {
                 verdict == ReplayVerdict::EvidenceFailure(EvidenceFailureCause::PackageIdentity)
@@ -1358,8 +1401,12 @@ impl BoundedCorpusCase {
         &self,
         playback: &Playback<'_>,
     ) -> Result<bool, BoundedCorpusReplayError> {
-        let package = compile_corpus_fsl_package(self, unbounded_decode_limits())
-            .map_err(BoundedCorpusReplayError::Package)?;
+        let package = compile_corpus_fsl_package(
+            self,
+            unbounded_decode_limits(),
+            crate::test_invocation_ref(),
+        )
+        .map_err(BoundedCorpusReplayError::Package)?;
         let Ok(harness) = crate::core::identity::HarnessSymbol::try_from("another_harness") else {
             return Ok(false);
         };
@@ -1377,9 +1424,11 @@ impl BoundedCorpusCase {
     }
 }
 
+#[implements("FR-024-AC-79")]
 fn compile_corpus_fsl_package(
     case: &BoundedCorpusCase,
     decode_limits: WitnessDecodeLimits,
+    invocation: InvocationDocumentRef,
 ) -> Result<ReplayPackage, ReplayPackageError> {
     use fsl_replay::{ReplayLimits, ScalarLimits};
     use std::collections::BTreeMap;
@@ -1400,6 +1449,7 @@ fn compile_corpus_fsl_package(
             clocks: Default::default(),
             decode_limits,
             package_name: PACKAGE_NAME.to_owned(),
+            invocation,
             source: LockedSource {
                 authority: "agent-ix".to_owned(),
                 identity: case.artifacts.fsl_source.path.clone(),
@@ -1918,6 +1968,7 @@ mod tests {
                 values: 1024,
             },
             package_name: package_name.to_owned(),
+            invocation: crate::test_invocation_ref(),
             source: LockedSource {
                 authority: "agent-ix".to_owned(),
                 identity: "unit".to_owned(),
@@ -2050,7 +2101,13 @@ mod tests {
 
     /// A producer packet is admitted and bound to the independent function claim before
     /// request construction. Shape-valid packets for another source, package or subject refuse.
-    #[trace("FR-016-AC-28", "FR-024-AC-43", "FR-024-AC-46", "TC-035")]
+    #[trace(
+        "FR-016-AC-28",
+        "FR-024-AC-43",
+        "FR-024-AC-46",
+        "FR-024-AC-79",
+        "TC-035"
+    )]
     #[test]
     fn tc_035_function_request_requires_its_producer_packet() {
         let package = package();
@@ -2067,6 +2124,14 @@ mod tests {
         assert_eq!(
             request.replay_target.occurrence_key.as_ref(),
             packet.occurrence_key.as_ref()
+        );
+        assert_eq!(
+            request.invocation.as_ref(),
+            Some(&package.inputs.invocation)
+        );
+        assert_eq!(
+            request.source_invocation.as_ref(),
+            Some(&package.inputs.invocation)
         );
         let readback = ReplayRequest::decode(request, package.inputs.replay_limits)
             .expect("FSL reads the packet-backed request");
@@ -2431,7 +2496,7 @@ mod tests {
 
     /// The function request carries FSL's selected declaration occurrence.
     /// Packet-sourced provenance is a separate FR-024-AC-43 obligation.
-    #[trace("TC-035")]
+    #[trace("FR-024-AC-79", "TC-035")]
     #[test]
     fn tc_035_function_request_carries_selected_site_and_occurrence() {
         let package = package();
@@ -2451,6 +2516,14 @@ mod tests {
         assert_eq!(
             request.replay_target.occurrence_key.as_ref(),
             Some(&package.site.site.declaration)
+        );
+        assert_eq!(
+            request.invocation.as_ref(),
+            Some(&package.inputs.invocation)
+        );
+        assert_eq!(
+            request.source_invocation.as_ref(),
+            Some(&package.inputs.invocation)
         );
     }
 
@@ -2615,7 +2688,7 @@ mod tests {
     /// FSL's selected function node, rather than parameter text or source position, supplies
     /// the identity. A second function with the same parameters has another producer identity;
     /// adding a blank line and an unrelated declaration leaves the selected one unchanged.
-    #[trace("FR-016-AC-27", "FR-016-AC-28", "TC-026")]
+    #[trace("FR-016-AC-27", "FR-016-AC-28", "FR-024-AC-79", "TC-026")]
     #[test]
     fn tc_026_producer_identity_tracks_the_selected_function_node() {
         let source = format!(
@@ -2638,6 +2711,23 @@ mod tests {
             first.site.site.obligation_identity(),
             selected_after_edit.site.site.obligation_identity(),
             "source position and an unrelated declaration do not rekey the selected function"
+        );
+
+        let harness = first
+            .harness_identity(
+                None,
+                crate::core::identity::HarnessSymbol::try_from("h")
+                    .expect("fixture harness name is valid"),
+                vec![binding("a"), binding("b")],
+            )
+            .expect("the fixture harness binds the selected function");
+        let mut alternate_inputs = first.inputs.clone();
+        alternate_inputs.invocation.identity.push_str("-other");
+        let alternate = ReplayPackage::new(alternate_inputs, "f")
+            .expect("the same source and function compile with a separately selected invocation");
+        assert!(
+            !harness.matches_package(&alternate),
+            "a harness identity cannot be reused with another invocation selection"
         );
     }
 
