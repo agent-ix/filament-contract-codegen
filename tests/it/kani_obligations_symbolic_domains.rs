@@ -695,6 +695,8 @@ fn replay_collection_function(
     .expect("FSL writes the environment through its authoritative builder");
 
     let request = ReplayRequestWire {
+        invocation: Some(crate::test_invocation_ref()),
+        source_invocation: Some(crate::test_invocation_ref()),
         package: fsl_replay::ReplayPackage::read(&site.package, u64::MAX).unwrap(),
         profile_selections: Vec::new(),
         dependencies: Vec::new(),

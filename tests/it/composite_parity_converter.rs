@@ -214,6 +214,8 @@ fn public_composite_fixture() -> PublicCompositeFixture {
     };
     let obligation = parity_obligation(&preimage).expect("the public preimage encodes");
     let wire = ReplayRequestWire {
+        invocation: Some(crate::test_invocation_ref()),
+        source_invocation: Some(crate::test_invocation_ref()),
         package: fsl_replay::ReplayPackage::read(compiled.bytes(), u64::MAX).unwrap(),
         profile_selections: Vec::new(),
         dependencies: Vec::new(),

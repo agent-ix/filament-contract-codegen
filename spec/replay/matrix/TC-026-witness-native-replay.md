@@ -85,6 +85,8 @@ Build a replay
 package from a lock that selects one library identity twice and has no other defect (AC-24).
 Build a replay package for a library whose clause uses the clock `lib-ms` with `ReplayInputs.clocks` empty, then with a `dependencies` row for `lib-ms`; do the same for a program clause on `prog-ms` with a `program` row and with the same row filed under `dependencies`; then give each namespace a row whose configuration is malformed (FR-016-AC-31).
 
+For FR-024-AC-79, build otherwise-identical function replay packages with two caller-selected four-label invocation references. Assert that the package's harness identity retains the selected reference and matches only the package built with that same selection. The identity comparison must not reconstruct the invocation from the function, source, occurrence, obligation or witness.
+
 ## Expected Results
 
 The schema follows the persisted argument order, which is the emission
@@ -120,6 +122,7 @@ before dispatch. Every request-only mismatch, including another valid
 provisioned source under the same imported identity, yields a typed CG
 selection-mismatch refusal without FSL dispatch or a replay verdict; the
 unchanged request passes the guard (FR-016-AC-30).
+The harness identity is equal only when its caller-selected invocation reference is equal (FR-024-AC-79).
 A lock whose only defect is a repeated dependency identity is refused with
 `DependencyLockError::Input`, code `invalid_package`, cause `conflicting-definition`, and the
 error has no `Duplicate` variant (AC-24, planned).

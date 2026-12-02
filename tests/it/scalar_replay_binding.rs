@@ -77,6 +77,7 @@ pub(super) fn context(fixture: &ReplayFixture) -> OriginalScalarContext {
                 values: 2,
             },
             package_name: "scalar-playback".to_owned(),
+            invocation: crate::test_invocation_ref(),
             source: source.clone(),
             dependencies: vec![],
             accounting_limits: fixture.harness.original_scalar_limits().unwrap(),

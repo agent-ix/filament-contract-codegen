@@ -250,6 +250,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
                 values: 2,
             },
             package_name: "scalar-playback".to_owned(),
+            invocation: crate::test_invocation_ref(),
             source: source.clone(),
             dependencies: vec![],
             accounting_limits: mutant.original_scalar_limits().unwrap(),

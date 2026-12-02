@@ -92,6 +92,7 @@ fn inputs(source: &str) -> ReplayInputs {
         clocks: Default::default(),
         decode_limits: crate::unbounded_decode_limits(),
         package_name: "original-eq".to_owned(),
+        invocation: crate::test_invocation_ref(),
         source: LockedSource {
             authority: "test".to_owned(),
             identity: "original-eq.native".to_owned(),

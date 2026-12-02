@@ -47,6 +47,15 @@ pub(crate) const fn unbounded_decode_limits() -> filament_contract_codegen::Witn
     }
 }
 
+pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
+    fsl_replay::InvocationDocumentRef {
+        authority: "agent-ix".to_owned(),
+        identity: "test:invocation-document".to_owned(),
+        revision_namespace: "test".to_owned(),
+        revision: "fixture-1".to_owned(),
+    }
+}
+
 mod admitted_composite_equality;
 #[path = "../admitted_composite_support/fixture.rs"]
 mod admitted_composite_fixture;

@@ -81,6 +81,7 @@ fn fixture_in(
                 values: 1024,
             },
             package_name: "composite-agreement".to_owned(),
+            invocation: crate::test_invocation_ref(),
             source: source(),
             dependencies: vec![],
             accounting_limits: limits(work),

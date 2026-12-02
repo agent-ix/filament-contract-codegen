@@ -498,6 +498,7 @@ failure-preserving envelopes, and that the generator holds no copy of FSL's repl
     to another settlement, swallowing it, or mapping `Fault` to a defect fails the request-refusal
     case.
 51. (FR-024-AC-78.) Every path built from `ReplayInputs` takes the recorded clock rows through `RequestClocks::for_replay`; a malformed row is refused as `DependencyLockError::Clock` before the call site (the `tc_026_a_malformed_clock_row_is_refused_before_replay` control, shared with FR-016-AC-31).
+52. (FR-024-AC-79.) Build a function replay from `ReplayInputs` with an explicit four-label invocation document reference. For both a packet-backed `Witness` request and an `Input` request, assert that `replay.invocation` and `replay.source.invocation` equal that exact reference. Change only the selected invocation in an otherwise-identical package and show the original Kani harness identity does not match it. The request builder receives this selector from its caller and does not derive it from the function, source, occurrence, obligation or witness.
 
 ## Status
 

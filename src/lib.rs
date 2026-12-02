@@ -60,6 +60,17 @@ pub(crate) fn call_site_context() -> &'static fsl_replay::CallSiteContext {
     CALL_SITE_CONTEXT.get_or_init(fsl_replay::CallSiteContext::new)
 }
 
+/// Returns the explicit four-label invocation reference shared by test fixtures.
+#[cfg(test)]
+pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
+    fsl_replay::InvocationDocumentRef {
+        authority: "agent-ix".to_owned(),
+        identity: "test:invocation-document".to_owned(),
+        revision_namespace: "test".to_owned(),
+        revision: "fixture-1".to_owned(),
+    }
+}
+
 // The replay subsystem.
 mod replay;
 // The evidence subsystem.

@@ -639,6 +639,7 @@ fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
                 values: 16,
             },
             package_name: "float-row".to_owned(),
+            invocation: crate::test_invocation_ref(),
             source: filament_contract_codegen::LockedSource {
                 authority: "test".to_owned(),
                 identity: "float-row.native".to_owned(),
