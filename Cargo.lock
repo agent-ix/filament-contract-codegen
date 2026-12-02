@@ -579,10 +579,11 @@ dependencies = [
 [[package]]
 name = "filament-contract-runtime"
 version = "0.1.1"
-source = "git+https://github.com/agent-ix/filament-contract-runtime?rev=ddfce2b0ff8a76941171439b8c001db2f173e0ba#ddfce2b0ff8a76941171439b8c001db2f173e0ba"
+source = "git+https://github.com/agent-ix/filament-contract-runtime?rev=f58514a505126f8d0bfe871bbf6334e8a222d08c#f58514a505126f8d0bfe871bbf6334e8a222d08c"
 dependencies = [
- "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=13159a2df16631f659f60b1e0b841000902d49df)",
- "filament-semantic-value 0.1.5 (git+https://github.com/agent-ix/filament-semantic-value?rev=5ba6fef1c1172184acded15e58a06d64846a3e99)",
+ "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=36ac251c28d5f67e2efce4e594fd331b974a6fc1)",
+ "filament-semantic-value 0.1.5 (git+https://github.com/agent-ix/filament-semantic-value?rev=9002b84ce8e551a04b7aef01c5a2d268ade7e25c)",
+ "ix-trace-rs 0.1.2",
  "proptest",
 ]
 
@@ -2231,7 +2232,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys",
