@@ -673,7 +673,16 @@ fn each_clause_claim_carrying_its_own_resolved_key_is_admitted() {
     let claim_a = two.claim(&two.a, key_a(), two.read_a(10));
     let claim_b = two.claim(&two.b, key_b(), two.read_b());
     let outcome = two.request(&claim_a, &claim_b);
-    assert!(is_supported(&outcome, 0), "B: {:?}", outcome.records()[0]);
+    assert!(
+        is_supported(&outcome, 0),
+        "B: {:?}; retained canonical: {:?}; converted canonical: {:?}; independent hand key: {:?}",
+        outcome.records()[0],
+        two.package.structural_key(&two.b),
+        two.package
+            .structural_key(&two.b)
+            .map(fsl_replay::structural_key),
+        claim_b.obligation.node(),
+    );
     assert!(is_supported(&outcome, 1), "A: {:?}", outcome.records()[1]);
     assert_eq!(
         emitted_obligations(&outcome),
