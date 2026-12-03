@@ -569,6 +569,101 @@ fn live_generated_campaign_retains_clause_result_without_fsl_identity() {
 }
 
 #[test]
+#[trace("TC-006", "FR-004-AC-10", "FR-267-AC-4")]
+fn missing_campaign_receipt_retains_bound_v2_result_without_qualification() {
+    use filament_contract_codegen::{
+        run_live_bound_coverage, BoundOracleGeneration, LiveBoundCoverageError,
+        LiveBoundCoverageLimits,
+    };
+    use fsl_replay::spine::{
+        write_clause_run_result, ClauseDisposition, ClauseRunReport, NativeRunResult, RunBinding,
+    };
+    use fsl_replay::{OccurrenceKey, Origin, Role, WireGraph};
+    use fsl_replay::SettlementBasis;
+
+    let (package, clause, occurrence) =
+        super::v2_integer_comparison_admission::admitted("self.balance >= pre(self.balance)");
+    let graph = WireGraph::new(
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .map(|node| &node.node_id),
+    )
+    .expect("the admitted package graph resolves its identities");
+    let claim = OccurrenceKey::new(
+        graph.key(&clause).expect("the selected clause has a node key"),
+        Origin::new(Role::new("claim"), occurrence.ordinal),
+    );
+    let package_id = filament_contract_model::ContractSourceV1 {
+        name: package.name().to_owned().into(),
+        lock: package.lock().clone(),
+    };
+    let wire = write_clause_run_result(&ClauseRunReport {
+        binding: Some(Box::new(RunBinding {
+            package_id: package_id.clone(),
+            claim: Some(claim.clone()),
+        })),
+        disposition: ClauseDisposition::MissingName {
+            name: "Absent".to_owned(),
+        },
+        usage: Default::default(),
+        basis: SettlementBasis::Unavailable,
+        witness: None,
+        state_clause_counterexample: None,
+        frame_field_values: None,
+        consequent_source_events: Default::default(),
+        finite_window: None,
+        counterexample: None,
+        decisive: None,
+        authenticated_temporal_selection: None,
+        refused_at: None,
+        ledger: None,
+    })
+    .expect("the bound /2 result is valid");
+    let (consumer_package, generated) = generate(&projection("coverage/no-campaign", &[], true));
+    assert!(matches!(generated, BoundOracleGeneration::NoExecutable(_)));
+
+    let run = run_live_bound_coverage(
+        &consumer_package,
+        &generated,
+        wire.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 16 * 1024,
+            max_decoded_working_bytes: 256 * 1024,
+        },
+    )
+    .expect("the reader accepts the valid result and returns a structured campaign refusal");
+
+    assert!(!run.producer_was_live());
+    assert!(!run.has_qualified_measurements());
+    assert!(run.analysis().is_none());
+    assert!(matches!(
+        run.producer_error(),
+        Some(LiveBoundCoverageError::AbsentProducerReceipt {
+            association: "campaign and generated artifacts",
+            detail: "the executable population is empty",
+        })
+    ));
+    assert!(run
+        .producer_error()
+        .expect("the absent producer receipt is diagnosed")
+        .to_string()
+        .contains("absent producer/artifact receipt"));
+    let NativeRunResult::Clause(result) = run.fsl_result() else {
+        panic!("the typed FSL outcome is retained after the campaign refusal");
+    };
+    assert_eq!(result.stage(), "select");
+    assert_eq!(result.category(), "refusal");
+    assert_eq!(result.code(), Some("missing_declaration"));
+    assert_eq!(result.cause(), Some("missing-name"));
+    assert_eq!(result.basis(), "unavailable");
+    assert_eq!(result.truth(), None);
+    assert_eq!(result.package_id(), Some(&package_id));
+    assert_eq!(result.claim(), Some(&claim));
+}
+
+#[test]
 #[trace("TC-006", "FR-004-AC-10", "FR-011-AC-18")]
 fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
     use filament_contract_codegen::{
