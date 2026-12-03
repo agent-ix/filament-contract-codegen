@@ -1,7 +1,7 @@
 # IR-705 native CG integration map
 
 The original CG profiles use the existing `Int[0,9]` increment fixture, not a
-new bounded model. `tests/exact_scalar_support/package.rs` owns that QSL
+new bounded model. `tests/exact_scalar_support/package.rs` owns that FSL
 package and checked claim. `tests/it/kani_obligations.rs` obtains the original
 public routed scalar harness through `routed_scalar_increment_with_artifacts()`.
 
@@ -11,7 +11,7 @@ public routed scalar harness through `routed_scalar_increment_with_artifacts()`.
 | TC-027 bound mutant | The same public harness; only its independent result bound changes. | The private fault-injection control changes the independent harness assertion from 9 to 5 while retaining both original draw intervals, the semantic result domain 0..9 and the routed native oracle. The generated sound assertion must falsify, and the existing scalar decoder must return original-domain values. |
 | TC-025 arithmetic mutant | `tests/it/kani_scalar_native_private.rs` obtains the same public harness, then privately seals one Add-to-Subtract source fault for the existing bounded executor. | Keep the original source identity, semantic domain, independent Add expectation and Meter limits. The compiled mutant must falsify and replay a decoded original-domain witness. |
 
-The QSL V2 clause qualification uses `tests/state_frame_support/native_twin.rs`
+The FSL V2 clause qualification uses `tests/state_frame_support/native_twin.rs`
 and `tests/it/kani_obligations_state_frame.rs`. Its current path is
 `src/oracle/clause.rs` into `src/kani/generate/clause/v2.rs`. Native clause
 selection must preserve its admitted `[0,1000]` parameter domain and all

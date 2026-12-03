@@ -13,19 +13,19 @@ kani`. Every job ended well inside the 10 minute probe cap.
 
 ## Corpus
 
-A V1-draft QSL source (`filament.value.complete/v1`), functions over `Float64[nearest-even]` and
+A V1-draft FSL source (`filament.value.complete/v1`), functions over `Float64[nearest-even]` and
 `Float32[nearest-even]` parameters whose body is `filament::value::ieee::numericEqual(a, b)`,
-`totalOrder(a, b)` or `bitIdentical(a, b)`, compiled by QSL, admitted by Contract IR, lowered through
-`generate_routed` by CG. QSL main at the time of the run (`f32450ae9`) admits float parameters, the operators `=` and `!=`
+`totalOrder(a, b)` or `bitIdentical(a, b)`, compiled by FSL, admitted by Contract IR, lowered through
+`generate_routed` by CG. FSL main at the time of the run (`f32450ae9`) admits float parameters, the operators `=` and `!=`
 (lowered to `filament.op.ieee.numeric_equal`), the three relation intrinsics, `+ - * /` over one
 width, and `convert` to `Rational` (its `fsl-replay` tests `compile_ieee_profile` and the fixtures
 under `fsl-replay/tests/fixtures/ieee_float`). A float ordering operator lowers to three
 `numeric_equal` nodes and one `total_order`, so it is not one row node. A float literal enters as a
 bit-constructor value node and is not a drawn parameter: this row refuses such an operand with
-`float.literal_operand`, and an expression operand with `float.operand_not_parameter`. QSL types a
+`float.literal_operand`, and an expression operand with `float.operand_not_parameter`. FSL types a
 bare `Float64` as `exact`-pinned, so an operand with no `float_rounding` bound is only reachable as
-hand-edited Contract IR. The `ir260-float-source` branch of QSL (a commutativity case through
-`convert<Rational[...]>(a + b)`) is not on QSL main, and its operation is float addition, which this
+hand-edited Contract IR. The `ir260-float-source` branch of FSL (a commutativity case through
+`convert<Rational[...]>(a + b)`) is not on FSL main, and its operation is float addition, which this
 row refuses. The QSL-948 source admission the ticket comments name has therefore landed for the
 comparison case run here; no synthetic IR is used anywhere in this evidence.
 
@@ -56,7 +56,7 @@ expected side that reads the bit patterns directly (an exponent and fraction cla
 | numeric_equal float32 with its cover forced unreachable | `CoverUnsatisfied` (0 of 1), not Verified | 3.2 | 348 |
 
 Each mutant asserts that the replaced text occurs in the routed harness and that the replacement
-changed it. The replayed counterexample is decoded to exact `u64` bit patterns and evaluated by QSL's
+changed it. The replayed counterexample is decoded to exact `u64` bit patterns and evaluated by FSL's
 `replay` over `WitnessValue::Float64`; the owner's answer is numeric equality and differs from the
 mutant's bit identity on that witness.
 

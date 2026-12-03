@@ -9,7 +9,7 @@ lane (`concrete_playback_refuses_unsealed_sources_and_bounds_the_launch` in `src
 ## What is exercised
 
 - Fixture, harness, subject and owners are those of `ir1509-kani-clause-controls.md`: the clause
-  `result = (amount < 1000 implies amount + 1 <= 1000)` over `amount: Int[0, 1000]` compiled from the QSL source
+  `result = (amount < 1000 implies amount + 1 <= 1000)` over `amount: Int[0, 1000]` compiled from the FSL source
   of `Twin::with_bounded_amount_implication`, the sealed harness `negotiate_kani_native_obligations` generates,
   and the test-written `crate::subject` calling `filament_contract_runtime::operators::implies_short_circuit`.
   The plus-one mutant is the isolated copy of the locked filament-exact checkout with
@@ -57,14 +57,14 @@ It passed in 0.03 s, the check reporting the live `sh` process before it was sto
 
 ## Impossible-precondition control (FR-015-AC-126)
 
-`tc_025_real_kani_runner_reports_an_impossible_precondition_as_cover_unsatisfied` lowers the QSL precondition
+`tc_025_real_kani_runner_reports_an_impossible_precondition_as_cover_unsatisfied` lowers the FSL precondition
 `other > 1000` over `other: Int[0, 1000]` and runs the installed Kani: `CoverUnsatisfied { satisfied: 0, total: 1 }`
 in 6.2 s, 1536 successful checks of 1558, no failed check, under the 24 GiB scope. It is neither resource exhaustion
 nor a vacuous `Verified`.
 
 ## Produced-result domain (FR-025-AC-13)
 
-The QSL postcondition `result >= 0` over the declared result `Int[0, 1000]` is lowered to a result-bearing harness
+The FSL postcondition `result >= 0` over the declared result `Int[0, 1000]` is lowered to a result-bearing harness
 whose subject `check() -> i64` draws nothing. Installed Kani 0.68.0, 24 GiB scope, one at a time:
 
 | Test | Subject returns | Outcome | Wall |
@@ -75,7 +75,7 @@ whose subject `check() -> i64` draws nothing. Installed Kani 0.68.0, 24 GiB scop
 ## Not established
 
 - The 16 GiB cap was not exercised; the runs used the 24 GiB cgroup.
-- A subject compiled by the pipeline from QSL source (owner IR-1509, parked behind QSL-1899, which waits on IR-1528).
+- A subject compiled by the pipeline from FSL source (owner IR-1509, parked behind QSL-1899, which waits on IR-1528).
 - The IR-948 V2 pre/post/invariant profiles of FR-015-AC-126 (owner IR-948).
 - The memory ceiling is not applied by the runner (ADR-007), so the playback outcome records none.
 - The playback peak is a scope-cumulative figure, not a per-process maximum.
