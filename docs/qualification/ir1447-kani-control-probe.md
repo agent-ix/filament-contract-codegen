@@ -68,7 +68,7 @@ falsified in 0.02 s, but it is not a Contract IR form and is not in the table.
   `ir1022-kani-clause-measurements.md` and was not probed. The real measurement belongs to the delivering ticket.
 - A `case` scrutinee in Contract IR is a `union` (QSpec FR-440 and FR-322 `union_arms`, enforced at admission
   by filament-contract-ir FR-038), one arm per member in declaration order. No integer-range `case` reaches CG,
-  and a FSL `enum` is the separate `enum` family and is never a `case` scrutinee. The spec therefore lowers
+  and an FSL `enum` is the separate `enum` family and is never a `case` scrutinee. The spec therefore lowers
   only arity-0 unions and refuses a union with a payload member (FR-015-AC-162).
 - The union is probed as a plain index; FR-025-AC-19 (PLANNED, IR-1447) adds the missing subject-ABI row for it.
 - Not probed: payload-carrying union members, non-native branch values, nesting beyond one `let` over one `if`,
