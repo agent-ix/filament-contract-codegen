@@ -429,11 +429,19 @@ fn complete_bound_package_is_observed_against_actual_native_llvm() {
 }
 
 #[test]
-#[trace("TC-006", "FR-004-AC-10", "FR-004-AC-14")]
-fn live_generated_campaign_binds_only_its_direct_export() {
+#[trace(
+    "TC-006",
+    "FR-004-AC-10",
+    "FR-004-AC-13",
+    "FR-004-AC-14",
+    "FR-267-AC-9"
+)]
+fn live_command_error_stays_typed_non_success_with_a_live_campaign() {
     use filament_contract_codegen::{
         run_live_bound_coverage, LiveBoundCoverageLimits, LiveFslOutcomeKind,
     };
+    use fsl_replay::spine::NativeRunResult;
+    use quire_canonical::Node;
 
     let (package, generated) = generate(&projection("coverage/live-binding", &expressions(), true));
     let fsl_command_error = serde_json::to_vec(&json!({
@@ -462,18 +470,49 @@ fn live_generated_campaign_binds_only_its_direct_export() {
     assert!(run.producer_was_live());
     assert!(!run.has_qualified_measurements());
     assert!(run.analysis().is_none());
+
+    let NativeRunResult::CommandError(command_error) = run.fsl_result() else {
+        panic!("the strict FSL reader's command-error variant must be retained");
+    };
+    assert_eq!(command_error.stage(), "profile");
+    assert_eq!(command_error.code(), "unknown_edition");
+    assert_eq!(command_error.cause(), Some("unsupported-selection"));
+    assert_eq!(command_error.message(), "profile command failed");
+    let details = command_error.details();
+    assert!(matches!(
+        details.get("phase").unwrap().node(),
+        Node::String("profile")
+    ));
+    assert!(matches!(
+        details.get("code").unwrap().node(),
+        Node::String("unknown_edition")
+    ));
+    assert!(matches!(
+        details.get("path").unwrap().node(),
+        Node::String("program.native")
+    ));
 }
 
 #[test]
-#[trace("TC-006", "FR-004-AC-10", "FR-004-AC-14")]
-fn live_generated_campaign_returns_clause_observations_without_a_receipt() {
+#[trace(
+    "TC-006",
+    "FR-004-AC-10",
+    "FR-004-AC-13",
+    "FR-004-AC-14",
+    "FR-267-AC-9"
+)]
+fn live_generated_campaign_retains_clause_result_without_fsl_identity() {
     use filament_contract_codegen::{
         run_live_bound_coverage, BoundAnalysisState, LiveBoundCoverageLimits, LiveFslOutcomeKind,
     };
-    use fsl_replay::spine::{write_clause_run_result, ClauseDisposition, ClauseRunReport};
+    use fsl_replay::spine::{
+        write_clause_run_result, ClauseDisposition, ClauseRunReport, NativeRunResult,
+    };
     use fsl_replay::SettlementBasis;
 
     let (package, generated) = generate(&projection("coverage/live-clause", &expressions(), true));
+    // This omits FSL's package_id/claim identity. It does not omit the separate
+    // CG producer/artifact binding receipt created by the live runner.
     let wire = write_clause_run_result(&ClauseRunReport {
         binding: None,
         disposition: ClauseDisposition::MissingName {
@@ -508,6 +547,16 @@ fn live_generated_campaign_returns_clause_observations_without_a_receipt() {
     assert_eq!(run.fsl_outcome_kind(), LiveFslOutcomeKind::Clause);
     assert!(run.producer_was_live());
     assert!(!run.has_qualified_measurements());
+    let NativeRunResult::Clause(clause_run) = run.fsl_result() else {
+        panic!("the strict FSL reader's clause-run variant must be retained");
+    };
+    assert_eq!(clause_run.stage(), "select");
+    assert_eq!(clause_run.category(), "refusal");
+    assert_eq!(clause_run.code(), Some("missing_declaration"));
+    assert_eq!(clause_run.cause(), Some("missing-name"));
+    assert_eq!(clause_run.truth(), None);
+    assert_eq!(clause_run.basis(), "unavailable");
+    assert!(!clause_run.has_witness());
     let analysis = run
         .analysis()
         .expect("a clause result retains observations");
