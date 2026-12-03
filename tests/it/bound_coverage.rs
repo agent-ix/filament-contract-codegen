@@ -434,7 +434,9 @@ fn complete_bound_package_is_observed_against_actual_native_llvm() {
     "FR-004-AC-10",
     "FR-004-AC-13",
     "FR-004-AC-14",
-    "FR-267-AC-9"
+    "FR-267-AC-5",
+    "FR-267-AC-9",
+    "FR-004-AC-12"
 )]
 fn live_command_error_stays_typed_non_success_with_a_live_campaign() {
     use filament_contract_codegen::{
@@ -499,7 +501,9 @@ fn live_command_error_stays_typed_non_success_with_a_live_campaign() {
     "FR-004-AC-10",
     "FR-004-AC-13",
     "FR-004-AC-14",
-    "FR-267-AC-9"
+    "FR-267-AC-5",
+    "FR-267-AC-9",
+    "FR-004-AC-12"
 )]
 fn live_generated_campaign_retains_clause_result_without_fsl_identity() {
     use filament_contract_codegen::{
@@ -569,7 +573,157 @@ fn live_generated_campaign_retains_clause_result_without_fsl_identity() {
 }
 
 #[test]
-#[trace("TC-006", "FR-004-AC-10", "FR-267-AC-4")]
+#[trace("TC-006", "FR-267-AC-5", "FR-004-AC-12")]
+fn live_campaign_retains_decisive_clause_basis_and_witness() {
+    use filament_contract_codegen::{run_live_bound_coverage, LiveBoundCoverageLimits};
+    use filament_exact::{Integer, Value};
+    use fsl_replay::spine::{
+        write_clause_run_result, ClauseDisposition, ClauseRunReport, NativeRunResult, RunBinding,
+    };
+    use fsl_replay::SettlementBasis;
+    use fsl_replay::{
+        CallOutcome, CallValue, DecidingElement, ObservationIdentity, OccurrenceKey, Origin, Role,
+        RuntimeValuePath, SeparatingWitnessRecord, ValuePathStep, ValuePathSubject, WireGraph,
+    };
+
+    let (package, generated) = generate(&projection(
+        "coverage/decisive-result",
+        &expressions(),
+        true,
+    ));
+    let (receipt_package, receipt_clause, receipt_occurrence) =
+        super::v2_integer_comparison_admission::admitted("self.balance >= pre(self.balance)");
+    let resolved = receipt_package.resolved_graph();
+    let graph = WireGraph::new(resolved.nodes.iter().map(|node| &node.node_id))
+        .expect("the admitted V2 receipt package graph resolves its identities");
+    let occurrence = OccurrenceKey::new(
+        graph
+            .key(&receipt_clause)
+            .expect("the witness occurrence has a package node key"),
+        Origin::new(Role::new("claim"), receipt_occurrence.ordinal),
+    );
+    let package_id = filament_contract_model::ContractSourceV1 {
+        name: receipt_package.name().to_owned().into(),
+        lock: receipt_package.lock().clone(),
+    };
+    let wire = write_clause_run_result(&ClauseRunReport {
+        binding: Some(Box::new(RunBinding {
+            package_id: package_id.clone(),
+            claim: Some(occurrence.clone()),
+        })),
+        disposition: ClauseDisposition::Evaluate(CallOutcome::Completed(CallValue::Boolean(false))),
+        usage: Default::default(),
+        basis: SettlementBasis::DecisiveCounterexample,
+        witness: Some(SeparatingWitnessRecord {
+            quantifier: Some(occurrence.clone()),
+            deciding_comparison: None,
+            operands: None,
+            decision_path: None,
+            deciding_element: DecidingElement::Value(Value::Integer(Integer::from(600_i64))),
+            index: Some(1),
+            value_path: RuntimeValuePath {
+                observation: ObservationIdentity {
+                    authority: "test".to_owned(),
+                    identity: "decisive-run".to_owned(),
+                },
+                subject: ValuePathSubject::Built(occurrence),
+                steps: vec![ValuePathStep::Index(1)],
+            },
+            trace_position: None,
+        }),
+        state_clause_counterexample: None,
+        frame_field_values: None,
+        consequent_source_events: Default::default(),
+        finite_window: None,
+        counterexample: None,
+        decisive: None,
+        authenticated_temporal_selection: None,
+        refused_at: None,
+        ledger: None,
+    })
+    .expect("the typed decisive clause result is valid");
+
+    let run = run_live_bound_coverage(
+        &package,
+        &generated,
+        wire.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 16 * 1024,
+            max_decoded_working_bytes: 256 * 1024,
+        },
+    )
+    .expect("the matching producer receipt retains the FSL result");
+
+    assert!(run.producer_was_live(), "{:?}", run.producer_error());
+    assert!(!run.has_qualified_measurements());
+    let NativeRunResult::Clause(result) = run.fsl_result() else {
+        panic!("the strict reader retains its typed clause variant");
+    };
+    assert_eq!(result.package_id(), Some(&package_id));
+    assert_eq!(result.stage(), "evaluate");
+    assert_eq!(result.category(), "violation");
+    assert_eq!(result.truth(), Some(false));
+    assert_eq!(result.basis(), "decisive-counterexample");
+    assert!(result.has_witness());
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-12")]
+fn live_reader_refuses_legacy_and_contradictory_command_error_shapes() {
+    use filament_contract_codegen::{
+        run_live_bound_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits,
+    };
+
+    let (package, generated) = generate(&projection("coverage/strict-reader", &[], true));
+    let valid = json!({
+        "format": "native-run-result/2",
+        "stage": "profile",
+        "cause": "unsupported-selection",
+        "code": "unknown_edition",
+        "message": "profile command failed",
+        "details": {"phase": "profile", "code": "unknown_edition", "path": "program.native"},
+        "basis": "unavailable"
+    });
+    let limits = LiveBoundCoverageLimits {
+        max_encoded_input_bytes: 4096,
+        max_decoded_working_bytes: 64 * 1024,
+    };
+
+    let mut legacy = valid.clone();
+    legacy["format"] = json!("native-run-result/1");
+    let legacy = serde_json::to_vec(&legacy).unwrap();
+    assert!(matches!(
+        run_live_bound_coverage(&package, &generated, legacy.as_slice(), limits),
+        Err(LiveBoundCoverageError::FslWire(_))
+    ));
+
+    let mut contradictory = valid.clone();
+    contradictory["basis"] = json!("decisive-counterexample");
+    let contradictory = serde_json::to_vec(&contradictory).unwrap();
+    assert!(matches!(
+        run_live_bound_coverage(&package, &generated, contradictory.as_slice(), limits),
+        Err(LiveBoundCoverageError::FslWire(_))
+    ));
+
+    let mut missing_basis = valid.clone();
+    missing_basis.as_object_mut().unwrap().remove("basis");
+    let missing_basis = serde_json::to_vec(&missing_basis).unwrap();
+    assert!(matches!(
+        run_live_bound_coverage(&package, &generated, missing_basis.as_slice(), limits),
+        Err(LiveBoundCoverageError::FslWire(_))
+    ));
+
+    let mut unknown_basis = valid;
+    unknown_basis["basis"] = json!("unrecognized-basis");
+    let unknown_basis = serde_json::to_vec(&unknown_basis).unwrap();
+    assert!(matches!(
+        run_live_bound_coverage(&package, &generated, unknown_basis.as_slice(), limits),
+        Err(LiveBoundCoverageError::FslWire(_))
+    ));
+}
+
+#[test]
+#[trace("TC-006", "FR-004-AC-10", "FR-267-AC-4", "FR-267-AC-7")]
 fn missing_campaign_receipt_retains_bound_v2_result_without_qualification() {
     use filament_contract_codegen::{
         run_live_bound_coverage, BoundOracleGeneration, LiveBoundCoverageError,
@@ -578,8 +732,8 @@ fn missing_campaign_receipt_retains_bound_v2_result_without_qualification() {
     use fsl_replay::spine::{
         write_clause_run_result, ClauseDisposition, ClauseRunReport, NativeRunResult, RunBinding,
     };
-    use fsl_replay::{OccurrenceKey, Origin, Role, WireGraph};
     use fsl_replay::SettlementBasis;
+    use fsl_replay::{OccurrenceKey, Origin, Role, WireGraph};
 
     let (package, clause, occurrence) =
         super::v2_integer_comparison_admission::admitted("self.balance >= pre(self.balance)");
@@ -592,7 +746,9 @@ fn missing_campaign_receipt_retains_bound_v2_result_without_qualification() {
     )
     .expect("the admitted package graph resolves its identities");
     let claim = OccurrenceKey::new(
-        graph.key(&clause).expect("the selected clause has a node key"),
+        graph
+            .key(&clause)
+            .expect("the selected clause has a node key"),
         Origin::new(Role::new("claim"), occurrence.ordinal),
     );
     let package_id = filament_contract_model::ContractSourceV1 {
