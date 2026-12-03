@@ -654,6 +654,11 @@ fn missing_campaign_receipt_retains_bound_v2_result_without_qualification() {
         panic!("the typed FSL outcome is retained after the campaign refusal");
     };
     assert_eq!(result.stage(), "select");
+    assert_eq!(result.category(), "refusal");
+    assert_eq!(result.code(), Some("missing_declaration"));
+    assert_eq!(result.cause(), Some("missing-name"));
+    assert_eq!(result.basis(), "unavailable");
+    assert_eq!(result.truth(), None);
     assert_eq!(result.package_id(), Some(&package_id));
     assert_eq!(result.claim(), Some(&claim));
 }
