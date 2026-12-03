@@ -591,19 +591,20 @@ fn live_campaign_retains_decisive_clause_basis_and_witness() {
         &expressions(),
         true,
     ));
-    let resolved = package.resolved_graph();
+    let (receipt_package, receipt_clause, receipt_occurrence) =
+        super::v2_integer_comparison_admission::admitted("self.balance >= pre(self.balance)");
+    let resolved = receipt_package.resolved_graph();
     let graph = WireGraph::new(resolved.nodes.iter().map(|node| &node.node_id))
-        .expect("the admitted package graph resolves its identities");
-    let root = &resolved.nodes[0].node_id;
+        .expect("the admitted V2 receipt package graph resolves its identities");
     let occurrence = OccurrenceKey::new(
         graph
-            .key(root)
+            .key(&receipt_clause)
             .expect("the witness occurrence has a package node key"),
-        Origin::new(Role::new("expression"), 0),
+        Origin::new(Role::new("claim"), receipt_occurrence.ordinal),
     );
     let package_id = filament_contract_model::ContractSourceV1 {
-        name: package.name().to_owned().into(),
-        lock: package.lock().clone(),
+        name: receipt_package.name().to_owned().into(),
+        lock: receipt_package.lock().clone(),
     };
     let wire = write_clause_run_result(&ClauseRunReport {
         binding: Some(Box::new(RunBinding {
