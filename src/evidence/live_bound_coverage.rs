@@ -92,7 +92,9 @@ pub enum LiveBoundCoverageError {
     NoExecutable,
     /// No campaign could be associated with the retained native result because there was no
     /// generated executable population to produce a campaign receipt.
-    #[error("campaign binding refused: absent producer/artifact receipt for {association} ({detail})")]
+    #[error(
+        "campaign binding refused: absent producer/artifact receipt for {association} ({detail})"
+    )]
     AbsentProducerReceipt {
         /// Missing producer association.
         association: &'static str,
@@ -662,6 +664,10 @@ fn v2_campaign_manifest() -> String {
 #[implements("FR-004-AC-10")]
 #[implements("FR-004-AC-14")]
 #[implements("FR-267-AC-4")]
+#[implements("FR-267-AC-5")]
+#[implements("FR-267-AC-6")]
+#[implements("FR-267-AC-7")]
+#[implements("FR-004-AC-12")]
 pub(crate) fn run_live_bound_coverage_with<R>(
     package: &BoundPackage,
     generated: &BoundOracleGeneration,
@@ -721,7 +727,11 @@ pub(crate) fn run_live_bound_coverage_with<R>(
     } else {
         None
     };
-    let consumed = consume(&invocation, analysis.as_ref());
+    // A failed producer receipt is terminal. Do not expose the invocation to a consumer after
+    // any producer, association, or analysis failure.
+    let consumed = consume_after_binding(producer_error.as_ref(), || {
+        consume(&invocation, analysis.as_ref())
+    });
     let campaign_succeeded = invocation
         .campaign_status
         .is_some_and(|status| status.success());
@@ -735,8 +745,18 @@ pub(crate) fn run_live_bound_coverage_with<R>(
             export_tool_version,
             producer_error,
         },
-        Some(consumed),
+        consumed,
     ))
+}
+
+#[implements("FR-267-AC-5")]
+#[implements("FR-267-AC-6")]
+#[implements("FR-267-AC-7")]
+fn consume_after_binding<R>(
+    producer_error: Option<&LiveBoundCoverageError>,
+    consume: impl FnOnce() -> R,
+) -> Option<R> {
+    producer_error.is_none().then(consume)
 }
 
 fn failed_run(
@@ -1413,6 +1433,9 @@ struct ProducerBinding<'a> {
 }
 
 #[implements("FR-004-AC-10")]
+#[implements("FR-267-AC-5")]
+#[implements("FR-267-AC-6")]
+#[implements("FR-267-AC-7")]
 fn validate_producer_binding(binding: ProducerBinding<'_>) -> Result<(), LiveBoundCoverageError> {
     let fail = |association, detail: &str| LiveBoundCoverageError::Producer {
         association,
@@ -1574,7 +1597,28 @@ fn spawn_capture(command: &mut Command) -> io::Result<(Child, Vec<u8>, Vec<u8>)>
 mod tests {
     use super::*;
 
-    #[ix_trace_rs::trace("TC-006", "FR-004-AC-10")]
+    #[ix_trace_rs::trace("TC-006", "FR-267-AC-5", "FR-267-AC-6", "FR-267-AC-7")]
+    #[test]
+    fn producer_refusal_is_terminal_before_consumer_callback() {
+        let error = LiveBoundCoverageError::Producer {
+            association: "generated source",
+            detail: "source bytes differ from generation".to_owned(),
+        };
+        let called = std::cell::Cell::new(false);
+
+        let consumed = consume_after_binding(Some(&error), || {
+            called.set(true);
+        });
+
+        assert!(consumed.is_none());
+        assert!(!called.get());
+        assert_eq!(
+            error.to_string(),
+            "generated source producer failed: source bytes differ from generation"
+        );
+    }
+
+    #[ix_trace_rs::trace("TC-006", "FR-004-AC-10", "FR-267-AC-5", "FR-267-AC-6", "FR-267-AC-7")]
     #[test]
     fn producer_binding_refuses_replaced_or_missing_associations_before_analysis() {
         let run_root = PathBuf::from("/private/run");
@@ -1652,6 +1696,12 @@ mod tests {
             bytes: source_bytes,
         });
         assert_refuses(replaced_source, "generated source");
+        let mut replaced_source_bytes = matched();
+        replaced_source_bytes.source = Some(ArtifactAssociation {
+            path: source_path,
+            bytes: b"replacement source",
+        });
+        assert_refuses(replaced_source_bytes, "generated source");
         let mut omitted_source = matched();
         omitted_source.source = None;
         assert_refuses(omitted_source, "generated source");
