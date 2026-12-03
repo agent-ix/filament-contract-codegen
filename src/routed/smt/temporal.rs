@@ -85,6 +85,18 @@ pub enum TemporalSmtProofResult {
         /// The separate Z3 cross-check evidence supplied to FSL on proof outcomes.
         cross_check: super::z3::Z3CrossCheckResult,
     },
+    /// FSL's certificate check reached an original typed expansion stop
+    /// before producing a terminal settlement.
+    Stopped {
+        /// The proof outcome submitted to FSL.
+        outcome: SmtProofOutcome,
+        /// The original typed reason FSL stopped settlement.
+        stop: fsl_eval::simulation::ExpansionStop,
+        /// The complete typed query records, in FSL query order.
+        queries: Vec<TemporalProofQuery>,
+        /// The separate Z3 cross-check evidence supplied to FSL settlement.
+        cross_check: super::z3::Z3CrossCheckResult,
+    },
     /// FSL accepted the mapped proof basis and certificate for settlement.
     Settled(Box<TemporalSmtProofSettlement>),
 }
@@ -95,6 +107,7 @@ impl TemporalSmtProofResult {
     pub fn queries(&self) -> &[TemporalProofQuery] {
         match self {
             Self::NonProof { queries, .. } => queries,
+            Self::Stopped { queries, .. } => queries,
             Self::Settled(settlement) => &settlement.queries,
         }
     }
@@ -262,16 +275,40 @@ fn run_and_settle_temporal_smt_proof_with(
         certificate_limits,
         cancel,
     );
+    Ok(project_fsl_settlement(
+        outcome,
+        queries,
+        cross_check,
+        fsl_settlement,
+    ))
+}
+
+#[implements("FR-290-AC-21", "FR-045-AC-3")]
+fn project_fsl_settlement(
+    outcome: SmtProofOutcome,
+    queries: Vec<TemporalProofQuery>,
+    cross_check: super::z3::Z3CrossCheckResult,
+    settlement: Result<fsl_replay::SmtProofSettlement, fsl_eval::simulation::ExpansionStop>,
+) -> TemporalSmtProofResult {
+    let fsl_settlement = match settlement {
+        Ok(settlement) => settlement,
+        Err(stop) => {
+            return TemporalSmtProofResult::Stopped {
+                outcome,
+                stop,
+                queries,
+                cross_check,
+            };
+        }
+    };
     let terminal = fsl_settlement.value().clone();
-    Ok(TemporalSmtProofResult::Settled(Box::new(
-        TemporalSmtProofSettlement {
-            outcome,
-            terminal,
-            queries,
-            cross_check,
-            fsl_settlement,
-        },
-    )))
+    TemporalSmtProofResult::Settled(Box::new(TemporalSmtProofSettlement {
+        outcome,
+        terminal,
+        queries,
+        cross_check,
+        fsl_settlement,
+    }))
 }
 
 impl TemporalProofQuery {
@@ -401,70 +438,23 @@ mod tests {
     };
 
     use filament_exact::ScalarLimits;
-    use fsl_eval::{
-        model_subject::ModelSubject,
-        simulation::model::{
-            ExpansionLimits, ModelCheckInput, ModelSimulationRequest, ModelSystem,
-        },
-    };
+    use fsl_eval::simulation::model::ExpansionLimits;
     use fsl_replay::spine::{self, DependencyInput, ParseRequest};
     use fsl_replay::{
-        BackendId, CertificateCheckLimits, CertificateRequest, DomainKey, DomainKind, FiniteBound,
-        ModelCheckItem, ProofBound, ProofFormat, RefutedQuery, RequestIndex, SmtEncodingLimits,
-        SpineLimits, TerminalRecord, TerminalValue,
+        BackendId, CertificateCheckLimits, CertificateRequest, CheckItem, CheckedSubject,
+        DomainKey, DomainKind, FiniteBound, ProofBound, ProofFormat, RefutedQuery, RequestIndex,
+        SmtEncodingLimits, SmtProofOutcome, SpineLimits, SubjectBinding, SubjectPackage,
+        SubjectRunLimits, TerminalRecord, TerminalValue,
     };
+    use fsl_semantics::model::intake::PackageInput;
     use ix_trace_rs::trace;
 
     use super::{
-        map_proof_outcome, run_and_settle_temporal_smt_proof, TemporalProofQuery,
-        TemporalSmtProofResult,
+        map_proof_outcome, project_fsl_settlement, run_and_settle_temporal_smt_proof,
+        TemporalProofQuery, TemporalSmtProofResult,
     };
     use crate::kani::run::process::{ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun};
     use crate::routed::smt::SolverStatus;
-
-    struct NoAtomLetters;
-
-    impl fsl_eval::model_subject::ModelLetters for NoAtomLetters {
-        fn atom(
-            &self,
-            _atom: filament_checked::model::temporal::FormulaNodeId,
-            _instance: &fsl_eval::model_subject::ModelInstance,
-            _state: &fsl_eval::simulation::model::ModelSimState,
-            _meter: &mut filament_exact::Meter,
-        ) -> Result<fsl_eval::temporal::AtomReading, fsl_eval::model_subject::AtomStop> {
-            panic!("the fixture clause has no holds atoms")
-        }
-
-        fn activation(
-            &self,
-            _instance: &fsl_eval::model_subject::ModelInstance,
-            _state: &fsl_eval::simulation::model::ModelSimState,
-            _meter: &mut filament_exact::Meter,
-        ) -> Result<fsl_eval::temporal::AtomReading, fsl_eval::model_subject::AtomStop> {
-            panic!("the fixture clause has no guarded activation")
-        }
-
-        fn activation_reads(
-            &self,
-        ) -> Result<
-            std::collections::BTreeSet<fsl_semantics::check::footprint::SymbolicLocation>,
-            fsl_semantics::check::footprint::FootprintRefusal,
-        > {
-            Ok(std::collections::BTreeSet::new())
-        }
-
-        fn reads(
-            &self,
-            _atom: filament_checked::model::temporal::FormulaNodeId,
-        ) -> Result<
-            std::collections::BTreeSet<fsl_semantics::check::footprint::SymbolicLocation>,
-            fsl_semantics::check::footprint::FootprintRefusal,
-        > {
-            Ok(std::collections::BTreeSet::new())
-        }
-    }
-
-    static NO_ATOM_LETTERS: NoAtomLetters = NoAtomLetters;
 
     fn query(kind: fsl_replay::SmtQueryKind, response: &[u8]) -> TemporalProofQuery {
         TemporalProofQuery::new(
@@ -493,6 +483,47 @@ mod tests {
                 },
             },
         )
+    }
+
+    #[trace("TC-041", "FR-030-AC-19", "FR-045-AC-3", "FR-290-AC-21")]
+    #[test]
+    fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
+        let kind = fsl_replay::SmtQueryKind::Unrolling { depth: 3 };
+        let query = query(kind, b"unsat\n");
+        let query_bytes = query.query_bytes().to_vec();
+        let outcome = SmtProofOutcome {
+            basis: fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            certificate: None,
+        };
+        let stop = fsl_eval::simulation::ExpansionStop::allocation(113);
+        let cross_check = super::super::z3::Z3CrossCheckResult {
+            run: fsl_replay::CrossCheckRun::Absent {
+                tool: "z3".to_owned(),
+            },
+            queries: Vec::new(),
+        };
+
+        let result = project_fsl_settlement(outcome.clone(), vec![query], cross_check, Err(stop));
+        let TemporalSmtProofResult::Stopped {
+            outcome: retained_outcome,
+            stop: retained_stop,
+            queries,
+            cross_check,
+        } = result
+        else {
+            panic!("an FSL expansion stop remains a typed stopped result");
+        };
+        assert_eq!(retained_outcome, outcome);
+        assert_eq!(retained_stop, stop);
+        assert_eq!(retained_stop.allocation_requested, Some(113));
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].query_bytes(), query_bytes);
+        assert_eq!(
+            cross_check.run,
+            fsl_replay::CrossCheckRun::Absent {
+                tool: "z3".to_owned()
+            }
+        );
     }
 
     #[trace("TC-041", "FR-030-AC-19", "FSpec-FR-127-AC-14")]
@@ -580,9 +611,10 @@ mod tests {
 
     struct TemporalRequestFixture {
         checked: spine::CheckedUnit,
-        packages: BTreeMap<String, Vec<u8>>,
+        packages: PackageInput,
         snapshots: BTreeMap<fsl_replay::DocumentRef, Vec<u8>>,
         initial: Vec<fsl_replay::DocumentRef>,
+        claim: filament_semantic_value::provenance::OccurrenceKey,
     }
 
     impl TemporalRequestFixture {
@@ -685,7 +717,7 @@ mod tests {
             )
             .expect("the FSL fixture source parses")
             .into_value();
-            let packages = BTreeMap::from([(package_name.to_owned(), model)]);
+            let packages = PackageInput::from([(package_name.to_owned(), model)]);
             let admitted = spine::select(&parsed, &packages, limits.model, &cancel)
                 .expect("the FSL model package admits")
                 .into_value();
@@ -721,20 +753,27 @@ mod tests {
             })
             .to_string()
             .into_bytes();
+            let [clause] = checked.package().graph().temporal_clauses() else {
+                panic!("the fixture contains one temporal clause")
+            };
+            let claim = fsl_replay::node_occurrence(clause);
             Self {
                 checked,
                 packages,
                 snapshots: BTreeMap::from([(initial_ref.clone(), snapshot)]),
                 initial: vec![initial_ref],
+                claim,
             }
         }
 
-        fn subject(&self) -> ModelSubject<'_> {
-            ModelSubject {
-                simulation: ModelSimulationRequest {
-                    input: ModelCheckInput::source(self.checked.package()),
+        fn subject(&self) -> CheckedSubject<'_> {
+            CheckedSubject {
+                package: SubjectPackage::Source {
+                    package: self.checked.package(),
+                    read: None,
+                },
+                binding: SubjectBinding {
                     packages: &self.packages,
-                    normalization: Default::default(),
                     snapshots: &self.snapshots,
                     initial: self.initial.clone(),
                     universes: vec![fsl_eval::simulation::model::PopulationUniverse {
@@ -744,6 +783,9 @@ mod tests {
                         },
                         keys: vec!["g".to_owned()],
                     }],
+                },
+                limits: SubjectRunLimits {
+                    normalization: Default::default(),
                     observation: Default::default(),
                     expansion: ExpansionLimits {
                         max_candidates: 1_000,
@@ -787,8 +829,8 @@ mod tests {
 
         fn request_with_item<'a>(
             &'a self,
-            subject: ModelSubject<'a>,
-            item: ModelCheckItem<'a>,
+            subject: CheckedSubject<'a>,
+            item: CheckItem<'a>,
         ) -> CertificateRequest<'a> {
             CertificateRequest {
                 subject,
@@ -799,16 +841,7 @@ mod tests {
         }
 
         fn request(&self) -> CertificateRequest<'_> {
-            let [clause] = self.checked.package().graph().temporal_clauses() else {
-                panic!("the fixture contains one temporal clause")
-            };
-            self.request_with_item(
-                self.subject(),
-                ModelCheckItem::Clause {
-                    clause: clause.clause(),
-                    letters: &NO_ATOM_LETTERS,
-                },
-            )
+            self.request_with_item(self.subject(), CheckItem::Clause { claim: &self.claim })
         }
     }
 
@@ -963,7 +996,7 @@ mod tests {
     #[test]
     fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
         let fixture = TemporalRequestFixture::new();
-        let request = fixture.request_with_item(fixture.subject(), ModelCheckItem::DeadlockFreedom);
+        let request = fixture.request_with_item(fixture.subject(), CheckItem::DeadlockFreedom);
         let z3_selection = super::super::z3::Z3SolverSelection {
             executable: PathBuf::from("/test/z3"),
             arguments: Vec::new(),
@@ -1283,7 +1316,7 @@ mod tests {
     #[test]
     fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified() {
         let fixture = TemporalRequestFixture::new();
-        let request = fixture.request_with_item(fixture.subject(), ModelCheckItem::DeadlockFreedom);
+        let request = fixture.request_with_item(fixture.subject(), CheckItem::DeadlockFreedom);
         let expected_query = fsl_replay::encode_smt_query(
             &request.subject,
             request.item,
@@ -1322,21 +1355,7 @@ mod tests {
     #[test]
     fn public_temporal_route_preserves_fsl_certificate_rejection() {
         let fixture = TemporalRequestFixture::new();
-        let subject = fixture.subject();
-        let system = ModelSystem::new(subject.simulation.clone()).expect("the model admits");
-        let [clause] = fixture.checked.package().graph().temporal_clauses() else {
-            panic!("the fixture contains one temporal clause")
-        };
-        let letters = system
-            .clause_letters(clause)
-            .expect("the checked clause has model letters");
-        let request = fixture.request_with_item(
-            subject,
-            ModelCheckItem::Clause {
-                clause: clause.clause(),
-                letters: &letters,
-            },
-        );
+        let request = fixture.request();
         let result = run_and_settle_temporal_smt_proof(
             &request,
             fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },

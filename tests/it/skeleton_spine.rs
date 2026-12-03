@@ -122,6 +122,7 @@ fn request_of(package: &ReplayPackage, source: ReplaySource) -> fsl_replay::Repl
         ReplaySource::ClaimFree
         | ReplaySource::ObservedTemporal(_)
         | ReplaySource::ModelGraph(_)
+        | ReplaySource::ModelTrace
         | ReplaySource::ProtocolAnalysis(_)
         | ReplaySource::Hybrid(_) => {
             panic!("the fixture requires a function replay source")

@@ -15,6 +15,7 @@ use fsl_replay::{
     NodeKey, RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject,
     RefinementUniverse, ReplayLimits, ScalarLimits, SourceIdentity, StageLimits,
 };
+use fsl_semantics::model::intake::PackageInput;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -218,6 +219,7 @@ fn with_source_request<T>(
     let refinement = handle
         .refinement_node_key("SevenRows")
         .expect("declared refinement key");
+    let packages: PackageInput = packages.into_iter().collect();
     let subject = |package: &str, initial| {
         RefinementQuerySubject::new(
             &packages,
@@ -707,6 +709,50 @@ fn production_refinement_source_permutation_preserves_named_query_associations()
             );
         }
     }
+}
+
+/// A nonzero source refinement executes its actual Base and selected Step query.
+#[trace("TC-059", "FR-045-AC-4")]
+#[test]
+fn production_refinement_executes_one_nonzero_step() {
+    use crate::routed::smt::refinement_driver::prepare_refinement;
+
+    with_source_request(1, false, false, false, |request| {
+        let expected_step = encode_refinement_query(request, RefinementQueryKind::Step { row: 0 })
+            .expect("the one authored refinement step encodes");
+        let cancel = Cancel::new();
+        let execution = prepare_refinement(request, &cancel)
+            .expect("the Base and one Step prepare")
+            .execute(
+                std::path::Path::new("/bin/sh"),
+                &["-c".into(), "cat >&2; printf 'unsat\\n'".into()],
+                ProcessLimits {
+                    input_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
+                    wall_clock: Duration::from_secs(5),
+                    output_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
+                    memory_bytes: None,
+                },
+                &cancel,
+            )
+            .expect("the selected solver executes both genuine queries");
+
+        assert_eq!(execution.records().len(), 2);
+        assert_eq!(execution.expected().len(), 2);
+        assert_eq!(execution.records()[0].role(), RefinementRole::Base);
+        assert_eq!(
+            execution.records()[1].role(),
+            RefinementRole::Step { row: 0 }
+        );
+        assert_eq!(
+            execution.records()[1].query_bytes(),
+            Some(expected_step.as_slice())
+        );
+        assert_eq!(
+            execution.records()[1].status(),
+            crate::routed::smt::SolverStatus::Unsat
+        );
+        assert!(execution.records()[1].process().started);
+    });
 }
 
 /// The first selected process replaces its own executable with a directory.

@@ -427,6 +427,8 @@ impl ScalarForm {
             | LiteralKind::Uuid
             | LiteralKind::Timestamp
             | LiteralKind::Reference
+            | LiteralKind::Bytes
+            | LiteralKind::JsonObject
             | LiteralKind::None => return None,
         })
     }
