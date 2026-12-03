@@ -15,6 +15,7 @@ use fsl_replay::{
     NodeKey, RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject,
     RefinementUniverse, ReplayLimits, ScalarLimits, SourceIdentity, StageLimits,
 };
+use fsl_semantics::model::intake::PackageInput;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -181,9 +182,10 @@ fn with_source_request<T>(
     let abstract_bytes =
         model_with_fields(ABSTRACT, if matched { &names } else { &[] }, field_count);
     let concrete_bytes = model_with_fields(CONCRETE, &names, field_count);
-    let mut packages = BTreeMap::new();
-    packages.insert(ABSTRACT.to_owned(), abstract_bytes);
-    packages.insert(CONCRETE.to_owned(), concrete_bytes);
+    let packages = PackageInput::from([
+        (ABSTRACT.to_owned(), abstract_bytes),
+        (CONCRETE.to_owned(), concrete_bytes),
+    ]);
     let mut snapshots = BTreeMap::new();
     let abstract_initial = initial_with_fields(ABSTRACT, &mut snapshots, field_count);
     let concrete_initial = initial_with_fields(CONCRETE, &mut snapshots, field_count);
@@ -208,7 +210,7 @@ fn with_source_request<T>(
             path: "ir1120-refinement.native",
             bytes: source.as_bytes(),
         },
-        packages.values().map(Vec::as_slice),
+        packages.values().map(|bytes| bytes.as_slice()),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
