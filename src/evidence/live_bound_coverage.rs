@@ -711,7 +711,10 @@ pub(crate) fn run_live_bound_coverage_with<R>(
             return Ok((failed_run(fsl_result, error), None));
         }
     };
-    let mut producer_error = invocation.run_producers().err();
+    let mut producer_error =
+        validate_result_document_binding(&fsl_wire, invocation.original_wire())
+            .err()
+            .or_else(|| invocation.run_producers().err());
     let analysis = if producer_error.is_none()
         && matches!(
             invocation.fsl_result.as_ref(),
@@ -757,6 +760,20 @@ fn consume_after_binding<R>(
     consume: impl FnOnce() -> R,
 ) -> Option<R> {
     producer_error.is_none().then(consume)
+}
+
+#[implements("FR-267-AC-6")]
+fn validate_result_document_binding(
+    authenticated_result: &[u8],
+    submitted_result: &[u8],
+) -> Result<(), LiveBoundCoverageError> {
+    if authenticated_result == submitted_result {
+        return Ok(());
+    }
+    Err(LiveBoundCoverageError::Producer {
+        association: "FSL result",
+        detail: "result document bytes differ from the invocation-bound result".to_owned(),
+    })
 }
 
 fn failed_run(
@@ -1596,6 +1613,124 @@ fn spawn_capture(command: &mut Command) -> io::Result<(Child, Vec<u8>, Vec<u8>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[ix_trace_rs::trace("TC-006", "FR-267-AC-6")]
+    #[test]
+    fn replacement_result_with_same_package_id_refuses_and_retains_decoded_result() {
+        use fsl_replay::spine::{
+            read_native_run_result_bounded, write_clause_run_result, ClauseDisposition,
+            ClauseRunReport, NativeRunLimits, NativeRunResult, RunBinding,
+        };
+        use fsl_replay::SettlementBasis;
+        use serde_json::json;
+
+        let span = json!({"start":{"source":{"document":"receipt-test","revision":1},
+            "line":1,"column":1,"byte_offset":0},
+            "end":{"source":{"document":"receipt-test","revision":1},
+            "line":1,"column":2,"byte_offset":1}});
+        let package = BoundPackage::from_json_bytes(
+            &json!({
+                "format": filament_contract_model::EXECUTABLE_PROJECTION_FORMAT,
+                "package": {
+                    "id": "receipt-test",
+                    "schema_version": {"major": 1, "minor": 1},
+                    "source": {"document": "receipt-test", "revision": 1},
+                    "requirements": [{
+                        "id": "FR-001",
+                        "revision": 1,
+                        "source": span.clone(),
+                        "clauses": [{
+                            "id": "information",
+                            "kind": "information",
+                            "source": span,
+                            "body": {"node": "literal"}
+                        }]
+                    }]
+                },
+                "bindings": []
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("the checked package fixture is valid");
+        let package_id = filament_contract_model::ContractSourceV1 {
+            name: package.name().to_owned().into(),
+            lock: package.lock().clone(),
+        };
+        let make_result = |name: &str| {
+            write_clause_run_result(&ClauseRunReport {
+                binding: Some(Box::new(RunBinding {
+                    package_id: package_id.clone(),
+                    claim: None,
+                })),
+                disposition: ClauseDisposition::MissingName {
+                    name: name.to_owned(),
+                },
+                usage: Default::default(),
+                basis: SettlementBasis::Unavailable,
+                witness: None,
+                state_clause_counterexample: None,
+                frame_field_values: None,
+                consequent_source_events: Default::default(),
+                finite_window: None,
+                counterexample: None,
+                decisive: None,
+                authenticated_temporal_selection: None,
+                refused_at: None,
+                ledger: None,
+            })
+            .expect("the typed clause result is valid")
+        };
+        let original_wire = make_result("Absent");
+        let replacement_wire = make_result("Other");
+        assert_ne!(original_wire, replacement_wire);
+
+        let decoded = read_native_run_result_bounded(
+            &original_wire,
+            NativeRunLimits {
+                max_input_bytes: 16 * 1024,
+                max_working_bytes: 64 * 1024,
+            },
+        )
+        .expect("the original strict /2 document is valid");
+        let replacement = read_native_run_result_bounded(
+            &replacement_wire,
+            NativeRunLimits {
+                max_input_bytes: 16 * 1024,
+                max_working_bytes: 64 * 1024,
+            },
+        )
+        .expect("the replacement is also a valid /2 document");
+        let (NativeRunResult::Clause(original), NativeRunResult::Clause(replacement)) =
+            (&decoded, &replacement)
+        else {
+            panic!("both documents are clause results");
+        };
+        assert_eq!(original.package_id(), replacement.package_id());
+        assert_eq!(original.code(), Some("missing_declaration"));
+        assert_eq!(replacement.code(), Some("missing_declaration"));
+
+        let error = validate_result_document_binding(&original_wire, &replacement_wire)
+            .expect_err("the replaced result association is refused");
+        assert!(matches!(
+            &error,
+            LiveBoundCoverageError::Producer {
+                association: "FSL result",
+                ..
+            }
+        ));
+        let retained_run = failed_run(decoded, error);
+        let NativeRunResult::Clause(retained) = retained_run.fsl_result() else {
+            panic!("the originally decoded result remains available");
+        };
+        assert_eq!(retained.package_id(), Some(&package_id));
+        assert_eq!(retained.code(), Some("missing_declaration"));
+        assert_eq!(retained.cause(), Some("missing-name"));
+        assert_eq!(retained.basis(), "unavailable");
+        assert!(!retained.has_witness());
+        assert!(!retained_run.has_qualified_measurements());
+        assert!(retained_run.analysis().is_none());
+    }
 
     #[ix_trace_rs::trace("TC-006", "FR-267-AC-5", "FR-267-AC-6", "FR-267-AC-7")]
     #[test]

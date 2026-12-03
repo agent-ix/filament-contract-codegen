@@ -573,6 +573,100 @@ fn live_generated_campaign_retains_clause_result_without_fsl_identity() {
 }
 
 #[test]
+#[trace("TC-006", "FR-267-AC-5", "FR-004-AC-12")]
+fn live_campaign_retains_decisive_clause_basis_and_witness() {
+    use filament_contract_codegen::{run_live_bound_coverage, LiveBoundCoverageLimits};
+    use filament_exact::{Integer, Value};
+    use fsl_replay::spine::{
+        write_clause_run_result, ClauseDisposition, ClauseRunReport, NativeRunResult, RunBinding,
+    };
+    use fsl_replay::SettlementBasis;
+    use fsl_replay::{
+        CallOutcome, CallValue, DecidingElement, ObservationIdentity, OccurrenceKey, Origin, Role,
+        RuntimeValuePath, SeparatingWitnessRecord, ValuePathStep, ValuePathSubject, WireGraph,
+    };
+
+    let (package, generated) = generate(&projection(
+        "coverage/decisive-result",
+        &expressions(),
+        true,
+    ));
+    let resolved = package.resolved_graph();
+    let graph = WireGraph::new(resolved.nodes.iter().map(|node| &node.node_id))
+        .expect("the admitted package graph resolves its identities");
+    let root = &resolved.nodes[0].node_id;
+    let occurrence = OccurrenceKey::new(
+        graph
+            .key(root)
+            .expect("the witness occurrence has a package node key"),
+        Origin::new(Role::new("expression"), 0),
+    );
+    let package_id = filament_contract_model::ContractSourceV1 {
+        name: package.name().to_owned().into(),
+        lock: package.lock().clone(),
+    };
+    let wire = write_clause_run_result(&ClauseRunReport {
+        binding: Some(Box::new(RunBinding {
+            package_id: package_id.clone(),
+            claim: Some(occurrence.clone()),
+        })),
+        disposition: ClauseDisposition::Evaluate(CallOutcome::Completed(CallValue::Boolean(false))),
+        usage: Default::default(),
+        basis: SettlementBasis::DecisiveCounterexample,
+        witness: Some(SeparatingWitnessRecord {
+            quantifier: Some(occurrence.clone()),
+            deciding_comparison: None,
+            operands: None,
+            decision_path: None,
+            deciding_element: DecidingElement::Value(Value::Integer(Integer::from(600_i64))),
+            index: Some(1),
+            value_path: RuntimeValuePath {
+                observation: ObservationIdentity {
+                    authority: "test".to_owned(),
+                    identity: "decisive-run".to_owned(),
+                },
+                subject: ValuePathSubject::Built(occurrence),
+                steps: vec![ValuePathStep::Index(1)],
+            },
+            trace_position: None,
+        }),
+        state_clause_counterexample: None,
+        frame_field_values: None,
+        consequent_source_events: Default::default(),
+        finite_window: None,
+        counterexample: None,
+        decisive: None,
+        authenticated_temporal_selection: None,
+        refused_at: None,
+        ledger: None,
+    })
+    .expect("the typed decisive clause result is valid");
+
+    let run = run_live_bound_coverage(
+        &package,
+        &generated,
+        wire.as_slice(),
+        LiveBoundCoverageLimits {
+            max_encoded_input_bytes: 16 * 1024,
+            max_decoded_working_bytes: 256 * 1024,
+        },
+    )
+    .expect("the matching producer receipt retains the FSL result");
+
+    assert!(run.producer_was_live(), "{:?}", run.producer_error());
+    assert!(!run.has_qualified_measurements());
+    let NativeRunResult::Clause(result) = run.fsl_result() else {
+        panic!("the strict reader retains its typed clause variant");
+    };
+    assert_eq!(result.package_id(), Some(&package_id));
+    assert_eq!(result.stage(), "evaluate");
+    assert_eq!(result.category(), "violation");
+    assert_eq!(result.truth(), Some(false));
+    assert_eq!(result.basis(), "decisive-counterexample");
+    assert!(result.has_witness());
+}
+
+#[test]
 #[trace("TC-006", "FR-004-AC-12")]
 fn live_reader_refuses_legacy_and_contradictory_command_error_shapes() {
     use filament_contract_codegen::{
