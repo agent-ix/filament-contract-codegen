@@ -2201,6 +2201,7 @@ pub(crate) enum FunctionPackageReadFailure {
     Refused(Box<CheckedPackageRefusal>),
     Incomplete(CheckedPackageIncomplete),
     CatalogUnavailable(filament_contract_model::CatalogReadError),
+    HostAllocationFailed(filament_contract_model::CheckedPackageHostAllocationFailed),
 }
 
 /// Classify a function item using the request's shared admitted-graph view.
@@ -2351,6 +2352,9 @@ pub(crate) fn checked_integer_function_application_is_supported_with_graph(
                 }
                 ContractPackageReadResult::Incomplete(incomplete) => {
                     return Err(FunctionPackageReadFailure::Incomplete(incomplete))
+                }
+                ContractPackageReadResult::HostAllocationFailed(failure) => {
+                    return Err(FunctionPackageReadFailure::HostAllocationFailed(failure))
                 }
             };
             owned_positions = requested_ids.map(|node_id| ContractRequestPosition::DriverItem {

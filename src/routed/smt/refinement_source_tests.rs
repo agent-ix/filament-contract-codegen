@@ -15,6 +15,7 @@ use fsl_replay::{
     NodeKey, RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject,
     RefinementUniverse, ReplayLimits, ScalarLimits, SourceIdentity, StageLimits,
 };
+use fsl_semantics::model::intake::PackageInput;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -218,6 +219,7 @@ fn with_source_request<T>(
     let refinement = handle
         .refinement_node_key("SevenRows")
         .expect("declared refinement key");
+    let packages: PackageInput = packages.into_iter().collect();
     let subject = |package: &str, initial| {
         RefinementQuerySubject::new(
             &packages,
