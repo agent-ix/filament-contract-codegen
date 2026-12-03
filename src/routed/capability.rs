@@ -20,8 +20,7 @@ use filament_contract_model::{
     CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageHostAllocationFailed,
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageRefusalLocation,
-    CheckedProtocolRefusalDetail, ContractPackageV1, NativeJoinLocus, NativeJoinLocusSource,
-    PackageReadStage,
+    CheckedProtocolRefusalDetail, ContractPackageV1, NativeJoinLocusSource, PackageReadStage,
 };
 use serde::Serialize;
 
@@ -34,7 +33,6 @@ use crate::routed::vocabulary::{
     ItemRequirements, KaniFormFamily, KaniFormIdentity, KaniFormName, KaniObligationRole,
     KaniStateFrameRole, ProviderOrigin,
 };
-use ix_trace_rs::implements;
 
 #[cfg(test)]
 thread_local! {
@@ -753,7 +751,6 @@ impl KaniForm {
     }
 }
 
-#[implements("FR-019-AC-54")]
 fn project_host_allocation_failure(failure: CheckedPackageHostAllocationFailed) -> EnvelopeRefusal {
     EnvelopeRefusal::ContractPackageHostAllocationFailed {
         stage: package_read_stage_name(failure.stage),
@@ -919,13 +916,12 @@ fn native_join_locus_source_name(source: NativeJoinLocusSource) -> String {
 #[cfg(test)]
 mod host_allocation_projection_tests {
     use super::{
-        project_host_allocation_failure, EnvelopeRefusal, NativeJoinLocus, NativeJoinLocusSource,
-        PackageReadStage,
+        project_host_allocation_failure, EnvelopeRefusal, NativeJoinLocusSource, PackageReadStage,
     };
-    use filament_contract_model::CheckedPackageHostAllocationFailed;
+    use filament_contract_model::{CheckedPackageHostAllocationFailed, NativeJoinLocus};
     use ix_trace_rs::trace;
 
-    #[trace("TC-030", "FR-019-AC-54")]
+    #[trace("TC-030")]
     #[test]
     fn host_allocation_failure_projection_preserves_reader_details() {
         let failure = CheckedPackageHostAllocationFailed {
