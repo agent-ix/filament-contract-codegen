@@ -17,10 +17,11 @@ use std::sync::Arc;
 
 use filament_contract_model::{ApplicationOperator, CheckedTerm};
 use filament_contract_model::{
-    CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit,
-    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
-    CheckedPackageRefusalLocation, CheckedProtocolRefusalDetail, ContractPackageV1,
-    NativeJoinLocusSource, PackageReadStage,
+    CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageHostAllocationFailed,
+    CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageRefusalLocation,
+    CheckedProtocolRefusalDetail, ContractPackageV1, NativeJoinLocus, NativeJoinLocusSource,
+    PackageReadStage,
 };
 use serde::Serialize;
 
@@ -33,6 +34,7 @@ use crate::routed::vocabulary::{
     ItemRequirements, KaniFormFamily, KaniFormIdentity, KaniFormName, KaniObligationRole,
     KaniStateFrameRole, ProviderOrigin,
 };
+use ix_trace_rs::implements;
 
 #[cfg(test)]
 thread_local! {
@@ -706,17 +708,9 @@ impl KaniForm {
                         }
                         Err(crate::oracle::function::FunctionPackageReadFailure::HostAllocationFailed(
                             failure,
-                        )) => {
-                            return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
-                                EnvelopeRefusal::ContractPackageHostAllocationFailed {
-                                    stage: package_read_stage_name(failure.stage),
-                                    locus: native_join_locus_source_name(failure.locus.source),
-                                    form: failure.locus.form.to_owned(),
-                                    requested: failure.requested,
-                                    consumed: failure.consumed,
-                                },
-                            ));
-                        }
+                        )) => return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            project_host_allocation_failure(failure),
+                        )),
                     };
                 if supported {
                     Ok(KaniFormPreflightOutcome::Ready)
@@ -756,6 +750,17 @@ impl KaniForm {
                 }
             }
         }
+    }
+}
+
+#[implements("FR-019-AC-54")]
+fn project_host_allocation_failure(failure: CheckedPackageHostAllocationFailed) -> EnvelopeRefusal {
+    EnvelopeRefusal::ContractPackageHostAllocationFailed {
+        stage: package_read_stage_name(failure.stage),
+        locus: native_join_locus_source_name(failure.locus.source),
+        form: failure.locus.form.to_owned(),
+        requested: failure.requested,
+        consumed: failure.consumed,
     }
 }
 
@@ -908,6 +913,55 @@ fn native_join_locus_source_name(source: NativeJoinLocusSource) -> String {
         NativeJoinLocusSource::PackageRead(stage, index) => {
             format!("package_read:{}:{index}", package_read_stage_name(stage))
         }
+    }
+}
+
+#[cfg(test)]
+mod host_allocation_projection_tests {
+    use super::{
+        project_host_allocation_failure, EnvelopeRefusal, NativeJoinLocus, NativeJoinLocusSource,
+        PackageReadStage,
+    };
+    use filament_contract_model::CheckedPackageHostAllocationFailed;
+    use ix_trace_rs::trace;
+
+    #[trace("TC-030", "FR-019-AC-54")]
+    #[test]
+    fn host_allocation_failure_projection_preserves_reader_details() {
+        let failure = CheckedPackageHostAllocationFailed {
+            stage: PackageReadStage::Graph,
+            locus: NativeJoinLocus {
+                source: NativeJoinLocusSource::ReachedRow(7),
+                form: "graph-node-index",
+            },
+            requested: 113,
+            consumed: 701,
+        };
+
+        let projected = project_host_allocation_failure(failure);
+        assert_eq!(
+            serde_json::to_value(projected).expect("serialize projected host failure"),
+            serde_json::json!({
+                "code": "contract_package_host_allocation_failed",
+                "cause": {
+                    "stage": "graph",
+                    "locus": "reached_row:7",
+                    "form": "graph-node-index",
+                    "requested": 113,
+                    "consumed": 701
+                }
+            })
+        );
+        assert!(matches!(
+            project_host_allocation_failure(failure),
+            EnvelopeRefusal::ContractPackageHostAllocationFailed {
+                stage: "graph",
+                locus,
+                form,
+                requested: 113,
+                consumed: 701,
+            } if locus == "reached_row:7" && form == "graph-node-index"
+        ));
     }
 }
 

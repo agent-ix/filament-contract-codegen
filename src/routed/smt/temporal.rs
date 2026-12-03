@@ -275,27 +275,40 @@ fn run_and_settle_temporal_smt_proof_with(
         certificate_limits,
         cancel,
     );
-    let fsl_settlement = match fsl_settlement {
+    Ok(project_fsl_settlement(
+        outcome,
+        queries,
+        cross_check,
+        fsl_settlement,
+    ))
+}
+
+#[implements("FR-290-AC-21", "FR-045-AC-3")]
+fn project_fsl_settlement(
+    outcome: SmtProofOutcome,
+    queries: Vec<TemporalProofQuery>,
+    cross_check: super::z3::Z3CrossCheckResult,
+    settlement: Result<fsl_replay::SmtProofSettlement, fsl_eval::simulation::ExpansionStop>,
+) -> TemporalSmtProofResult {
+    let fsl_settlement = match settlement {
         Ok(settlement) => settlement,
         Err(stop) => {
-            return Ok(TemporalSmtProofResult::Stopped {
+            return TemporalSmtProofResult::Stopped {
                 outcome,
                 stop,
                 queries,
                 cross_check,
-            });
+            };
         }
     };
     let terminal = fsl_settlement.value().clone();
-    Ok(TemporalSmtProofResult::Settled(Box::new(
-        TemporalSmtProofSettlement {
-            outcome,
-            terminal,
-            queries,
-            cross_check,
-            fsl_settlement,
-        },
-    )))
+    TemporalSmtProofResult::Settled(Box::new(TemporalSmtProofSettlement {
+        outcome,
+        terminal,
+        queries,
+        cross_check,
+        fsl_settlement,
+    }))
 }
 
 impl TemporalProofQuery {
@@ -430,15 +443,15 @@ mod tests {
     use fsl_replay::{
         BackendId, CertificateCheckLimits, CertificateRequest, CheckItem, CheckedSubject,
         DomainKey, DomainKind, FiniteBound, ProofBound, ProofFormat, RefutedQuery, RequestIndex,
-        SmtEncodingLimits, SpineLimits, SubjectBinding, SubjectPackage, SubjectRunLimits,
-        TerminalRecord, TerminalValue,
+        SmtEncodingLimits, SmtProofOutcome, SpineLimits, SubjectBinding, SubjectPackage,
+        SubjectRunLimits, TerminalRecord, TerminalValue,
     };
     use fsl_semantics::model::intake::PackageInput;
     use ix_trace_rs::trace;
 
     use super::{
-        map_proof_outcome, run_and_settle_temporal_smt_proof, TemporalProofQuery,
-        TemporalSmtProofResult,
+        map_proof_outcome, project_fsl_settlement, run_and_settle_temporal_smt_proof,
+        TemporalProofQuery, TemporalSmtProofResult,
     };
     use crate::kani::run::process::{ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun};
     use crate::routed::smt::SolverStatus;
@@ -470,6 +483,47 @@ mod tests {
                 },
             },
         )
+    }
+
+    #[trace("TC-041", "FR-030-AC-19", "FR-045-AC-3", "FR-290-AC-21")]
+    #[test]
+    fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
+        let kind = fsl_replay::SmtQueryKind::Unrolling { depth: 3 };
+        let query = query(kind, b"unsat\n");
+        let query_bytes = query.query_bytes().to_vec();
+        let outcome = SmtProofOutcome {
+            basis: fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            certificate: None,
+        };
+        let stop = fsl_eval::simulation::ExpansionStop::allocation(113);
+        let cross_check = super::super::z3::Z3CrossCheckResult {
+            run: fsl_replay::CrossCheckRun::Absent {
+                tool: "z3".to_owned(),
+            },
+            queries: Vec::new(),
+        };
+
+        let result = project_fsl_settlement(outcome.clone(), vec![query], cross_check, Err(stop));
+        let TemporalSmtProofResult::Stopped {
+            outcome: retained_outcome,
+            stop: retained_stop,
+            queries,
+            cross_check,
+        } = result
+        else {
+            panic!("an FSL expansion stop remains a typed stopped result");
+        };
+        assert_eq!(retained_outcome, outcome);
+        assert_eq!(retained_stop, stop);
+        assert_eq!(retained_stop.allocation_requested, Some(113));
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].query_bytes(), query_bytes);
+        assert_eq!(
+            cross_check.run,
+            fsl_replay::CrossCheckRun::Absent {
+                tool: "z3".to_owned()
+            }
+        );
     }
 
     #[trace("TC-041", "FR-030-AC-19", "FSpec-FR-127-AC-14")]
