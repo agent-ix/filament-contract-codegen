@@ -90,6 +90,15 @@ pub enum LiveBoundCoverageError {
     /// A package had no generated executable population.
     #[error("live coverage requires a generated executable population")]
     NoExecutable,
+    /// No campaign could be associated with the retained native result because there was no
+    /// generated executable population to produce a campaign receipt.
+    #[error("campaign binding refused: absent producer/artifact receipt for {association} ({detail})")]
+    AbsentProducerReceipt {
+        /// Missing producer association.
+        association: &'static str,
+        /// Why the producer could not issue its receipt.
+        detail: &'static str,
+    },
     /// The `/2` result does not name the admitted V2 package and selected claim.
     #[error("FSL run identity does not match the selected V2 campaign: {0}")]
     V2IdentityMismatch(&'static str),
@@ -214,6 +223,7 @@ impl LiveBoundCoverageRun {
 #[ix_trace_rs::trace("TC-006", "FR-004-AC-10", "FR-004-AC-14")]
 #[implements("FR-004-AC-10")]
 #[implements("FR-004-AC-14")]
+#[implements("FR-267-AC-4")]
 pub fn run_live_bound_coverage(
     package: &BoundPackage,
     generated: &BoundOracleGeneration,
@@ -651,6 +661,7 @@ fn v2_campaign_manifest() -> String {
 /// clone, serialize, or retain the private binding context.
 #[implements("FR-004-AC-10")]
 #[implements("FR-004-AC-14")]
+#[implements("FR-267-AC-4")]
 pub(crate) fn run_live_bound_coverage_with<R>(
     package: &BoundPackage,
     generated: &BoundOracleGeneration,
@@ -676,7 +687,13 @@ pub(crate) fn run_live_bound_coverage_with<R>(
         BoundOracleGeneration::Generated(generated) => generated,
         BoundOracleGeneration::NoExecutable(_) => {
             return Ok((
-                failed_run(native, LiveBoundCoverageError::NoExecutable),
+                failed_run(
+                    native,
+                    LiveBoundCoverageError::AbsentProducerReceipt {
+                        association: "campaign and generated artifacts",
+                        detail: "the executable population is empty",
+                    },
+                ),
                 None,
             ));
         }
