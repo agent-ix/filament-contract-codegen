@@ -499,10 +499,9 @@ fn live_command_error_stays_typed_non_success_with_a_live_campaign() {
     "FR-004-AC-10",
     "FR-004-AC-13",
     "FR-004-AC-14",
-    "FR-267-AC-4",
     "FR-267-AC-9"
 )]
-fn live_generated_campaign_returns_clause_observations_without_a_receipt() {
+fn live_generated_campaign_retains_clause_result_without_fsl_identity() {
     use filament_contract_codegen::{
         run_live_bound_coverage, BoundAnalysisState, LiveBoundCoverageLimits, LiveFslOutcomeKind,
     };
@@ -512,6 +511,8 @@ fn live_generated_campaign_returns_clause_observations_without_a_receipt() {
     use fsl_replay::SettlementBasis;
 
     let (package, generated) = generate(&projection("coverage/live-clause", &expressions(), true));
+    // This omits FSL's package_id/claim identity. It does not omit the separate
+    // CG producer/artifact binding receipt created by the live runner.
     let wire = write_clause_run_result(&ClauseRunReport {
         binding: None,
         disposition: ClauseDisposition::MissingName {
