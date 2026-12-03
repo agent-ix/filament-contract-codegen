@@ -72,10 +72,14 @@ pub(super) fn dependency(name: &str) -> PathBuf {
     let expected = dependency[3]
         .as_u64()
         .expect("Cargo dependency fingerprint");
-    let mut fingerprint_directories: Vec<_> = fs::read_dir(&fingerprints)
-        .unwrap()
-        .map(|directory| directory.unwrap().path())
-        .collect();
+    let mut fingerprint_directories: Vec<_> = if fingerprints.is_dir() {
+        fs::read_dir(&fingerprints)
+            .unwrap()
+            .map(|directory| directory.unwrap().path())
+            .collect()
+    } else {
+        Vec::new()
+    };
     if let Ok(packages) = fs::read_dir(profile.join("build")) {
         for package in packages.flatten() {
             let Ok(builds) = fs::read_dir(package.path()) else {
@@ -162,6 +166,24 @@ pub(super) fn dependency_search_paths() -> Vec<PathBuf> {
 }
 
 fn profile_dir(executable: &Path) -> PathBuf {
+    let build = executable
+        .parent()
+        .filter(|directory| directory.file_name().is_some_and(|name| name == "out"))
+        .and_then(Path::parent)
+        .filter(|directory| {
+            directory
+                .join("fingerprint/test-integration-test-it.json")
+                .is_file()
+        })
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .filter(|directory| directory.file_name().is_some_and(|name| name == "build"));
+    if let Some(build) = build {
+        return build
+            .parent()
+            .expect("Cargo build profile directory")
+            .to_owned();
+    }
     executable
         .ancestors()
         .find(|ancestor| ancestor.join(".fingerprint").is_dir() && ancestor.join("deps").is_dir())

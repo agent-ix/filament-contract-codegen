@@ -2089,33 +2089,21 @@ fn assert_collection_precondition_equivalence(fixture: &Emitted, cases: &[([i64;
     let source = scratch.path.join("oracle.rs");
     let executable = scratch.path.join("oracle");
     fs::write(&source, program).expect("write generated oracle driver");
-    let dependencies = std::env::current_exe()
-        .expect("test executable")
-        .parent()
-        .expect("Cargo dependency directory")
-        .to_path_buf();
-    let exact = fs::read_dir(&dependencies)
-        .expect("Cargo dependency artifacts")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("libfilament_exact-"))
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension == "rlib")
-        })
-        .expect("locked filament-exact library");
-    let compile = Command::new("rustc")
+    let exact = super::native_driver_artifacts::dependency("filament_exact");
+    let mut compiler = Command::new("rustc");
+    super::native_driver_artifacts::compiler(&mut compiler);
+    let compile = compiler
         .args(["--edition=2021", "-o"])
         .arg(&executable)
         .arg(&source)
-        .arg("-L")
-        .arg(format!("dependency={}", dependencies.display()))
         .arg("--extern")
-        .arg(format!("filament_exact={}", exact.display()))
-        .output()
-        .expect("launch rustc");
+        .arg(format!("filament_exact={}", exact.display()));
+    for path in super::native_driver_artifacts::dependency_search_paths() {
+        compile
+            .arg("-L")
+            .arg(format!("dependency={}", path.display()));
+    }
+    let compile = compile.output().expect("launch rustc");
     assert!(
         compile.status.success(),
         "generated oracle compiles: {}",
