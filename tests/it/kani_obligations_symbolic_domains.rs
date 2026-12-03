@@ -23,6 +23,7 @@ use filament_contract_model::{
 use filament_exact::CollectionKind;
 use filament_semantic_value::catalog::Category;
 use fsl_package::ObligationIdentity;
+use fsl_semantics::model::intake::package_input;
 use fsl_replay::{
     call_site, evaluate_clause, object_reference_witness, replay, write_object_environment,
     ClauseEvaluation, ClauseEvaluationRequest, ClauseIncomplete, ClauseName, ClauseObservation,
@@ -637,7 +638,8 @@ fn replay_collection_function(
         package: model.identity.clone(),
         node: NODE_ID.to_owned(),
     };
-    let packages = BTreeMap::from([(model.identity.clone(), fixture.model_bytes.clone())]);
+    let packages = package_input([fixture.model_bytes.as_slice()])
+        .expect("the test model package is valid package input");
     let model_selections = [DomainPackageRef {
         identity: model.identity.clone(),
     }];
