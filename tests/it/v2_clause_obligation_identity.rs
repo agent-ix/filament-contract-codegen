@@ -567,8 +567,11 @@ struct TwoClauses {
 fn two_clauses() -> TwoClauses {
     let twin = Twin::with_preconditions_on_two_operations();
     let (package, a) = twin.emitted_package("ClauseA");
-    let (other, b) = twin.emitted_package("ClauseB");
-    assert_eq!(package.name(), other.name(), "one package");
+    let b = package
+        .claim_name_for_path(&["ClauseB"])
+        .expect("the admitted package names ClauseB")
+        .declaration
+        .clone();
     TwoClauses { package, a, b }
 }
 
