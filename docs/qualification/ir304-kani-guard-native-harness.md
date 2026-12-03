@@ -26,7 +26,7 @@ were therefore restricted to the native route.
 
 ## What was run
 
-- Harness: the source CG generates through `generate_routed_native` for the QSL function
+- Harness: the source CG generates through `generate_routed_native` for the FSL function
   `f(x: Int[5, 9], y: Int[0, 4]): Int[0, 10] { if x OP y then x + 1 else 0 }`, routed item `x + 1`
   with path condition `[(x OP y, holds=true)]`, unwind 3. `OP` is `<` (infeasible: every `x >= 5`
   exceeds every `y <= 4`) or `>` (feasible). The generated file was copied unchanged to a scratch

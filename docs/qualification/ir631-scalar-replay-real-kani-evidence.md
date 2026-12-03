@@ -6,7 +6,7 @@ Record behind FR-032-AC-3, AC-4, AC-5, AC-7 and AC-8 (TC-047, real-Kani half). T
 
 ## What the test does
 
-1. Generates the QSL-emitted `x + 1` (`x: Int[0, 9]`, result `Int[0, 10]`) through the native routed route
+1. Generates the FSL-emitted `x + 1` (`x: Int[0, 9]`, result `Int[0, 10]`) through the native routed route
    (`generate_routed_native`; the general route is refused as not tractable, FR-056-AC-15,
    `ir1530-general-route-scalar-not-tractable.md`).
 2. Builds the mutant crate-privately. The generator never emits a falsifiable harness, and `generated(...)` alone
@@ -52,5 +52,5 @@ Earlier identical-source runs: 32.59 s and 2.50 GB for the join test; 29.17 s an
 
 ## Remaining
 
-The driver's own E9 run (IR-610) executes the artifact it proved and calls QSL between the builder and
+The driver's own E9 run (IR-610) executes the artifact it proved and calls FSL between the builder and
 converter. CG's contract and this test do not depend on it.

@@ -7,12 +7,12 @@ supersedes for the controls it names. The tests are in `tests/it/kani_obligation
 ## What is exercised
 
 - Fixture: clause `result = (amount < 1000 implies amount + 1 <= 1000)` over `amount: Int[0, 1000]`,
-  compiled from the QSL source of `Twin::with_bounded_amount_implication` and generated through
+  compiled from the FSL source of `Twin::with_bounded_amount_implication` and generated through
   `negotiate_kani_native_obligations` (subject path `crate::subject::check`, unwind 3).
 - Subject: the module `crate::subject` appended beside the sealed artifact; it calls
   `filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 1 <= 1000)`.
-  The runner's cargo build compiles it. CG and QSL have no step that emits a subject from QSL source
-  (the QSL operation declares no body), so the subject is written by the test.
+  The runner's cargo build compiles it. CG and FSL have no step that emits a subject from FSL source
+  (the FSL operation declares no body), so the subject is written by the test.
 - Owners: filament-exact and filament-contract-runtime at the commits CG's `Cargo.lock` records. A mutant copies
   the locked checkout into the scratch crate (`owner-mutant/`), edits the copy, and a `[patch]` entry
   resolves the dependency to it; the test asserts `cargo metadata` resolves the owner to that copy. The

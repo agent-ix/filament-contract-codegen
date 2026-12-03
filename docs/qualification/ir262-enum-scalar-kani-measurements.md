@@ -11,7 +11,7 @@ scope cgroup's, which includes the test process and `cargo kani`.
 
 Corpus: `ordered enum Level { LOW, MID, HIGH }` and `enum Color { RED, GREEN, BLUE }`
 (the owner admits an unordered enum's members in sorted order), functions `a < b` and the rest,
-compiled by QSL, admitted by Contract IR, lowered by CG with the owner's admitted context.
+compiled by FSL, admitted by Contract IR, lowered by CG with the owner's admitted context.
 
 | Case | Verdict | Wall (s) | memory.peak (MB) |
 | --- | --- | --- | --- |

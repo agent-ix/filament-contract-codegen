@@ -79,7 +79,7 @@ still holds no fat value for the cover.
 
 - Not CG's runner: no `run_kani`-style launch, no FR-017-AC-63 two-phase run (proof phase plus
   witness phase), no `WitnessDisagreed` classification, no identity record.
-- The subject is hand-written beside the generated crate; the crate was not regenerated from QSL
+- The subject is hand-written beside the generated crate; the crate was not regenerated from FSL
   source and the subject was not compiled by the pipeline.
 - The kernel `+` mutants of FR-015-AC-41 (`left + right + 1`, `left`) and the deterministic
   `amount_current = 999` sealed-artifact playback were not run.
