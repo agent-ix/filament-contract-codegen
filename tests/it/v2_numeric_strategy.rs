@@ -49,7 +49,7 @@ fn v2_numeric_bundle_keeps_selected_identity_and_runs_both_modes() {
             .collect::<String>()
     };
     let canonical = |value: serde_json::Value| {
-        quire_canonical::to_vec(&value, quire_canonical::Limits::new(1 << 20))
+        filament_canonical::to_vec(&value, filament_canonical::Limits::new(1 << 20))
             .expect("canonical identity")
     };
     let node_bytes = canonical(serde_json::to_value(&clause).expect("typed clause JSON"));

@@ -439,11 +439,11 @@ fn complete_bound_package_is_observed_against_actual_native_llvm() {
     "FR-004-AC-12"
 )]
 fn live_command_error_stays_typed_non_success_with_a_live_campaign() {
+    use filament_canonical::Node;
     use filament_contract_codegen::{
         run_live_bound_coverage, LiveBoundCoverageLimits, LiveFslOutcomeKind,
     };
     use fsl_replay::spine::NativeRunResult;
-    use quire_canonical::Node;
 
     let (package, generated) = generate(&projection("coverage/live-binding", &expressions(), true));
     let fsl_command_error = serde_json::to_vec(&json!({

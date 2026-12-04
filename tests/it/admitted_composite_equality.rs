@@ -621,7 +621,7 @@ fn reader_refuses_a_package_without_its_checked_term_sidecar() {
         },
         original.capability_report(),
         original.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .expect("encode a package without its checked-term sidecar");
     let mut evidence = CheckedPackageEvidence::new();

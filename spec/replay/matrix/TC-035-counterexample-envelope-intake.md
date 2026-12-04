@@ -232,7 +232,7 @@ failure-preserving envelopes, and that the generator holds no copy of FSL's repl
 12. The builder's encoded bytes equal `core::canonical`'s exactly. Raw member-order and whitespace
     variants sent directly to FSL admit the same typed value; a raw value edit changes that value.
     The builder is never asked to emit noncanonical bytes. The module names no encoder function of
-    `quire_canonical`, no `sha2`, no `ByteDigest::of`, no document-member sort or hand-written
+    `filament_canonical`, no `sha2`, no `ByteDigest::of`, no document-member sort or hand-written
     escaping; it computes no document digest, and `sha2` is absent from
     `[dependencies]` (FR-024-AC-53; replaces retired AC-14).
 13. `StateClauseReplayError::MissingField` names the field, the executor is not called and no

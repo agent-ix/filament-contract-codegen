@@ -109,7 +109,7 @@ output.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ecosystem-dark.svg">
-  <img alt="The Filament repositories. The main chain runs from the standard, filament-specification, to the compiler, filament-spec-language, then filament-contract-ir, filament-contract-codegen and filament-contract-runtime. filament-spec-language also feeds filament-protocol, and filament-contract-ir feeds filament-analyze. filament-observation feeds filament-protocol and filament-mltl. Above the chain, filament-driver runs it, filament-integration tests it and filament-verification plans verification. Below it, shared libraries used throughout: filament-eval, filament-exact, filament-semantic-value, filament-walk, quire-canonical and filament-verification-contracts." src="docs/images/ecosystem-light.svg">
+  <img alt="The Filament repositories. The main chain runs from the standard, filament-specification, to the compiler, filament-spec-language, then filament-contract-ir, filament-contract-codegen and filament-contract-runtime. filament-spec-language also feeds filament-protocol, and filament-contract-ir feeds filament-analyze. filament-observation feeds filament-protocol and filament-mltl. Above the chain, filament-driver runs it, filament-integration tests it and filament-verification plans verification. Below it, shared libraries used throughout: filament-eval, filament-exact, filament-semantic-value, filament-walk, filament-canonical and filament-verification-contracts." src="docs/images/ecosystem-light.svg">
 </picture>
 
 It depends on [filament-contract-ir](https://github.com/agent-ix/filament-contract-ir)
@@ -117,7 +117,7 @@ It depends on [filament-contract-ir](https://github.com/agent-ix/filament-contra
 [filament-contract-runtime](https://github.com/agent-ix/filament-contract-runtime)
 (what generated code builds on),
 [filament-exact](https://github.com/agent-ix/filament-exact),
-[quire-canonical](https://github.com/agent-ix/quire-canonical) (identity
+[filament-canonical](https://github.com/agent-ix/filament-canonical) (identity
 encoding), and
 [filament-spec-language](https://github.com/agent-ix/filament-spec-language) for one
 crate only, `fsl-replay`. Its tests also use

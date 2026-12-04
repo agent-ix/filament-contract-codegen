@@ -6,11 +6,11 @@ status: in_progress
 track: B
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-codegen/FR-002
+  - target: ix://agent-ix/filament-contract-codegen/FR-002
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-003
+  - target: ix://agent-ix/filament-contract-codegen/FR-003
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-004
+  - target: ix://agent-ix/filament-contract-codegen/FR-004
     type: references
 ---
 # Task-005: Harness, proof, and vacuity backends
@@ -65,7 +65,7 @@ executable-oracle analyzer and rendered predicates directly, derives its bounds 
 domains, and proves the healthy Boolean/`i64` multi-result and ConfigVersion-style fixtures with the
 Kani backend. It does not consume, change, or duplicate issue #3's model-domain strategy
 interface; agent E retains ownership of that branch and file set. Native replay of printed
-counterexamples remains the downstream quire-spec-language IT-010 boundary.
+counterexamples remains the downstream filament-spec-language IT-010 boundary.
 
 - Current `main` is the branch base; superseded bespoke-assurance PRs are not revived or restacked.
   It carries the reviewed PR #22, #26, #23 and #25 heads, so this integration adds bound-package

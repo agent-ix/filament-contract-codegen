@@ -461,7 +461,7 @@ pub enum ReplayPackageError {
     /// FSL could not spell an admitted parameter's structural witness entry name.
     WitnessEntryName(NodeWireError),
     /// The producer package could not be retained as a complete raw replay document.
-    RawPackage(quire_canonical::ReadError),
+    RawPackage(filament_canonical::ReadError),
 }
 
 impl fmt::Display for ReplayPackageError {

@@ -446,7 +446,7 @@ fn tc_024_derivation_reads_the_division_profile_from_the_laws_and_nowhere_else()
             law_definitions: identities
                 .iter()
                 .map(|identity| CheckedArtifactRef {
-                    authority: "quire".into(),
+                    authority: "filament".into(),
                     identity: (*identity).into(),
                 })
                 .collect(),
@@ -496,7 +496,7 @@ fn tc_024_a_remainder_without_exactly_one_law_is_not_derivable() {
             law_definitions: identities
                 .iter()
                 .map(|identity| CheckedArtifactRef {
-                    authority: "quire".into(),
+                    authority: "filament".into(),
                     identity: (*identity).into(),
                 })
                 .collect(),

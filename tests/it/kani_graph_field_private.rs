@@ -50,8 +50,8 @@ fn domain() -> Vec<u8> {
 }
 
 fn encode(document: &Value) -> Vec<u8> {
-    let limits = quire_canonical::Limits::new(1 << 20);
-    quire_canonical::to_vec(document, limits).expect("canonical domain document")
+    let limits = filament_canonical::Limits::new(1 << 20);
+    filament_canonical::to_vec(document, limits).expect("canonical domain document")
 }
 
 fn domain_value() -> Value {

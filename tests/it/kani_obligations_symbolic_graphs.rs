@@ -111,8 +111,8 @@ fn try_authored_clause(
     bound: &str,
     clause_name: &str,
 ) -> Result<Authored, String> {
-    let limits = quire_canonical::Limits::new(1 << 20);
-    let bytes = quire_canonical::to_vec(document, limits).unwrap();
+    let limits = filament_canonical::Limits::new(1 << 20);
+    let bytes = filament_canonical::to_vec(document, limits).unwrap();
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"ir268.test/domain\";\n{bound}predicate inspect using v (input: M::Node): Boolean {{ true }}\n{}\n",
         declarations.join("\n")

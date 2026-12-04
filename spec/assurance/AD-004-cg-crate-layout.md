@@ -181,7 +181,7 @@ src/
                               (`MAX_GENERATED_SOURCE_BYTES`), PublicationDiagnostic with
                               its code and PublicationDestinationState (no I/O)
     source_map.rs             SourceProbe, SourceRegion
-    canonical.rs              the one caller of quire-canonical's encoder and digest
+    canonical.rs              the one caller of filament-canonical's encoder and digest
     identity.rs               HarnessSymbol, ModuleSymbol, HarnessPath
     ir/                       the one typed node-access layer over CheckedPackageV2
     profile.rs                the version profile: every spelling this build emits or requires
@@ -870,8 +870,8 @@ records only the work order the ruling allows, because the code still has V1 rea
 
 ### Shared core: helpers, identities, node access, profile
 
-- **One canonical module** `core/canonical.rs` is the one place CG calls `quire-canonical` (its own
-  repository, `agent-ix/quire-canonical`; RFC 8785): `to_vec(value, Limits)` and `sha256`. CG
+- **One canonical module** `core/canonical.rs` is the one place CG calls `filament-canonical` (its own
+  repository, `agent-ix/filament-canonical`; RFC 8785): `to_vec(value, Limits)` and `sha256`. CG
   depends on that crate directly, spelled `branch = "main"`, with no `fsl-replay` re-export (FSL's
   ruling, relayed by the IR planner; historical migration context). Content artifact
   preimages are encoded by that encoder and never by `serde_json`; the FSL-issued structural
@@ -881,7 +881,7 @@ records only the work order the ruling allows, because the code still has V1 rea
   emitted JSON artifacts once, and regeneration stays byte-identical (NFR-001). The nine `artifact`
   wrappers are deleted and callers use `Artifact::new`. The corpus case digest moves to this module
   too. CG writes no hash or encoding routine of its own. Coupling: CG's own `Cargo.lock` already
-  resolves `quire-canonical` from FSL's tag `quire-canonical-v0.3.0`, through `fsl-replay`
+  resolves `filament-canonical` from FSL's tag `quire-canonical-v0.3.0`, through `fsl-replay`
   (`Cargo.lock:1345-1347`). A direct `branch = "main"` dependency adds a second entry, and CG's own
   former `make deny` one-copy check (`scripts/check_one_copy.awk`) rejected it. That checker
   and the planned owned replacement retire under IR-1105; Cargo's manifest and lock remain
@@ -1036,12 +1036,12 @@ Per the ruling there is no compatibility layer anywhere in it. It is the order I
 tickets in. The planner tracks these numbers: 4e is the public generator entry, 5 is the terminal
 map, 6 is the V1 reader deletions and 7 is the publication move.
 
-1. **Shared core, no moves.** Precondition for 1a, a testable condition: FSL's `quire-canonical`
+1. **Shared core, no moves.** Precondition for 1a, a testable condition: FSL's `filament-canonical`
    dependency and CG's resolve to ONE lock entry, so `make deny` passes with the direct
-   dependency. That needs FSL to move `quire-canonical` to `branch = "main"`, which waits on the
+   dependency. That needs FSL to move `filament-canonical` to `branch = "main"`, which waits on the
    owner. 1a (and IR-274) does not merge before it; the driver's lock is the second consumer to
    check. 1a:
-   `core/canonical` calling `quire-canonical` directly (RFC 8785, `to_vec` and `sha256`; AD-003),
+   `core/canonical` calling `filament-canonical` directly (RFC 8785, `to_vec` and `sha256`; AD-003),
    deletion of both `deterministic_json` definitions and the nine
    `artifact` wrappers, and the corpus case digest moved onto it. 1b: identity newtypes
    threaded through `kani_obligations`, `state_frame` and `routed_generation`, with the typed
@@ -1742,7 +1742,7 @@ and each interim file carries a header naming the step that deletes it.
 - FSL's exemplars formerly called `generate_kani_bundle`. Step 4f made that legacy call unavailable.
   The FSL owner must move the control to the supported entry and measure any missing V2 behavior.
   An external consumer gap is recorded with its owner; it does not keep the deprecated path alive.
-- Step 1a is blocked in CG itself: until FSL moves `quire-canonical` from its tag to
+- Step 1a is blocked in CG itself: until FSL moves `filament-canonical` from its tag to
   `branch = "main"` (waiting on the owner), CG's lock would hold two entries and `make deny` fails.
 - Batching with per-harness ceilings (FR-028) needs a rule for the batch's wall clock. This AD
   puts batching in `run/`. FR-028-AC-12 states the rule (Kani's own per-harness timeout T per
@@ -1780,7 +1780,7 @@ what it could against the code; the checks are stated.
 | Public entry and external consumers | Step 4f deleted `generate_kani_bundle`. Step 4e supplies the supported V2 public entry, and a FSL-owned follow-up moves FSL's filament-integration exemplars onto it. Each other former consumer is inventoried and routed to its repository owner; no compatibility entry remains in CG. | IR-348 immediate-deletion ruling |
 | Package source for tests | After QSL-353 the corpus builds packages through FSL's facade (`call_site(...).package`, or source plus `fsl_replay`), and the arithmetic control (step 4a) is filament-integration's existing test, with a distinct CG-side control only if the facade allows it without copying fixtures. CG copies no FSL fixture and no FSL-emitted package file. | FSL review of this PR |
 | Terminal map dependency | Step 5's reader and the C-09 map (`kani/terminal.rs`) depend on FSL's `Inconclusive(cause)` types, merged in 02530e7 (FSL has ruled, relayed on IR-465, vacuity stays `Proved{0}`, no `NonZero`; the tool pin is gone, #551), and on the terminal value also taking the replay settlement; the FR-029 map and the IR-outcome map (FR-030, `DeclineCode::Std001`, FSL #634) are built. | FSL review of this PR |
-| Canonical content encoding and structural obligation identity | CG calls `quire-canonical` through `core::canonical` for content artifacts and their RFC 8785 digest preimages. `core/identity.rs` has no `ContentDigest` newtype. Replay carries the FSL producer-issued structural `ObligationIdentity` unchanged; CG encodes no obligation preimage. The `serde_json` `deterministic_json` copies were deleted. The former step 1a one-copy lock precondition is historical, not an active gate. | AD-002, AD-003; `src/core/canonical.rs`, `src/core/identity.rs`, `src/replay/obligation.rs` |
+| Canonical content encoding and structural obligation identity | CG calls `filament-canonical` through `core::canonical` for content artifacts and their RFC 8785 digest preimages. `core/identity.rs` has no `ContentDigest` newtype. Replay carries the FSL producer-issued structural `ObligationIdentity` unchanged; CG encodes no obligation preimage. The `serde_json` `deterministic_json` copies were deleted. The former step 1a one-copy lock precondition is historical, not an active gate. | AD-002, AD-003; `src/core/canonical.rs`, `src/core/identity.rs`, `src/replay/obligation.rs` |
 
 SuiteRegistry (SUR-001): moves to `spec/core/functional/suites.md` in step 7; ADR-0056 is not
 amended (IR planner, IR-344). V2 census generation is implemented by IR-1044; remaining FSL-authored
@@ -1809,7 +1809,7 @@ V2 clause and mutation controls are tracked by IR-917.
   ticket. The IR-347 CG lowering move is implemented here; IR export removal and its `BoundPackage`
   retirement remain separate work. The C-09 terminal cases were checked against FSL's merged ADR-011 T-13; the closed-set
   rule for `ReplayRefused` is relayed.
-- The `quire-canonical` API names (`to_vec`, `Limits`, `sha256`) and FSL's tag pin were
+- The `filament-canonical` API names (`to_vec`, `Limits`, `sha256`) and FSL's tag pin were
   relayed and were not checked. The former one-copy gate is retired under IR-1105.
 
 ## IR-364 V2 strategy replacement gate

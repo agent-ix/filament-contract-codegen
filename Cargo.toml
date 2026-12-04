@@ -44,7 +44,7 @@ fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-s
 fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "ca2e307a0e75d18c525d293c1e4a138100c8b23b" }
 filament-eval = { version = "0.1.6", git = "https://github.com/agent-ix/filament-eval", rev = "24ac359e5c6801cb6df00cbbd9f0429e3093b7c0" }
 # RFC 8785 encoding for CG artifact JSON, document content hashes, and fixed-shape records.
-quire-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/quire-canonical", rev = "cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860", features = ["serde_json"] }
+filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 libc = "0.2"
 num-bigint = "0.4.8"
 quote = "1.0"

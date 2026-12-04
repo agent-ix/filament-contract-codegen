@@ -6,7 +6,7 @@ status: done
 track: A
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-codegen/StR-001
+  - target: ix://agent-ix/filament-contract-codegen/StR-001
     type: references
 ---
 # Task-001: Foundation specification and assurance

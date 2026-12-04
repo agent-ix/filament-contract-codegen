@@ -185,7 +185,8 @@ fn checked_with_extra_source(
         .as_array_mut()
         .unwrap()
         .push(serde_json::to_value(extra).unwrap());
-    let bytes = quire_canonical::to_vec(&wire, quire_canonical::Limits::new(1 << 20)).unwrap();
+    let bytes =
+        filament_canonical::to_vec(&wire, filament_canonical::Limits::new(1 << 20)).unwrap();
     read_checked(&bytes, &evidence())
 }
 
@@ -972,7 +973,8 @@ fn opt_none_with_inline_operand() -> OriginalPackage {
             }
         }
     }
-    let bytes = quire_canonical::to_vec(&wire, quire_canonical::Limits::new(1 << 22)).unwrap();
+    let bytes =
+        filament_canonical::to_vec(&wire, filament_canonical::Limits::new(1 << 22)).unwrap();
     read_checked(&bytes, &evidence())
 }
 

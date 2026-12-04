@@ -14,6 +14,7 @@
 
 use ix_trace_rs::implements;
 
+use filament_canonical::FixedShape;
 use filament_contract_model::{
     CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedPackageV2,
@@ -25,7 +26,6 @@ use fsl_replay::{
     ReplaySource, ReplayTargetMembers, RequestTargetWire, SelectedAnchor, SelectedObject,
     StateClauseCounterexample, WitnessPacket, WitnessValue,
 };
-use quire_canonical::FixedShape;
 use serde::Serialize;
 use std::collections::BTreeMap;
 

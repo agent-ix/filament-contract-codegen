@@ -158,7 +158,7 @@ fn main() {{
         "fsl_replay",
         "filament_contract_runtime",
         "serde_json",
-        "quire_canonical",
+        "filament_canonical",
     ] {
         let library = super::native_driver_artifacts::dependency(name);
         command

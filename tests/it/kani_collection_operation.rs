@@ -68,7 +68,7 @@ pub(crate) fn fixture(doc: &Value, preconditions: &str) -> CheckedPackageV2 {
 }
 
 fn fixture_with_body(doc: &Value, preconditions: &str, body: &str) -> CheckedPackageV2 {
-    let bytes = quire_canonical::to_vec(doc, quire_canonical::Limits::new(1 << 20)).unwrap();
+    let bytes = filament_canonical::to_vec(doc, filament_canonical::Limits::new(1 << 20)).unwrap();
     let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\n{preconditions}\npost CollectionReady using v on M::Node::step {{ {body} }}\n");
     let site = call_site(
         &fsl_cst::ParserContext::new(),

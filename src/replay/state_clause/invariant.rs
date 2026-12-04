@@ -11,6 +11,7 @@
 
 use ix_trace_rs::implements;
 
+use filament_canonical::FixedShape;
 use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
@@ -18,7 +19,6 @@ use fsl_replay::{
     ReplaySource, ReplayTargetMembers, RequestTargetWire, SelectedAnchor, SelectedObject,
     StateClauseCounterexample, WitnessPacket, WitnessValue,
 };
-use quire_canonical::FixedShape;
 use serde::Serialize;
 
 use super::{

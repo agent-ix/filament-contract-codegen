@@ -1,11 +1,11 @@
-//! The one place CG calls `quire-canonical`'s RFC 8785 encoder and digest (AD-004, AD-003 E-1).
+//! The one place CG calls `filament-canonical`'s RFC 8785 encoder and digest (AD-004, AD-003 E-1).
 //!
 //! A digest preimage is encoded here and nowhere else. Serde may project an owning record into a
-//! bounded JSON value; only `quire-canonical` orders and hashes its bytes.
+//! bounded JSON value; only `filament-canonical` orders and hashes its bytes.
 
 use std::{fmt, io};
 
-use quire_canonical::{Encode, Limits};
+use filament_canonical::{Encode, Limits};
 use serde::Serialize;
 
 use crate::core::artifact::MAX_ARTIFACT_BYTES;
@@ -30,7 +30,7 @@ pub struct DigestError(DigestErrorKind);
 enum DigestErrorKind {
     Projection(serde_json::Error),
     Shape(&'static str),
-    Encode(quire_canonical::Error),
+    Encode(filament_canonical::Error),
 }
 
 impl fmt::Display for DigestError {
@@ -68,7 +68,7 @@ pub(crate) fn content_digest_with_limits<T: Encode + ?Sized>(
     preimage: &T,
     limits: Limits,
 ) -> Result<[u8; 32], DigestError> {
-    quire_canonical::sha256(preimage, limits)
+    filament_canonical::sha256(preimage, limits)
         .map(|digest| *digest.as_bytes())
         .map_err(|error| DigestError(DigestErrorKind::Encode(error)))
 }
@@ -80,7 +80,7 @@ pub(crate) fn content_digest_with_limits<T: Encode + ?Sized>(
 ///
 /// [`DigestError`] when `value` has no RFC 8785 encoding within the ceilings.
 pub(crate) fn content_bytes<T: Encode + ?Sized>(value: &T) -> Result<Vec<u8>, DigestError> {
-    quire_canonical::to_vec(value, PREIMAGE_LIMITS)
+    filament_canonical::to_vec(value, PREIMAGE_LIMITS)
         .map_err(|error| DigestError(DigestErrorKind::Encode(error)))
 }
 
@@ -139,7 +139,7 @@ pub(crate) enum ArtifactJsonError {
     /// The typed record could not be projected into JSON values.
     Projection(serde_json::Error),
     /// The canonical encoder refused the projected value.
-    Encode(quire_canonical::Error),
+    Encode(filament_canonical::Error),
     /// Canonical JSON bytes could not be represented as Rust text.
     Utf8(std::string::FromUtf8Error),
 }
@@ -199,7 +199,7 @@ impl std::error::Error for ArtifactJsonError {}
 /// RFC 8785 text for a typed generated artifact, followed by one newline. The record's own
 /// `Serialize` implementation defines its schema; `serde_json::Value` is only an intermediate
 /// tree. A counted serde preflight limits its size before allocation. The sole emitted byte
-/// encoder is `quire-canonical`, which walks that tree with an explicit stack.
+/// encoder is `filament-canonical`, which walks that tree with an explicit stack.
 ///
 /// # Errors
 ///
@@ -215,7 +215,7 @@ pub(crate) fn artifact_json<T: ArtifactJsonRecord + ?Sized>(
     .map_err(ArtifactJsonError::Projection)?;
     let tree = serde_json::to_value(value).map_err(ArtifactJsonError::Projection)?;
     let mut bytes =
-        quire_canonical::to_vec(&tree, ARTIFACT_LIMITS).map_err(ArtifactJsonError::Encode)?;
+        filament_canonical::to_vec(&tree, ARTIFACT_LIMITS).map_err(ArtifactJsonError::Encode)?;
     bytes.push(b'\n');
     String::from_utf8(bytes).map_err(ArtifactJsonError::Utf8)
 }

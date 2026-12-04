@@ -234,7 +234,7 @@ operations:
   - name: ReplayPackage::obligation_identity
     inputs: [ReplayPackage, KaniObligationIdentity (the harness replayed)]
     output: fsl-replay ObligationIdentity | ObligationIdentityError (UnboundArgument{argument} | UnboundParameter{parameter} | UnboundedDomain{argument} | BoundedBoolean{argument} | Digest(DigestError: the encoder refused the preimage))
-    semantics: legacy V1 helper for the ADR-013 O-09 function-contract obligation identity: SHA-256 over the RFC 8785 encoding, made by quire-canonical in core::canonical, of the FunctionSite's function node id and declaration occurrence key, the harness's ObligationKind and the arguments (parameter node id and declared domain) ascending by identifier; the arguments must be exactly the function's parameters, each bound. This CG-minted spelling is interim and does not supply the active producer-issued identity required by FR-016-AC-26 to FR-016-AC-28 (AD-003 E-1)
+    semantics: legacy V1 helper for the ADR-013 O-09 function-contract obligation identity: SHA-256 over the RFC 8785 encoding, made by filament-canonical in core::canonical, of the FunctionSite's function node id and declaration occurrence key, the harness's ObligationKind and the arguments (parameter node id and declared domain) ascending by identifier; the arguments must be exactly the function's parameters, each bound. This CG-minted spelling is interim and does not supply the active producer-issued identity required by FR-016-AC-26 to FR-016-AC-28 (AD-003 E-1)
   - name: ReplayPackage::request
     inputs: [ReplayPackage, KaniObligationIdentity (the harness replayed), ReplaySource]
     output: the complete fsl-replay ReplayRequestWire | ObligationIdentityError

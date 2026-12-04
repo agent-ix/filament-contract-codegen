@@ -36,6 +36,7 @@ allow-git = [
     "https://github.com/agent-ix/filament-core-data",
     "https://github.com/agent-ix/ix-trace-rs",
     "https://github.com/agent-ix/quire-canonical",
+    "https://github.com/agent-ix/filament-canonical",
     "https://github.com/agent-ix/filament-contract-ir",
     "https://github.com/agent-ix/filament-contract-runtime",
     "https://github.com/agent-ix/filament-exact",

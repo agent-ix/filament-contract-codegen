@@ -6,7 +6,7 @@ status: done
 track: B
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-codegen/FR-001
+  - target: ix://agent-ix/filament-contract-codegen/FR-001
     type: references
 ---
 # Task-004: Deterministic oracles

@@ -783,8 +783,8 @@ fn kani_concrete_playback() {
 }
 
 fn try_emitted_from_document_and_body(document: Value, body: &str) -> Result<Emitted, String> {
-    let limits = quire_canonical::Limits::new(1 << 20);
-    let document_bytes = quire_canonical::to_vec(&document, limits)
+    let limits = filament_canonical::Limits::new(1 << 20);
+    let document_bytes = filament_canonical::to_vec(&document, limits)
         .expect("the authored model document has bounded JCS bytes");
     let unit = source_unit_with_body(body);
     let selection = QualifiedName::new(vec![Identifier::new("inspect").expect("function name")])
@@ -812,8 +812,8 @@ fn try_emitted_from_document_and_clause(
     declaration: &str,
     body: &str,
 ) -> Result<Emitted, String> {
-    let limits = quire_canonical::Limits::new(1 << 20);
-    let document_bytes = quire_canonical::to_vec(&document, limits)
+    let limits = filament_canonical::Limits::new(1 << 20);
+    let document_bytes = filament_canonical::to_vec(&document, limits)
         .expect("the authored model document has bounded JCS bytes");
     let unit = source_unit_with_clause(declaration, body);
     let site = call_site(
@@ -3404,7 +3404,7 @@ fn canonical_model_wire_rejects_cardinality_above_i64() {
         .find(|field| field.get("name").and_then(Value::as_str) == Some("items"))
         .unwrap();
     items["multiplicity"]["upper"] = json!(i64::MAX as u64 + 1);
-    let error = quire_canonical::to_vec(&document, quire_canonical::Limits::new(1 << 20))
+    let error = filament_canonical::to_vec(&document, filament_canonical::Limits::new(1 << 20))
         .expect_err("the canonical model wire admits only signed-i64 magnitudes");
     let error = format!("{error:?}");
     assert!(error.contains("IntegerMagnitudeAboveMaximum"), "{error}");

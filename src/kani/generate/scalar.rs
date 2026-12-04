@@ -1861,7 +1861,7 @@ mod tests {
                             .flat_map(|(low, high)| [*low, *high])
                             .find(|value| matches!(*value, i64::MIN | i64::MAX));
                         if let Some(extreme) = extreme {
-                            let expected = quire_canonical::Error::IntegerMagnitudeAboveMaximum(
+                            let expected = filament_canonical::Error::IntegerMagnitudeAboveMaximum(
                                 i128::from(extreme),
                             );
                             assert_eq!(digest, Err(format!("DigestError(Encode({expected:?}))")));
