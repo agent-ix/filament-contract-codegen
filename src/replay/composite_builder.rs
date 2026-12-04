@@ -11,6 +11,8 @@
 
 use std::fmt;
 
+use ix_trace_rs::implements;
+
 use filament_contract_model::{
     CheckedCompositeOperandDomain, CheckedCompositeOperandError, CheckedCompositeOperands,
     CheckedCompositeOperator, CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole,
@@ -29,8 +31,6 @@ use fsl_replay::{
     WitnessRefusal,
 };
 use fsl_replay::{replay_composite_parity, CompositeParityReport};
-
-use crate::core::ir::node_key::checked_node_key;
 
 use super::{
     composite::{
@@ -478,13 +478,14 @@ impl OriginalCompositeEqContext {
 
 // The 192-byte refusal is retained inline to preserve the public PackageRead payload.
 #[allow(clippy::result_large_err)]
+#[implements("FR-039-AC-12")]
 pub(crate) fn wire_node(
     source: &CheckedPackageV2,
     node: &CheckedNodeId,
 ) -> Result<filament_exact::NodeKey, CompositeBuildError> {
     let key = ContractSourceKeyV1::from_v2_request(source, node)
         .ok_or(CompositeBuildError::NodeIdentity)?;
-    checked_node_key(key.structural_key()).ok_or(CompositeBuildError::NodeIdentity)
+    fsl_replay::structural_key(key.structural_key()).map_err(|_| CompositeBuildError::NodeIdentity)
 }
 
 pub(crate) fn origin(occurrence: &CheckedOccurrence) -> Origin {

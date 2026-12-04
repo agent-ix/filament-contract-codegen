@@ -26,6 +26,8 @@ pub mod invariant;
 
 use std::{collections::BTreeMap, fmt};
 
+use ix_trace_rs::implements;
+
 use filament_contract_model::{CheckedModelFieldsError, CheckedNodeId, CheckedPackageV2};
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
@@ -42,7 +44,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     core::canonical::{content_bytes, DigestError},
-    core::ir::{clause::ClauseGraphView, node_key::checked_node_key},
+    core::ir::clause::ClauseGraphView,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         generate::{
@@ -640,6 +642,7 @@ impl StateClauseReplay {
     /// compile the unit or find the clause, the operation declares a parameter or a result, a
     /// state field has no playback or post-state value or its playback value is outside its range,
     /// or a document or the transcript is not admitted.
+    #[implements("FR-024-AC-72", "FR-039-AC-12")]
     pub fn new(inputs: StateClauseReplayInputs<'_>) -> Result<Self, StateClauseReplayError> {
         let StateClauseReplayInputs {
             run,
@@ -678,7 +681,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(checked_node_key)
+            .and_then(|id| fsl_replay::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {
@@ -1228,6 +1231,7 @@ fn bind(
 
 /// One `DeclaredDomain` per state field that declares a range: the range, on `self`'s parameter
 /// node, at the field's child index among the framed object's members.
+#[implements("FR-039-AC-12")]
 fn declared_domains(
     package: &CheckedPackageV2,
     shape: &ClauseShape,
@@ -1243,7 +1247,7 @@ fn declared_domains(
     };
     let parameter = package
         .structural_key(self_parameter)
-        .and_then(checked_node_key)
+        .and_then(|id| fsl_replay::structural_key(id).ok())
         .ok_or_else(|| unreadable(self_parameter))?;
     let mut domains = Vec::new();
     for (position, field) in fields.iter().enumerate() {

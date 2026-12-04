@@ -203,6 +203,7 @@ pub fn run_and_settle_temporal_smt_proof(
     )
 }
 
+#[allow(clippy::too_many_arguments)] // The production inputs and injected runner stay explicit.
 #[implements("FR-290-AC-21", "FR-045-AC-3", "FR-290-AC-16")]
 fn run_and_settle_temporal_smt_proof_with(
     request: &CertificateRequest<'_>,
@@ -254,7 +255,7 @@ fn run_and_settle_temporal_smt_proof_with(
         z3_selection,
         process_limits,
         cancel,
-        |process_request| invoke(process_request),
+        invoke,
     );
 
     let Some(outcome) = map_proof_outcome(basis, &queries) else {

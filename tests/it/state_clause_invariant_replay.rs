@@ -23,7 +23,8 @@ use filament_semantic_value::catalog::Category;
 use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{
     replay_state_clause, AnchorKind, ClauseName, ClauseSelectionInput, DisagreementCause,
-    Identifier, ReplayRefusal, ReplayResult, StateClauseReplayResult, WitnessSettlement,
+    Identifier, InvocationIdentityCause, ReplayLimits, ReplayRefusal, ReplayRequest,
+    ReplayRequestRefusal, ReplayResult, StateClauseReplayResult, WitnessSettlement,
 };
 use serde_json::{json, Value};
 
@@ -236,12 +237,41 @@ const VAULT: &str = "ix://test/bank/Vault";
 /// Step 39 (FR-024-AC-57): the envelope's observation is `Current` carrying the snapshot, the
 /// caller's anchor and the self object; one state document, no invocation, no post snapshot; the
 /// snapshot's anchor is the selection's.
-#[trace("TC-035", "FR-024-AC-57")]
+#[trace("TC-035", "FR-024-AC-57", "FR-024-AC-79")]
 #[test]
 fn tc_035_invariant_playback_builds_the_current_envelope() {
     let twin = strengthened();
     let fixture = generate(&twin, CLAUSE);
     let replay = fixture.built(&twin, CLAUSE, &[0]);
+    assert!(replay.wire.invocation.is_none());
+    assert!(replay.wire.source_invocation.is_none());
+    ReplayRequest::decode(replay.wire.clone(), ReplayLimits::default())
+        .expect("FSL admits the state-clause request without function invocation references");
+    for (source, expected_pointer) in [
+        (false, "/replay/invocation"),
+        (true, "/replay/source/invocation"),
+    ] {
+        let mut wire = replay.wire.clone();
+        if source {
+            wire.source_invocation = Some(crate::test_invocation_ref());
+        } else {
+            wire.invocation = Some(crate::test_invocation_ref());
+        }
+        let refusal = match ReplayRequest::decode(wire, ReplayLimits::default()) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("a state-clause request must refuse {expected_pointer}"),
+        };
+        assert!(
+            matches!(
+                &refusal,
+                ReplayRequestRefusal::InvocationIdentity {
+                    pointer,
+                    cause: InvocationIdentityCause::Unknown,
+                } if *pointer == expected_pointer
+            ),
+            "{refusal:?}"
+        );
+    }
     let payload = replay.packet.family_payload.as_ref().expect("a payload");
     let ClauseSelectionInput::Current {
         snapshot,

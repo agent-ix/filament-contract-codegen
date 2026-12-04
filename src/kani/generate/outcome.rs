@@ -8,6 +8,7 @@ use filament_contract_model::{
     CheckedSourceMapEntry, ContractPackageV1,
 };
 use fsl_package::ObligationIdentity;
+use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
 
 use crate::{
@@ -30,12 +31,13 @@ pub const MAX_OBLIGATION_ITEMS: usize = 256;
 pub const MAX_OBLIGATION_UNWIND: u32 = 1024;
 
 /// Render the complete structural node path without recursive formatting.
+#[implements("FR-039-AC-12")]
 pub(super) fn node_label(node: &CheckedNodeId) -> impl std::fmt::Display + '_ {
     struct Label<'a>(&'a CheckedNodeId);
 
     impl std::fmt::Display for Label<'_> {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            if let Some(key) = crate::core::ir::node_key::checked_node_key(self.0) {
+            if let Ok(key) = fsl_replay::structural_key(self.0) {
                 write!(formatter, "{key}")
             } else {
                 write!(
@@ -48,6 +50,53 @@ pub(super) fn node_label(node: &CheckedNodeId) -> impl std::fmt::Display + '_ {
     }
 
     Label(node)
+}
+
+#[cfg(test)]
+mod structural_label_tests {
+    use super::node_label;
+    use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment};
+    use ix_trace_rs::trace;
+    use std::sync::Arc;
+
+    #[trace("FR-039-AC-12")]
+    #[test]
+    fn structural_labels_preserve_keys_and_keep_the_invalid_path_text() {
+        use CheckedNodePathSegment::{Dependency, Index, Name, Node, Operand};
+        let id = |path| CheckedNodeId {
+            package: "root".into(),
+            path,
+            ordinal: 7,
+        };
+        let child = Arc::new(CheckedNodeId {
+            package: "child".into(),
+            path: vec![Name("leaf".into())],
+            ordinal: 11,
+        });
+        assert_eq!(
+            node_label(&id(vec![Name("name".into())])).to_string(),
+            "root:[\"name\",]:7"
+        );
+        assert_eq!(
+            node_label(&id(vec![Node(Arc::clone(&child)), Node(child)])).to_string(),
+            "root:[node(child:[\"leaf\",]:11),node(child:[\"leaf\",]:11),]:7"
+        );
+        for segment in [
+            Index(0),
+            Operand(0),
+            Dependency {
+                package: "dependency".into(),
+                node: 0,
+            },
+        ] {
+            for path in [
+                vec![segment.clone()],
+                vec![Node(Arc::new(id(vec![segment])))],
+            ] {
+                assert_eq!(node_label(&id(path)).to_string(), "root:[invalid path]:7");
+            }
+        }
+    }
 }
 
 /// Which of a state clause's two harnesses a [`ObligationItem::StateFrame`] item asks for.

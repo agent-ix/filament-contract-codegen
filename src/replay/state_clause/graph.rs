@@ -12,6 +12,8 @@
 //! them, and FSL refuses a snapshot that names an object type, population or relationship the
 //! recompiled package does not declare.
 
+use ix_trace_rs::implements;
+
 use filament_contract_model::{
     CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedPackageV2,
@@ -33,7 +35,7 @@ use super::{
     StateClauseHarnessMember, StateClauseReplay, StateClauseReplayError,
 };
 use crate::{
-    core::{canonical::preimage_value, ir::node_key::checked_node_key},
+    core::canonical::preimage_value,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         identity::{KaniGraphObligationHarness, ObligationBinding, GRAPH_ASSERTION_MESSAGE},
@@ -415,6 +417,7 @@ impl StateClauseReplay {
     /// [`StateClauseReplayError`] when no witness was decoded, the lock's dependencies are not
     /// admitted, FSL does not compile the unit or find the clause, the clause node is not the one
     /// FSL names, or a document or the transcript is not admitted.
+    #[implements("FR-039-AC-12")]
     pub fn new_graph_invariant(
         inputs: GraphReplayInputs<'_>,
     ) -> Result<Self, StateClauseReplayError> {
@@ -455,7 +458,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(checked_node_key)
+            .and_then(|id| fsl_replay::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {

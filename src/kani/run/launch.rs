@@ -281,6 +281,7 @@ impl SharedLaunch {
 }
 
 /// Run a direct selected executable through the same group-owned launcher as Kani.
+#[allow(clippy::too_many_arguments)] // Existing launch owners and resource boundaries stay explicit.
 #[implements("FR-045-AC-3")]
 pub(super) fn run_bounded_process_internal(
     executable: &Path,

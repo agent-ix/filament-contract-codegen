@@ -327,7 +327,7 @@ pub(crate) fn clause_obligation(
 ) -> fsl_package::ObligationIdentity {
     let node = package
         .structural_key(clause)
-        .and_then(crate::core::ir::node_key::checked_node_key)
+        .and_then(|id| fsl_replay::structural_key(id).ok())
         .expect("admitted clause node has a structural key");
     fsl_package::ObligationIdentity::new(node, None, 0)
 }

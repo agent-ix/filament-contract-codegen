@@ -9,13 +9,14 @@
 
 use std::collections::BTreeSet;
 
+use ix_trace_rs::implements;
+
 use filament_exact::Integer;
 use fsl_replay::{WitnessField, WitnessSlot, WitnessValue};
 
 use serde::Serialize;
 
 use crate::{
-    core::ir::node_key::checked_node_key,
     kani::identity::shadow::{
         CompositeIdentity, LeafKind, LeafRecord, OperandSource, PinnedLeaf, ShadowIdentity,
     },
@@ -597,6 +598,7 @@ impl Builder<'_> {
 
     /// The value of `ty`, consuming the leaves of `ty` in call order. A subtree whose condition
     /// failed is consumed too and yields a placeholder the caller discards.
+    #[implements("FR-033-AC-5", "FR-039-AC-12")]
     fn build(&mut self, ty: &RecordedType) -> Result<WitnessValue, RebuildFailure> {
         let placeholder = WitnessValue::Boolean(false);
         match ty {
@@ -622,8 +624,8 @@ impl Builder<'_> {
                     .iter()
                     .find(|declaration| &declaration.key == key)
                     .ok_or_else(|| self.fail("cg_composite_declaration_unknown", key))?;
-                let node = checked_node_key(&declaration.node_id)
-                    .ok_or_else(|| self.fail("cg_composite_declaration_key", key))?;
+                let node = fsl_replay::structural_key(&declaration.node_id)
+                    .map_err(|_| self.fail("cg_composite_declaration_key", key))?;
                 let mut slots = Vec::new();
                 let mut live = true;
                 for member in &declaration.members {

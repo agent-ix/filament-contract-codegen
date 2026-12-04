@@ -23,7 +23,6 @@ use filament_contract_model::{
 use filament_exact::CollectionKind;
 use filament_semantic_value::catalog::Category;
 use fsl_package::ObligationIdentity;
-use fsl_semantics::model::intake::package_input;
 use fsl_replay::{
     call_site, evaluate_clause, object_reference_witness, replay, write_object_environment,
     ClauseEvaluation, ClauseEvaluationRequest, ClauseIncomplete, ClauseName, ClauseObservation,
@@ -33,6 +32,7 @@ use fsl_replay::{
     ReplayResult, ReplaySource, RequestTargetWire, ScalarLimits, SelectedObject, SnapshotValue,
     SourceIdentity, SpineLimits, StateEnvironment, WitnessValue,
 };
+use fsl_semantics::model::intake::PackageInput;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, env, fs, path::PathBuf, process::Command, time::Duration};
@@ -638,8 +638,7 @@ fn replay_collection_function(
         package: model.identity.clone(),
         node: NODE_ID.to_owned(),
     };
-    let packages = package_input([fixture.model_bytes.as_slice()])
-        .expect("the test model package is valid package input");
+    let packages = PackageInput::from([(model.identity.clone(), fixture.model_bytes.clone())]);
     let model_selections = [DomainPackageRef {
         identity: model.identity.clone(),
     }];
@@ -2090,33 +2089,21 @@ fn assert_collection_precondition_equivalence(fixture: &Emitted, cases: &[([i64;
     let source = scratch.path.join("oracle.rs");
     let executable = scratch.path.join("oracle");
     fs::write(&source, program).expect("write generated oracle driver");
-    let dependencies = std::env::current_exe()
-        .expect("test executable")
-        .parent()
-        .expect("Cargo dependency directory")
-        .to_path_buf();
-    let exact = fs::read_dir(&dependencies)
-        .expect("Cargo dependency artifacts")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("libfilament_exact-"))
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension == "rlib")
-        })
-        .expect("locked filament-exact library");
-    let compile = Command::new("rustc")
+    let exact = super::native_driver_artifacts::dependency("filament_exact");
+    let mut compiler = Command::new("rustc");
+    super::native_driver_artifacts::compiler(&mut compiler);
+    let compile = compiler
         .args(["--edition=2021", "-o"])
         .arg(&executable)
         .arg(&source)
-        .arg("-L")
-        .arg(format!("dependency={}", dependencies.display()))
         .arg("--extern")
-        .arg(format!("filament_exact={}", exact.display()))
-        .output()
-        .expect("launch rustc");
+        .arg(format!("filament_exact={}", exact.display()));
+    for path in super::native_driver_artifacts::dependency_search_paths() {
+        compile
+            .arg("-L")
+            .arg(format!("dependency={}", path.display()));
+    }
+    let compile = compile.output().expect("launch rustc");
     assert!(
         compile.status.success(),
         "generated oracle compiles: {}",
