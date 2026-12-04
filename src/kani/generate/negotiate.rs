@@ -1420,6 +1420,16 @@ pub(crate) fn classify_scalar_form<'a>(
     {
         return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarSourceMismatch);
     }
+    // FR-039-AC-12: a requested temporal root is a valid item whose node family has no finite
+    // encoding in the scalar arm. It settles `unsupported`, not as an invalid scalar form.
+    if let Some(node) = lookups.checked_node(package, node_id) {
+        if &*node.node_tag == "temporal" {
+            return ScalarFormAssessment::Unsupported(UnsupportedObligation::NoFiniteEncoding {
+                node_id: node_id.clone(),
+                node_tag: "temporal",
+            });
+        }
+    }
     let items = match crate::core::contract_package::PackageItems::new(package, contract, positions)
     {
         Ok(items) => items,
