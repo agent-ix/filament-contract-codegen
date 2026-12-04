@@ -309,7 +309,9 @@ pub use routed::capability::{
 pub use routed::generate::{
     generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,
     KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
-    RoutedGenerationItem, RoutedItemConstructionError, RoutedItemOutput,
+    RoutedGenerationItem, RoutedGenerationReadError, RoutedGenerationSourceError,
+    RoutedItemConstructionError, RoutedItemOutput, MAX_PERSISTED_ROUTED_GENERATION_BYTES,
+    MAX_PERSISTED_ROUTED_GENERATION_DEPTH, MAX_PERSISTED_ROUTED_GENERATION_ITEMS,
 };
 pub use routed::vocabulary::{
     BackendDescriptor, BackendProfile, Candidate, CapabilityKind, Cause, Disposition, Dynamics,
