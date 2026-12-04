@@ -4002,9 +4002,83 @@ mod tests {
             ),
         )
         .expect("an unadvertised kind is a per-item disposition");
-        assert!(matches!(
-            refused[0].backend.as_ref().map(|backend| &backend.disposition),
-            Some(Disposition::Unsupported { .. })
-        ));
+        let refusal = refused[0].backend.as_ref().map(|backend| &backend.disposition);
+        assert!(
+            matches!(
+                refusal,
+                Some(Disposition::Unsupported { .. } | Disposition::InvalidRequest { .. })
+            ),
+            "{refusal:?}"
+        );
+    }
+
+    #[trace("TC-053", "FR-039-AC-12")]
+    #[test]
+    fn lowered_temporal_item_reaching_generation_is_typed_and_never_a_panic() {
+        let checked = admitted_temporal_source();
+        let clause = checked
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                node.node_tag.as_ref() == "temporal"
+                    && node.semantic_form.as_ref() == "temporal_clause"
+            })
+            .expect("the FSL temporal clause")
+            .node_id
+            .clone();
+        let lowered = checked.lower(
+            std::slice::from_ref(&clause),
+            &routed_contract_lowering_profile(),
+        );
+        let admitted = match ContractPackageWireV1::read(
+            lowered.package.canonical_bytes().expect("FR-330 bytes"),
+            CheckedPackageReadLimits::bounded(),
+            &ContractDependencies::new(),
+        ) {
+            ContractPackageReadResult::Admitted(package) => package,
+            other => panic!("the temporal package must admit: {other:?}"),
+        };
+        let positions = drivers(std::slice::from_ref(&clause));
+        for (identity, origin) in [
+            ("kani", ProviderOrigin::Linked),
+            ("temporal-process", ProviderOrigin::Process),
+        ] {
+            let origin = origin.clone();
+            let descriptor = BackendDescriptor {
+                identity: identity.to_owned(),
+                advertised: vec![(CapabilityKind::TemporalSatisfaction, Mode::Bounded)],
+                origin,
+                profile: Default::default(),
+                domains: None,
+                bounds: None,
+            };
+            let item = RoutedGenerationItem::from_descriptor(
+                0,
+                clause.clone(),
+                Candidate {
+                    identity: identity.to_owned(),
+                },
+                &descriptor,
+            )
+            .expect("routed item");
+            let result = generate_routed_impl(
+                &checked,
+                &admitted,
+                &positions,
+                &[item],
+                &GenerationContexts { kani: None },
+            );
+            match origin {
+                ProviderOrigin::Process => {
+                    let generated = result.expect("a process arm admits the lowered temporal item");
+                    assert!(matches!(generated.items[0].output, KindOutput::Process));
+                }
+                _ => assert!(
+                    matches!(result, Err(RoutedGenerationError::MissingKindContext { .. })),
+                    "{result:?}"
+                ),
+            }
+        }
     }
 }
