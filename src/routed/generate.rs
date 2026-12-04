@@ -290,6 +290,7 @@ pub enum RoutedGenerationSourceError {
 }
 
 impl Serialize for RoutedGeneration {
+    #[implements("FR-022-AC-39")]
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -565,6 +566,7 @@ impl BoundedJsonWriter {
 }
 
 impl Write for BoundedJsonWriter {
+    #[implements("FR-022-AC-39")]
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let Some(length) = self.bytes.len().checked_add(bytes.len()) else {
             self.exceeded = true;
