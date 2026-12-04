@@ -19,12 +19,16 @@ use filament_contract_model::{
 ///
 /// The driver passes this profile to Contract IR before submitting the single
 /// admitted package to negotiation and generation. Its tags cover the built-in
-/// scalar, equality and exact-function arms; process providers do not enlarge
-/// that set. A lowered scalar with an unbounded operand still receives CG's
-/// typed `RequiresBound` refusal from its admitted reached closure.
+/// scalar, equality and exact-function arms and the `temporal` and `model` tags
+/// (a temporal clause's `over` subject is a model-typed node), so a temporal
+/// clause lowers and reaches FR-290 negotiation instead of settling as an
+/// `Unsupported` record before it. Process providers do not enlarge that set.
+/// A lowered scalar with an unbounded operand still receives CG's typed
+/// `RequiresBound` refusal from its admitted reached closure.
 ///
 /// Trace: FR-039-AC-2, TC-053.
 #[must_use]
+#[implements("FR-039-AC-12")]
 pub fn routed_contract_lowering_profile() -> CompleteLoweringProfileV2 {
     CompleteLoweringProfileV2 {
         reference: LoweringProfileRef {
@@ -41,6 +45,8 @@ pub fn routed_contract_lowering_profile() -> CompleteLoweringProfileV2 {
             CheckedNodeTag::Function,
             CheckedNodeTag::Claim,
             CheckedNodeTag::Correspondence,
+            CheckedNodeTag::Temporal,
+            CheckedNodeTag::Model,
         ]),
         require_bounds: false,
         work_limit: 65_536,
