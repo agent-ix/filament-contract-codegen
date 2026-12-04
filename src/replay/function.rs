@@ -516,9 +516,17 @@ impl ReplayInputs {
         obligation_identity: ObligationIdentity,
         documents: &[&[u8]],
     ) -> ReplayRequestWire {
+        let invocation = replay_target
+            .members
+            .function
+            .as_ref()
+            .map(|_| self.invocation.clone());
         let source_invocation =
-            matches!(&source, ReplaySource::Witness(_) | ReplaySource::Input(_))
-                .then(|| self.invocation.clone());
+            if matches!(&source, ReplaySource::Witness(_) | ReplaySource::Input(_)) {
+                invocation.clone()
+            } else {
+                None
+            };
         let dependencies = self
             .dependencies
             .iter()
@@ -549,7 +557,7 @@ impl ReplayInputs {
             dependencies,
             replay_target,
             source,
-            invocation: Some(self.invocation.clone()),
+            invocation,
             source_invocation,
             certificate: None,
             obligation_identity,
