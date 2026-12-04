@@ -1045,21 +1045,18 @@ fn tc_033_an_empty_routed_set_returns_an_empty_result() {
         GenerationContexts { kani: None },
         kani_context("crate::subject", 1),
     ] {
-        assert_eq!(
-            generate_routed(
-                input.source,
-                &input.package,
-                &input.positions,
-                &[],
-                &contexts
-            ),
-            Ok(RoutedGeneration {
-                items: Vec::new(),
-                rejected: Vec::new(),
-                claim_map: None,
-                oracle_artifacts: None,
-            })
-        );
+        let generation = generate_routed(
+            input.source,
+            &input.package,
+            &input.positions,
+            &[],
+            &contexts,
+        )
+        .expect("an empty routed set is accepted");
+        assert!(generation.items.is_empty());
+        assert!(generation.rejected.is_empty());
+        assert!(generation.claim_map.is_none());
+        assert!(generation.oracle_artifacts.is_none());
     }
 }
 
@@ -3207,4 +3204,284 @@ fn tc_033_the_returned_claim_map_file_keeps_underivable_refusals() {
                 }
             )
     }));
+}
+
+#[trace("FR-022-AC-39")]
+#[test]
+fn persisted_routed_generation_restores_only_matching_authority() {
+    let fixture = fixture();
+    let routed = step_one_routing(fixture);
+    let input = admitted_routing_input(&fixture.package, &routed);
+    let generated = generate_routed(
+        input.source,
+        &input.package,
+        &input.positions,
+        &routed,
+        &kani_context("crate::subject", 1),
+    )
+    .expect("generation succeeds");
+    let record = generated
+        .to_persisted_json()
+        .expect("generated authority can be persisted");
+
+    let mut changed_public_item = generated.clone();
+    changed_public_item.items[0].request_index += 1;
+    assert_eq!(
+        changed_public_item.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_backend = generated.clone();
+    changed_public_backend.items[0].backend.identity = "different-backend".to_owned();
+    assert_eq!(
+        changed_public_backend.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_order = generated.clone();
+    changed_public_order.items.reverse();
+    assert_eq!(
+        changed_public_order.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_claim_map = generated.clone();
+    changed_public_claim_map.claim_map = None;
+    assert_eq!(
+        changed_public_claim_map.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_artifacts = generated.clone();
+    changed_public_artifacts.oracle_artifacts = None;
+    assert_eq!(
+        changed_public_artifacts.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_rejected = generated.clone();
+    changed_public_rejected
+        .rejected
+        .push(filament_contract_codegen::BackendKind::Kani);
+    assert_eq!(
+        changed_public_rejected.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+
+    let restored = RoutedGeneration::from_persisted_json(&record, Some(&generated), &input.package)
+        .expect("the matching generation owner restores its sealed authority");
+    assert_eq!(restored, generated);
+    assert!(restored.items.iter().any(|item| match &item.output {
+        KindOutput::Kani {
+            harness: Some(harness),
+            ..
+        } => harness.original_scalar_limits().is_ok() && harness.scalar_replay_body().is_ok(),
+        _ => false,
+    }));
+
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(&record, None, &input.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::MissingAuthorityContext)
+    );
+    let other = derived();
+    let other_package = admitted_routing_input(&other.package, &[]);
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(&record, Some(&generated), &other_package.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::ContextMismatch)
+    );
+
+    let mut changed_records = Vec::new();
+    for (path, replacement) in [
+        ("requestIndex", serde_json::json!(999)),
+        ("identity", serde_json::json!("changed-backend")),
+        ("contents", serde_json::json!("changed-artifact")),
+        ("claimMap", serde_json::Value::Null),
+        ("oracleArtifacts", serde_json::Value::Null),
+        ("record", serde_json::json!({"changed": true})),
+    ] {
+        let mut value: serde_json::Value = serde_json::from_str(&record).expect("owner JSON");
+        assert!(
+            replace_first_member(&mut value, path, replacement),
+            "member {path}"
+        );
+        changed_records.push(serde_json::to_string(&value).expect("changed JSON"));
+    }
+    let mut reordered: serde_json::Value = serde_json::from_str(&record).expect("owner JSON");
+    let items = reordered["items"]
+        .as_array_mut()
+        .expect("items are an array");
+    assert!(items.len() >= 2, "fixture exercises generation order");
+    items.swap(0, 1);
+    changed_records.push(serde_json::to_string(&reordered).expect("reordered JSON"));
+    for changed in changed_records {
+        assert_eq!(
+            RoutedGeneration::from_persisted_json(&changed, Some(&generated), &input.package),
+            Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
+        );
+    }
+
+    for contexts in [
+        kani_context("crate::other_subject", 1),
+        kani_context("crate::subject", 2),
+    ] {
+        let changed_owner = generate_routed(
+            input.source,
+            &input.package,
+            &input.positions,
+            &routed,
+            &contexts,
+        )
+        .expect("changed generation option remains valid");
+        assert_eq!(
+            RoutedGeneration::from_persisted_json(&record, Some(&changed_owner), &input.package),
+            Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
+        );
+    }
+    let current_ceilings = crate::common::proof_ceilings::proof_ceilings();
+    let changed_ceilings = filament_contract_codegen::ProofCeilings {
+        memory_bytes: std::num::NonZeroU64::new(
+            current_ceilings.memory_bytes.get().saturating_add(1),
+        )
+        .expect("the changed ceiling remains nonzero"),
+        wall_clock: current_ceilings.wall_clock,
+    };
+    let changed_limits = GenerationContexts {
+        kani: Some(KaniGenerationContext {
+            ceilings: changed_ceilings,
+            subject_path: "crate::subject",
+            unwind: 1,
+            requirement_records: &requirements::NO_RECORDS,
+        }),
+    };
+    let changed_owner = generate_routed(
+        input.source,
+        &input.package,
+        &input.positions,
+        &routed,
+        &changed_limits,
+    )
+    .expect("changed resource limit remains valid");
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(&record, Some(&changed_owner), &input.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
+    );
+
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(
+            &record.replace(
+                "filament.routed-generation/v1",
+                "filament.routed-generation/v2"
+            ),
+            Some(&generated),
+            &input.package,
+        ),
+        Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
+    );
+    assert_eq!(
+        RoutedGeneration::from_persisted_json("{\"items\":7}", Some(&generated), &input.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
+    );
+    let unknown_member = record.replacen(
+        "\"schemaVersion\":\"filament.routed-generation/v1\"",
+        "\"schemaVersion\":\"filament.routed-generation/v1\",\"unknown\":true",
+        1,
+    );
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(&unknown_member, Some(&generated), &input.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
+    );
+
+    let restored_from_reader = RoutedGeneration::read_persisted_json(
+        std::io::Cursor::new(record.as_bytes()),
+        Some(&generated),
+        &input.package,
+    )
+    .expect("bounded reader preserves the same owner result");
+    assert_eq!(restored_from_reader, generated);
+    struct FailedRead(std::io::ErrorKind, &'static str);
+    impl std::io::Read for FailedRead {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(self.0, self.1))
+        }
+    }
+    for (kind, message) in [
+        (std::io::ErrorKind::Interrupted, "cancelled persisted read"),
+        (
+            std::io::ErrorKind::PermissionDenied,
+            "persisted read denied",
+        ),
+    ] {
+        match RoutedGeneration::read_persisted_json(
+            FailedRead(kind, message),
+            Some(&generated),
+            &input.package,
+        )
+        .expect_err("source cancellation and I/O remain distinct from record refusal")
+        {
+            filament_contract_codegen::RoutedGenerationSourceError::Read(error) => {
+                assert_eq!(error.kind(), kind);
+                assert_eq!(error.to_string(), message);
+            }
+            other => panic!("expected original read error, got {other:?}"),
+        }
+    }
+    let deep = format!("{}0{}", "[".repeat(129), "]".repeat(129));
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(&deep, Some(&generated), &input.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::DepthExceeded)
+    );
+
+    let mut over_item_limit = generated.clone();
+    over_item_limit.items = vec![
+        generated.items[0].clone();
+        filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS
+            + 1
+    ];
+    assert_eq!(
+        over_item_limit.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::TooManyItems)
+    );
+    let mut over_output_limit = generated.clone();
+    let artifact = generated
+        .oracle_artifacts
+        .as_ref()
+        .and_then(|artifacts| artifacts.first())
+        .expect("a Kani group generated oracle artifacts")
+        .clone();
+    over_output_limit.oracle_artifacts = Some(vec![
+        artifact;
+        filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS
+            + 1
+    ]);
+    assert_eq!(
+        over_output_limit.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OutputTooLarge)
+    );
+
+    let oversized =
+        " ".repeat(filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_BYTES + 1);
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(&oversized, Some(&generated), &input.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::RecordTooLarge)
+    );
+}
+
+fn replace_first_member(
+    value: &mut serde_json::Value,
+    name: &str,
+    replacement: serde_json::Value,
+) -> bool {
+    if let Some(object) = value.as_object_mut() {
+        if object.contains_key(name) {
+            object.insert(name.to_owned(), replacement);
+            return true;
+        }
+        for child in object.values_mut() {
+            if replace_first_member(child, name, replacement.clone()) {
+                return true;
+            }
+        }
+    } else if let Some(array) = value.as_array_mut() {
+        for child in array {
+            if replace_first_member(child, name, replacement.clone()) {
+                return true;
+            }
+        }
+    }
+    false
 }

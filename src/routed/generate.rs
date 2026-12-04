@@ -15,12 +15,18 @@
 //! `src/lib.rs`. That generator numbers its records by position; this module maps every position
 //! back to the driver's request index and pairs each harness with its record by `harness_symbol`.
 
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::{
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
+    io::{self, Read, Write},
+};
 
 use filament_contract_model::{CheckedNodeId, CheckedTerm, ContractPackageV1, ContractSourceV1};
+use ix_trace_rs::implements;
+use serde::{ser::SerializeStruct, Serialize, Serializer};
+use sha2::{Digest, Sha256};
 
 use crate::{
-    core::artifact::Artifact,
+    core::artifact::{Artifact, MAX_ARTIFACTS, MAX_BUNDLE_BYTES},
     core::contract_package::{
         AdmittedItemAccounting, ContractDriverResultSelection, ContractRequestPosition,
         PackageItem, PackageItems, PackageRequestError,
@@ -164,7 +170,9 @@ impl GenerationContexts<'_> {
 }
 
 /// A backend kind's output for one routed item.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[implements("FR-022-AC-39")]
 pub enum KindOutput {
     /// The admitted package refused this position before backend generation.
     PackageRefused,
@@ -180,7 +188,9 @@ pub enum KindOutput {
 }
 
 /// The output for one routed item.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[implements("FR-022-AC-39")]
 pub struct RoutedItemOutput {
     /// The driver's request index.
     pub request_index: usize,
@@ -194,6 +204,7 @@ pub struct RoutedItemOutput {
 
 /// The output of one call.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[implements("FR-022-AC-39")]
 pub struct RoutedGeneration {
     /// One entry per routed item, in ascending request index.
     pub items: Vec<RoutedItemOutput>,
@@ -208,6 +219,370 @@ pub struct RoutedGeneration {
     /// claim's oracle symbol is defined in its
     /// `src/lib.rs`. `None` when no Kani group ran.
     pub oracle_artifacts: Option<Vec<Artifact>>,
+    /// The source identity admitted when this generation was built. It scopes persistence reads;
+    /// JSON alone cannot create this owner-side context.
+    source: Option<ContractSourceV1>,
+    /// Digest of the admitted package wire, used only to match a supplied package to this owner.
+    package_context: Option<[u8; 32]>,
+    /// Private seal of the generated public result fields; never serialized or accepted as
+    /// authority by itself.
+    origin_digest: Option<[u8; 32]>,
+    /// Kani options supplied for this generation, retained to reject cache records from a
+    /// different subject or execution bound even when a particular output does not embed them.
+    kani_subject_path: Option<String>,
+    kani_unwind: Option<u32>,
+    kani_ceilings: Option<crate::kani::identity::ProofCeilings>,
+}
+
+/// Maximum bytes accepted for one persisted routed-generation record.
+pub const MAX_PERSISTED_ROUTED_GENERATION_BYTES: usize = MAX_BUNDLE_BYTES;
+/// Maximum nested JSON containers accepted in one persisted routed-generation record.
+pub const MAX_PERSISTED_ROUTED_GENERATION_DEPTH: usize = 128;
+/// Maximum routed items accepted in one persisted routed-generation record.
+pub const MAX_PERSISTED_ROUTED_GENERATION_ITEMS: usize = MAX_ARTIFACTS;
+
+/// Why a persisted routed-generation record could not restore its original owner authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[implements("FR-022-AC-39")]
+pub enum RoutedGenerationReadError {
+    /// No trusted generation result was supplied to restore private generator authority.
+    #[error("the original routed-generation authority context is missing")]
+    MissingAuthorityContext,
+    /// The trusted result was not produced with a matching admitted source package.
+    #[error("the routed-generation context does not match the admitted source package")]
+    ContextMismatch,
+    /// A private harness seal or its retained original generation authority is unavailable.
+    #[error("the routed-generation context lacks restorable generator authority")]
+    AuthorityUnavailable,
+    /// The record differs from the canonical owner-serialized generation result.
+    #[error("the persisted record differs from the admitted routed-generation result")]
+    RecordMismatch,
+    /// The caller changed public result fields after generation.
+    #[error("the routed-generation result no longer matches its generation seal")]
+    OwnerResultChanged,
+    /// The record exceeds its byte ceiling.
+    #[error("the persisted routed-generation record exceeds its byte ceiling")]
+    RecordTooLarge,
+    /// The record exceeds the JSON nesting ceiling.
+    #[error("the persisted routed-generation record exceeds its nesting ceiling")]
+    DepthExceeded,
+    /// The generation result exceeds its item-count ceiling.
+    #[error("the routed generation exceeds its item-count ceiling")]
+    TooManyItems,
+    /// The generation result exceeds its output-byte or artifact-count ceiling.
+    #[error("the routed generation exceeds its output ceiling")]
+    OutputTooLarge,
+    /// The owner could not serialize a generated result as JSON.
+    #[error("the routed generation could not be serialized")]
+    Encoding,
+}
+
+/// A persisted-record source failed before or during owner validation.
+#[derive(Debug, thiserror::Error)]
+#[implements("FR-022-AC-39")]
+pub enum RoutedGenerationSourceError {
+    /// The source reported cancellation or an operational read failure.
+    #[error("could not read the persisted routed-generation record: {0}")]
+    Read(#[source] io::Error),
+    /// The bytes were read, but the owner could not restore the generation result.
+    #[error(transparent)]
+    Record(#[from] RoutedGenerationReadError),
+}
+
+impl Serialize for RoutedGeneration {
+    #[implements("FR-022-AC-39")]
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("RoutedGeneration", 9)?;
+        state.serialize_field("schemaVersion", &"filament.routed-generation/v1")?;
+        state.serialize_field("source", &self.source)?;
+        state.serialize_field("items", &self.items)?;
+        state.serialize_field("rejected", &self.rejected)?;
+        state.serialize_field("claimMap", &self.claim_map)?;
+        state.serialize_field("oracleArtifacts", &self.oracle_artifacts)?;
+        state.serialize_field("kaniSubjectPath", &self.kani_subject_path)?;
+        state.serialize_field("kaniUnwind", &self.kani_unwind)?;
+        state.serialize_field("kaniCeilings", &self.kani_ceilings)?;
+        state.end()
+    }
+}
+
+impl RoutedGeneration {
+    /// Encode this generated result using its canonical owner serialization.
+    ///
+    /// The record contains result data only. The private harness package, replay body and scalar
+    /// seals remain in the owner value and are never granted by serialized members.
+    ///
+    /// # Errors
+    /// Returns a typed refusal if the output is over its bounds, its public result changed since
+    /// generation, or its private authority is unavailable.
+    #[implements("FR-022-AC-39")]
+    pub fn to_persisted_json(&self) -> Result<String, RoutedGenerationReadError> {
+        self.validate_restore_authority()?;
+        let bytes = self.serialize_bounded()?;
+        let actual_digest: [u8; 32] = Sha256::digest(&bytes).into();
+        match self.origin_digest {
+            Some(expected) if expected == actual_digest => {}
+            Some(_) => return Err(RoutedGenerationReadError::OwnerResultChanged),
+            None => return Err(RoutedGenerationReadError::AuthorityUnavailable),
+        }
+        String::from_utf8(bytes).map_err(|_| RoutedGenerationReadError::Encoding)
+    }
+
+    /// Read a persisted result by matching it to an admitted generation owner.
+    ///
+    /// The reader intentionally does not deserialize authority-bearing fields. It requires the
+    /// original owner context and package, compares the record with the owner's canonical
+    /// serialization, then restores by cloning the owner and its `Arc`-backed package authority.
+    /// A record or package digest by itself cannot create that authority.
+    ///
+    /// # Errors
+    /// Returns a typed refusal for missing or mismatched authority, malformed/different records,
+    /// or quota violations.
+    #[implements("FR-022-AC-39")]
+    pub fn from_persisted_json(
+        record: &str,
+        authority: Option<&Self>,
+        package: &ContractPackageV1,
+    ) -> Result<Self, RoutedGenerationReadError> {
+        if record.len() > MAX_PERSISTED_ROUTED_GENERATION_BYTES {
+            return Err(RoutedGenerationReadError::RecordTooLarge);
+        }
+        validate_json_depth(record.as_bytes())?;
+        let Some(authority) = authority else {
+            return Err(RoutedGenerationReadError::MissingAuthorityContext);
+        };
+        if authority.source.as_ref() != Some(&package.wire().package.source) {
+            return Err(RoutedGenerationReadError::ContextMismatch);
+        }
+        if authority.package_context != package_context_digest(package) {
+            return Err(RoutedGenerationReadError::ContextMismatch);
+        }
+        let expected = authority.to_persisted_json()?;
+        if record.as_bytes() != expected.as_bytes() {
+            return Err(RoutedGenerationReadError::RecordMismatch);
+        }
+        authority.restore_authority_clone()
+    }
+
+    /// Read a bounded persisted record while retaining the source's original I/O error.
+    ///
+    /// # Errors
+    /// Returns `Read` with the original error kind/source on cancellation or I/O failure, and
+    /// `Record` for a malformed, oversized, mismatched, or unauthorized record.
+    #[implements("FR-022-AC-39")]
+    pub fn read_persisted_json<R: Read>(
+        mut reader: R,
+        authority: Option<&Self>,
+        package: &ContractPackageV1,
+    ) -> Result<Self, RoutedGenerationSourceError> {
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 8 * 1024];
+        loop {
+            let remaining = MAX_PERSISTED_ROUTED_GENERATION_BYTES - bytes.len();
+            let requested = chunk.len().min(remaining.saturating_add(1));
+            let read = reader
+                .read(&mut chunk[..requested])
+                .map_err(RoutedGenerationSourceError::Read)?;
+            if read == 0 {
+                break;
+            }
+            if read > remaining {
+                return Err(RoutedGenerationReadError::RecordTooLarge.into());
+            }
+            bytes.extend_from_slice(&chunk[..read]);
+        }
+        let record =
+            std::str::from_utf8(&bytes).map_err(|_| RoutedGenerationReadError::Encoding)?;
+        Self::from_persisted_json(record, authority, package).map_err(Into::into)
+    }
+
+    #[implements("FR-022-AC-39")]
+    fn serialize_bounded(&self) -> Result<Vec<u8>, RoutedGenerationReadError> {
+        let (artifact_count, output_bytes) = self.output_usage()?;
+        if self.items.len() > MAX_PERSISTED_ROUTED_GENERATION_ITEMS {
+            return Err(RoutedGenerationReadError::TooManyItems);
+        }
+        if artifact_count > MAX_ARTIFACTS || output_bytes > MAX_BUNDLE_BYTES {
+            return Err(RoutedGenerationReadError::OutputTooLarge);
+        }
+        let mut writer = BoundedJsonWriter::new();
+        match serde_json::to_writer(&mut writer, self) {
+            Ok(()) => Ok(writer.bytes),
+            Err(_) if writer.exceeded => Err(RoutedGenerationReadError::RecordTooLarge),
+            Err(_) => Err(RoutedGenerationReadError::Encoding),
+        }
+    }
+
+    #[implements("FR-022-AC-39")]
+    fn seal_generated_result(&mut self) {
+        self.origin_digest = self
+            .serialize_bounded()
+            .ok()
+            .map(|bytes| Sha256::digest(bytes).into());
+    }
+
+    #[implements("FR-022-AC-39")]
+    fn output_usage(&self) -> Result<(usize, usize), RoutedGenerationReadError> {
+        let mut artifacts = 0_usize;
+        let mut bytes = 0_usize;
+        let mut add_artifact = |artifact: &Artifact| {
+            artifacts = artifacts
+                .checked_add(1)
+                .ok_or(RoutedGenerationReadError::OutputTooLarge)?;
+            bytes = bytes
+                .checked_add(artifact.path.len())
+                .and_then(|total| total.checked_add(artifact.contents.len()))
+                .ok_or(RoutedGenerationReadError::OutputTooLarge)?;
+            Ok::<(), RoutedGenerationReadError>(())
+        };
+        for item in &self.items {
+            if let KindOutput::Kani {
+                harness: Some(harness),
+                ..
+            } = &item.output
+            {
+                add_artifact(&harness.rust)?;
+                add_artifact(&harness.record)?;
+            }
+        }
+        if let Some(output) = &self.oracle_artifacts {
+            for artifact in output {
+                add_artifact(artifact)?;
+            }
+        }
+        Ok((artifacts, bytes))
+    }
+
+    #[implements("FR-022-AC-39")]
+    fn validate_restore_authority(&self) -> Result<(), RoutedGenerationReadError> {
+        if self.source.is_none() || self.package_context.is_none() {
+            return Err(RoutedGenerationReadError::AuthorityUnavailable);
+        }
+        for item in &self.items {
+            if let KindOutput::Kani {
+                harness: Some(harness),
+                ..
+            } = &item.output
+            {
+                if harness.restore_persisted_authority().is_none() {
+                    return Err(RoutedGenerationReadError::AuthorityUnavailable);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[implements("FR-022-AC-39")]
+    fn restore_authority_clone(&self) -> Result<Self, RoutedGenerationReadError> {
+        self.validate_restore_authority()?;
+        let mut restored = self.clone();
+        for (original, copied) in self.items.iter().zip(&mut restored.items) {
+            if let (
+                KindOutput::Kani {
+                    harness: Some(original),
+                    ..
+                },
+                KindOutput::Kani {
+                    harness: Some(copied),
+                    ..
+                },
+            ) = (&original.output, &mut copied.output)
+            {
+                **copied = original
+                    .restore_persisted_authority()
+                    .ok_or(RoutedGenerationReadError::AuthorityUnavailable)?;
+            }
+        }
+        Ok(restored)
+    }
+}
+
+#[implements("FR-022-AC-39")]
+fn validate_json_depth(bytes: &[u8]) -> Result<(), RoutedGenerationReadError> {
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if *byte == b'\\' {
+                escaped = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth = depth
+                    .checked_add(1)
+                    .ok_or(RoutedGenerationReadError::DepthExceeded)?;
+                if depth > MAX_PERSISTED_ROUTED_GENERATION_DEPTH {
+                    return Err(RoutedGenerationReadError::DepthExceeded);
+                }
+            }
+            b'}' | b']' => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return Err(RoutedGenerationReadError::RecordMismatch);
+                };
+                depth = next;
+            }
+            _ => {}
+        }
+    }
+    if in_string || depth != 0 {
+        return Err(RoutedGenerationReadError::RecordMismatch);
+    }
+    Ok(())
+}
+
+#[implements("FR-022-AC-39")]
+fn package_context_digest(package: &ContractPackageV1) -> Option<[u8; 32]> {
+    let ceiling = u64::try_from(MAX_BUNDLE_BYTES).ok()?;
+    quire_canonical::sha256(package.wire(), quire_canonical::Limits::new(ceiling))
+        .ok()
+        .map(|digest| *digest.as_bytes())
+}
+
+/// Bounded writer used before a persisted record can allocate beyond its byte allowance.
+#[implements("FR-022-AC-39")]
+struct BoundedJsonWriter {
+    bytes: Vec<u8>,
+    exceeded: bool,
+}
+
+impl BoundedJsonWriter {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            exceeded: false,
+        }
+    }
+}
+
+impl Write for BoundedJsonWriter {
+    #[implements("FR-022-AC-39")]
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(length) = self.bytes.len().checked_add(bytes.len()) else {
+            self.exceeded = true;
+            return Err(io::Error::other("routed-generation byte limit"));
+        };
+        if length > MAX_PERSISTED_ROUTED_GENERATION_BYTES {
+            self.exceeded = true;
+            return Err(io::Error::other("routed-generation byte limit"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A whole-call refusal; nothing is generated.
@@ -335,6 +710,7 @@ struct ArmItemOutput {
 ///
 /// Trace: TC-033
 // Implements: FR-022
+#[implements("FR-022-AC-39")]
 pub fn generate_routed(
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
@@ -349,6 +725,7 @@ pub fn generate_routed(
 /// comparison node is generated per FR-049 instead of settling `OperationNotRendered`. Every other
 /// family and every record it produces is as [`generate_routed`] (or, with `native`, as
 /// [`generate_routed_native`]) produces it.
+#[implements("FR-022-AC-39")]
 pub fn generate_routed_admitted(
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
@@ -371,6 +748,7 @@ pub fn generate_routed_admitted(
 
 /// Generate routed Kani scalar claims with the kernel-admitted native integer
 /// policy. Capacity ineligibility retains a typed unsupported disposition.
+#[implements("FR-022-AC-39")]
 pub fn generate_routed_native(
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
@@ -381,6 +759,7 @@ pub fn generate_routed_native(
     generate_routed_with_integer_policy(source, package, positions, routed, contexts, true, None)
 }
 
+#[implements("FR-022-AC-39")]
 fn generate_routed_with_integer_policy(
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
@@ -559,12 +938,20 @@ fn generate_routed_with_integer_policy(
             })
         })
         .collect::<Result<Vec<_>, RoutedGenerationError>>()?;
-    Ok(RoutedGeneration {
+    let mut generation = RoutedGeneration {
         items,
         rejected,
         claim_map,
         oracle_artifacts,
-    })
+        source: Some(package.wire().package.source.clone()),
+        package_context: package_context_digest(package),
+        origin_digest: None,
+        kani_subject_path: contexts.kani.map(|context| context.subject_path.to_owned()),
+        kani_unwind: contexts.kani.map(|context| context.unwind),
+        kani_ceilings: contexts.kani.map(|context| context.ceilings),
+    };
+    generation.seal_generated_result();
+    Ok(generation)
 }
 
 /// Checks one routed Kani item's requirement and its keyed record against the authenticated
