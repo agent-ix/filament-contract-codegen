@@ -1,0 +1,769 @@
+//! Codegen-to-analyzer integration checks whose implementation belongs to
+//! Codegen but whose observable disposition is settled by FSL.
+
+use filament_contract_codegen as cg;
+use filament_semantic_value::checking::{CheckMode, CheckingLimits};
+use fsl_analyze::analyze::{analyze_items, value_item, DispositionKind, Engines, Settlement};
+use fsl_analyze::value_check::ValueRequest;
+use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
+use fsl_package::CheckedPackage;
+use fsl_replay::value_check::ValueTarget;
+use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, Registry};
+use ix_trace_rs::trace;
+use serde_json::json;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+const BACKEND: &str = "qsl4148-kani";
+
+fn package_with_integer_division() -> CheckedPackage {
+    let text = "language \"ix:native\" edition \"1-draft\";\n\
+         profile v = \"filament.value.complete/v1\";\n\
+         function quotient using v(a: Integer, b: Integer): Integer pure {\
+             if b != 0 then a div b else 0 }\n";
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        SourceIdentity::new("qsl-4148", "division-bound"),
+        "division-bound.native",
+        text.as_bytes(),
+        fsl_cst::Limits::default(),
+    )
+    .expect("the division source parses");
+    let unit = fsl_forms::build_unit(&parsed).expect("the division unit builds");
+    let mut declarations = fsl_semantics::check::PackageDeclarations::assemble(
+        parsed.source().reference().clone(),
+        "qsl-4148-division".to_owned(),
+        unit,
+        fsl_semantics::model::intake::SelectedModels::default(),
+        Vec::new(),
+    )
+    .expect("the package declarations assemble");
+    declarations.integer_division = Some(
+        fsl_semantics::value::admit_integer_division(
+            &[fsl_semantics::value::DefinitionRole::IntegerDivisionEuclidean.reference()],
+            None,
+        )
+        .expect("the Euclidean division declaration is admitted"),
+    );
+    let graph = declarations
+        .check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &fsl_eval::value::S6aRewardEvaluator,
+        )
+        .expect("the source forms a checked package");
+    CheckedPackage::link(graph)
+}
+
+fn package_with_bounded_value() -> CheckedPackage {
+    let text = "language \"ix:native\" edition \"1-draft\";\n\
+         profile v = \"filament.value.complete/v1\";\n\
+         function IsAtLeastOne using v(n: Int[0, 1]): Boolean pure { n >= 1 }\n";
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        SourceIdentity::new("qsl-4148", "bounded-value"),
+        "bounded-value.native",
+        text.as_bytes(),
+        fsl_cst::Limits::default(),
+    )
+    .expect("the bounded source parses");
+    let unit = fsl_forms::build_unit(&parsed).expect("the bounded unit builds");
+    let declarations = fsl_semantics::check::PackageDeclarations::assemble(
+        parsed.source().reference().clone(),
+        "qsl-4148-bounded".to_owned(),
+        unit,
+        fsl_semantics::model::intake::SelectedModels::default(),
+        Vec::new(),
+    )
+    .expect("the package declarations assemble");
+    let graph = declarations
+        .check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &fsl_eval::value::S6aRewardEvaluator,
+        )
+        .expect("the source forms a checked package");
+    CheckedPackage::link(graph)
+}
+
+fn temporal_package() -> (CheckedPackage, fsl_semantics::model::intake::PackageInput) {
+    let model_id = "qsl4148/model";
+    let model_uri = format!("ix://{model_id}");
+    let cell_uri = format!("{model_uri}/Cell");
+    let cells_uri = format!("{model_uri}/cells");
+    let provenance = || {
+        json!({"source": {"sourceIdentity": format!("{model_uri}/spec"),
+            "path": "model.fspec", "startLine": 1, "startColumn": 1}})
+    };
+    let model_document = json!({
+        "contractVersion": "2.0.0",
+        "canonicalization": {"algorithm": "rfc8785-v1"},
+        "source": {"identity": format!("{model_uri}/spec"), "version": "1.0.0", "dialect": "spec-bundle"},
+        "package": {"identity": model_id, "version": "1.0.0", "mappingVersions": [], "profileVersions": []},
+        "occurrences": [], "extensions": [],
+        "constructs": [
+            {"kind": {"module": model_id, "name": "object_type"}, "moduleVersion": "1.0.0",
+                "construct": {"identity": "none", "shape": "record", "members": {},
+                    "meaning": fsl_semantics::model::intake::meaning::OBJECT_TYPE}},
+            {"kind": {"module": model_id, "name": "population"}, "moduleVersion": "1.0.0",
+                "construct": {"identity": "none", "shape": "record", "members": {},
+                    "meaning": fsl_semantics::model::intake::meaning::POPULATION}}
+        ],
+        "types": [{"identity": cell_uri, "displayName": "Cell",
+            "kind": {"module": model_id, "name": "object_type"}, "roles": [],
+            "origin": provenance(), "constraints": [], "extensions": [], "unknownPolicy": "reject",
+            "supertypes": [], "fields": [], "operations": [], "relationships": []}],
+        "populations": [{"identity": cells_uri, "displayName": "cells",
+            "kind": {"module": model_id, "name": "population"}, "members": [cell_uri],
+            "extent": "closed", "origin": provenance()}]
+    }).to_string().into_bytes();
+    let model_input = fsl_semantics::model::intake::package_input([model_document.as_slice()])
+        .expect("the model package input admits");
+    let source = "language \"ix:native\" edition \"1-draft\";\n\
+        profile v = \"filament.value.complete/v1\";\n\
+        profile t = \"filament.temporal.event-position.false-extension/v1\";\n\
+        model M = \"qsl4148/model\";\n\
+        temporal Safe using t over (x: M::Cell) clock \"model-steps\" on origin { always[0,0] holds(true) }\n";
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        SourceIdentity::new("qsl-4148", "temporal-proof"),
+        "temporal-proof.native",
+        source.as_bytes(),
+        fsl_cst::Limits::default(),
+    )
+    .expect("the temporal unit parses");
+    let unit = fsl_forms::build_unit(&parsed).expect("the temporal unit builds");
+    let selections = fsl_semantics::model::intake::admit_unit(
+        &unit.selections().models,
+        &model_input,
+        fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+    )
+    .expect("the model selection admits");
+    let graph = fsl_semantics::check::PackageDeclarations::assemble(
+        parsed.source().reference().clone(),
+        "qsl4148-temporal-proof".to_owned(),
+        unit,
+        selections,
+        Vec::new(),
+    )
+    .expect("the package assembles")
+    .check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &fsl_eval::value::S6aRewardEvaluator,
+    )
+    .expect("the temporal package checks");
+    (CheckedPackage::link(graph), model_input)
+}
+
+#[trace("FR-290-AC-21", "FR-045-AC-3", "FR-621-AC-29")]
+#[test]
+fn codegen_temporal_smt_proof_is_settled_by_fsl() {
+    use std::{ffi::OsString, num::NonZeroUsize, path::Path, time::Duration};
+
+    use filament_exact::{Cancel, ScalarLimits};
+    use filament_semantic_value::provenance::OccurrenceKey;
+    use fsl_analyze::analyze::{
+        checked_model_subject, ClaimItem, ItemForm, ItemOptions, TemporalItem,
+    };
+    use fsl_analyze::model_check::smt::BoundSmtProofRequest;
+    use fsl_foundation::RequestIndex;
+    use fsl_replay::{CertificateCheckLimits, CheckItem, SmtProofBasis};
+
+    let (package, model_documents) = temporal_package();
+    let clause_node = &package.graph().temporal_clauses()[0];
+    let occurrence = OccurrenceKey::new(clause_node.identity(), clause_node.claim().clone());
+    let backend = BackendId::new("qsl4148-smt");
+    let clocks = fsl_replay::RequestClocks::model_selections(&package)
+        .expect("the source temporal clock selection resolves");
+    let initial_ref = fsl_semantics::model::observation::DocumentRef {
+        authority: "test".to_owned(),
+        identity: "initial".to_owned(),
+    };
+    let initial_snapshot = json!({
+        "format": "filament.state.snapshot/v1",
+        "identity": {"authority": "test", "identity": "initial"},
+        "observation": "current", "model": {"identity": "qsl4148/model"},
+        "anchor": {"kind": "initialization", "name": "start"},
+        "populations": [{"population": "ix://qsl4148/model/cells", "complete": true,
+            "objects": [{"key": "cell-1", "type": "ix://qsl4148/model/Cell", "fields": {}}]}]
+    })
+    .to_string()
+    .into_bytes();
+    let snapshots = fsl_semantics::model::observation::DocumentProvision::from([(
+        fsl_semantics::model::observation::document_reference(&initial_snapshot)
+            .expect("the initialization snapshot identifies itself"),
+        initial_snapshot,
+    )]);
+    let subject = fsl_eval::model_subject::ModelSubject {
+        simulation: fsl_eval::simulation::model::ModelSimulationRequest {
+            input: fsl_eval::simulation::model::ModelCheckInput::source(&package),
+            packages: &model_documents,
+            normalization: fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+            snapshots: &snapshots,
+            initial: vec![initial_ref],
+            universes: vec![fsl_eval::simulation::model::PopulationUniverse {
+                population: filament_checked::key::DeclarationKey {
+                    package: "qsl4148/model".to_owned(),
+                    node: "ix://qsl4148/model/cells".to_owned(),
+                },
+                keys: vec!["cell-1".to_owned()],
+            }],
+            observation: fsl_semantics::model::observation::ObservationLimits::default(),
+            expansion: fsl_eval::simulation::model::ExpansionLimits {
+                max_candidates: 100,
+            },
+            meter: ScalarLimits {
+                integer_bits: 1 << 20,
+                decimal_digits: 1 << 20,
+                scale_expansion: 1 << 20,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+                work_units: 1 << 30,
+                result_units: 1 << 30,
+            },
+            emit: fsl_package::EmitLimits::fixture(),
+        },
+        proof_bounds: Vec::new(),
+    };
+    let request = fsl_replay::CertificateRequest {
+        subject: checked_model_subject(&subject).expect("the FSL source subject is constructible"),
+        temporal_clock_selections: &clocks,
+        item: CheckItem::Clause { claim: &occurrence },
+        smt_encoding: fsl_replay::SmtEncodingLimits::default(),
+    };
+    let routed_item = ClaimItem {
+        request_index: RequestIndex::new(0),
+        claim: occurrence.clone(),
+        kind: fsl_semantics::check::Capability::TemporalSatisfaction,
+        extent: fsl_route::request::ExtentClassification::Bounded,
+        backend: Some(backend),
+        candidates: Vec::new(),
+        options: ItemOptions {
+            required: true,
+            ..ItemOptions::default()
+        },
+        form: Some(ItemForm::Temporal(TemporalItem::default())),
+    };
+    let bound = BoundSmtProofRequest::new(&routed_item, BackendId::new("qsl4148-smt"), request)
+        .expect("the Codegen solver run binds to the exact FSL claim");
+    let settled = cg::smt::temporal::run_and_settle_temporal_smt_proof(
+        bound.certificate_request(),
+        SmtProofBasis::BoundedComplete { depth: 0 },
+        Path::new("/bin/sh"),
+        &[
+            OsString::from("-c"),
+            OsString::from("cat >/dev/null; printf 'unsat\\n'"),
+        ],
+        None,
+        cg::smt::ProcessLimits {
+            input_bytes: NonZeroUsize::new(1 << 20).expect("positive input limit"),
+            wall_clock: Duration::from_secs(2),
+            output_bytes: NonZeroUsize::new(1 << 20).expect("positive output limit"),
+            memory_bytes: None,
+        },
+        &CertificateCheckLimits::default(),
+        &Cancel::new(),
+    )
+    .expect("the Codegen run returns typed solver settlement");
+    let cg::smt::temporal::TemporalSmtProofResult::Settled(settlement) = settled else {
+        panic!("the unsatisfiable query settles through FSL: {settled:?}");
+    };
+    assert!(matches!(
+        settlement.terminal,
+        fsl_replay::TerminalValue::Proved { .. }
+    ));
+    assert!(
+        !settlement.queries.is_empty(),
+        "the solver settlement contains at least one query"
+    );
+    assert!(settlement
+        .queries
+        .iter()
+        .all(|query| query.process().started));
+}
+
+fn descriptor() -> BackendDescriptor {
+    fsl_route::descriptor_from_manifest(
+        Candidate::new(BackendId::new(BACKEND)),
+        ProviderOrigin::Linked,
+        [(Some("value-validity"), Some("bounded"))],
+        ManifestMembers {
+            domains: Some(&["integer"]),
+            fairness_kinds: None,
+            evidence_kinds: None,
+            memory_models: None,
+            reductions: None,
+        },
+    )
+    .expect("the Codegen backend descriptor is valid")
+}
+
+#[derive(Debug)]
+struct CountingValueProvider(Arc<AtomicUsize>);
+
+impl fsl_analyze::provider::ExternalProvider for CountingValueProvider {
+    fn settle(
+        &self,
+        request: &fsl_analyze::provider::ProviderRequest<'_>,
+        _cancel: &filament_exact::Cancel,
+    ) -> Vec<fsl_analyze::provider::ProviderVerdict> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        request
+            .targets()
+            .iter()
+            .map(|_| fsl_analyze::provider::ProviderVerdict::Unknown)
+            .collect()
+    }
+}
+
+fn external_provider_descriptor() -> BackendDescriptor {
+    fsl_route::descriptor_from_manifest(
+        Candidate::new(BackendId::new(BACKEND)),
+        ProviderOrigin::Linked,
+        [
+            (Some("value-validity"), Some("bounded")),
+            (Some("value-validity"), Some("unbounded")),
+        ],
+        ManifestMembers {
+            domains: Some(&["integer"]),
+            fairness_kinds: None,
+            evidence_kinds: None,
+            memory_models: None,
+            reductions: None,
+        },
+    )
+    .expect("the native value provider descriptor is valid")
+}
+
+fn codegen_descriptor(descriptor: &BackendDescriptor) -> cg::BackendDescriptor {
+    cg::BackendDescriptor {
+        identity: descriptor.id().as_str().to_owned(),
+        advertised: descriptor
+            .advertises()
+            .map(|(kind, mode)| {
+                assert_eq!(kind, fsl_semantics::check::Capability::ValueValidity);
+                (
+                    cg::CapabilityKind::ValueValidity,
+                    match mode {
+                        fsl_route::Mode::Bounded => cg::Mode::Bounded,
+                        fsl_route::Mode::Unbounded => cg::Mode::Unbounded,
+                    },
+                )
+            })
+            .collect(),
+        origin: cg::ProviderOrigin::Linked,
+        domains: descriptor.domains().cloned(),
+        bounds: descriptor
+            .max_cases()
+            .map(|bound| std::collections::BTreeMap::from([("max_cases".to_owned(), bound.get())])),
+        profile: cg::BackendProfile::default(),
+    }
+}
+
+#[trace("TC-1284", "FR-495-AC-7", "FSpec-TC-192")]
+#[test]
+fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
+    let package = package_with_integer_division();
+    let descriptor = descriptor();
+    let mut registry = Registry::new();
+    registry
+        .register(descriptor.clone())
+        .expect("one registered Codegen backend");
+    let requirements = fsl_route::request::items_from_requirements(
+        package.graph().requirements(),
+        &registry,
+        None,
+    );
+    let division = requirements
+        .iter()
+        .find(|item| item.unbounded().len() == 2)
+        .expect("the division request retains both unbounded Integer inputs");
+    let fsl_route::CandidateOutcome::Candidates(candidates) = division.candidates() else {
+        panic!("the bounded backend is a candidate for a finite-bound request");
+    };
+    let [candidate] = candidates.candidates() else {
+        panic!("the fixture has exactly one candidate");
+    };
+    let request = cg::RequestItem {
+        kind: cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity),
+        extent: Some(cg::ExtentClassification {
+            extent: cg::Mode::Unbounded,
+            finite_bound_available: true,
+            domains: division
+                .unbounded()
+                .iter()
+                .map(|(domain, kind)| cg::ExtentDomain {
+                    domain: domain.clone(),
+                    kind: *kind,
+                })
+                .collect(),
+            bounds: Vec::new(),
+        }),
+        named_backend: None,
+        candidates: cg::Candidates::Set(vec![cg::Candidate {
+            identity: candidate.id().as_str().to_owned(),
+        }]),
+        kani_form: None,
+        requirements: cg::ItemRequirements::default(),
+    };
+    let disposition = cg::negotiate_item(&[codegen_descriptor(&descriptor)], &request)
+        .expect("the actual Codegen negotiator accepts the request");
+    let fsl_disposition = match disposition {
+        cg::Disposition::Supported { backend } => {
+            fsl_route::routing::Disposition::Supported(Candidate::new(BackendId::new(backend)))
+        }
+        cg::Disposition::RequiresBound { .. } => fsl_route::routing::Disposition::RequiresBound,
+        cg::Disposition::Unsupported { .. } => fsl_route::routing::Disposition::Unsupported,
+        cg::Disposition::InvalidRequest { .. } => fsl_route::routing::Disposition::InvalidRequest,
+    };
+    assert_eq!(
+        fsl_disposition,
+        fsl_route::routing::Disposition::RequiresBound,
+        "the actual Codegen disposition must be the FSL settlement input"
+    );
+
+    let occurrence = division.occurrence().clone();
+    let target = ValueTarget::select(&package, "quotient", &occurrence)
+        .expect("the fixture has a selectable value target that would run if admitted");
+    let item = value_item(
+        RequestIndex::new(0),
+        &package,
+        &occurrence,
+        Ok(ValueRequest {
+            target,
+            max_cases: None,
+            reported: None,
+        }),
+    )
+    .disposed(fsl_disposition, None);
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let mut engines = Engines::default();
+    engines
+        .with(
+            fsl_analyze::analyze::Engine::external(
+                external_provider_descriptor(),
+                fsl_analyze::analyze::BackendTool::new("qsl-4148", "spy")
+                    .expect("the backend tool identity is valid"),
+                Box::new(CountingValueProvider(Arc::clone(&provider_calls))),
+            )
+            .expect("the FSL engine accepts the Codegen backend identity"),
+        )
+        .expect("the Codegen engine identity is unique");
+    let records = analyze_items(
+        &engines,
+        vec![item],
+        &filament_exact::Cancel::new(),
+        fsl_replay::CertificationPolicy::AdmitAny,
+    );
+    let Settlement::Disposed(settled) = &records[0].settlement else {
+        panic!("requires-bound must stop before value evaluation");
+    };
+    assert_eq!(settled.kind, DispositionKind::RequiresBound);
+    assert_eq!(
+        provider_calls.load(Ordering::SeqCst),
+        0,
+        "FSL must not invoke the selected value provider for RequiresBound"
+    );
+    assert!(records[0].value_check.is_none());
+}
+
+#[trace("FR-620-AC-18", "FR-620-AC-19", "FR-621-AC-34")]
+#[test]
+fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() {
+    let package = package_with_bounded_value();
+    let descriptor = descriptor();
+    let mut registry = Registry::new();
+    registry
+        .register(descriptor.clone())
+        .expect("one registered Codegen backend");
+    let requests = fsl_route::request::items_from_requirements(
+        package.graph().requirements(),
+        &registry,
+        None,
+    );
+    let request = requests
+        .iter()
+        .find(|item| item.kind() == fsl_semantics::check::Capability::ValueValidity)
+        .expect("the checked package asks for value validity");
+    let fsl_route::CandidateOutcome::Candidates(candidates) = request.candidates() else {
+        panic!("the linked Codegen backend is a candidate");
+    };
+    let [candidate] = candidates.candidates() else {
+        panic!("one candidate owns this request");
+    };
+    let disposition = cg::negotiate_item(
+        &[codegen_descriptor(&descriptor)],
+        &cg::RequestItem {
+            kind: cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity),
+            extent: Some(cg::ExtentClassification {
+                extent: cg::Mode::Bounded,
+                finite_bound_available: false,
+                domains: Vec::new(),
+                bounds: Vec::new(),
+            }),
+            named_backend: None,
+            candidates: cg::Candidates::Set(vec![cg::Candidate {
+                identity: candidate.id().as_str().to_owned(),
+            }]),
+            kani_form: None,
+            requirements: cg::ItemRequirements::default(),
+        },
+    )
+    .expect("Codegen accepts the routed request");
+    assert!(matches!(disposition, cg::Disposition::Supported { .. }));
+
+    let occurrence = request.occurrence().clone();
+    let target = ValueTarget::select(&package, "IsAtLeastOne", &occurrence)
+        .expect("the package selects the same value occurrence");
+    let outcome = fsl_analyze::value_check::check_value(
+        &ValueRequest {
+            target,
+            max_cases: None,
+            reported: None,
+        },
+        std::num::NonZeroU64::new(8).expect("positive case bound"),
+        &filament_exact::Cancel::new(),
+    )
+    .expect("the native FSL value checker accepts its bounded input");
+    assert!(matches!(
+        outcome,
+        fsl_analyze::value_check::ValueOutcome::Proved { cases: 4 }
+    ));
+}
+
+#[derive(Debug)]
+struct NativeValueProvider(Arc<AtomicUsize>);
+
+impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
+    fn settle(
+        &self,
+        request: &fsl_analyze::provider::ProviderRequest<'_>,
+        cancel: &filament_exact::Cancel,
+    ) -> Vec<fsl_analyze::provider::ProviderVerdict> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        request
+            .targets()
+            .iter()
+            .map(|target| {
+                let fsl_analyze::provider::ProviderTarget::Value(target) = target else {
+                    panic!("the source and package routes select one value target");
+                };
+                match fsl_analyze::value_check::check_value_target(
+                    target,
+                    std::num::NonZeroU64::new(8).expect("positive case bound"),
+                    cancel,
+                )
+                .expect("the native bounded checker completes")
+                {
+                    fsl_analyze::value_check::ValueOutcome::Proved { .. } => {
+                        fsl_analyze::provider::ProviderVerdict::Proved
+                    }
+                    fsl_analyze::value_check::ValueOutcome::Refuted(found) => {
+                        fsl_analyze::provider::ProviderVerdict::Refuted {
+                            counterexample: found.assignment().to_vec(),
+                        }
+                    }
+                    other => panic!("unexpected bounded result: {other:?}"),
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+struct CodegenNegotiator {
+    descriptor: cg::BackendDescriptor,
+    calls: AtomicUsize,
+}
+
+impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
+    fn negotiate(
+        &self,
+        item: &fsl_analyze::analyze::ClaimItem,
+        candidates: &fsl_route::CandidateOutcome,
+    ) -> (
+        fsl_route::routing::Disposition,
+        Option<fsl_analyze::analyze::Diagnostic>,
+    ) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let candidates = match candidates {
+            fsl_route::CandidateOutcome::Candidates(set) => cg::Candidates::Set(
+                set.candidates()
+                    .iter()
+                    .map(|candidate| cg::Candidate {
+                        identity: candidate.id().as_str().to_owned(),
+                    })
+                    .collect(),
+            ),
+            fsl_route::CandidateOutcome::UnknownBackend(backend) => {
+                cg::Candidates::UnknownBackend(backend.to_string())
+            }
+        };
+        let kind = match item.kind {
+            fsl_semantics::check::Capability::ValueValidity => {
+                cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity)
+            }
+            _ => panic!("the fixture requests value validity only"),
+        };
+        let extent = match item.extent {
+            fsl_route::request::ExtentClassification::Bounded => cg::Mode::Bounded,
+            fsl_route::request::ExtentClassification::Unbounded { .. } => cg::Mode::Unbounded,
+        };
+        let request = cg::RequestItem {
+            kind,
+            extent: Some(cg::ExtentClassification {
+                extent,
+                finite_bound_available: false,
+                domains: Vec::new(),
+                bounds: Vec::new(),
+            }),
+            named_backend: item
+                .backend
+                .as_ref()
+                .map(|backend| backend.as_str().to_owned()),
+            candidates,
+            kani_form: None,
+            requirements: cg::ItemRequirements::default(),
+        };
+        let disposition = cg::negotiate_item(std::slice::from_ref(&self.descriptor), &request)
+            .expect("the public Codegen negotiation API returns a disposition");
+        let disposition = match disposition {
+            cg::Disposition::Supported { backend } => fsl_route::routing::Disposition::Supported(
+                fsl_route::Candidate::new(fsl_foundation::BackendId::new(backend)),
+            ),
+            cg::Disposition::RequiresBound { .. } => fsl_route::routing::Disposition::RequiresBound,
+            cg::Disposition::Unsupported { .. } => fsl_route::routing::Disposition::Unsupported,
+            cg::Disposition::InvalidRequest { .. } => {
+                fsl_route::routing::Disposition::InvalidRequest
+            }
+        };
+        (disposition, None)
+    }
+}
+
+#[trace("FR-620-AC-18", "FR-620-AC-20", "FR-621-AC-34", "FR-621-AC-36")]
+#[test]
+fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
+    let workspace = std::env::temp_dir().join(format!("qsl-4148-{}", std::process::id()));
+    std::fs::create_dir_all(&workspace).expect("the fixture directory is created");
+    let source = "language \"ix:native\" edition \"1-draft\";\n\
+         profile v = \"filament.value.complete/v1\";\n\
+         function IsAtLeastOne using v(n: Int[0, 1]): Boolean pure { n >= 1 }\n";
+    std::fs::write(workspace.join("program.fsl"), source).expect("the source is written");
+    let source_request = json!({
+        "format": "native-analyze/1",
+        "request": {
+            "program": {"source": {"file": "program.fsl", "authority": "qsl", "identity": "qsl4148", "document": "BoundedValue", "formal_revision": 1}},
+            "items": [{"claim": "IsAtLeastOne", "kind": "value-validity", "backend": BACKEND}]
+        }
+    });
+    let source_path = workspace.join("source-analyze.json");
+    std::fs::write(&source_path, source_request.to_string())
+        .expect("the source request is written");
+
+    let compile_request = json!({
+        "format": "native-compile/1",
+        "request": {
+            "program": {"source": {"file": "program.fsl", "authority": "qsl", "identity": "qsl4148", "document": "BoundedValue", "formal_revision": 1}},
+            "models": [],
+            "handoff": {"directory": "handoff", "package_name": "qsl4148", "native_join": {"work_units": 100000, "storage": 1048576}}
+        }
+    });
+    let compile_path = workspace.join("compile.json");
+    std::fs::write(&compile_path, compile_request.to_string())
+        .expect("the compile request is written");
+    fsl_command::command::compile(&compile_path).expect("the package form compiles");
+    let package_path = workspace.join("package-analyze.json");
+    let package_request = json!({
+        "format": "native-analyze/1",
+        "request": {
+            "package": {"directory": "handoff"},
+            "items": [{"claim": "IsAtLeastOne", "kind": "value-validity", "backend": BACKEND}]
+        }
+    });
+    std::fs::write(&package_path, package_request.to_string())
+        .expect("the package request is written");
+
+    let descriptor = external_provider_descriptor();
+    let codegen = CodegenNegotiator {
+        descriptor: codegen_descriptor(&descriptor),
+        calls: AtomicUsize::new(0),
+    };
+    let read_limits = fsl_command::command::AnalyzeReadLimits {
+        bytes: 16_777_216,
+        items: 4,
+        replay_cases: 1000,
+    };
+    for path in [source_path, package_path] {
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let provider = || {
+            fsl_analyze::analyze::Engine::external(
+                descriptor.clone(),
+                fsl_analyze::analyze::BackendTool::new("codegen-native-test", "1")
+                    .expect("the tool identity is valid"),
+                Box::new(NativeValueProvider(Arc::clone(&provider_calls))),
+            )
+            .expect("the bounded/unbounded provider registers")
+        };
+        let (fresh, bytes) = fsl_command::command::with_analyze_execution(
+            &path,
+            fsl_command::command::RunLimits::default(),
+            &fsl_command::command::CommandLimits::analyze(),
+            &codegen,
+            vec![provider()],
+            &fsl_analyze::provider::ProviderOptions::default(),
+            &filament_exact::Cancel::new(),
+            |execution| {
+                let (reader, compute) = execution.into_parts();
+                let (fresh, facts) = compute
+                    .execute_with_facts()
+                    .expect("the native provider settles the item");
+                assert_eq!(facts.origins, [Some(fsl_route::ProviderOrigin::Linked)]);
+                assert!(matches!(
+                    facts.records[0].value(),
+                    fsl_replay::TerminalValue::Refuted
+                ));
+                let bytes = reader
+                    .encode(&fresh, read_limits)
+                    .expect("the authoritative writer encodes the typed result");
+                (fresh, bytes)
+            },
+        )
+        .expect("the FSL source or package route admits and runs");
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
+        let hit = fsl_command::command::with_analyze_execution(
+            &path,
+            fsl_command::command::RunLimits::default(),
+            &fsl_command::command::CommandLimits::analyze(),
+            &codegen,
+            vec![provider()],
+            &fsl_analyze::provider::ProviderOptions::default(),
+            &filament_exact::Cancel::new(),
+            |execution| {
+                let (reader, compute) = execution.into_parts();
+                let value = reader
+                    .read(&bytes, read_limits)
+                    .expect("the context-bound reader admits this typed hit");
+                compute
+                    .finish(&reader, value)
+                    .expect("the original source/package owner finishes the hit")
+            },
+        )
+        .expect("the source or package hit is admitted and finished");
+        assert_eq!(
+            provider_calls.load(Ordering::SeqCst),
+            1,
+            "a typed hit does not re-run the native provider"
+        );
+        assert_eq!(hit.value.as_value(), fresh.value.as_value());
+        assert_eq!(hit.exit_code, fresh.exit_code);
+    }
+    assert_eq!(codegen.calls.load(Ordering::SeqCst), 4);
+    std::fs::remove_dir_all(workspace).expect("the fixture directory is removed");
+}
