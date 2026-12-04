@@ -4,7 +4,7 @@
 //! This module builds the backend-witness transcript in the grammar `fsl-replay` admits from the
 //! typed values [`decode_falsification`]
 //! returns, binds each value to its parameter by
-//! the parameter's node id, and calls [`fsl_replay::replay`]. The executor recompiles the
+//! the parameter's node id, and calls [`fsl_replay::replay()`]. The executor recompiles the
 //! request's identity-labelled source and evaluates the selected function itself, so the verdict
 //! is FSL's, not a value this crate supplies.
 
@@ -41,7 +41,7 @@ use crate::replay::witness::unbounded_decode_limits;
 /// The Kani identity of a harness whose claim is a selected FSL function's Boolean result.
 ///
 /// Unlike [`KaniObligationIdentity`], this carries no clause or source-span fields: FSL's
-/// [`call_site`] supplies the function node and declaration occurrence used for the typed replay
+/// [`fsl_replay::CallSiteContext::call_site`] supplies the function node and declaration occurrence used for the typed replay
 /// identity. `module_symbol` is absent for a top-level harness, as the bounded corpus emits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ReplayHarnessIdentity {
@@ -169,7 +169,7 @@ impl From<MalformedTranscript> for SpineReplayError {
     }
 }
 
-/// Replays one decoded falsification through [`fsl_replay::replay`].
+/// Replays one decoded falsification through [`fsl_replay::replay()`].
 ///
 /// `harness` and `check_text` fill the transcript's harness and check fields; `values` are the
 /// decoded arguments, and `parameters` bind each argument name to its node id. A Boolean value
@@ -227,7 +227,7 @@ pub(crate) fn render_witness<T: fmt::Display>(
     ))
 }
 
-/// What executes a built request: [`fsl_replay::replay`], or a caller's wrapper around it.
+/// What executes a built request: [`fsl_replay::replay()`], or a caller's wrapper around it.
 type Execute<'a> = &'a mut dyn FnMut(ReplayRequestWire) -> Result<ReplayResult, SpineReplayError>;
 
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
@@ -1033,7 +1033,7 @@ impl ReplayPackage {
 
     /// Completes a value-parity producer packet from FSL's checked claim for this function, the
     /// generated-code driver's provider identity and the observed canonical input assignments.
-    /// The obligation identity is the one FSL minted at [`call_site`]; the caller supplies none.
+    /// The obligation identity is the one FSL minted at [`fsl_replay::CallSiteContext::call_site`]; the caller supplies none.
     ///
     /// # Errors
     ///
@@ -1211,7 +1211,7 @@ impl ReplayPackage {
 
     /// The typed identity of this selected function result for one non-clause Kani harness.
     ///
-    /// The selected function and declaration occurrence come from FSL's [`call_site`]; each
+    /// The selected function and declaration occurrence come from FSL's [`fsl_replay::CallSiteContext::call_site`]; each
     /// argument is joined by identifier to that site's parameter node. Corpus harnesses prove a
     /// generated Boolean case predicate, so their FSL result is replayed as a postcondition.
     ///
@@ -1736,7 +1736,7 @@ pub(crate) fn replay_harness_counterexample_through(
 }
 
 /// [`replay_counterexample`] with the request handed to `execute` instead of straight to
-/// [`fsl_replay::replay`]: a caller that records or wraps the request FSL receives passes a
+/// [`fsl_replay::replay()`]: a caller that records or wraps the request FSL receives passes a
 /// closure that ends in `fsl_replay::replay`. A different or absent retained proving-run binding
 /// yields [`EvidenceFailureCause::PackageIdentity`] before decoding or invoking `execute`.
 ///
@@ -1801,7 +1801,7 @@ pub fn replay_counterexample_through(
 }
 
 /// Replays a decoded enum comparison counterexample through the owner route: the selected FSL
-/// function is evaluated by [`fsl_replay::replay`] over the two declared members the witness
+/// function is evaluated by [`fsl_replay::replay()`] over the two declared members the witness
 /// names, and its Boolean result is returned for the caller to compare with the harness's
 /// expectation. `declaration` is the owner's key for the enum the operands are declared with.
 ///
@@ -1827,7 +1827,7 @@ pub fn replay_enum_witness(
 }
 
 /// Replays a decoded float comparison counterexample through the owner route: the selected FSL
-/// function is evaluated by [`fsl_replay::replay`] over the exact bit patterns the witness names,
+/// function is evaluated by [`fsl_replay::replay()`] over the exact bit patterns the witness names,
 /// each as `WitnessValue::Float32` or `WitnessValue::Float64` bound by its parameter name, and its
 /// Boolean result is returned for the caller to compare with the harness's expectation.
 ///
