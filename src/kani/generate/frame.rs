@@ -972,6 +972,7 @@ pub(crate) fn field_range(
             | CheckedMemberType::ClockReference
             | CheckedMemberType::Quantity(_)
             | CheckedMemberType::RationalRange { .. }
+            | CheckedMemberType::DecimalRange { .. }
             | CheckedMemberType::CarriedRational { .. }
             | CheckedMemberType::Reference(_)
             | CheckedMemberType::Record(_)

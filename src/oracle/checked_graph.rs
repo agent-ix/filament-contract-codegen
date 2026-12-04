@@ -206,6 +206,8 @@ pub(crate) fn term_name(term: &CheckedTerm) -> &'static str {
         CheckedTerm::ImplementationGuarantee { .. } => "implementation_guarantee",
         CheckedTerm::ComponentComposition { .. } => "component_composition",
         CheckedTerm::ModelCorrespondence { .. } => "model_correspondence",
+        CheckedTerm::StepRead { .. } => "step_read",
+        CheckedTerm::StepIdentityType { .. } => "step_identity_type",
     }
 }
 

@@ -560,7 +560,10 @@ pub(super) fn references(term: Option<&CheckedTerm>, id: &CheckedNodeId) -> bool
             | CheckedTerm::ImplementationGuarantee { .. }
             | CheckedTerm::ComponentComposition { .. }
             // Its rows are scalar literals and type-table ids, never `reference` terms.
-            | CheckedTerm::ModelCorrespondence { .. },
+            | CheckedTerm::ModelCorrespondence { .. }
+            // Step identity bodies carry a node id and an identity kind, never `reference` terms.
+            | CheckedTerm::StepRead { .. }
+            | CheckedTerm::StepIdentityType { .. },
         )
         | None => false,
     }

@@ -312,12 +312,19 @@ impl fsl_analyze::provider::ExternalProvider for CountingValueProvider {
         &self,
         request: &fsl_analyze::provider::ProviderRequest<'_>,
         _cancel: &filament_exact::Cancel,
-    ) -> Vec<fsl_analyze::provider::ProviderVerdict> {
+    ) -> Vec<fsl_analyze::provider::ProviderAnswer> {
         self.0.fetch_add(1, Ordering::SeqCst);
         request
             .targets()
             .iter()
-            .map(|_| fsl_analyze::provider::ProviderVerdict::Unknown)
+            .enumerate()
+            .map(|(position, _)| {
+                fsl_analyze::provider::ProviderAnswer::new(
+                    fsl_foundation::RequestIndex::new(position),
+                    fsl_analyze::provider::ProviderVerdict::Unknown,
+                )
+                .expect("an ordinary verdict answer is well formed")
+            })
             .collect()
     }
 }
@@ -545,16 +552,17 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
         &self,
         request: &fsl_analyze::provider::ProviderRequest<'_>,
         cancel: &filament_exact::Cancel,
-    ) -> Vec<fsl_analyze::provider::ProviderVerdict> {
+    ) -> Vec<fsl_analyze::provider::ProviderAnswer> {
         self.0.fetch_add(1, Ordering::SeqCst);
         request
             .targets()
             .iter()
-            .map(|target| {
+            .enumerate()
+            .map(|(position, target)| {
                 let fsl_analyze::provider::ProviderTarget::Value(target) = target else {
                     panic!("the source and package routes select one value target");
                 };
-                match fsl_analyze::value_check::check_value_target(
+                let verdict = match fsl_analyze::value_check::check_value_target(
                     target,
                     std::num::NonZeroU64::new(8).expect("positive case bound"),
                     cancel,
@@ -570,7 +578,12 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
                         }
                     }
                     other => panic!("unexpected bounded result: {other:?}"),
-                }
+                };
+                fsl_analyze::provider::ProviderAnswer::new(
+                    fsl_foundation::RequestIndex::new(position),
+                    verdict,
+                )
+                .expect("an ordinary verdict answer is well formed")
             })
             .collect()
     }
