@@ -278,6 +278,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         settlement.terminal,
         fsl_replay::TerminalValue::Proved { .. }
     ));
+    assert!(
+        !settlement.queries.is_empty(),
+        "the solver settlement contains at least one query"
+    );
     assert!(settlement
         .queries
         .iter()
@@ -392,24 +396,34 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
     };
     let disposition = cg::negotiate_item(&[codegen_descriptor(&descriptor)], &request)
         .expect("the actual Codegen negotiator accepts the request");
-    assert!(
-        matches!(disposition, cg::Disposition::RequiresBound { .. }),
-        "unexpected Codegen disposition: {disposition:?}"
+    let fsl_disposition = match disposition {
+        cg::Disposition::Supported { backend } => {
+            fsl_route::routing::Disposition::Supported(Candidate::new(BackendId::new(backend)))
+        }
+        cg::Disposition::RequiresBound { .. } => fsl_route::routing::Disposition::RequiresBound,
+        cg::Disposition::Unsupported { .. } => fsl_route::routing::Disposition::Unsupported,
+        cg::Disposition::InvalidRequest { .. } => fsl_route::routing::Disposition::InvalidRequest,
+    };
+    assert_eq!(
+        fsl_disposition,
+        fsl_route::routing::Disposition::RequiresBound,
+        "the actual Codegen disposition must be the FSL settlement input"
     );
 
     let occurrence = division.occurrence().clone();
-    let target = ValueTarget::select(&package, "quotient", &occurrence);
+    let target = ValueTarget::select(&package, "quotient", &occurrence)
+        .expect("the fixture has a selectable value target that would run if admitted");
     let item = value_item(
         RequestIndex::new(0),
         &package,
         &occurrence,
-        target.map(|target| ValueRequest {
+        Ok(ValueRequest {
             target,
             max_cases: None,
             reported: None,
         }),
     )
-    .disposed(fsl_route::routing::Disposition::RequiresBound, None);
+    .disposed(fsl_disposition, None);
     let records = analyze_items(
         &Engines::fsl().expect("the FSL analyzer engines register"),
         vec![item],
