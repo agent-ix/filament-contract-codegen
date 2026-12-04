@@ -14,6 +14,7 @@ use filament_contract_codegen::{
     StateFrameRequest, StateFrameRole, StateFrameRoleIdentities, StateFrameRoleIdentitiesError,
 };
 use fsl_package::{ModelIdentity, ObligationIdentity};
+use fsl_replay::{InvocationIdentityCause, ReplayLimits, ReplayRequest, ReplayRequestRefusal};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -566,6 +567,7 @@ fn tc_035_postcondition_decode_cross_checks_the_identity() {
 /// FR-024-AC-73 and FR-024-AC-74: the frame replay compares the harness's identity with the one
 /// FSL's selected site mints.
 #[trace("TC-035", "FR-024-AC-73", "FR-024-AC-74", "FR-032-AC-14", "TC-047")]
+#[trace("FR-024-AC-79")]
 #[test]
 fn tc_035_frame_replay_cross_checks_the_minted_identity() {
     let twin = Twin::new();
@@ -584,6 +586,55 @@ fn tc_035_frame_replay_cross_checks_the_minted_identity() {
     let replay = replay_of(&twin, "deposit", &run_of(&harness, [5, 0])).expect("accepted");
     assert_eq!(replay.wire.obligation_identity, minted);
     assert_eq!(replay.packet.obligation_identity, Some(minted.clone()));
+    assert!(replay.wire.invocation.is_none());
+    assert!(replay.wire.source_invocation.is_none());
+    let payload = replay
+        .packet
+        .family_payload
+        .as_ref()
+        .expect("the frame payload");
+    assert_eq!(
+        serde_json::to_value(&payload.invocation).expect("the state invocation reference"),
+        json!({"authority": "test", "identity": "twin-invocation"})
+    );
+    let invocation = replay
+        .wire
+        .documents
+        .iter()
+        .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .find(|document| document["format"] == "filament.state.invocation/v1")
+        .expect("the original state invocation document remains supplied");
+    assert_eq!(
+        invocation["identity"],
+        json!({"authority": "test", "identity": "twin-invocation"})
+    );
+    ReplayRequest::decode(replay.wire.clone(), ReplayLimits::default())
+        .expect("FSL admits the frame request without function invocation references");
+    for (source, expected_pointer) in [
+        (false, "/replay/invocation"),
+        (true, "/replay/source/invocation"),
+    ] {
+        let mut wire = replay.wire.clone();
+        if source {
+            wire.source_invocation = Some(crate::test_invocation_ref());
+        } else {
+            wire.invocation = Some(crate::test_invocation_ref());
+        }
+        let refusal = match ReplayRequest::decode(wire, ReplayLimits::default()) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("a frame request must refuse {expected_pointer}"),
+        };
+        assert!(
+            matches!(
+                &refusal,
+                ReplayRequestRefusal::InvocationIdentity {
+                    pointer,
+                    cause: InvocationIdentityCause::Unknown,
+                } if *pointer == expected_pointer
+            ),
+            "{refusal:?}"
+        );
+    }
 
     let wrong = [
         ("the contract role's hand-written identity", ids::contract()),
