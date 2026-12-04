@@ -881,7 +881,7 @@ records only the work order the ruling allows, because the code still has V1 rea
   emitted JSON artifacts once, and regeneration stays byte-identical (NFR-001). The nine `artifact`
   wrappers are deleted and callers use `Artifact::new`. The corpus case digest moves to this module
   too. CG writes no hash or encoding routine of its own. Coupling: CG's own `Cargo.lock` already
-  resolves `filament-canonical` from FSL's tag `filament-canonical-v0.3.0`, through `fsl-replay`
+  resolves `filament-canonical` from FSL's tag `quire-canonical-v0.3.0`, through `fsl-replay`
   (`Cargo.lock:1345-1347`). A direct `branch = "main"` dependency adds a second entry, and CG's own
   former `make deny` one-copy check (`scripts/check_one_copy.awk`) rejected it. That checker
   and the planned owned replacement retire under IR-1105; Cargo's manifest and lock remain
