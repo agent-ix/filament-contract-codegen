@@ -113,8 +113,10 @@ decisions the original checked graph or detached lowering records would make.
    event-position clock, lower the clause under CG's routed profile, and negotiate it
    over candidates that do and do not advertise `temporal-satisfaction`. Confirm
    a `lowered` record, then a `supported` backend or a typed per-item refusal,
-   and no pre-negotiation refusal. A sibling scalar or function item keeps its
-   disposition.
+   and no pre-negotiation refusal. A sibling scalar item keeps its `generated`
+   disposition. Then request a `model` node under the same profile and confirm
+   a `lowered` record, where it used to be `unsupported` with `node_tag: "model"`,
+   and the generator's own typed per-item refusal with no artifact.
 
 ## Expected Results
 

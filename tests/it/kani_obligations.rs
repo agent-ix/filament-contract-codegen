@@ -270,8 +270,8 @@ pub(crate) fn admitted_scalar_claims(
         .map(|claim| claim.node_id.clone())
         .collect::<Vec<_>>();
     // Direct FR-015 claim controls need their admitted state/model nodes in the
-    // package graph. The built-in routed profile intentionally excludes those
-    // families before Kani settlement.
+    // package graph. The built-in routed profile lists `model` and `temporal` (FR-039-AC-12)
+    // but not relation, state or protocol, so this profile adds those families.
     let mut profile = routed_contract_lowering_profile();
     profile.reference.identity = "filament.codegen.kani-direct-test/v1".into();
     profile.supported_tags.extend([

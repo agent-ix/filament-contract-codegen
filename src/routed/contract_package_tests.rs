@@ -4112,4 +4112,142 @@ mod tests {
             }
         }
     }
+    /// FR-039-AC-12 control: a sibling scalar item of another tag keeps its disposition under the
+    /// real routed profile, which now also lists `temporal` and `model`.
+    #[trace("TC-053", "FR-039-AC-12")]
+    #[test]
+    fn routed_profile_keeps_a_sibling_scalar_item_disposition() {
+        use crate::oracle::claim::ClaimDisposition;
+
+        let source = SOURCE.replace("Boolean pure { a = a }", "Int[0, 18] pure { a + a }");
+        let checked = admitted_source(&source);
+        let expression = checked
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| application_identity(node) == Some("filament.op.integer.add"))
+            .expect("FSL integer addition")
+            .node_id
+            .clone();
+        let conversion = checked
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                application_identity(node) == Some("filament.op.numeric.narrow")
+                    && argument_target(node, 0) == Some(&expression)
+            })
+            .expect("direct narrow for the bounded result")
+            .node_id
+            .clone();
+        let roots = [expression.clone(), conversion.clone()];
+        let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+        let admitted = match ContractPackageWireV1::read(
+            lowered.package.canonical_bytes().expect("FR-330 bytes"),
+            CheckedPackageReadLimits::bounded(),
+            &ContractDependencies::new(),
+        ) {
+            ContractPackageReadResult::Admitted(package) => package,
+            other => panic!("IR must admit the bounded expression: {other:?}"),
+        };
+        assert!(
+            admitted
+                .wire()
+                .feature_accounting
+                .iter()
+                .all(|record| matches!(record, ContractFeatureRecordV1::Lowered { .. })),
+            "{:?}",
+            admitted.wire().feature_accounting
+        );
+        let positions = [
+            ContractRequestPosition::DriverItem {
+                node_id: expression.clone(),
+                result_selection: own_result(&checked, &expression, Some(&conversion)),
+            },
+            ContractRequestPosition::ContextRoot {
+                node_id: conversion,
+            },
+        ];
+        let (generated, indexes) = crate::oracle::scalar::generate_contract_scalar_oracles(
+            &checked,
+            &admitted,
+            &positions,
+            &[0],
+        )
+        .expect("the sibling scalar item generates");
+        assert!(
+            matches!(
+                generated.claim_map.items[indexes[0]].result,
+                ClaimDisposition::Generated(_)
+            ),
+            "{:?}",
+            generated.claim_map.items[indexes[0]].result
+        );
+    }
+
+    /// FR-039-AC-12: a requested `model` node used to settle IR `unsupported{model}`. Under the real
+    /// routed profile it is now `lowered`, and the scalar oracle gives the typed per-item
+    /// `BlockedOnUpstream` (FSpec-language #120) refusal by the node's graph tag, with no artifact.
+    /// An enum `variant_type` node cannot be built here: the admitted fixture model declares no variants.
+    #[trace("TC-053", "FR-039-AC-12")]
+    #[test]
+    fn routed_profile_lowers_a_requested_model_node_and_the_scalar_oracle_refuses_it() {
+        use crate::oracle::claim::{ClaimDisposition, UpstreamBlocker};
+        use crate::oracle::scalar::ExactScalarRefusal;
+
+        let checked = admitted_temporal_source();
+        let model = checked
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| node.node_tag.as_ref() == "model")
+            .expect("the clause's model-typed node")
+            .node_id
+            .clone();
+        let lowered = checked.lower(
+            std::slice::from_ref(&model),
+            &routed_contract_lowering_profile(),
+        );
+        let admitted = match ContractPackageWireV1::read(
+            lowered.package.canonical_bytes().expect("FR-330 bytes"),
+            CheckedPackageReadLimits::bounded(),
+            &ContractDependencies::new(),
+        ) {
+            ContractPackageReadResult::Admitted(package) => package,
+            other => panic!("the model package must admit: {other:?}"),
+        };
+        assert!(
+            matches!(
+                admitted.wire().feature_accounting.as_slice(),
+                [ContractFeatureRecordV1::Lowered { .. }]
+            ),
+            "a model node lowers rather than settling unsupported: {:?}",
+            admitted.wire().feature_accounting
+        );
+        let positions = drivers(std::slice::from_ref(&model));
+        let (generated, indexes) = crate::oracle::scalar::generate_contract_scalar_oracles(
+            &checked,
+            &admitted,
+            &positions,
+            &[0],
+        )
+        .expect("a model root is a per-item refusal");
+        assert!(
+            matches!(
+                generated.claim_map.items[indexes[0]].result,
+                ClaimDisposition::Refused {
+                    refusal: ExactScalarRefusal::BlockedOnUpstream {
+                        issue: UpstreamBlocker::FilamentSpecLanguage120,
+                        ..
+                    }
+                }
+            ),
+            "{:?}",
+            generated.claim_map.items[indexes[0]].result
+        );
+        assert!(generated
+            .artifacts
+            .iter()
+            .all(|artifact| !artifact.contents.contains("pub fn oracle_")));
+    }
 }
