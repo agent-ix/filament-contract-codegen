@@ -304,6 +304,24 @@ fn descriptor() -> BackendDescriptor {
     .expect("the Codegen backend descriptor is valid")
 }
 
+#[derive(Debug)]
+struct CountingValueProvider(Arc<AtomicUsize>);
+
+impl fsl_analyze::provider::ExternalProvider for CountingValueProvider {
+    fn settle(
+        &self,
+        request: &fsl_analyze::provider::ProviderRequest<'_>,
+        _cancel: &filament_exact::Cancel,
+    ) -> Vec<fsl_analyze::provider::ProviderVerdict> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        request
+            .targets()
+            .iter()
+            .map(|_| fsl_analyze::provider::ProviderVerdict::Unknown)
+            .collect()
+    }
+}
+
 fn external_provider_descriptor() -> BackendDescriptor {
     fsl_route::descriptor_from_manifest(
         Candidate::new(BackendId::new(BACKEND)),
@@ -424,8 +442,21 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
         }),
     )
     .disposed(fsl_disposition, None);
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let mut engines = Engines::default();
+    engines
+        .with(
+            fsl_analyze::analyze::Engine::external(
+                external_provider_descriptor(),
+                fsl_analyze::analyze::BackendTool::new("qsl-4148", "spy")
+                    .expect("the backend tool identity is valid"),
+                Box::new(CountingValueProvider(Arc::clone(&provider_calls))),
+            )
+            .expect("the FSL engine accepts the Codegen backend identity"),
+        )
+        .expect("the Codegen engine identity is unique");
     let records = analyze_items(
-        &Engines::fsl().expect("the FSL analyzer engines register"),
+        &engines,
         vec![item],
         &filament_exact::Cancel::new(),
         fsl_replay::CertificationPolicy::AdmitAny,
@@ -434,6 +465,12 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
         panic!("requires-bound must stop before value evaluation");
     };
     assert_eq!(settled.kind, DispositionKind::RequiresBound);
+    assert_eq!(
+        provider_calls.load(Ordering::SeqCst),
+        0,
+        "FSL must not invoke the selected value provider for RequiresBound"
+    );
+    assert!(records[0].value_check.is_none());
 }
 
 #[trace("FR-620-AC-18", "FR-620-AC-19", "FR-621-AC-34")]
