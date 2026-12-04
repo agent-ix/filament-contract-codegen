@@ -1903,6 +1903,50 @@ fn tc_031_ac33_genuine_temporal_roots_leave_a_callable_sibling() {
     }
 }
 
+/// FR-021-AC-33 under CG's real routed lowering profile, which lists `temporal` and `model` (FR-039-AC-12):
+/// the temporal root now lowers instead of settling as an IR `unsupported` record, and must still be
+/// refused as `Unsupported { node_tag: "temporal" }` by the generator, not by a form mismatch or a
+/// blocker, while the callable sibling still generates.
+#[trace("FR-021-AC-33", "TC-031")]
+#[test]
+fn tc_031_ac33_routed_profile_temporal_roots_stay_unsupported_beside_a_sibling() {
+    for form in ["formula", "fairness"] {
+        let (package, combined, healthy_only, temporal_id, healthy_call_id) =
+            super::exact_function_agreement::genuine_temporal_and_healthy_under(form, true);
+        let claim = combined
+            .claim_map
+            .items
+            .iter()
+            .find(|claim| claim.node_id == temporal_id)
+            .unwrap();
+        assert!(
+            matches!(
+                &claim.result,
+                ClaimDisposition::Refused {
+                    refusal: ExactFunctionRefusal::Unsupported {
+                        unsupported_node_id,
+                        node_tag: "temporal",
+                    }
+                } if unsupported_node_id == &temporal_id
+            ),
+            "{form}: {claim:?}"
+        );
+        let find = |oracles: &filament_contract_codegen::ExactFunctionOracles| {
+            oracles
+                .claim_map
+                .items
+                .iter()
+                .find(|claim| claim.node_id == healthy_call_id)
+                .unwrap()
+                .clone()
+        };
+        let sibling = find(&combined);
+        assert!(matches!(&sibling.result, ClaimDisposition::Generated(_)));
+        assert_eq!(sibling, find(&healthy_only));
+        let _ = package;
+    }
+}
+
 /// FR-021-AC-1 (duplicate handling, matching FR-014/FR-018). One
 /// node id requested twice under one binding refuses every copy.
 #[trace("FR-021-AC-1", "TC-031")]

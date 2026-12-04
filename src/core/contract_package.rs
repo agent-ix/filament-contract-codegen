@@ -25,8 +25,6 @@ use filament_contract_model::{
 /// `Unsupported` record before it. Process providers do not enlarge that set.
 /// A lowered scalar with an unbounded operand still receives CG's typed
 /// `RequiresBound` refusal from its admitted reached closure.
-///
-/// Trace: FR-039-AC-2, TC-053.
 #[must_use]
 #[implements("FR-039-AC-12")]
 pub fn routed_contract_lowering_profile() -> CompleteLoweringProfileV2 {

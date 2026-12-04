@@ -40,7 +40,23 @@ pub fn admitted_function_contract(
     checked: &CheckedPackageV2,
     requested: &[CheckedNodeId],
 ) -> ContractPackageV1 {
-    let profile = CompleteLoweringProfileV2 {
+    admitted_function_contract_under(checked, requested, &test_local_profile())
+}
+
+/// As [`admitted_function_contract`], but lowered under CG's real routed profile.
+pub fn admitted_function_contract_routed(
+    checked: &CheckedPackageV2,
+    requested: &[CheckedNodeId],
+) -> ContractPackageV1 {
+    admitted_function_contract_under(
+        checked,
+        requested,
+        &filament_contract_codegen::routed_contract_lowering_profile(),
+    )
+}
+
+fn test_local_profile() -> CompleteLoweringProfileV2 {
+    CompleteLoweringProfileV2 {
         reference: LoweringProfileRef {
             authority: "agent-ix".into(),
             identity: "filament.codegen.exact-function/v1".into(),
@@ -58,8 +74,15 @@ pub fn admitted_function_contract(
         ]),
         require_bounds: false,
         work_limit: 65_536,
-    };
-    let lowered = checked.lower(requested, &profile);
+    }
+}
+
+fn admitted_function_contract_under(
+    checked: &CheckedPackageV2,
+    requested: &[CheckedNodeId],
+    profile: &CompleteLoweringProfileV2,
+) -> ContractPackageV1 {
+    let lowered = checked.lower(requested, profile);
     match ContractPackageWireV1::read_with_source(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),

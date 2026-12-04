@@ -555,6 +555,20 @@ pub(super) fn genuine_temporal_and_healthy(
     CheckedNodeId,
     CheckedNodeId,
 ) {
+    genuine_temporal_and_healthy_under(form, false)
+}
+
+/// As [`genuine_temporal_and_healthy`], lowered under CG's real routed profile when `routed`.
+pub(super) fn genuine_temporal_and_healthy_under(
+    form: &str,
+    routed: bool,
+) -> (
+    CheckedPackageV2,
+    filament_contract_codegen::ExactFunctionOracles,
+    filament_contract_codegen::ExactFunctionOracles,
+    CheckedNodeId,
+    CheckedNodeId,
+) {
     let twin = clause_admission_support::Twin::new();
     let original = String::from_utf8(twin.unit).expect("authored model source");
     let mut lines = original.lines();
@@ -647,7 +661,11 @@ pub(super) fn genuine_temporal_and_healthy(
     roots.sort();
     let positions = package::driver_positions(&roots);
     let position = |id: &CheckedNodeId| roots.iter().position(|root| root == id).unwrap();
-    let contract = package::admitted_function_contract(&package, &roots);
+    let contract = if routed {
+        package::admitted_function_contract_routed(&package, &roots)
+    } else {
+        package::admitted_function_contract(&package, &roots)
+    };
     let combined = generate_exact_function_oracles(
         &package,
         &contract,
