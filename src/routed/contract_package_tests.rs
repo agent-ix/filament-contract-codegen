@@ -583,7 +583,7 @@ mod tests {
     fn profile() -> CompleteLoweringProfileV2 {
         CompleteLoweringProfileV2 {
             reference: LoweringProfileRef {
-                authority: "quire".into(),
+                authority: "filament".into(),
                 identity: "complete-v1".into(),
             },
             required_source_selections: Vec::new(),
@@ -3755,7 +3755,7 @@ mod tests {
             .position(|node| node.node_id == local)
             .expect("local original position");
         let collision_bytes =
-            quire_canonical::to_vec(&collision, quire_canonical::Limits::new(1 << 24))
+            filament_canonical::to_vec(&collision, filament_canonical::Limits::new(1 << 24))
                 .expect("checked wire canonicalizes");
         let refusal = match CheckedPackageV2::read(
             &collision_bytes,

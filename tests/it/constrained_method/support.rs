@@ -78,7 +78,7 @@ fn clause_source(safety: &str, constraints: &[&str]) -> String {
     source
 }
 pub(super) fn fixture(doc: &Value, name: &str, safety: &str, constraints: &[&str]) -> Fixture {
-    let bytes = quire_canonical::to_vec(doc, quire_canonical::Limits::new(1 << 20)).unwrap();
+    let bytes = filament_canonical::to_vec(doc, filament_canonical::Limits::new(1 << 20)).unwrap();
     fixture_source(bytes, name, clause_source(safety, constraints))
 }
 /// The typed refusal FSL gives when it compiles the same clause source. Only the lib test uses it.
@@ -89,7 +89,7 @@ pub(super) fn compile_refusal(
     safety: &str,
     constraints: &[&str],
 ) -> Box<fsl_replay::CallSiteRefusal> {
-    let bytes = quire_canonical::to_vec(doc, quire_canonical::Limits::new(1 << 20)).unwrap();
+    let bytes = filament_canonical::to_vec(doc, filament_canonical::Limits::new(1 << 20)).unwrap();
     let source = clause_source(safety, constraints);
     call_site(
         &fsl_cst::ParserContext::new(),

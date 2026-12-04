@@ -612,7 +612,7 @@ fn a_standalone_collection_constraint_remains_unsupported_without_a_harness() {
         .as_array_mut()
         .unwrap()
         .push(field);
-    let bytes = quire_canonical::to_vec(&doc, quire_canonical::Limits::new(1 << 20)).unwrap();
+    let bytes = filament_canonical::to_vec(&doc, filament_canonical::Limits::new(1 << 20)).unwrap();
     let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ self.n <= 3 }}\nconstraint Limit using v on M::Node at current {{ forall(item in self.items: item >= 0) }}\n");
     let f = fixture_source(bytes, "constrained-standalone-collection", source);
     let quantifier = f.package.resolved_graph().nodes.iter().find(|node| matches!(f.package.term(&node.node_id),Some(filament_contract_model::CheckedTerm::Application {operation,..}) if operation.identity()==Some("filament.op.collection.forall"))).expect("FSL emitted forall");
@@ -671,9 +671,9 @@ fn same_named_general_clause_bodies_and_preconditions_cannot_reuse_a_method() {
                 "delta >= 0".into()
             };
             let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ {safety} }}\nconstraint Limit0 using v on M::Node at current {{ {constraint} }}\npre Ready using v on M::Node::nudge {{ {precondition} }}\n");
-            let bytes = quire_canonical::to_vec(
+            let bytes = filament_canonical::to_vec(
                 &nonzero_aux_document(),
-                quire_canonical::Limits::new(1 << 20),
+                filament_canonical::Limits::new(1 << 20),
             )
             .unwrap();
             fixture_source(bytes, "same-labelled-general-body", source)

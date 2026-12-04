@@ -49,7 +49,7 @@ pub(crate) fn encode_original_package_bytes(
         (!path_condition_frames.is_empty()).then_some(path_condition_frames),
         original.capability_report(),
         original.diagnostics(),
-        quire_canonical::Limits::new(u64::MAX),
+        filament_canonical::Limits::new(u64::MAX),
     )
     .map_err(|_| EncodingFailed)
 }

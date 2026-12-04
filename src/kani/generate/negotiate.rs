@@ -2286,7 +2286,8 @@ mod tests {
         // Author a finite ordered collection over the original [0,1000] integer field type.
         balance["multiplicity"] = json!({"lower": 0, "upper": 3, "ordered": true, "unique": false});
         let domain =
-            quire_canonical::to_vec(&document, quire_canonical::Limits::new(1 << 20)).unwrap();
+            filament_canonical::to_vec(&document, filament_canonical::Limits::new(1 << 20))
+                .unwrap();
         let body = (0..quantifiers)
             .map(|index| format!("forall(item in deref(input).balance: item >= {index})"))
             .collect::<Vec<_>>()

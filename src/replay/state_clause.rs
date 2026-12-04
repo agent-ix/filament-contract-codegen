@@ -28,6 +28,7 @@ use std::{collections::BTreeMap, fmt};
 
 use ix_trace_rs::implements;
 
+use filament_canonical::{Encode, FixedShape, ReadError};
 use filament_contract_model::{CheckedModelFieldsError, CheckedNodeId, CheckedPackageV2};
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
@@ -39,7 +40,6 @@ use fsl_replay::{
     StateClauseCounterexample, StateClauseReplayResult, WitnessEnvelope, WitnessPacket,
     WitnessRefusal, WitnessSettlement, WitnessValue,
 };
-use quire_canonical::{Encode, FixedShape, ReadError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -1426,9 +1426,12 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .expect("the source has a production part")
-            .replace("use quire_canonical::{Encode, FixedShape, ReadError};", "");
+            .replace(
+                "use filament_canonical::{Encode, FixedShape, ReadError};",
+                "",
+            );
         for banned in [
-            "quire_canonical",
+            "filament_canonical",
             "sha2::",
             "extern crate sha2",
             "Sha256::",

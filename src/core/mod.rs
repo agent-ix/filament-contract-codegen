@@ -7,7 +7,7 @@
 // The generated file and the validated bundle every generator builds.
 // Implements: FR-005
 pub(crate) mod artifact;
-// The one caller of quire-canonical's RFC 8785 encoder and digest.
+// The one caller of filament-canonical's RFC 8785 encoder and digest.
 // Implements: FR-016-AC-21
 pub(crate) mod canonical;
 // Typed access to one admitted FR-330 package.

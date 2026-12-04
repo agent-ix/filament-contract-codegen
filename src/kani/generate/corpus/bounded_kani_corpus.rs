@@ -8,12 +8,12 @@
 
 use std::{collections::BTreeSet, fmt::Write as _};
 
+use filament_canonical::FixedShape;
 use filament_contract_ir::kani::{
     DispatchIndex, FiniteInput, FiniteObject, FiniteReference, KaniOutcome, KaniProfile,
     ProfileSelection, ValidatedFiniteInput,
 };
 use filament_contract_model::std001_code;
-use quire_canonical::FixedShape;
 use serde::{Deserialize, Serialize};
 
 use crate::{

@@ -403,10 +403,10 @@ fn tc_023_canonical_encoding_has_one_source_boundary() {
         assert!(!code.contains("fn artifact("), "{relative}");
         if relative == "src/core/canonical.rs" {
             core_seen = true;
-            assert!(code.contains("quire_canonical::to_vec("));
-            assert!(code.contains("quire_canonical::sha256("));
+            assert!(code.contains("filament_canonical::to_vec("));
+            assert!(code.contains("filament_canonical::sha256("));
         } else {
-            for call in ["quire_canonical::to_vec(", "quire_canonical::sha256("] {
+            for call in ["filament_canonical::to_vec(", "filament_canonical::sha256("] {
                 assert!(!code.contains(call), "{relative} calls {call}");
             }
         }

@@ -6,11 +6,11 @@
 
 use std::{num::NonZeroU64, time::Duration};
 
+use filament_canonical::FixedShape;
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, ClauseRef, ContractSourceV1, DependencyIdentity, SourceSpan,
 };
 use ix_trace_rs::implements;
-use quire_canonical::FixedShape;
 use serde::{ser::SerializeStruct, Deserialize, Serialize};
 
 use fsl_package::ObligationIdentity;

@@ -6,19 +6,19 @@ status: done
 track: B
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-codegen/FR-009
+  - target: ix://agent-ix/filament-contract-codegen/FR-009
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-010
+  - target: ix://agent-ix/filament-contract-codegen/FR-010
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-012
+  - target: ix://agent-ix/filament-contract-codegen/FR-012
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/NFR-004
+  - target: ix://agent-ix/filament-contract-codegen/NFR-004
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/TC-018
+  - target: ix://agent-ix/filament-contract-codegen/TC-018
     type: verifies
-  - target: ix://agent-ix/quire-contract-codegen/TC-019
+  - target: ix://agent-ix/filament-contract-codegen/TC-019
     type: verifies
-  - target: ix://agent-ix/quire-contract-codegen/TC-021
+  - target: ix://agent-ix/filament-contract-codegen/TC-021
     type: verifies
 ---
 # Task-008: Constructive numeric strategy core

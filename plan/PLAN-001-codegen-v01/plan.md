@@ -4,23 +4,23 @@ title: "Contract codegen v0.1 implementation and release preparation"
 type: Plan
 status: active
 relationships:
-  - target: ix://agent-ix/quire-contract-codegen/StR-001
+  - target: ix://agent-ix/filament-contract-codegen/StR-001
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/AP-001
+  - target: ix://agent-ix/filament-contract-codegen/AP-001
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-008
+  - target: ix://agent-ix/filament-contract-codegen/FR-008
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-009
+  - target: ix://agent-ix/filament-contract-codegen/FR-009
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-010
+  - target: ix://agent-ix/filament-contract-codegen/FR-010
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-011
+  - target: ix://agent-ix/filament-contract-codegen/FR-011
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-012
+  - target: ix://agent-ix/filament-contract-codegen/FR-012
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-013
+  - target: ix://agent-ix/filament-contract-codegen/FR-013
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/NFR-004
+  - target: ix://agent-ix/filament-contract-codegen/NFR-004
     type: references
 ---
 # PLAN-001: Contract codegen v0.1 implementation and release preparation
@@ -113,7 +113,7 @@ progress until its remaining semantic acceptance criteria and current-head revie
 Automation must not complete Task-007.
 
 Task-004 is complete through the numeric/state oracle slice from
-`agent-ix/quire-spec-language#83`: obligation-free bounded-integer comparisons over direct input and
+`agent-ix/filament-spec-language#83`: obligation-free bounded-integer comparisons over direct input and
 current/pre/post state observations. Definedness obligations, arithmetic/negation requiring an
 invalid-result representation, indirect dependencies, and object/graph reads remain explicit
 refusals. The numeric/state strategy core in Task-008 and its bound-package integration in Task-009

@@ -6,27 +6,27 @@ status: done
 track: B
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-codegen/Task-004
+  - target: ix://agent-ix/filament-contract-codegen/Task-004
     type: depends_on
-  - target: ix://agent-ix/quire-contract-codegen/Task-008
+  - target: ix://agent-ix/filament-contract-codegen/Task-008
     type: depends_on
-  - target: ix://agent-ix/quire-contract-codegen/FR-008
+  - target: ix://agent-ix/filament-contract-codegen/FR-008
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-011
+  - target: ix://agent-ix/filament-contract-codegen/FR-011
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-012
+  - target: ix://agent-ix/filament-contract-codegen/FR-012
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/FR-013
+  - target: ix://agent-ix/filament-contract-codegen/FR-013
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/NFR-004
+  - target: ix://agent-ix/filament-contract-codegen/NFR-004
     type: references
-  - target: ix://agent-ix/quire-contract-codegen/TC-017
+  - target: ix://agent-ix/filament-contract-codegen/TC-017
     type: verifies
-  - target: ix://agent-ix/quire-contract-codegen/TC-020
+  - target: ix://agent-ix/filament-contract-codegen/TC-020
     type: verifies
-  - target: ix://agent-ix/quire-contract-codegen/TC-021
+  - target: ix://agent-ix/filament-contract-codegen/TC-021
     type: verifies
-  - target: ix://agent-ix/quire-contract-codegen/TC-022
+  - target: ix://agent-ix/filament-contract-codegen/TC-022
     type: verifies
 ---
 # Task-009: Bound strategy admission, runner, and consumer bundle

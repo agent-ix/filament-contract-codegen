@@ -571,6 +571,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "filament-canonical"
+version = "0.3.3"
+source = "git+https://github.com/agent-ix/quire-canonical?rev=6f636b267b6795ca5fa0a035f68b0cd95d30e029#6f636b267b6795ca5fa0a035f68b0cd95d30e029"
+dependencies = [
+ "filament-canonical-derive",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "filament-canonical-derive"
+version = "0.3.0"
+source = "git+https://github.com/agent-ix/quire-canonical?rev=6f636b267b6795ca5fa0a035f68b0cd95d30e029#6f636b267b6795ca5fa0a035f68b0cd95d30e029"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "filament-checked"
 version = "0.1.6"
 source = "git+https://github.com/agent-ix/filament-eval?rev=24ac359e5c6801cb6df00cbbd9f0429e3093b7c0#24ac359e5c6801cb6df00cbbd9f0429e3093b7c0"
@@ -587,6 +610,7 @@ dependencies = [
 name = "filament-contract-codegen"
 version = "0.1.0"
 dependencies = [
+ "filament-canonical",
  "filament-checked",
  "filament-contract-ir",
  "filament-contract-model",
@@ -612,7 +636,6 @@ dependencies = [
  "num-bigint",
  "proc-macro2",
  "proptest",
- "quire-canonical",
  "quote",
  "rustix",
  "semver",

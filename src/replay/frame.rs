@@ -307,7 +307,7 @@ impl fmt::Display for PreStateFault {
 #[derive(Debug)]
 pub enum FrameReplayError {
     /// The original emitted package could not be retained for replay.
-    RawPackage(quire_canonical::ReadError),
+    RawPackage(filament_canonical::ReadError),
     /// The selected frame target does not bind to the admitted CG item and located FSL site.
     SelectedTarget(SelectedTargetMember),
     /// The lock's dependency selections are not admitted.

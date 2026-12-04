@@ -6,7 +6,7 @@ status: in_progress
 track: C
 priority: P0
 relationships:
-  - target: ix://agent-ix/quire-contract-codegen/NFR-001
+  - target: ix://agent-ix/filament-contract-codegen/NFR-001
     type: references
 ---
 # Task-006: CLI, golden, differential, and parity closure

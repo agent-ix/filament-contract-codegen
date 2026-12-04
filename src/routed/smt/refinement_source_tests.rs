@@ -98,8 +98,8 @@ fn model_with_fields(package: &str, operations: &[&str], field_count: usize) -> 
             "kind": {"module": package, "name": "population"},
             "members": [object], "extent": "closed", "origin": origin(&population)}]
     });
-    let limits = quire_canonical::Limits::new(1 << 20);
-    quire_canonical::to_vec(&document, limits).expect("model bytes")
+    let limits = filament_canonical::Limits::new(1 << 20);
+    filament_canonical::to_vec(&document, limits).expect("model bytes")
 }
 
 fn initial_with_fields(
@@ -122,8 +122,8 @@ fn initial_with_fields(
             "objects": [{"key": "only", "type": key(package, "Object"),
                 "fields": fields}]}]
     });
-    let limits = quire_canonical::Limits::new(1 << 20);
-    let bytes = quire_canonical::to_vec(&snapshot, limits).expect("snapshot bytes");
+    let limits = filament_canonical::Limits::new(1 << 20);
+    let bytes = filament_canonical::to_vec(&snapshot, limits).expect("snapshot bytes");
     let reference = DocumentRef {
         authority: "test".to_owned(),
         identity: name,
