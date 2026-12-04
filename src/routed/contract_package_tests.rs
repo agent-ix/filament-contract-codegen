@@ -27,8 +27,8 @@ mod tests {
         KindOutput, RoutedGeneration, RoutedGenerationError, RoutedGenerationItem,
     };
     use crate::routed::vocabulary::{
-        BackendDescriptor, Candidate, CapabilityKind, Disposition, ExtentClassification, Mode,
-        ProviderOrigin,
+        BackendDescriptor, Candidate, CapabilityKind, Cause, Disposition, ExtentClassification,
+        Mode, ProviderOrigin,
     };
     use filament_contract_model::{
         CheckedNodeId, CheckedNodeTag, CheckedOccurrenceRole, CheckedPackageEvidence,
@@ -4069,9 +4069,42 @@ mod tests {
             .backend
             .as_ref()
             .map(|backend| &backend.disposition);
+        match disposition {
+            Some(Disposition::Unsupported {
+                cause:
+                    Cause::KaniFormRefused {
+                        refusal:
+                            crate::kani::generate::outcome::UnsupportedObligation::NoFiniteEncoding {
+                                node_id,
+                                node_tag,
+                            },
+                        ..
+                    },
+            }) => {
+                assert_eq!(node_id, &clause);
+                assert_eq!(*node_tag, "temporal");
+            }
+            other => panic!("expected KaniFormRefused NoFiniteEncoding temporal: {other:?}"),
+        }
+
+        // A temporal node with a bad driver position still settles as a position mismatch.
+        let mut lookups = crate::kani::generate::negotiate::ScalarFormLookups::new();
+        let mismatched = crate::kani::generate::negotiate::classify_scalar_form(
+            &checked,
+            &admitted,
+            &positions,
+            1,
+            &clause,
+            &mut lookups,
+        );
         assert!(
-            matches!(disposition, Some(Disposition::Unsupported { .. })),
-            "{disposition:?}"
+            matches!(
+                mismatched,
+                crate::kani::generate::negotiate::ScalarFormAssessment::Invalid(
+                    crate::kani::generate::outcome::InvalidObligationItem::ScalarPositionMismatch
+                )
+            ),
+            "a bad position is not masked by the temporal check"
         );
     }
 
