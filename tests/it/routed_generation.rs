@@ -3224,6 +3224,45 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         .to_persisted_json()
         .expect("generated authority can be persisted");
 
+    let mut changed_public_item = generated.clone();
+    changed_public_item.items[0].request_index += 1;
+    assert_eq!(
+        changed_public_item.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_backend = generated.clone();
+    changed_public_backend.items[0].backend.identity = "different-backend".to_owned();
+    assert_eq!(
+        changed_public_backend.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_order = generated.clone();
+    changed_public_order.items.reverse();
+    assert_eq!(
+        changed_public_order.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_claim_map = generated.clone();
+    changed_public_claim_map.claim_map = None;
+    assert_eq!(
+        changed_public_claim_map.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_artifacts = generated.clone();
+    changed_public_artifacts.oracle_artifacts = None;
+    assert_eq!(
+        changed_public_artifacts.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+    let mut changed_public_rejected = generated.clone();
+    changed_public_rejected
+        .rejected
+        .push(filament_contract_codegen::BackendKind::Kani);
+    assert_eq!(
+        changed_public_rejected.to_persisted_json(),
+        Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
+    );
+
     let restored = RoutedGeneration::from_persisted_json(&record, Some(&generated), &input.package)
         .expect("the matching generation owner restores its sealed authority");
     assert_eq!(restored, generated);

@@ -54,6 +54,7 @@ serde_json = "1.0.151"
 thiserror = "2"
 semver = "1.0"
 syn = { version = "2.0.119", features = ["full", "visit"] }
+sha2 = "0.10.9"
 
 [build-dependencies]
 toml = { version = "0.8", default-features = false, features = ["parse"] }
@@ -73,7 +74,6 @@ filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-i
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 jsonschema = { version = "0.17.1", default-features = false, features = ["draft202012"] }
 proptest = { version = "1.5.0", default-features = false, features = ["std"] }
-sha2 = "0.10.9"
 filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "d45578a670c421907e3f91fc184c8ac92103f397", features = ["proptest", "exact"] }
 # The home of the checked-operation catalog Contract IR validates against; tests select law
 # definitions from it instead of copying them.
