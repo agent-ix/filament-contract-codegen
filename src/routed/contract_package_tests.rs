@@ -3888,7 +3888,7 @@ mod tests {
         }
     }
 
-    /// One `temporal-satisfaction` envelope item and a candidate advertising `bounded` for it.
+    /// One `temporal-satisfaction` envelope item and a candidate advertising the given `advertised` modes for it.
     fn temporal_envelope(
         package: &CheckedPackageV2,
         clause: &CheckedNodeId,
@@ -4002,7 +4002,10 @@ mod tests {
             ),
         )
         .expect("an unadvertised kind is a per-item disposition");
-        let refusal = refused[0].backend.as_ref().map(|backend| &backend.disposition);
+        let refusal = refused[0]
+            .backend
+            .as_ref()
+            .map(|backend| &backend.disposition);
         assert!(
             matches!(
                 refusal,
@@ -4039,12 +4042,23 @@ mod tests {
             ContractPackageReadResult::Admitted(package) => package,
             other => panic!("the temporal package must admit: {other:?}"),
         };
+        let contexts = GenerationContexts {
+            kani: Some(KaniGenerationContext {
+                ceilings: crate::kani::identity::ProofCeilings {
+                    memory_bytes: std::num::NonZeroU64::new(64 * 1024 * 1024)
+                        .expect("nonzero ceiling"),
+                    wall_clock: std::time::Duration::from_secs(10),
+                },
+                subject_path: "crate::subject",
+                unwind: 1,
+                requirement_records: &NO_RECORDS,
+            }),
+        };
         let positions = drivers(std::slice::from_ref(&clause));
         for (identity, origin) in [
             ("kani", ProviderOrigin::Linked),
             ("temporal-process", ProviderOrigin::Process),
         ] {
-            let origin = origin.clone();
             let descriptor = BackendDescriptor {
                 identity: identity.to_owned(),
                 advertised: vec![(CapabilityKind::TemporalSatisfaction, Mode::Bounded)],
@@ -4061,23 +4075,40 @@ mod tests {
                 },
                 &descriptor,
             )
-            .expect("routed item");
-            let result = generate_routed_impl(
-                &checked,
+            .expect("routed item")
+            .with_scalar_selection(
                 &admitted,
-                &positions,
-                &[item],
-                &GenerationContexts { kani: None },
+                PackageItems::new(&checked, &admitted, &positions)
+                    .expect("admitted positions")
+                    .result_selection(0)
+                    .expect("driver selection")
+                    .clone(),
             );
+            let result = generate_routed_impl(&checked, &admitted, &positions, &[item], &contexts);
             match origin {
                 ProviderOrigin::Process => {
                     let generated = result.expect("a process arm admits the lowered temporal item");
                     assert!(matches!(generated.items[0].output, KindOutput::Process));
                 }
-                _ => assert!(
-                    matches!(result, Err(RoutedGenerationError::MissingKindContext { .. })),
-                    "{result:?}"
-                ),
+                _ => {
+                    let generated =
+                        result.expect("Kani refuses the item per item, not the request");
+                    let KindOutput::Kani { record, harness } = &generated.items[0].output else {
+                        panic!("a Kani arm output: {:?}", generated.items[0].output);
+                    };
+                    assert!(
+                        harness.is_none(),
+                        "no harness for a lowered temporal clause"
+                    );
+                    assert!(
+                        matches!(
+                            record.disposition,
+                            crate::kani::generate::outcome::ObligationDisposition::Unsupported { .. }
+                        ),
+                        "{:?}",
+                        record.disposition
+                    );
+                }
             }
         }
     }
