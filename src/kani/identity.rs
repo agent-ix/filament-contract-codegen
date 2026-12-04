@@ -9,8 +9,9 @@ use std::{num::NonZeroU64, time::Duration};
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, ClauseRef, ContractSourceV1, DependencyIdentity, SourceSpan,
 };
+use ix_trace_rs::implements;
 use quire_canonical::FixedShape;
-use serde::{Deserialize, Serialize};
+use serde::{ser::SerializeStruct, Deserialize, Serialize};
 
 use fsl_package::ObligationIdentity;
 
@@ -1034,6 +1035,7 @@ impl std::error::Error for ScalarOriginalLimitsError {}
 
 /// One generated V2 exact-scalar obligation harness.
 #[derive(Clone, Debug)]
+#[implements("FR-022-AC-39")]
 pub struct KaniScalarObligationHarness {
     /// Identity.
     pub identity: ScalarObligationIdentity,
@@ -1070,6 +1072,21 @@ impl PartialEq for KaniScalarObligationHarness {
 }
 
 impl Eq for KaniScalarObligationHarness {}
+
+// A persisted routed-generation record includes only this harness's public generated fields.
+// Its private generator seals and retained package are never deserialized from that record.
+impl Serialize for KaniScalarObligationHarness {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let mut state = serializer.serialize_struct("KaniScalarObligationHarness", 3)?;
+        state.serialize_field("identity", &self.identity)?;
+        state.serialize_field("rust", &self.rust)?;
+        state.serialize_field("record", &self.record)?;
+        state.end()
+    }
+}
 
 impl KaniScalarObligationHarness {
     /// Construct the immutable generator-origin seal for one scalar harness.
@@ -1193,6 +1210,23 @@ impl KaniScalarObligationHarness {
         self.identity == self.generated_identity
             && self.rust == self.generated_rust
             && self.record == self.generated_record
+    }
+
+    /// Copy this harness only when its original scalar and artifact authority can be restored.
+    ///
+    /// The clone retains the original package through its `Arc`; persisted public JSON never
+    /// creates or replaces that authority.
+    #[implements("FR-022-AC-39")]
+    pub(crate) fn restore_persisted_authority(&self) -> Option<Self> {
+        if !self.has_valid_provenance()
+            || self.original_scalar_limits.is_none()
+            || self.original_scalar_package.is_none()
+            || self.scalar_replay_body.is_err()
+            || self.generated_artifacts.is_none()
+        {
+            return None;
+        }
+        Some(self.clone())
     }
 
     /// Bind the package generated in the same routed call to this private retained harness.

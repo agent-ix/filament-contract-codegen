@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
+use serde::Serialize;
 
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedPackageV2, CheckedSourceMapEntry,
@@ -177,7 +178,9 @@ pub enum PackageRequestError {
 }
 
 /// The exact admitted FR-330 decision and source occurrences at one request position.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[implements("FR-022-AC-39")]
 pub struct AdmittedItemAccounting {
     /// Contract IR's original typed record, including a `Lowered` disposition.
     pub record: ContractFeatureRecordV1,
