@@ -109,6 +109,12 @@ decisions the original checked graph or detached lowering records would make.
    the excluded position and before the next bound item, with matching admitted
    accounting position and source-bound key. Confirm a typed whole-request correspondence
    refusal before any artifact because the root has no owning bound item.
+9. For FR-039-AC-12, admit a native FSL package whose temporal clause carries an
+   event-position clock, lower the clause under CG's routed profile, and negotiate it
+   over candidates that do and do not advertise `temporal-satisfaction`. Confirm
+   a `lowered` record, then a `supported` backend or a typed per-item refusal,
+   and no pre-negotiation refusal. A sibling scalar or function item keeps its
+   disposition.
 
 ## Expected Results
 
