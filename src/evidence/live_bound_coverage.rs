@@ -1654,8 +1654,23 @@ mod tests {
         )
         .expect("the checked package fixture is valid");
         let package_id = filament_contract_model::ContractSourceV1 {
-            name: package.name().to_owned().into(),
-            lock: package.lock().clone(),
+            name: package.package().id().as_str().into(),
+            lock: filament_contract_model::CheckedPackageLockV2 {
+                sources: Vec::new(),
+                edition: filament_contract_model::CheckedSelection {
+                    role: filament_contract_model::CheckedSelectionRole::Edition,
+                    definition: filament_contract_model::CheckedArtifactRef {
+                        authority: "test".into(),
+                        identity: "edition".into(),
+                    },
+                },
+                profile_selections: Vec::new(),
+                definition_selections: Vec::new(),
+                required_features: Vec::new(),
+                dependency_selections: Vec::new(),
+                dependency_clock_selections: None,
+                refinement_internals: None,
+            },
         };
         let make_result = |name: &str| {
             write_clause_run_result(&ClauseRunReport {
