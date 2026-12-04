@@ -3775,4 +3775,236 @@ mod tests {
             Some(format!("/semantic_graph/nodes/{local_position}/node_id/package").as_str())
         );
     }
+
+    /// The FSL temporal fixture of FR-039-AC-12: one clause over a closed one-type model, with an
+    /// event-position clock selected for it, emitted by FSL and admitted by Contract IR.
+    fn admitted_temporal_source() -> CheckedPackageV2 {
+        use filament_semantic_value::checking::{CheckMode, CheckingLimits};
+        use serde_json::json;
+
+        let model_id = "qsl4203/model";
+        let model_uri = format!("ix://{model_id}");
+        let cell_uri = format!("{model_uri}/Cell");
+        let cells_uri = format!("{model_uri}/cells");
+        let provenance = || {
+            json!({"source": {"sourceIdentity": format!("{model_uri}/spec"),
+                "path": "model.fspec", "startLine": 1, "startColumn": 1}})
+        };
+        let model_document = json!({
+            "contractVersion": "2.0.0",
+            "canonicalization": {"algorithm": "rfc8785-v1"},
+            "source": {"identity": format!("{model_uri}/spec"), "version": "1.0.0", "dialect": "spec-bundle"},
+            "package": {"identity": model_id, "version": "1.0.0", "mappingVersions": [], "profileVersions": []},
+            "occurrences": [], "extensions": [],
+            "constructs": [
+                {"kind": {"module": model_id, "name": "object_type"}, "moduleVersion": "1.0.0",
+                    "construct": {"identity": "none", "shape": "record", "members": {},
+                        "meaning": fsl_semantics::model::intake::meaning::OBJECT_TYPE}},
+                {"kind": {"module": model_id, "name": "population"}, "moduleVersion": "1.0.0",
+                    "construct": {"identity": "none", "shape": "record", "members": {},
+                        "meaning": fsl_semantics::model::intake::meaning::POPULATION}}
+            ],
+            "types": [{"identity": cell_uri, "displayName": "Cell",
+                "kind": {"module": model_id, "name": "object_type"}, "roles": [],
+                "origin": provenance(), "constraints": [], "extensions": [], "unknownPolicy": "reject",
+                "supertypes": [], "fields": [], "operations": [], "relationships": []}],
+            "populations": [{"identity": cells_uri, "displayName": "cells",
+                "kind": {"module": model_id, "name": "population"}, "members": [cell_uri],
+                "extent": "closed", "origin": provenance()}]
+        })
+        .to_string()
+        .into_bytes();
+        let model_input = fsl_semantics::model::intake::package_input([model_document.as_slice()])
+            .expect("the model package input admits");
+        let source = "language \"ix:native\" edition \"1-draft\";\n\
+            profile v = \"filament.value.complete/v1\";\n\
+            profile t = \"filament.temporal.event-position.false-extension/v1\";\n\
+            model M = \"qsl4203/model\";\n\
+            temporal Safe using t over (x: M::Cell) clock \"model-steps\" on origin { always[0,0] holds(true) }\n";
+        let parsed = fsl_cst::parse(
+            &fsl_cst::ParserContext::new(),
+            SourceIdentity::new("test", "temporal-routed"),
+            "temporal-routed.native",
+            source.as_bytes(),
+            fsl_cst::Limits::default(),
+        )
+        .expect("the temporal unit parses");
+        let unit = fsl_forms::build_unit(&parsed).expect("the temporal unit builds");
+        let selections = fsl_semantics::model::intake::admit_unit(
+            &unit.selections().models,
+            &model_input,
+            fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+        )
+        .expect("the model selection admits");
+        let graph = fsl_semantics::check::PackageDeclarations::assemble(
+            parsed.source().reference().clone(),
+            "temporal-routed".to_owned(),
+            unit,
+            selections,
+            Vec::new(),
+        )
+        .expect("the package assembles")
+        .check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &fsl_eval::value::S6aRewardEvaluator,
+        )
+        .expect("the temporal package checks");
+        let clocks = graph
+            .temporal_clauses()
+            .iter()
+            .map(|temporal| {
+                fsl_package::TemporalClockSelection::new(
+                    graph.source().clone(),
+                    temporal.clause().span(),
+                    filament_contract_model::ClockConfiguration::EventPosition {
+                        sequence_authority: "order-events".into(),
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let package = fsl_package::CheckedPackage::link(graph);
+        let emission = fsl_package::emit_checked_with_temporal_selections(
+            &package,
+            &clocks,
+            fsl_package::EmitLimits::fixture(),
+        )
+        .expect("FSL emits the temporal clause with its clock");
+        let bytes = emission.package().bytes();
+        let wire: serde_json::Value = serde_json::from_slice(bytes).expect("emitted wire");
+        let mut evidence = CheckedPackageEvidence::new();
+        for feature in wire["lock"]["required_features"]
+            .as_array()
+            .expect("required features")
+        {
+            evidence.support_feature(feature.as_str().expect("feature name"));
+        }
+        evidence
+            .insert_domain_package_document(model_id, model_document)
+            .expect("a fresh evidence key");
+        match CheckedPackageV2::read(bytes, CheckedPackageReadLimits::bounded(), &evidence) {
+            CheckedPackageV2ReadResult::Admitted(package) => *package,
+            other => panic!("IR must admit the temporal package: {other:?}"),
+        }
+    }
+
+    /// One `temporal-satisfaction` envelope item and a candidate advertising `bounded` for it.
+    fn temporal_envelope(
+        package: &CheckedPackageV2,
+        clause: &CheckedNodeId,
+        advertised: Vec<(CapabilityKind, Mode)>,
+    ) -> BackendProviderEnvelope {
+        BackendProviderEnvelope {
+            contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
+            capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
+            manifest: vec![BackendDescriptor {
+                identity: "temporal-engine".to_owned(),
+                advertised,
+                origin: ProviderOrigin::Linked,
+                profile: Default::default(),
+                domains: None,
+                bounds: None,
+            }],
+            items: vec![RequestItem {
+                kind: RequestedKind::Known(CapabilityKind::TemporalSatisfaction),
+                extent: Some(ExtentClassification {
+                    extent: Mode::Bounded,
+                    finite_bound_available: true,
+                    domains: Vec::new(),
+                    bounds: Vec::new(),
+                }),
+                named_backend: None,
+                candidates: Candidates::Set(vec![Candidate {
+                    identity: "temporal-engine".to_owned(),
+                }]),
+                kani_form: Some(KaniForm::OutsideSet {
+                    package: std::sync::Arc::new(package.clone()),
+                    node_id: clause.clone(),
+                }),
+                requirements: Default::default(),
+            }],
+        }
+    }
+
+    #[trace("TC-053", "FR-039-AC-12")]
+    #[test]
+    fn routed_profile_lowers_an_event_position_temporal_clause_and_negotiates_it() {
+        let checked = admitted_temporal_source();
+        let clause = checked
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                node.node_tag.as_ref() == "temporal"
+                    && node.semantic_form.as_ref() == "temporal_clause"
+            })
+            .expect("the FSL temporal clause")
+            .node_id
+            .clone();
+        let lowered = checked.lower(
+            std::slice::from_ref(&clause),
+            &routed_contract_lowering_profile(),
+        );
+        let admitted = match ContractPackageWireV1::read(
+            lowered.package.canonical_bytes().expect("FR-330 bytes"),
+            CheckedPackageReadLimits::bounded(),
+            &ContractDependencies::new(),
+        ) {
+            ContractPackageReadResult::Admitted(package) => package,
+            other => panic!("the temporal package must admit: {other:?}"),
+        };
+        assert!(
+            matches!(
+                admitted.wire().feature_accounting.as_slice(),
+                [ContractFeatureRecordV1::Lowered { .. }]
+            ),
+            "the clause must lower, not refuse: {:?}",
+            admitted.wire().feature_accounting
+        );
+        let positions = drivers(std::slice::from_ref(&clause));
+        let items = PackageItems::new(&checked, &admitted, &positions).expect("one bound item");
+        assert!(matches!(
+            items.at(0, &clause).expect("the clause position"),
+            PackageItem::Lowered { .. }
+        ));
+
+        // A candidate advertising the kind settles the lowered item by FR-290 negotiation.
+        let supported = negotiate_contract_package(
+            &checked,
+            &admitted,
+            &positions,
+            &temporal_envelope(
+                &checked,
+                &clause,
+                vec![(CapabilityKind::TemporalSatisfaction, Mode::Bounded)],
+            ),
+        )
+        .expect("the lowered temporal item negotiates");
+        let [settled] = supported.as_slice() else {
+            panic!("one item: {supported:?}");
+        };
+        assert_eq!(
+            settled.backend.as_ref().map(|backend| &backend.disposition),
+            Some(&Disposition::Supported {
+                backend: "temporal-engine".to_owned()
+            })
+        );
+
+        // A candidate that does not advertise it is a typed per-item refusal, still negotiated.
+        let refused = negotiate_contract_package(
+            &checked,
+            &admitted,
+            &positions,
+            &temporal_envelope(
+                &checked,
+                &clause,
+                vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
+            ),
+        )
+        .expect("an unadvertised kind is a per-item disposition");
+        assert!(matches!(
+            refused[0].backend.as_ref().map(|backend| &backend.disposition),
+            Some(Disposition::Unsupported { .. })
+        ));
+    }
 }
