@@ -593,10 +593,8 @@ fn tc_035_frame_replay_cross_checks_the_minted_identity() {
         .family_payload
         .as_ref()
         .expect("the frame payload");
-    assert_eq!(
-        serde_json::to_value(&payload.invocation).expect("the state invocation reference"),
-        json!({"authority": "test", "identity": "twin-invocation"})
-    );
+    assert_eq!(payload.invocation.authority, "test");
+    assert_eq!(payload.invocation.identity, "twin-invocation");
     let invocation = replay
         .wire
         .documents
