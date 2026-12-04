@@ -540,7 +540,7 @@ mod admitted_failure_tests {
             "fixture-stage",
             "fixture-invariant",
         );
-        let mapped = recompile_failure(AdmittedRefusal::Fault(fault));
+        let mapped = recompile_failure(AdmittedRefusal::Fault(fault.into()));
         let CompositeBuildError::Recompile(cause) = mapped else {
             panic!("mapping lost its typed recompile envelope");
         };
