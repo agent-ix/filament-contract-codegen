@@ -544,7 +544,7 @@ fn validate_json_depth(bytes: &[u8]) -> Result<(), RoutedGenerationReadError> {
 #[implements("FR-022-AC-39")]
 fn package_context_digest(package: &ContractPackageV1) -> Option<[u8; 32]> {
     let ceiling = u64::try_from(MAX_BUNDLE_BYTES).ok()?;
-    quire_canonical::sha256(package.wire(), quire_canonical::Limits::new(ceiling))
+    filament_canonical::sha256(package.wire(), filament_canonical::Limits::new(ceiling))
         .ok()
         .map(|digest| *digest.as_bytes())
 }
