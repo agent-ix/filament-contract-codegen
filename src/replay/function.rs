@@ -2533,6 +2533,8 @@ mod tests {
             request.source_invocation.as_ref(),
             Some(&package.inputs.invocation)
         );
+        ReplayRequest::decode(request, package.inputs.replay_limits)
+            .expect("FSL admits the input request with its selected invocation");
     }
 
     /// FSL rejects a missing function occurrence before checking provided bytes.
