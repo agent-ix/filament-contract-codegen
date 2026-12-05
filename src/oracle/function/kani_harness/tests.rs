@@ -59,7 +59,7 @@ impl Fixture {
                 path: PATH,
                 bytes: source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),

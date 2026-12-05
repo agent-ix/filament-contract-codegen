@@ -1949,7 +1949,7 @@ mod tests {
             value_occurrences: 108,
             work_units: 109,
             result_units: 110,
-            projection_bytes: u64::MAX,
+            projection_bytes: 111,
         }
     }
 
@@ -1986,8 +1986,8 @@ mod tests {
             text.replace("\t101\t", "\t18446744073709551616\t"),
             text.replace("IR791_LIMITS_V1\t", "IR791_LIMITS_V1"),
             text.replace("\t101\t", "\t-1\t"),
-            text.replace("\t110\n", "\n"),
-            text.replace("\t110\n", "\t110\t111\n"),
+            text.replace("\t111\n", "\n"),
+            text.replace("\t110\t111\n", "\t110\t111\t112\n"),
             format!("{text}IR791_LIMITS_V1\t101\n"),
             format!("{text}IR791_METER_V1\t0\n"),
             format!("{text}IR791_NATIVE_V1\tcompleted\t6\n"),

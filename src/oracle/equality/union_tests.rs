@@ -321,7 +321,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         import "admitted-composites" as u;
         function healthy using v(a: Boolean,b: Boolean): Boolean pure { a = b }"#,
         },
-        [],
+        &fsl_model_intake::ModelPackageInput::new(),
         &dependencies,
         Default::default(),
         Default::default(),

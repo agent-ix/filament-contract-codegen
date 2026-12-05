@@ -393,7 +393,8 @@ impl Twin {
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new(AUTHORITY, IDENTITY),
             fsl_replay::CallSiteUnit::new(IDENTITY.to_owned(), IDENTITY, &self.unit),
-            [self.domain.as_slice()],
+            &fsl_model_intake::package_input([self.domain.as_slice()])
+                .expect("the admission domain is valid"),
             &DependencyInput::default(),
             &fsl_replay::RequestClocks::default(),
             &ClauseName(Identifier::new(clause).expect("clause identifier")),

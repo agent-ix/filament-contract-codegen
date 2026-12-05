@@ -924,7 +924,11 @@ impl ReplayPackage {
             )
             .map_err(SpineReplayError::Identity)?;
         match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
-            replay(request, self.inputs.replay_limits)
+            replay(
+                request,
+                &fsl_model_intake::ModelPackageInput::new(),
+                self.inputs.replay_limits,
+            )
         })? {
             ReplayResult::Input(result) => match result.value() {
                 Some(fsl_replay::EvaluatedValue::Boolean(value)) => Ok(value),
@@ -2332,6 +2336,7 @@ mod tests {
         let generated = ScalarOutcome::Value(Value::Integer(Integer::from(5_i64)));
         let report = replay_value_parity(
             wire,
+            &fsl_model_intake::ModelPackageInput::new(),
             ValueClaim {
                 generated: generated.clone(),
             },

@@ -297,7 +297,7 @@ mod tests {
                 path: "reader-library.native",
                 bytes: library_source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -332,7 +332,7 @@ mod tests {
                 path: "reader-program.native",
                 bytes: program_source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
@@ -562,7 +562,7 @@ mod tests {
                 path: &path,
                 bytes: source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -3231,7 +3231,7 @@ mod tests {
                 path: "package-items.native",
                 bytes: source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -3494,7 +3494,7 @@ mod tests {
                 path: "geometry.native",
                 bytes: library_source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -3558,7 +3558,7 @@ mod tests {
                 path: "program.native",
                 bytes: program_source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
@@ -3814,7 +3814,7 @@ mod tests {
         })
         .to_string()
         .into_bytes();
-        let model_input = fsl_semantics::model::intake::package_input([model_document.as_slice()])
+        let model_input = fsl_model_intake::package_input([model_document.as_slice()])
             .expect("the model package input admits");
         let source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\

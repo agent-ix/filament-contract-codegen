@@ -159,7 +159,8 @@ pub(crate) fn authored_over(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new(AUTHORITY, UNIT),
         fsl_replay::CallSiteUnit::new("graph".to_owned(), UNIT, source.as_bytes()),
-        [domain.as_slice()],
+        &fsl_model_intake::package_input([domain.as_slice()])
+            .expect("the graph domain is a valid package input"),
         &DependencyInput::default(),
         &fsl_replay::RequestClocks::default(),
         &ClauseName(Identifier::new(names[0]).unwrap()),

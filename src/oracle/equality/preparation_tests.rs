@@ -22,7 +22,7 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
             path: "equality-preparation.native",
             bytes: SOURCE.as_bytes(),
         },
-        [],
+        &fsl_model_intake::ModelPackageInput::new(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),

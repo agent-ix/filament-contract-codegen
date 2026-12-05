@@ -95,7 +95,8 @@ pub(super) fn compile_refusal(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", format!("{name}.native")),
         fsl_replay::CallSiteUnit::new(name.to_owned(), "constrained.native", source.as_bytes()),
-        [bytes.as_slice()],
+        &fsl_model_intake::package_input([bytes.as_slice()])
+            .expect("the constrained domain is a valid package input"),
         &DependencyInput::default(),
         &fsl_replay::RequestClocks::default(),
         &ClauseName(Identifier::new("Safe").unwrap()),
@@ -107,7 +108,8 @@ pub(super) fn fixture_source(bytes: Vec<u8>, name: &str, source: String) -> Fixt
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", format!("{name}.native")),
         fsl_replay::CallSiteUnit::new(name.to_owned(), "constrained.native", source.as_bytes()),
-        [bytes.as_slice()],
+        &fsl_model_intake::package_input([bytes.as_slice()])
+            .expect("the constrained domain is a valid package input"),
         &DependencyInput::default(),
         &fsl_replay::RequestClocks::default(),
         &ClauseName(Identifier::new("Safe").unwrap()),
@@ -296,7 +298,8 @@ pub(super) fn owner_evaluation(
         package_name: f.name.clone(),
         path: "constrained.native".into(),
         bytes: f.source.as_bytes().to_vec(),
-        packages: vec![f.document.clone()],
+        packages: fsl_model_intake::package_input([f.document.as_slice()])
+            .expect("the constrained domain is a valid package input"),
         dependencies: DependencyInput::default(),
         clause: clause.into(),
         observation: fsl_replay::ClauseObservation::Current {
