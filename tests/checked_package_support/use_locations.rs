@@ -103,8 +103,17 @@ fn walk(
 
 /// Build the use-location rows, and the source facts they name, for the fixture's claim roots.
 pub fn author_use_locations(package: &mut Value) {
-    // A producer that already emitted rows (an FSL-built package) is never overwritten.
-    if package["checked_term_data"]["use_locations"].is_array() {
+    // Only name-only fixture graphs are authored here; a package a producer built keeps its rows.
+    let name_only = package["semantic_graph"]["nodes"]
+        .as_array()
+        .is_some_and(|nodes| {
+            nodes.iter().all(|node| {
+                node["node_id"]["path"]
+                    .as_array()
+                    .is_some_and(|path| path.iter().all(Value::is_string))
+            })
+        });
+    if !name_only {
         return;
     }
     let Some(nodes) = package["semantic_graph"]["nodes"].as_array() else {
