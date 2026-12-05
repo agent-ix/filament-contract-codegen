@@ -130,7 +130,9 @@ impl<'a> CapabilityLookups<'a> {
                         .or_default()
                         .insert(node_id.clone());
                 }
-                KaniForm::V2StateFrame { .. } | KaniForm::V2FunctionApplication { .. } => {}
+                KaniForm::V2ValueClause { .. }
+                | KaniForm::V2StateFrame { .. }
+                | KaniForm::V2FunctionApplication { .. } => {}
             }
         }
         Self {
@@ -240,6 +242,19 @@ pub enum KaniForm {
         request_index: usize,
         /// The requested checked node.
         node_id: filament_contract_model::CheckedNodeId,
+    },
+    /// A Boolean value clause: FR-484's `clause` or `case-clause` form, any Boolean `expression`
+    /// node at a `claim` or `declaration` occurrence, such as a Boolean function's body root.
+    ///
+    /// The same node is a scalar-operation claim at its `expression` occurrence
+    /// ([`Self::V2ScalarClaim`]), so the form carries the occurrence the request selected.
+    V2ValueClause {
+        /// The checked source package containing the node.
+        package: Arc<filament_contract_model::CheckedPackageV2>,
+        /// The requested Boolean expression node.
+        node_id: filament_contract_model::CheckedNodeId,
+        /// The requested `claim` or `declaration` occurrence of that node.
+        occurrence: filament_contract_model::CheckedOccurrence,
     },
     /// A V2 state-clause/frame role handled by the state-frame path.
     V2StateFrame {
@@ -501,6 +516,18 @@ impl KaniForm {
                     state_frame_role: None,
                 }
             }
+            Self::V2ValueClause {
+                package, node_id, ..
+            } => KaniFormIdentity {
+                family: KaniFormFamily::Clause,
+                form: KaniFormName::V2ValueClause,
+                operation_identity: lookups
+                    .checked_node(package, node_id)
+                    .and_then(|_| checked_operation_identity(package, node_id))
+                    .map(str::to_owned),
+                role: None,
+                state_frame_role: None,
+            },
             Self::V2StateFrame {
                 package,
                 clause,
@@ -594,6 +621,38 @@ impl KaniForm {
                             refusal,
                             backend: backend.identity.clone(),
                         }))
+                    }
+                }
+            }
+            Self::V2ValueClause {
+                package,
+                node_id,
+                occurrence,
+            } => {
+                use crate::kani::generate::negotiate::ScalarFormAssessment;
+                match crate::kani::generate::negotiate::classify_value_clause_form(
+                    package,
+                    node_id,
+                    occurrence,
+                    &mut lookups.scalar,
+                ) {
+                    ScalarFormAssessment::Unsupported(refusal) => {
+                        Err(Box::new(Cause::KaniFormRefused {
+                            form: identity,
+                            refusal,
+                            backend: backend.identity.clone(),
+                        }))
+                    }
+                    ScalarFormAssessment::Invalid(refusal) => {
+                        Err(Box::new(Cause::KaniFormInvalid {
+                            form: identity,
+                            refusal,
+                            backend: backend.identity.clone(),
+                        }))
+                    }
+                    ScalarFormAssessment::Supported => Ok(KaniFormPreflightOutcome::Ready),
+                    ScalarFormAssessment::RequiresBound => {
+                        Ok(KaniFormPreflightOutcome::RequiresBound)
                     }
                 }
             }

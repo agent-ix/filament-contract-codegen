@@ -285,6 +285,8 @@ pub enum KaniFormFamily {
 pub enum KaniFormName {
     /// V2 exact scalar claim.
     V2ScalarClaim,
+    /// V2 Boolean value clause (FR-484 `clause` and `case-clause` forms).
+    V2ValueClause,
     /// V2 state-clause contract/frame role.
     V2StateFrame,
     /// V1 composite equality.
@@ -319,6 +321,7 @@ impl KaniFormName {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::V2ScalarClaim => "v2_scalar_claim",
+            Self::V2ValueClause => "v2_value_clause",
             Self::V2StateFrame => "v2_state_frame",
             Self::V1CompositeEquality => "v1_composite_equality",
             Self::V1FunctionApplication => "v1_function_application",

@@ -31,12 +31,12 @@ mod tests {
         Mode, ProviderOrigin,
     };
     use filament_contract_model::{
-        CheckedNodeId, CheckedNodeTag, CheckedOccurrenceRole, CheckedPackageEvidence,
-        CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageV2,
-        CheckedPackageV2ReadResult, CheckedSemanticNodeV2, CheckedTerm, CompleteLoweringProfileV2,
-        ContractDependencies, ContractDependencyInput, ContractFeatureRecordV1,
-        ContractOccurrenceKeyV1, ContractPackageReadResult, ContractPackageWireV1,
-        ContractRootViewV1, LoweringProfileRef,
+        CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedOccurrenceRole,
+        CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
+        CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSemanticNodeV2, CheckedTerm,
+        CompleteLoweringProfileV2, ContractDependencies, ContractDependencyInput,
+        ContractFeatureRecordV1, ContractOccurrenceKeyV1, ContractPackageReadResult,
+        ContractPackageWireV1, ContractRootViewV1, LoweringProfileRef,
     };
     use fsl_replay::{
         compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
@@ -4013,6 +4013,280 @@ mod tests {
             ),
             "{refusal:?}"
         );
+    }
+
+    const VALUE_CLAUSE_SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
+        profile v = \"filament.value.complete/v1\";\n\
+        function Small using v(n: Int[0, 9]): Boolean pure { n <= 9 }\n";
+
+    /// The body root of the only function of `checked`: the expression node that carries a
+    /// `claim` or `declaration` occurrence.
+    fn value_clause_root(checked: &CheckedPackageV2) -> (CheckedNodeId, Vec<CheckedOccurrence>) {
+        let node = checked
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                &*node.node_tag == "expression"
+                    && node.occurrences.iter().any(|occurrence| {
+                        matches!(
+                            occurrence.role,
+                            CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
+                        )
+                    })
+            })
+            .expect("the function body root carries a claim or declaration occurrence");
+        (node.node_id.clone(), node.occurrences.clone())
+    }
+
+    /// Settles one Kani item under `form` through the public negotiation entry.
+    fn settle_value_clause_form(form: KaniForm) -> crate::routed::vocabulary::Disposition {
+        use crate::routed::vocabulary::{CapabilityKind as Kind, ExtentClassification, Mode};
+        crate::routed::capability::negotiate_backend_provider(&BackendProviderEnvelope {
+            contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
+            capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
+            manifest: vec![BackendDescriptor {
+                identity: "kani".to_owned(),
+                advertised: vec![(Kind::ValueValidity, Mode::Bounded)],
+                origin: ProviderOrigin::Linked,
+                profile: Default::default(),
+                domains: None,
+                bounds: None,
+            }],
+            items: vec![RequestItem {
+                kind: RequestedKind::Known(Kind::ValueValidity),
+                extent: Some(ExtentClassification {
+                    extent: Mode::Bounded,
+                    finite_bound_available: true,
+                    domains: Vec::new(),
+                    bounds: Vec::new(),
+                }),
+                named_backend: None,
+                candidates: Candidates::Set(vec![Candidate {
+                    identity: "kani".to_owned(),
+                }]),
+                kani_form: Some(form),
+                requirements: Default::default(),
+            }],
+        })
+        .expect("a valid capability envelope")
+        .remove(0)
+        .disposition
+    }
+
+    fn value_clause(
+        package: &CheckedPackageV2,
+        node_id: &CheckedNodeId,
+        role: CheckedOccurrenceRole,
+        ordinal: u64,
+    ) -> KaniForm {
+        KaniForm::V2ValueClause {
+            package: std::sync::Arc::new(package.clone()),
+            node_id: node_id.clone(),
+            occurrence: CheckedOccurrence { role, ordinal },
+        }
+    }
+
+    fn invalid_form_refusal(
+        disposition: crate::routed::vocabulary::Disposition,
+    ) -> crate::kani::generate::outcome::InvalidObligationItem {
+        match disposition {
+            Disposition::InvalidRequest {
+                cause: Cause::KaniFormInvalid { refusal, .. },
+            } => refusal,
+            other => panic!("expected KaniFormInvalid: {other:?}"),
+        }
+    }
+
+    /// QSL-4264: the body root of a Boolean function is FR-484's `clause` form at its `claim` or
+    /// `declaration` occurrence. It is a valid request that Kani cannot yet generate, so it
+    /// settles `unsupported` with a typed form refusal and never `invalid-request`.
+    #[trace("TC-030", "FR-019-AC-55")]
+    #[test]
+    fn a_boolean_function_body_root_settles_unsupported_as_a_value_clause() {
+        let checked = admitted_source(VALUE_CLAUSE_SOURCE);
+        let (root, occurrences) = value_clause_root(&checked);
+        let occurrence = occurrences
+            .iter()
+            .find(|occurrence| {
+                matches!(
+                    occurrence.role,
+                    CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
+                )
+            })
+            .expect("a claim or declaration occurrence")
+            .clone();
+        let disposition = settle_value_clause_form(value_clause(
+            &checked,
+            &root,
+            occurrence.role.clone(),
+            occurrence.ordinal,
+        ));
+        match disposition {
+            Disposition::Unsupported {
+                cause:
+                    Cause::KaniFormRefused {
+                        form,
+                        refusal:
+                            crate::kani::generate::outcome::UnsupportedObligation::V2ValueClauseNotRendered {
+                                node_id,
+                            },
+                        ..
+                    },
+            } => {
+                assert_eq!(node_id, root);
+                assert_eq!(form.form, crate::routed::vocabulary::KaniFormName::V2ValueClause);
+            }
+            other => panic!("expected V2ValueClauseNotRendered: {other:?}"),
+        }
+    }
+
+    /// The same node is a clause at its `declaration`/`claim` occurrence and a scalar-operation
+    /// claim at its `expression` occurrence: the occurrence selects the form. As a value clause
+    /// the expression occurrence is refused, and as a `V2ScalarClaim` the body root keeps its
+    /// scalar refusal.
+    #[trace("TC-030", "FR-019-AC-55")]
+    #[test]
+    fn the_occurrence_selects_between_the_value_clause_and_the_scalar_form() {
+        let checked = admitted_source(VALUE_CLAUSE_SOURCE);
+        let (root, occurrences) = value_clause_root(&checked);
+        // An expression occurrence the node does carry is still not a clause occurrence.
+        let expression = occurrences
+            .iter()
+            .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Expression)
+            .map_or(0, |occurrence| occurrence.ordinal);
+        assert!(matches!(
+            invalid_form_refusal(settle_value_clause_form(value_clause(
+                &checked,
+                &root,
+                CheckedOccurrenceRole::Expression,
+                expression,
+            ))),
+            crate::kani::generate::outcome::InvalidObligationItem::ValueClauseOccurrenceMismatch
+        ));
+        // A `claim`/`declaration` ordinal the node does not carry is not authenticated.
+        assert!(matches!(
+            invalid_form_refusal(settle_value_clause_form(value_clause(
+                &checked,
+                &root,
+                CheckedOccurrenceRole::Declaration,
+                u64::MAX,
+            ))),
+            crate::kani::generate::outcome::InvalidObligationItem::ValueClauseOccurrenceMismatch
+        ));
+
+        // The scalar form for the same body root is unchanged: no scalar result selection.
+        let lowered = checked.lower(
+            std::slice::from_ref(&root),
+            &routed_contract_lowering_profile(),
+        );
+        let admitted = match ContractPackageWireV1::read(
+            lowered.package.canonical_bytes().expect("FR-330 bytes"),
+            CheckedPackageReadLimits::bounded(),
+            &ContractDependencies::new(),
+        ) {
+            ContractPackageReadResult::Admitted(package) => package,
+            other => panic!("the value-clause package must admit: {other:?}"),
+        };
+        let scalar = settle_value_clause_form(KaniForm::V2ScalarClaim {
+            package: std::sync::Arc::new(checked.clone()),
+            contract: Box::new((*admitted).clone()),
+            positions: drivers(std::slice::from_ref(&root)),
+            request_index: 0,
+            node_id: root.clone(),
+        });
+        assert!(
+            matches!(
+                invalid_form_refusal(scalar),
+                crate::kani::generate::outcome::InvalidObligationItem::ScalarResultMissing
+                    | crate::kani::generate::outcome::InvalidObligationItem::ScalarContextMismatch
+            ),
+            "the scalar form of a clause occurrence stays Invalid"
+        );
+    }
+
+    /// Nodes that are not an FR-484 value clause keep their own typed refusal.
+    #[trace("TC-030", "FR-019-AC-55")]
+    #[test]
+    fn nodes_that_are_not_boolean_expressions_are_refused_as_invalid_value_clauses() {
+        use crate::kani::generate::outcome::InvalidObligationItem as Invalid;
+        let checked = admitted_source(VALUE_CLAUSE_SOURCE);
+        let (root, occurrences) = value_clause_root(&checked);
+        let clause = occurrences
+            .iter()
+            .find(|occurrence| {
+                matches!(
+                    occurrence.role,
+                    CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
+                )
+            })
+            .expect("a clause occurrence")
+            .clone();
+
+        // A function declaration is not a form (FR-484 "Forms"): it is no `expression` node.
+        let function = checked
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| &*node.node_tag == "function")
+            .expect("the function declaration")
+            .node_id
+            .clone();
+        assert!(matches!(
+            invalid_form_refusal(settle_value_clause_form(value_clause(
+                &checked,
+                &function,
+                clause.role.clone(),
+                clause.ordinal,
+            ))),
+            Invalid::UnknownNode
+        ));
+
+        // A node of another package is not in this package.
+        let other = admitted_named_source("other-package", VALUE_CLAUSE_SOURCE);
+        let (foreign, _) = value_clause_root(&other);
+        assert_ne!(foreign, root);
+        assert!(matches!(
+            invalid_form_refusal(settle_value_clause_form(value_clause(
+                &checked,
+                &foreign,
+                clause.role.clone(),
+                clause.ordinal,
+            ))),
+            Invalid::UnknownNode
+        ));
+
+        // A function whose body root is not Boolean is no value clause.
+        let wide = admitted_named_source(
+            "wide-package",
+            "language \"ix:native\" edition \"1-draft\";\n\
+             profile v = \"filament.value.complete/v1\";\n\
+             function Wide using v(n: Int[0, 9]): Int[0, 10] pure { n + 1 }\n",
+        );
+        // The integer sum is the body root; as a clause occurrence it is not Boolean.
+        let wide_root = wide
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                &*node.node_tag == "expression"
+                    && node
+                        .occurrences
+                        .iter()
+                        .any(|occurrence| occurrence.role == CheckedOccurrenceRole::Expression)
+            })
+            .expect("the integer sum expression")
+            .node_id
+            .clone();
+        assert!(matches!(
+            invalid_form_refusal(settle_value_clause_form(value_clause(
+                &wide,
+                &wide_root,
+                CheckedOccurrenceRole::Declaration,
+                0,
+            ))),
+            Invalid::ValueClauseNotBoolean
+        ));
     }
 
     /// QSL-4203: the Driver names every item with a `V2ScalarClaim` form. A lowered temporal

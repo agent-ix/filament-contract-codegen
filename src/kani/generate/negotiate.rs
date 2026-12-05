@@ -1489,6 +1489,47 @@ pub(crate) fn classify_scalar_form<'a>(
     }
 }
 
+/// Artifact-free classification of a Boolean value clause (FR-484 `clause`/`case-clause` form),
+/// shared by capability settlement and, once QSL-4266 lands, generation.
+///
+/// The node and occurrence select the form together: the same node is a scalar-operation claim
+/// at its `expression` occurrence and a value clause at its `claim` or `declaration` occurrence.
+/// A valid value clause settles `unsupported` because Kani has no harness that asserts one yet.
+#[implements("FR-019-AC-55")]
+pub(crate) fn classify_value_clause_form<'a>(
+    package: &'a CheckedPackageV2,
+    node_id: &CheckedNodeId,
+    occurrence: &filament_contract_model::CheckedOccurrence,
+    lookups: &mut ScalarFormLookups<'a>,
+) -> ScalarFormAssessment {
+    use filament_contract_model::CheckedOccurrenceRole;
+    let Some(node) = lookups.checked_node(package, node_id) else {
+        return ScalarFormAssessment::Invalid(InvalidObligationItem::UnknownNode);
+    };
+    if &*node.node_tag != CheckedNodeTag::Expression.as_wire() {
+        return ScalarFormAssessment::Invalid(InvalidObligationItem::UnknownNode);
+    }
+    let occurrence_authentic = matches!(
+        occurrence.role,
+        CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
+    ) && node.occurrences.contains(occurrence);
+    let semantic_type = node.semantic_type.clone();
+    let boolean = lookups
+        .checked_node(package, &semantic_type)
+        .is_some_and(|ty| {
+            &*ty.node_tag == CheckedNodeTag::ScalarType.as_wire() && &*ty.semantic_form == "boolean"
+        });
+    if !boolean {
+        return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseNotBoolean);
+    }
+    if !occurrence_authentic {
+        return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseOccurrenceMismatch);
+    }
+    ScalarFormAssessment::Unsupported(UnsupportedObligation::V2ValueClauseNotRendered {
+        node_id: node_id.clone(),
+    })
+}
+
 pub(crate) enum ScalarFormAssessment {
     Supported,
     RequiresBound,
