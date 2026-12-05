@@ -4154,7 +4154,8 @@ mod tests {
         let expression = occurrences
             .iter()
             .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Expression)
-            .map_or(0, |occurrence| occurrence.ordinal);
+            .expect("the body root also carries an expression occurrence")
+            .ordinal;
         assert!(matches!(
             invalid_form_refusal(settle_value_clause_form(value_clause(
                 &checked,
@@ -4199,7 +4200,6 @@ mod tests {
             matches!(
                 invalid_form_refusal(scalar),
                 crate::kani::generate::outcome::InvalidObligationItem::ScalarResultMissing
-                    | crate::kani::generate::outcome::InvalidObligationItem::ScalarContextMismatch
             ),
             "the scalar form of a clause occurrence stays Invalid"
         );
@@ -4239,7 +4239,7 @@ mod tests {
                 clause.role.clone(),
                 clause.ordinal,
             ))),
-            Invalid::UnknownNode
+            Invalid::ValueClauseNotExpression
         ));
 
         // A node of another package is not in this package.

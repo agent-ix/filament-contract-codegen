@@ -412,8 +412,8 @@ reduce AC-25's scope.
 
 For FR-019-AC-55, admit the checked package of `function Small using v(n: Int[0, 9]): Boolean pure { n <= 9 }`
 under the routed lowering profile and settle three items through the public negotiation
-entry: the body root as `V2ValueClause` at its `declaration` occurrence (`unsupported`,
-`V2ValueClauseNotRendered`); the same node as `V2ScalarClaim` (`ScalarContextMismatch`,
+entry: the body root as `V2ValueClause` at its `claim` or `declaration` occurrence (`unsupported`,
+`V2ValueClauseNotRendered`); the same node as `V2ScalarClaim` (`ScalarResultMissing`, no scalar result selection,
 unchanged); and the same node as `V2ValueClause` at an `expression` occurrence
 (`ValueClauseOccurrenceMismatch`). Then settle an absent node, a non-`expression` node and a
 non-Boolean function root, each with its own typed refusal.

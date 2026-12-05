@@ -1489,13 +1489,19 @@ pub(crate) fn classify_scalar_form<'a>(
     }
 }
 
-/// Artifact-free classification of a Boolean value clause (FR-484 `clause`/`case-clause` form),
-/// shared by capability settlement and, once QSL-4266 lands, generation.
+/// Artifact-free classification of a Boolean value clause (FR-484 `clause`/`case-clause` form)
+/// for capability settlement.
 ///
 /// The node and occurrence select the form together: the same node is a scalar-operation claim
 /// at its `expression` occurrence and a value clause at its `claim` or `declaration` occurrence.
-/// A valid value clause settles `unsupported` because Kani has no harness that asserts one yet.
-#[implements("FR-019-AC-55")]
+/// A valid value clause settles `unsupported` because Kani has no harness that asserts one yet
+/// (QSL-4266). No generation seam reads this form, so settlement and generation cannot disagree:
+/// the item settles `unsupported` at negotiation and never reaches a generator (FR-019-AC-55).
+///
+/// FR-484 "Forms" makes a Boolean function's body root the clause whatever its shape (FR-290
+/// row 1 lists Boolean clauses over pure expressions), so a connective, `if` or `let` at a
+/// `claim` or `declaration` occurrence is a clause here; the "not a form" list of FR-484 and
+/// AC-5 names those nodes at `expression` occurrences, which are scalar-operation claims.
 pub(crate) fn classify_value_clause_form<'a>(
     package: &'a CheckedPackageV2,
     node_id: &CheckedNodeId,
@@ -1507,18 +1513,30 @@ pub(crate) fn classify_value_clause_form<'a>(
         return ScalarFormAssessment::Invalid(InvalidObligationItem::UnknownNode);
     };
     if &*node.node_tag != CheckedNodeTag::Expression.as_wire() {
-        return ScalarFormAssessment::Invalid(InvalidObligationItem::UnknownNode);
+        return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseNotExpression);
     }
     let occurrence_authentic = matches!(
         occurrence.role,
         CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
     ) && node.occurrences.contains(occurrence);
     let semantic_type = node.semantic_type.clone();
-    let boolean = lookups
-        .checked_node(package, &semantic_type)
-        .is_some_and(|ty| {
-            &*ty.node_tag == CheckedNodeTag::ScalarType.as_wire() && &*ty.semantic_form == "boolean"
-        });
+    // The result type is a scalar `boolean`, or a bounded domain over one.
+    let mut type_id = semantic_type;
+    if lookups
+        .checked_node(package, &type_id)
+        .is_some_and(|ty| &*ty.node_tag == CheckedNodeTag::BoundedDomain.as_wire())
+    {
+        let Some(inner) = lookups
+            .checked_node(package, &type_id)
+            .map(|ty| ty.semantic_type.clone())
+        else {
+            return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseNotBoolean);
+        };
+        type_id = inner;
+    }
+    let boolean = lookups.checked_node(package, &type_id).is_some_and(|ty| {
+        &*ty.node_tag == CheckedNodeTag::ScalarType.as_wire() && &*ty.semantic_form == "boolean"
+    });
     if !boolean {
         return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseNotBoolean);
     }

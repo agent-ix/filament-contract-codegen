@@ -33,6 +33,7 @@ use crate::routed::vocabulary::{
     ItemRequirements, KaniFormFamily, KaniFormIdentity, KaniFormName, KaniObligationRole,
     KaniStateFrameRole, ProviderOrigin,
 };
+use ix_trace_rs::implements;
 
 #[cfg(test)]
 thread_local! {
@@ -576,6 +577,7 @@ impl KaniForm {
         }
     }
 
+    #[implements("FR-019-AC-55")]
     fn preflight<'a>(
         &'a self,
         backend: &BackendDescriptor,

@@ -712,6 +712,9 @@ pub enum InvalidObligationItem {
     ValueClauseOccurrenceMismatch,
     /// A value clause's node has no Boolean result type.
     ValueClauseNotBoolean,
+    /// A value clause's node is not an `expression` node (a function declaration, for one, is
+    /// not a form: FSpec FR-484 "Forms").
+    ValueClauseNotExpression,
     /// The item repeats an earlier item.
     DuplicateItem {
         /// Index of the first occurrence.
