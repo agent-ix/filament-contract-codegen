@@ -9,6 +9,9 @@ use filament_contract_model::{
 };
 use serde_json::Value;
 
+#[path = "use_locations.rs"]
+mod use_locations;
+
 /// The exact wire submitted to the reader and its admission result.
 pub struct ResolvedWire {
     pub wire: Value,
@@ -44,7 +47,7 @@ pub fn resolve_wire(
     limits: CheckedPackageReadLimits,
 ) -> ResolvedWire {
     let mut wire = raw.clone();
-    author_name_only_operand_rows(&mut wire);
+    author_reader_rows(&mut wire);
     let bytes = serde_json::to_vec(&wire).expect("fixture wire serializes");
     let outcome = CheckedPackageV2::read(&bytes, limits, evidence);
     ResolvedWire {
@@ -52,6 +55,13 @@ pub fn resolve_wire(
         outcome,
         ids: FixtureIds,
     }
+}
+
+/// Author every row the reader requires of a producer-built fixture: the empty operand rows and
+/// the consuming-use rows of its named claims.
+pub fn author_reader_rows(wire: &mut Value) {
+    author_name_only_operand_rows(wire);
+    use_locations::author_use_locations(wire);
 }
 
 /// Supply the required empty rows for this producer's name-only fixture graph.

@@ -1260,7 +1260,7 @@ fn evidence() -> CheckedPackageEvidence {
 /// Read a deliberate mutation of an already admitted wire under its refreshed package identity.
 pub fn read_mutated_wire(mut wire: Value) -> CheckedPackageV2ReadResult {
     rekey::refresh_identity(&mut wire);
-    rekey::author_name_only_operand_rows(&mut wire);
+    rekey::author_reader_rows(&mut wire);
     let bytes = serde_json::to_vec(&wire).expect("mutated fixture wire");
     CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence())
 }
@@ -1374,7 +1374,7 @@ pub fn read_application_mutated_wire(
 ) -> (CheckedPackageV2ReadResult, CheckedNodeId) {
     let candidate = provisional.clone();
     rekey::refresh_identity(&mut wire);
-    rekey::author_name_only_operand_rows(&mut wire);
+    rekey::author_reader_rows(&mut wire);
     let bytes = serde_json::to_vec(&wire).expect("mutated fixture wire");
     (
         CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence()),
