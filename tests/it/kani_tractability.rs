@@ -2274,7 +2274,12 @@ fn tc_070_native_route_and_v2_clause_features_are_not_refused_by_the_general_row
     use filament_contract_codegen::{
         execute_kani_obligation_decided, DecidedRunRefusal, KaniExecutionRefusal,
     };
-    let table = general_scalar_table();
+    // Route and width matching need current rows; historical shipped measurements can be
+    // stale under FR-056-AC-7 after a kernel version move.
+    let table = table_of(&[
+        row_json(&[ADD], 2, "not_tractable"),
+        row_json(&["filament.op.integer.sub"], 4, "not_tractable"),
+    ]);
     let (native, _) = super::kani_obligations::native_scalar_increment();
     let cancel = filament_exact::Cancel::new();
     let installation = filament_contract_codegen::KaniInstallation::new("/nonexistent/cargo-kani");
