@@ -106,7 +106,7 @@ fn flags_identity() -> KaniShadowHarness {
     generate(&corpus(), FLAGS_EQUAL)
 }
 
-#[trace("FR-033-AC-5", "FR-039-AC-12")]
+#[trace("FR-033-AC-5", "FR-039-AC-13")]
 #[test]
 fn recorded_composite_structural_keys_preserve_components_and_refuse_nonstructural_segments() {
     use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment};

@@ -31,7 +31,7 @@ pub const MAX_OBLIGATION_ITEMS: usize = 256;
 pub const MAX_OBLIGATION_UNWIND: u32 = 1024;
 
 /// Render the complete structural node path without recursive formatting.
-#[implements("FR-039-AC-12")]
+#[implements("FR-039-AC-13")]
 pub(super) fn node_label(node: &CheckedNodeId) -> impl std::fmt::Display + '_ {
     struct Label<'a>(&'a CheckedNodeId);
 
@@ -59,7 +59,7 @@ mod structural_label_tests {
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
-    #[trace("FR-039-AC-12")]
+    #[trace("FR-039-AC-13")]
     #[test]
     fn structural_labels_preserve_keys_and_keep_the_invalid_path_text() {
         use CheckedNodePathSegment::{Dependency, Index, Name, Node, Operand};

@@ -257,7 +257,7 @@ fn map_begin_refusal(cause: ApplicationBeginRefusal) -> ExactFunctionRefusal {
 }
 
 /// Resolve an IR node in its admitted source graph, without inventing an identity.
-#[implements("FR-039-AC-12")]
+#[implements("FR-039-AC-13")]
 pub fn checked_function_key(
     package: &CheckedPackageV2,
     node: &CheckedNodeId,

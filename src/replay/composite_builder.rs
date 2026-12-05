@@ -478,7 +478,7 @@ impl OriginalCompositeEqContext {
 
 // The 192-byte refusal is retained inline to preserve the public PackageRead payload.
 #[allow(clippy::result_large_err)]
-#[implements("FR-039-AC-12")]
+#[implements("FR-039-AC-13")]
 pub(crate) fn wire_node(
     source: &CheckedPackageV2,
     node: &CheckedNodeId,
