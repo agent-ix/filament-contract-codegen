@@ -1977,7 +1977,6 @@ mod tests {
             value_occurrences: max,
             work_units: max,
             result_units: max,
-            projection_bytes: u64::MAX,
             projection_bytes: max,
         }
     }

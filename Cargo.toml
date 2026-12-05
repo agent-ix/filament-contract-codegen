@@ -61,6 +61,8 @@ sha2 = "0.10.9"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
+# Runtime 1fee26b9 still exposes the prior Exact ABI; this alias types its compatibility test.
+filament-exact-runtime = { package = "filament-exact", version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "2c22cfdc71c7506c6f1a75019cb1240281dd642c" }
 # The temporal formula ids fsl-eval's traits take; the same revision as filament-eval.
 filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "ba51a6841c767d7a1c35fce97c9dd523e5a8c570" }
 fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "38f34d1dd2d51cf35b4c1d253643fdfe9bf2ad31" }

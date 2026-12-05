@@ -796,8 +796,11 @@ impl StateClauseReplay {
     /// As [`Self::replay_through`].
     pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
         let replay_limits = self.replay_limits;
-        self.replay_through(|wire, packages, envelope| {
-            replay_state_clause(wire, packages, envelope, replay_limits)
+        self.replay_through(|wire, envelope| {
+            let packages =
+                crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
+                    .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
+            replay_state_clause(wire, &packages, envelope, replay_limits)
         })
     }
 
@@ -813,7 +816,6 @@ impl StateClauseReplay {
         self,
         executor: impl FnOnce(
             ReplayRequestWire,
-            &fsl_model_intake::ModelPackageInput,
             &WitnessEnvelope<StateClauseCounterexample>,
         ) -> Result<StateClauseReplayResult, ReplayRefusal>,
     ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
@@ -832,7 +834,7 @@ impl StateClauseReplay {
         carry_derived_witness(&mut packet, derived)?;
         let envelope = WitnessEnvelope::reconstruct(packet, self.replay_limits)
             .map_err(StateClauseReplayError::Envelope)?;
-        executor(self.wire, &model_packages, &envelope)
+        executor(self.wire, &envelope)
             .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
     }
 }

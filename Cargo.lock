@@ -615,6 +615,7 @@ dependencies = [
  "filament-contract-model",
  "filament-contract-runtime",
  "filament-eval",
+ "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=2c22cfdc71c7506c6f1a75019cb1240281dd642c)",
  "filament-exact 0.3.0 (git+https://github.com/agent-ix/filament-exact?rev=e4bc5a43401261c286e2bd1fe338ee0246b087cb)",
  "filament-semantic-value 0.1.5 (git+https://github.com/agent-ix/filament-semantic-value?rev=4cd56e1cca7f5ecdf72bbb17e48737b458c3313f)",
  "filament-specification-qualification",

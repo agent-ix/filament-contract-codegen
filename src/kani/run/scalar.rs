@@ -1064,17 +1064,17 @@ fn decode_native_output(
     }
     let meter_line = single_record(text, "IR791_METER_V1")?;
     let meter_fields = meter_line.split('\t').skip(1).collect::<Vec<_>>();
-    if meter_fields.len() < 10 {
+    if meter_fields.len() < 11 {
         return Err(KaniScalarNativeError::NativeResult(
             "meter observation omits counters".into(),
         ));
     }
     let mut consumed = [0_u64; 11];
-    for (slot, value) in consumed.iter_mut().zip(&meter_fields[..10]) {
+    for (slot, value) in consumed.iter_mut().zip(&meter_fields[..11]) {
         *slot = parse_u64(value)?;
     }
     let mut admitted_charges = Vec::new();
-    for name in &meter_fields[10..] {
+    for name in &meter_fields[11..] {
         let point = ChargePoint::ALL
             .into_iter()
             .find(|point| point.as_str() == *name)
@@ -1954,7 +1954,7 @@ mod tests {
     }
 
     fn helper_output(values: &[u64]) -> String {
-        format!("IR791_NATIVE_V1\tcompleted\t5\nIR791_LIMITS_V1\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\tinteger-arithmetic.result-retain\n",
+        format!("IR791_NATIVE_V1\tcompleted\t5\nIR791_LIMITS_V1\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\tinteger-arithmetic.result-retain\n",
             values.iter().map(ToString::to_string).collect::<Vec<_>>().join("\t"))
     }
 
