@@ -825,6 +825,7 @@ mod tests {
                     FiniteBound::Cardinality { maximum: 1 },
                 )
                 .expect("the proof subject has a finite population bound")],
+                reference_budget: None,
             }
         }
 
