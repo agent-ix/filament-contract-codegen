@@ -352,6 +352,13 @@ pub enum UnsupportedObligation {
         /// Selected clause node.
         node_id: CheckedNodeId,
     },
+    /// A Boolean value clause (FR-484 `clause` or `case-clause` form) is a valid request, but Kani
+    /// has no harness that asserts a value clause yet (QSL-4266); it settles `unsupported`
+    /// before any generator runs (FR-019-AC-55).
+    V2ValueClauseNotRendered {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+    },
     /// This V2 clause cannot be represented by the bounded clause renderer.
     V2ClauseConditionNotRendered {
         /// Selected clause node.
@@ -700,6 +707,14 @@ pub enum InvalidObligationItem {
     ScalarContextMismatch,
     /// The admitted selected scalar claim could not be derived.
     ScalarDerivationFailed,
+    /// A value clause's occurrence is not a `claim` or `declaration` occurrence the checked
+    /// node carries.
+    ValueClauseOccurrenceMismatch,
+    /// A value clause's node has no Boolean result type.
+    ValueClauseNotBoolean,
+    /// A value clause's node is not an `expression` node (a function declaration, for one, is
+    /// not a form: FSpec FR-484 "Forms").
+    ValueClauseNotExpression,
     /// The item repeats an earlier item.
     DuplicateItem {
         /// Index of the first occurrence.
