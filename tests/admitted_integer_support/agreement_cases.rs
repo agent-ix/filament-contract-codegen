@@ -55,7 +55,7 @@ const LIMITS: ScalarLimits = ScalarLimits {
     unit_edges: 1000,
     value_occurrences: 1000,
     work_units: 1000,
-    result_units: 1000,
+    result_units: 1000, projection_bytes: u64::MAX,
 };
 fn observed(
     run: impl FnOnce(&mut Meter) -> Outcome<bool>,

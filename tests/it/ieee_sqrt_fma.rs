@@ -327,7 +327,7 @@ use filament_exact as rt;
 const LIMITS: rt::ScalarLimits = rt::ScalarLimits {
     integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096,
     text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096,
-    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096,
+    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096, projection_bytes: u64::MAX,
 };
 type Oracle<'a> = &'a dyn Fn(&[rt::IeeeValue], &mut rt::Meter) -> Result<rt::Outcome<rt::IeeeResult>, String>;
 
@@ -344,7 +344,7 @@ fn operation(operands: &[rt::IeeeValue]) -> rt::IeeeOperation<rt::IeeeValue> {
 fn sweep_limits(limits: rt::ScalarLimits, kind: rt::LimitKind, limit: u64) -> rt::ScalarLimits {
     match kind {
         rt::LimitKind::WorkUnits => rt::ScalarLimits { work_units: limit, ..limits },
-        rt::LimitKind::ResultUnits => rt::ScalarLimits { result_units: limit, ..limits },
+        rt::LimitKind::ResultUnits => rt::ScalarLimits { result_units: limit, projection_bytes: u64::MAX, ..limits },
         _ => panic!("only the metered limits are swept"),
     }
 }

@@ -598,6 +598,7 @@ fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     };
     filament_contract_codegen::ReplayPackage::new(
         filament_contract_codegen::ReplayInputs {

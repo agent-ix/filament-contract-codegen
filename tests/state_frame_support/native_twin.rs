@@ -420,6 +420,7 @@ fn limits(seed: u64) -> ScalarLimits {
         value_occurrences: seed,
         work_units: seed,
         result_units: seed,
+        projection_bytes: u64::MAX,
     }
 }
 
@@ -1785,7 +1786,8 @@ impl Twin {
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new(AUTHORITY, self.identity),
             fsl_replay::CallSiteUnit::new(self.identity.to_owned(), self.identity, &self.unit),
-            [self.domain.as_slice()],
+            &fsl_model_intake::package_input([self.domain.as_slice()])
+                .expect("the twin domain is a valid package input"),
             &DependencyInput::default(),
             &fsl_replay::RequestClocks::default(),
             &self.operation_for_object(object, operation),
@@ -1811,7 +1813,8 @@ impl Twin {
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new(AUTHORITY, self.identity),
             fsl_replay::CallSiteUnit::new(self.identity.to_owned(), self.identity, &self.unit),
-            [self.domain.as_slice()],
+            &fsl_model_intake::package_input([self.domain.as_slice()])
+                .expect("the twin domain is a valid package input"),
             &DependencyInput::default(),
             &fsl_replay::RequestClocks::default(),
             &name,
@@ -1836,7 +1839,8 @@ impl Twin {
             self.identity.to_owned(),
             self.identity,
             &self.unit,
-            [self.domain.as_slice()],
+            &fsl_model_intake::package_input([self.domain.as_slice()])
+                .expect("the twin domain is a valid package input"),
             &DependencyInput::default(),
             &selected,
             StageLimits::default(),
@@ -2035,7 +2039,8 @@ impl Twin {
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new(AUTHORITY, self.identity),
             fsl_replay::CallSiteUnit::new(self.identity.to_owned(), self.identity, unit),
-            [fsl_document],
+            &fsl_model_intake::package_input([fsl_document])
+                .expect("the selected domain document is valid"),
             &DependencyInput::default(),
             &fsl_replay::RequestClocks::default(),
             &name,
@@ -2325,7 +2330,8 @@ impl Twin {
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new(AUTHORITY, self.identity),
             fsl_replay::CallSiteUnit::new(self.identity.to_owned(), self.identity, &self.unit),
-            [self.domain.as_slice()],
+            &fsl_model_intake::package_input([self.domain.as_slice()])
+                .expect("the twin domain is a valid package input"),
             &DependencyInput::default(),
             &fsl_replay::RequestClocks::default(),
             &name,
@@ -2436,7 +2442,13 @@ impl Twin {
         let replay_limits = ReplayLimits::default();
         let envelope = WitnessEnvelope::reconstruct(packet, replay_limits)
             .expect("a complete packet reconstructs");
-        fsl_replay::replay_frame(wire, &envelope, replay_limits)
+        let packages = fsl_model_intake::package_input(
+            self.packages()
+                .iter()
+                .map(|document| document.bytes.as_slice()),
+        )
+        .expect("the twin domain is a valid package input");
+        fsl_replay::replay_frame(wire, &packages, &envelope, replay_limits)
     }
 }
 

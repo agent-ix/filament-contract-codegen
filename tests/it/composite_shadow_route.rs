@@ -55,6 +55,7 @@ fn limits(work: u64) -> filament_exact::ScalarLimits {
         value_occurrences: u64::MAX,
         work_units: work,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     }
 }
 

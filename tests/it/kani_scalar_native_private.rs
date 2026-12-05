@@ -252,6 +252,7 @@ fn limits() -> filament_exact::ScalarLimits {
         value_occurrences: 108,
         work_units: 109,
         result_units: 110,
+        projection_bytes: u64::MAX,
     }
 }
 

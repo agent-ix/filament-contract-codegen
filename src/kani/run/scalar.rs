@@ -112,7 +112,7 @@ pub struct KaniScalarNativeReceipt {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeMeterObservation {
     limits: ScalarLimits,
-    consumed: [u64; 10],
+    consumed: [u64; 11],
     admitted_charges: Vec<ChargePoint>,
 }
 
@@ -125,7 +125,7 @@ impl NativeMeterObservation {
 
     /// Per-counter amounts consumed in `ScalarLimitsV1` field order.
     #[must_use]
-    pub const fn consumed(&self) -> &[u64; 10] {
+    pub const fn consumed(&self) -> &[u64; 11] {
         &self.consumed
     }
 
@@ -762,7 +762,7 @@ fn capture_entries(
     Ok(entries)
 }
 
-fn limits_array(limits: ScalarLimits) -> [u64; 10] {
+fn limits_array(limits: ScalarLimits) -> [u64; 11] {
     [
         limits.integer_bits,
         limits.decimal_digits,
@@ -774,6 +774,7 @@ fn limits_array(limits: ScalarLimits) -> [u64; 10] {
         limits.value_occurrences,
         limits.work_units,
         limits.result_units,
+        limits.projection_bytes,
     ]
 }
 
@@ -814,6 +815,7 @@ fn write_observer(
         "value_occurrences",
         "work_units",
         "result_units",
+        "projection_bytes",
     ]
     .into_iter()
     .map(|field| format!(" {field}: next_u64(&mut arguments)?,"))
@@ -852,7 +854,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
 {stop_arms}
  }}
  let used = meter.limits();
- println!("IR791_LIMITS_V1\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}", used.integer_bits, used.decimal_digits, used.scale_expansion, used.text_input_bytes, used.text_scalars, used.normalized_scalars, used.unit_edges, used.value_occurrences, used.work_units, used.result_units);
+ println!("IR791_LIMITS_V1\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}", used.integer_bits, used.decimal_digits, used.scale_expansion, used.text_input_bytes, used.text_scalars, used.normalized_scalars, used.unit_edges, used.value_occurrences, used.work_units, used.result_units, used.projection_bytes);
  print!("IR791_METER_V1");
  for kind in rt::LimitKind::ALL {{ print!("\t{{}}", meter.consumed(kind)); }}
  for charge in meter.admitted_charges() {{ print!("\t{{}}", charge.point.as_str()); }}
@@ -1039,7 +1041,7 @@ fn decode_native_output(
         .skip(1)
         .map(parse_u64)
         .collect::<Result<Vec<_>, _>>()?;
-    let values: [u64; 10] = values
+    let values: [u64; 11] = values
         .try_into()
         .map_err(|_| KaniScalarNativeError::NativeResult("meter limits have wrong arity".into()))?;
     let limits = ScalarLimits {
@@ -1053,6 +1055,7 @@ fn decode_native_output(
         value_occurrences: values[7],
         work_units: values[8],
         result_units: values[9],
+        projection_bytes: values[10],
     };
     if limits != expected_limits {
         return Err(KaniScalarNativeError::NativeResult(
@@ -1061,17 +1064,17 @@ fn decode_native_output(
     }
     let meter_line = single_record(text, "IR791_METER_V1")?;
     let meter_fields = meter_line.split('\t').skip(1).collect::<Vec<_>>();
-    if meter_fields.len() < 10 {
+    if meter_fields.len() < 11 {
         return Err(KaniScalarNativeError::NativeResult(
             "meter observation omits counters".into(),
         ));
     }
-    let mut consumed = [0_u64; 10];
-    for (slot, value) in consumed.iter_mut().zip(&meter_fields[..10]) {
+    let mut consumed = [0_u64; 11];
+    for (slot, value) in consumed.iter_mut().zip(&meter_fields[..11]) {
         *slot = parse_u64(value)?;
     }
     let mut admitted_charges = Vec::new();
-    for name in &meter_fields[10..] {
+    for name in &meter_fields[11..] {
         let point = ChargePoint::ALL
             .into_iter()
             .find(|point| point.as_str() == *name)
@@ -1946,11 +1949,12 @@ mod tests {
             value_occurrences: 108,
             work_units: 109,
             result_units: 110,
+            projection_bytes: 111,
         }
     }
 
     fn helper_output(values: &[u64]) -> String {
-        format!("IR791_NATIVE_V1\tcompleted\t5\nIR791_LIMITS_V1\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\tinteger-arithmetic.result-retain\n",
+        format!("IR791_NATIVE_V1\tcompleted\t5\nIR791_LIMITS_V1\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\tinteger-arithmetic.result-retain\n",
             values.iter().map(ToString::to_string).collect::<Vec<_>>().join("\t"))
     }
 
@@ -1963,17 +1967,17 @@ mod tests {
         let (native, meter) = decode_native_output(&text, expected).unwrap();
         assert_eq!(native, Outcome::Completed(5_i64.into()));
         assert_eq!(*meter.limits(), expected);
-        assert_eq!(meter.consumed(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(meter.consumed(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(
             meter.admitted_charges(),
             &[ChargePoint::IntegerArithmeticResultRetain]
         );
-        for index in 0..10 {
+        for index in 0..11 {
             let mut changed = values;
             changed[index] += 1;
             assert_native_result(decode_native_output(&helper_output(&changed), expected));
             let mut swapped = values;
-            swapped.swap(index, (index + 1) % 10);
+            swapped.swap(index, (index + 1) % 11);
             assert_native_result(decode_native_output(&helper_output(&swapped), expected));
         }
         for malformed in [
@@ -1982,8 +1986,8 @@ mod tests {
             text.replace("\t101\t", "\t18446744073709551616\t"),
             text.replace("IR791_LIMITS_V1\t", "IR791_LIMITS_V1"),
             text.replace("\t101\t", "\t-1\t"),
-            text.replace("\t110\n", "\n"),
-            text.replace("\t110\n", "\t110\t111\n"),
+            text.replace("\t111\n", "\n"),
+            text.replace("\t110\t111\n", "\t110\t111\t112\n"),
             format!("{text}IR791_LIMITS_V1\t101\n"),
             format!("{text}IR791_METER_V1\t0\n"),
             format!("{text}IR791_NATIVE_V1\tcompleted\t6\n"),

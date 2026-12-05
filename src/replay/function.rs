@@ -113,6 +113,8 @@ pub enum SpineReplayError {
     Transcript(MalformedTranscript),
     /// The FSL executor refused the request before settling a verdict.
     Refused(Box<ReplayRefusal>),
+    /// FCD package documents were refused before replay.
+    ModelIntake(Box<fsl_model_intake::ModelRefusal>),
     /// A witness-sourced request settled on the input arm.
     WrongArm,
     /// An input-sourced function evaluation returned no Boolean value.
@@ -148,6 +150,7 @@ impl fmt::Display for SpineReplayError {
             }
             Self::Transcript(cause) => write!(f, "the witness transcript is not admitted: {cause}"),
             Self::Refused(refusal) => write!(f, "the replay was refused: {refusal}"),
+            Self::ModelIntake(cause) => write!(f, "model package intake was refused: {cause:?}"),
             Self::WrongArm => f.write_str("a witness-sourced request settled on the input arm"),
             Self::NoInputValue => f.write_str("the FSL input evaluation returned no Boolean value"),
             #[cfg(test)]
@@ -167,6 +170,16 @@ impl From<MalformedTranscript> for SpineReplayError {
     fn from(cause: MalformedTranscript) -> Self {
         Self::Transcript(cause)
     }
+}
+
+fn replay_with_intake(
+    wire: ReplayRequestWire,
+    replay_limits: ReplayLimits,
+) -> Result<ReplayResult, ReplayRefusal> {
+    let packages =
+        fsl_model_intake::package_input_from_documents(wire.documents.iter().map(Vec::as_slice))
+            .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
+    replay(wire, &packages, replay_limits)
 }
 
 /// Replays one decoded falsification through [`fsl_replay::replay()`].
@@ -198,7 +211,8 @@ pub fn replay_falsification(
         parameters,
         |source| Ok(request(source.into())),
         &mut |wire| {
-            replay(wire, replay_limits).map_err(|cause| SpineReplayError::Refused(Box::new(cause)))
+            replay_with_intake(wire, replay_limits)
+                .map_err(|cause| SpineReplayError::Refused(Box::new(cause)))
         },
     )
 }
@@ -712,6 +726,7 @@ impl ReplayPackage {
         let identifier = Identifier::new(function).map_err(|_| invalid())?;
         let selection = QualifiedName::new(vec![identifier]).map_err(|_| invalid())?;
         let source = &inputs.source;
+        let packages = fsl_model_intake::ModelPackageInput::new();
         let site = crate::call_site_context()
             .call_site(
                 source.source_identity(),
@@ -720,7 +735,7 @@ impl ReplayPackage {
                     &source.identity,
                     &source.bytes,
                 ),
-                [],
+                &packages,
                 &dependency_input,
                 &clocks,
                 &selection,
@@ -909,7 +924,11 @@ impl ReplayPackage {
             )
             .map_err(SpineReplayError::Identity)?;
         match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
-            replay(request, self.inputs.replay_limits)
+            replay(
+                request,
+                &fsl_model_intake::ModelPackageInput::new(),
+                self.inputs.replay_limits,
+            )
         })? {
             ReplayResult::Input(result) => match result.value() {
                 Some(fsl_replay::EvaluatedValue::Boolean(value)) => Ok(value),
@@ -966,7 +985,7 @@ impl ReplayPackage {
             &[],
         );
         match self.replay_request_through(request, |request| {
-            replay(request, self.inputs.replay_limits)
+            replay_with_intake(request, self.inputs.replay_limits)
         })? {
             ReplayResult::Input(result) => match result.value() {
                 Some(fsl_replay::EvaluatedValue::Boolean(value)) => Ok(value),
@@ -1479,6 +1498,7 @@ fn compile_corpus_fsl_package(
                 value_occurrences: maximum,
                 work_units: maximum,
                 result_units: maximum,
+                projection_bytes: maximum,
             },
             stage_limits: BTreeMap::new(),
             supplied_limits: None,
@@ -1586,6 +1606,7 @@ impl<'a> From<&'a SpineReplayError> for ReplaySettlement<'a> {
             #[cfg(test)]
             SpineReplayError::PackageIdentity => Self::CgDefect,
             SpineReplayError::Refused(refusal) => Self::Refused(refusal),
+            SpineReplayError::ModelIntake(_) => Self::CgDefect,
         }
     }
 }
@@ -1640,7 +1661,7 @@ pub fn replay_counterexample(
     package: &ReplayPackage,
 ) -> Result<ReplayVerdict, SpineReplayError> {
     replay_counterexample_through(identity, playback, package, |wire| {
-        replay(wire, package.inputs.replay_limits)
+        replay_with_intake(wire, package.inputs.replay_limits)
     })
 }
 
@@ -1659,7 +1680,7 @@ pub(crate) fn replay_harness_counterexample(
     package: &ReplayPackage,
 ) -> Result<ReplayVerdict, SpineReplayError> {
     replay_harness_counterexample_through(identity, playback, package, |wire| {
-        replay(wire, package.inputs.replay_limits)
+        replay_with_intake(wire, package.inputs.replay_limits)
     })
 }
 
@@ -1960,6 +1981,7 @@ mod tests {
             value_occurrences: max,
             work_units: max,
             result_units: max,
+            projection_bytes: max,
         }
     }
 
@@ -2314,6 +2336,7 @@ mod tests {
         let generated = ScalarOutcome::Value(Value::Integer(Integer::from(5_i64)));
         let report = replay_value_parity(
             wire,
+            &fsl_model_intake::ModelPackageInput::new(),
             ValueClaim {
                 generated: generated.clone(),
             },
@@ -2625,7 +2648,7 @@ mod tests {
             let result =
                 replay_harness_counterexample_through(&identity, &parsed, &package, |wire| {
                     calls += 1;
-                    replay(wire, package.inputs.replay_limits)
+                    replay_with_intake(wire, package.inputs.replay_limits)
                 });
             if expected_domain_failure {
                 assert_eq!(calls, 0, "{argument}={a},{b} must stop before replay");

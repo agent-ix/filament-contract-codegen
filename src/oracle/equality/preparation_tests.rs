@@ -22,7 +22,7 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
             path: "equality-preparation.native",
             bytes: SOURCE.as_bytes(),
         },
-        [],
+        &fsl_model_intake::ModelPackageInput::new(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
@@ -160,7 +160,7 @@ pub(super) fn arm_at_type_boundary() {
 const LIMITS: exact::ScalarLimits = exact::ScalarLimits {
     integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096,
     text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096,
-    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096,
+    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096, projection_bytes: u64::MAX,
 };
 #[test]
 fn preparation_preserves_owner_errors_and_semantics() {

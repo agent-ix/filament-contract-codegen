@@ -630,6 +630,7 @@ fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     };
     filament_contract_codegen::ReplayPackage::new(
         filament_contract_codegen::ReplayInputs {
@@ -1161,6 +1162,7 @@ fn limits_of(value: u64) -> filament_exact::ScalarLimits {
         value_occurrences: value,
         work_units: value,
         result_units: value,
+        projection_bytes: u64::MAX,
     }
 }
 

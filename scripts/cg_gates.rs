@@ -2,6 +2,7 @@
 
 mod kani_mutations;
 
+use ix_trace_rs::implements;
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, Write},
@@ -61,6 +62,7 @@ fn git(args: &[&str]) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|error| format!("git output is not UTF-8: {error}"))
 }
 
+#[implements("NFR-006-AC-18")]
 fn touches_kani(path: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "src/kani/",
@@ -80,7 +82,6 @@ fn touches_kani(path: &str) -> bool {
         "tests/checked_package_support/draft_rows.rs",
         "tests/checked_package_support/rekey.rs",
         "tests/checked_package_support/temporal.rs",
-        "tests/checked_package_support/use_locations.rs",
         "Cargo.toml",
         "build.rs",
         "Cargo.lock",

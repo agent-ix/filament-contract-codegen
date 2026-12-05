@@ -47,7 +47,7 @@ fn admitted_source(source: &str) -> CheckedPackageV2 {
             path: "package-items.native",
             bytes: source.as_bytes(),
         },
-        [],
+        &fsl_model_intake::ModelPackageInput::new(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),

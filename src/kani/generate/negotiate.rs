@@ -2236,7 +2236,8 @@ mod tests {
                     "test:state-frame-twin",
                     source.as_bytes(),
                 ),
-                [twin.domain.as_slice()],
+                &fsl_model_intake::package_input([twin.domain.as_slice()])
+                    .expect("twin domain package is valid"),
                 &fsl_replay::DependencyInput::default(),
                 &crate::replay::function::ReplayClocks::default()
                     .request(("agent-ix".to_owned(), "test:state-frame-twin".to_owned()))
@@ -2382,7 +2383,8 @@ mod tests {
                 package_name.as_str(),
                 source.as_bytes(),
             ),
-            [domain.as_slice()],
+            &fsl_model_intake::package_input([domain.as_slice()])
+                .expect("the authored domain package is valid"),
             &fsl_replay::DependencyInput::default(),
             &crate::replay::function::ReplayClocks::default()
                 .request(("agent-ix".to_owned(), package_name.clone()))

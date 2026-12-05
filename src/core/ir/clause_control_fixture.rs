@@ -25,7 +25,7 @@ pub(crate) fn package() -> CheckedPackageV2 {
             path: "controls.native",
             bytes: SOURCE.as_bytes(),
         },
-        [],
+        &fsl_model_intake::ModelPackageInput::new(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),

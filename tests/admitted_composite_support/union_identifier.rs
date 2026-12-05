@@ -56,7 +56,7 @@ fn reconstructed_union_members_execute_equality() {
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
-            result_units: u64::MAX,
+            result_units: u64::MAX, projection_bytes: u64::MAX,
         });
         assert_eq!(
             generated::oracle_shape(&prepared, left, right, &mut meter),

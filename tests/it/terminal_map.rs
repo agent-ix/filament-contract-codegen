@@ -747,6 +747,7 @@ fn repeated_identity_refusal() -> ReplayPackageError {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     };
     let locked = |identity: &str| LockedSource {
         authority: "agent-ix".to_owned(),

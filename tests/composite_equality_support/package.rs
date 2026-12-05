@@ -1832,7 +1832,7 @@ pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedN
             path: "recursive-items.native",
             bytes: source,
         },
-        [],
+        &fsl_model_intake::ModelPackageInput::new(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),

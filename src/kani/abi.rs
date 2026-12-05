@@ -19,6 +19,7 @@ pub(crate) const SCALAR_HARNESS_LIMITS: filament_exact::ScalarLimits =
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     };
 
 /// Operand count for the catalog's integer scalar Kani profile.

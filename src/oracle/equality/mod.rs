@@ -2667,7 +2667,7 @@ mod tests {
                 path: "one-scalar.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction t using v(x: Int[0, 9]): Int[0, 10] pure { x + 1 }\n",
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &fsl_replay::DependencyInput::default(),
             fsl_replay::StageLimits::default(),
             fsl_replay::ReplayLimits::default(),
@@ -2850,7 +2850,7 @@ mod tests {
                 path: "recursive.native",
                 bytes: source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -2926,7 +2926,7 @@ mod tests {
                 path: "numeric-member.native",
                 bytes: source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &fsl_replay::DependencyInput::default(),
             fsl_replay::StageLimits::default(),
             fsl_replay::ReplayLimits::default(),
@@ -3330,7 +3330,7 @@ mod tests {
                 path: "deep.native",
                 bytes: source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             stages,
             ReplayLimits::default().with_input_bytes(source_bytes),
@@ -4300,7 +4300,7 @@ fn deep_matches_shallow() {
             scale_expansion: u64::MAX, text_input_bytes: u64::MAX,
             text_scalars: u64::MAX, normalized_scalars: u64::MAX,
             unit_edges: u64::MAX, value_occurrences: u64::MAX,
-            work_units: u64::MAX, result_units: u64::MAX,
+            work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX,
         };
         let actual = oracle_test0(&deep, &deep_value, &deep_value, &mut exact::Meter::new(limits));
         let expected = shallow.check_equality(
@@ -4907,7 +4907,7 @@ fn deep_matches_shallow() {
                 path: "render-boundary.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ndimension Length;\nunit m : Length = rational(1, 1);\nfunction same using v(a: Quantity<m>, b: Quantity<m>): Boolean pure { a = b }\n",
             },
-            [], &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(),
+            &fsl_model_intake::ModelPackageInput::new(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(),
             fsl_replay::ReplayLimits::default(),
         ).expect("the render boundary has a genuine owner-admitted quantity unit");
         let package = admitted.context().package_name().as_str();

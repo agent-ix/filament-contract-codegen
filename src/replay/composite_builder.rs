@@ -71,6 +71,8 @@ pub enum CompositeBuildError {
     Dependencies(DependencyLockError),
     /// FSL refused recompilation of the retained source.
     Recompile(Box<AdmittedRefusal>),
+    /// FCD package documents could not be admitted for replay.
+    ModelIntake(Box<fsl_model_intake::ModelRefusal>),
     /// FSL's public request decoder refused the original wire before recompilation.
     RequestDecode(Box<ReplayRequestRefusal>),
     /// IR refused the recompiled checked package.
@@ -158,6 +160,7 @@ impl fmt::Display for CompositeBuildError {
             Self::NodeIdentity => f.write_str("node identity is not representable"),
             Self::Dependencies(cause) => cause.fmt(f),
             Self::Recompile(cause) => cause.fmt(f),
+            Self::ModelIntake(cause) => write!(f, "model package intake refused: {cause:?}"),
             Self::RequestDecode(cause) => cause.fmt(f),
             Self::PackageRead(cause) => {
                 f.write_str("checked-package read refused")?;
@@ -519,7 +522,7 @@ mod admitted_failure_tests {
                 path: "invalid.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\"; record { ",
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             fsl_replay::StageLimits::default(),
             fsl_replay::ReplayLimits::default(),
@@ -622,7 +625,16 @@ impl OriginalCompositeEqRequest {
             &self.claim,
             CompositeEvidence::Verified(verified),
         );
-        let report = settle_verified_shadow(self.wire, self.claim, verified, self.replay_limits);
+        let packages =
+            crate::replay::intake::package_input(self.wire.documents.iter().map(Vec::as_slice))
+                .map_err(|cause| CompositeBuildError::ModelIntake(Box::new(cause)))?;
+        let report = settle_verified_shadow(
+            self.wire,
+            &packages,
+            self.claim,
+            verified,
+            self.replay_limits,
+        );
         verified_shadow_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;
         Ok(OriginalCompositeEqReport { sent, report })
@@ -648,7 +660,16 @@ impl OriginalCompositeEqRequest {
             &self.claim,
             CompositeEvidence::Falsified(Box::new(falsified.clone())),
         );
-        let report = replay_composite_parity(self.wire, self.claim, falsified, self.replay_limits);
+        let packages =
+            crate::replay::intake::package_input(self.wire.documents.iter().map(Vec::as_slice))
+                .map_err(|cause| CompositeBuildError::ModelIntake(Box::new(cause)))?;
+        let report = replay_composite_parity(
+            self.wire,
+            &packages,
+            self.claim,
+            falsified,
+            self.replay_limits,
+        );
         composite_parity_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;
         Ok(OriginalCompositeFalsifiedReport { sent, report })
@@ -793,7 +814,7 @@ impl OriginalReplayContext {
                 path: &self.inputs.source.identity,
                 bytes: &self.inputs.source.bytes,
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &self.dependencies,
             request.stage_limits().clone(),
             self.inputs.replay_limits,

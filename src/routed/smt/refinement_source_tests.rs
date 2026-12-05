@@ -15,7 +15,6 @@ use fsl_replay::{
     NodeKey, RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject,
     RefinementUniverse, ReplayLimits, ScalarLimits, SourceIdentity, StageLimits,
 };
-use fsl_semantics::model::intake::PackageInput;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -202,6 +201,8 @@ fn with_source_request<T>(
     if any {
         source = source.replace("-> stutter;", "-> any;");
     }
+    let model_packages = fsl_model_intake::package_input(packages.values().map(Vec::as_slice))
+        .expect("the refinement model packages are valid");
     let compiled = acquire_checked_closure(
         CompileUnit {
             source: SourceIdentity::new("agent-ix", "ir1120-refinement"),
@@ -209,7 +210,7 @@ fn with_source_request<T>(
             path: "ir1120-refinement.native",
             bytes: source.as_bytes(),
         },
-        packages.values().map(Vec::as_slice),
+        &model_packages,
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
@@ -219,10 +220,9 @@ fn with_source_request<T>(
     let refinement = handle
         .refinement_node_key("SevenRows")
         .expect("declared refinement key");
-    let packages: PackageInput = packages.into_iter().collect();
     let subject = |package: &str, initial| {
         RefinementQuerySubject::new(
-            &packages,
+            &model_packages,
             &snapshots,
             vec![initial],
             vec![RefinementUniverse::for_population(
@@ -242,6 +242,7 @@ fn with_source_request<T>(
                 value_occurrences: 1 << 20,
                 work_units: 1 << 30,
                 result_units: 1 << 30,
+                projection_bytes: u64::MAX,
             },
             fsl_replay::CallerLimits::default()
                 .spine

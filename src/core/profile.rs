@@ -66,8 +66,8 @@ mod tests {
     #[trace("TC-024")]
     #[test]
     fn runtime_boolean_outcome_uses_runtime_kernel_identity() {
-        // Runtime and native oracle manifests share the direct Exact #208 identity.
-        use filament_exact::{Meter, Outcome, ScalarLimits};
+        // Runtime owns its Exact revision; the native oracle's direct Exact pin may be newer.
+        use filament_exact_runtime::{Meter, Outcome, ScalarLimits};
 
         fn accepts_kernel_outcome(_: Outcome<bool>) {}
 
@@ -82,6 +82,7 @@ mod tests {
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
             result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         });
         let produced = filament_contract_runtime::scalar::evaluate_boolean_short_circuit(
             filament_contract_runtime::scalar::ShortCircuitConnective::And,

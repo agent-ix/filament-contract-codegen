@@ -42,7 +42,7 @@ unit km : Length = rational(1000, 1) * m;
 function keep using v(a: Quantity<m>): Boolean pure { true }
 "#,
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),

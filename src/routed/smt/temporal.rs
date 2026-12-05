@@ -440,6 +440,7 @@ mod tests {
 
     use filament_exact::ScalarLimits;
     use fsl_eval::simulation::model::ExpansionLimits;
+    use fsl_model_intake::ModelPackageInput;
     use fsl_replay::spine::{self, DependencyInput, ParseRequest};
     use fsl_replay::{
         BackendId, CertificateCheckLimits, CertificateRequest, CheckItem, CheckedSubject,
@@ -447,7 +448,6 @@ mod tests {
         SmtEncodingLimits, SmtProofOutcome, SpineLimits, SubjectBinding, SubjectPackage,
         SubjectRunLimits, TerminalRecord, TerminalValue,
     };
-    use fsl_semantics::model::intake::PackageInput;
     use ix_trace_rs::trace;
 
     use super::{
@@ -612,7 +612,7 @@ mod tests {
 
     struct TemporalRequestFixture {
         checked: spine::CheckedUnit,
-        packages: PackageInput,
+        packages: ModelPackageInput,
         snapshots: BTreeMap<fsl_replay::DocumentRef, Vec<u8>>,
         initial: Vec<fsl_replay::DocumentRef>,
         claim: filament_semantic_value::provenance::OccurrenceKey,
@@ -718,7 +718,8 @@ mod tests {
             )
             .expect("the FSL fixture source parses")
             .into_value();
-            let packages = PackageInput::from([(package_name.to_owned(), model)]);
+            let packages = fsl_model_intake::package_input([model.as_slice()])
+                .expect("the temporal model package admits");
             let admitted = spine::select(&parsed, &packages, limits.model, &cancel)
                 .expect("the FSL model package admits")
                 .into_value();
@@ -802,6 +803,7 @@ mod tests {
                         value_occurrences: 1 << 20,
                         work_units: 1 << 20,
                         result_units: 1 << 20,
+                        projection_bytes: u64::MAX,
                     },
                     emit: fsl_package::EmitLimits::new(1 << 20),
                 },

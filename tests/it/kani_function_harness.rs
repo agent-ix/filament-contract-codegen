@@ -279,7 +279,7 @@ fn kani_probe() {
     let mut meter = Meter::new(ScalarLimits {
         integer_bits: large, decimal_digits: large, scale_expansion: large, text_input_bytes: large,
         text_scalars: large, normalized_scalars: large, unit_edges: large, value_occurrences: large,
-        work_units: large, result_units: large,
+        work_units: large, result_units: large, projection_bytes: u64::MAX,
     });
     let transition = factory.begin()
         .resume(Resume::Start(vec![Value::Integer(Integer::from(0_i64)), Value::Integer(Integer::from(0_i64))]), &mut eval::LiveContext::new(u64::from(u32::MAX)), &mut meter)

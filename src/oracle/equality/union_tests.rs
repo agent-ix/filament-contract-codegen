@@ -79,6 +79,7 @@ fn meter() -> exact::Meter {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     })
 }
 
@@ -320,7 +321,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         import "admitted-composites" as u;
         function healthy using v(a: Boolean,b: Boolean): Boolean pure { a = b }"#,
         },
-        [],
+        &fsl_model_intake::ModelPackageInput::new(),
         &dependencies,
         Default::default(),
         Default::default(),

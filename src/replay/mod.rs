@@ -19,6 +19,8 @@ pub(crate) mod composite_shadow_route;
 // Native replay of a frame counterexample.
 // Implements: FR-015-AC-33
 pub(crate) mod frame;
+// FCD-backed model package intake for the FSL replay facade.
+pub(crate) mod intake;
 // The replay adapter for a function counterexample.
 // Implements: FR-016
 pub(crate) mod function;

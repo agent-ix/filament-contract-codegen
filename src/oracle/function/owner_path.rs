@@ -59,6 +59,8 @@ pub enum CheckedFunctionErrorCode {
     InvalidIdentity,
     /// PackageEncoding boundary.
     PackageEncoding,
+    /// ModelIntake boundary.
+    ModelIntake,
     /// OwnerPackage boundary.
     OwnerPackage,
     /// OwnerIdentityMismatch boundary.
@@ -103,6 +105,9 @@ pub enum CheckedFunctionError {
     /// FSL did not issue a callable selection.
     #[error(transparent)]
     FacadeLookup(CallableLookupRefusal),
+    /// FCD package documents were refused before closure acquisition.
+    #[error("model package intake refused: {0:?}")]
+    ModelIntake(fsl_model_intake::ModelRefusal),
     /// The selection belongs to a different acquisition.
     #[error(transparent)]
     SelectionRefused(SelectionRefusal),
@@ -131,6 +136,7 @@ impl CheckedFunctionError {
             Self::NominalDeclaration(_) => CheckedFunctionErrorCode::NominalDeclaration,
             Self::InvalidIdentity => CheckedFunctionErrorCode::InvalidIdentity,
             Self::PackageEncoding => CheckedFunctionErrorCode::PackageEncoding,
+            Self::ModelIntake(_) => CheckedFunctionErrorCode::ModelIntake,
             Self::OwnerPackage(_) => CheckedFunctionErrorCode::OwnerPackage,
             Self::OwnerIdentityMismatch => CheckedFunctionErrorCode::OwnerIdentityMismatch,
             Self::FacadeLookup(_) => CheckedFunctionErrorCode::FacadeLookup,
@@ -178,7 +184,8 @@ impl CheckedFunctionError {
             Self::Acquisition(_)
             | Self::NominalDeclaration(_)
             | Self::InvalidIdentity
-            | Self::PackageEncoding => Err(self),
+            | Self::PackageEncoding
+            | Self::ModelIntake(_) => Err(self),
         }
     }
 }
@@ -489,6 +496,8 @@ pub(crate) fn acquire_checked_source(
     admitted_unit: &CheckedPackageV2,
     source: &CheckedFunctionSource<'_>,
 ) -> Result<CheckedClosureCompilation, CheckedFunctionError> {
+    let packages = fsl_model_intake::package_input_from_documents(source.packages.iter().copied())
+        .map_err(CheckedFunctionError::ModelIntake)?;
     acquire_checked_closure(
         CompileUnit {
             source: source.source.clone(),
@@ -496,7 +505,7 @@ pub(crate) fn acquire_checked_source(
             path: source.path,
             bytes: source.bytes,
         },
-        source.packages.iter().copied(),
+        &packages,
         source.dependencies,
         source.limits.clone(),
         source.replay_limits,
@@ -642,7 +651,7 @@ mod tests {
                 path: "bytes.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction t using v(x: Int[0, 9]): Int[0, 10] pure { x + 1 }\n",
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &fsl_replay::DependencyInput::default(),
             fsl_replay::StageLimits::default(),
             fsl_replay::ReplayLimits::default(),
@@ -700,7 +709,7 @@ mod tests {
                 path: "function-owner.native",
                 bytes: SOURCE.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -743,7 +752,7 @@ mod tests {
                 path: "function-owner.native",
                 bytes: OTHER_SOURCE.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -776,7 +785,7 @@ mod tests {
                 path: "function-library.native",
                 bytes: LIBRARY_SOURCE.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -825,7 +834,7 @@ mod tests {
                 path: "function-importer.native",
                 bytes: unit_source.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
@@ -865,6 +874,7 @@ mod tests {
             value_occurrences: large,
             work_units,
             result_units: large,
+            projection_bytes: u64::MAX,
         })
     }
 
@@ -1034,7 +1044,7 @@ mod tests {
                 path: "function-importer.native",
                 bytes: source_bytes.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
@@ -1358,7 +1368,7 @@ mod tests {
                 path: "function-owner.native",
                 bytes: SOURCE.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
@@ -1381,7 +1391,7 @@ mod tests {
                 path: "function-owner.native",
                 bytes: SOURCE.as_bytes(),
             },
-            [],
+            &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),

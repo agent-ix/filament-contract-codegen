@@ -2803,6 +2803,7 @@ fn attested_scalar_limits() -> filament_exact::ScalarLimits {
         value_occurrences: 10007,
         work_units: 10008,
         result_units: 10009,
+        projection_bytes: u64::MAX,
     }
 }
 
@@ -3124,6 +3125,7 @@ fn tc_027_scalar_limits_is_available_at_codegen_root_with_request_type_identity(
         value_occurrences: 100,
         work_units: 1000,
         result_units: 1000,
+        projection_bytes: u64::MAX,
     };
     let _typed_accessor = request_limits;
     let _kernel_limits: filament_exact::ScalarLimits = limits;

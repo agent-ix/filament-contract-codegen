@@ -439,6 +439,10 @@ impl StateClauseReplay {
         })?;
         let (run, dependencies, clocks) =
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
+        let model_packages = crate::replay::intake::package_input(
+            packages.iter().map(|package| package.bytes.as_slice()),
+        )
+        .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
         let located = crate::call_site_context()
             .call_site(
                 run.source.source_identity(),
@@ -447,7 +451,7 @@ impl StateClauseReplay {
                     &run.source.identity,
                     &run.source.bytes,
                 ),
-                packages.iter().map(|package| package.bytes.as_slice()),
+                &model_packages,
                 &dependencies,
                 &clocks,
                 &clause,
