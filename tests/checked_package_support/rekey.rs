@@ -9,9 +9,6 @@ use filament_contract_model::{
 };
 use serde_json::Value;
 
-#[path = "use_locations.rs"]
-mod use_locations;
-
 /// The exact wire submitted to the reader and its admission result.
 pub struct ResolvedWire {
     pub wire: Value,
@@ -57,30 +54,44 @@ pub fn resolve_wire(
     }
 }
 
+fn is_name_only_fixture_wire(wire: &Value) -> bool {
+    wire["semantic_graph"]["nodes"]
+        .as_array()
+        .is_some_and(|nodes| {
+            nodes.iter().all(|node| {
+                node["node_id"]["path"]
+                    .as_array()
+                    .is_some_and(|path| path.iter().all(Value::is_string))
+            })
+        })
+}
+
 /// Author every row the reader requires of a producer-built fixture: the empty operand rows and
 /// the consuming-use rows of its named claims.
 pub fn author_reader_rows(wire: &mut Value) {
     author_name_only_operand_rows(wire);
-    use_locations::author_use_locations(wire);
+    if is_name_only_fixture_wire(wire) {
+        filament_contract_model::test_support::author_use_locations(wire, |declaration| {
+            serde_json::from_value(declaration.clone())
+                .expect("claim root declaration is a checked node id")
+        });
+    }
 }
 
 /// Supply the required empty rows for this producer's name-only fixture graph.
 /// Existing rows, slot identities and document-index identities are never rewritten.
 pub fn author_name_only_operand_rows(wire: &mut Value) {
+    if !is_name_only_fixture_wire(wire) {
+        return;
+    }
     if let Some(graph) = wire
         .get_mut("semantic_graph")
         .and_then(Value::as_object_mut)
     {
         if !graph.contains_key("operand_rows") {
             if let Some(nodes) = graph.get("nodes").and_then(Value::as_array) {
-                if nodes.iter().all(|node| {
-                    node["node_id"]["path"]
-                        .as_array()
-                        .is_some_and(|path| path.iter().all(Value::is_string))
-                }) {
-                    let rows = vec![Vec::<u64>::new(); nodes.len()];
-                    graph.insert("operand_rows".to_owned(), serde_json::json!(rows));
-                }
+                let rows = vec![Vec::<u64>::new(); nodes.len()];
+                graph.insert("operand_rows".to_owned(), serde_json::json!(rows));
             }
         }
     }
