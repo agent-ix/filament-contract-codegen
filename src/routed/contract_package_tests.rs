@@ -27,8 +27,8 @@ mod tests {
         KindOutput, RoutedGeneration, RoutedGenerationError, RoutedGenerationItem,
     };
     use crate::routed::vocabulary::{
-        BackendDescriptor, Candidate, CapabilityKind, Disposition, ExtentClassification, Mode,
-        ProviderOrigin,
+        BackendDescriptor, Candidate, CapabilityKind, Cause, Disposition, ExtentClassification,
+        Mode, ProviderOrigin,
     };
     use filament_contract_model::{
         CheckedNodeId, CheckedNodeTag, CheckedOccurrenceRole, CheckedPackageEvidence,
@@ -4012,6 +4012,99 @@ mod tests {
                 Some(Disposition::Unsupported { .. } | Disposition::InvalidRequest { .. })
             ),
             "{refusal:?}"
+        );
+    }
+
+    /// QSL-4203: the Driver names every item with a `V2ScalarClaim` form. A lowered temporal
+    /// clause under a Kani candidate that advertises the kind must settle by FR-290 as a typed
+    /// `unsupported` (no finite encoding), never as `invalid-request` (`ScalarContextMismatch`),
+    /// which the Driver renders as `inconsistent-candidates`.
+    #[trace("TC-053", "FR-039-AC-12")]
+    #[test]
+    fn temporal_clause_under_a_scalar_claim_form_settles_unsupported_not_invalid() {
+        let checked = admitted_temporal_source();
+        let clause = checked
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                node.node_tag.as_ref() == "temporal"
+                    && node.semantic_form.as_ref() == "temporal_clause"
+            })
+            .expect("the FSL temporal clause")
+            .node_id
+            .clone();
+        let lowered = checked.lower(
+            std::slice::from_ref(&clause),
+            &routed_contract_lowering_profile(),
+        );
+        let admitted = match ContractPackageWireV1::read(
+            lowered.package.canonical_bytes().expect("FR-330 bytes"),
+            CheckedPackageReadLimits::bounded(),
+            &ContractDependencies::new(),
+        ) {
+            ContractPackageReadResult::Admitted(package) => package,
+            other => panic!("the temporal package must admit: {other:?}"),
+        };
+        let positions = drivers(std::slice::from_ref(&clause));
+        let mut envelope = temporal_envelope(
+            &checked,
+            &clause,
+            vec![(CapabilityKind::TemporalSatisfaction, Mode::Bounded)],
+        );
+        envelope.manifest[0].identity = "kani".to_owned();
+        envelope.items[0].candidates = Candidates::Set(vec![Candidate {
+            identity: "kani".to_owned(),
+        }]);
+        envelope.items[0].kani_form = Some(KaniForm::V2ScalarClaim {
+            package: std::sync::Arc::new(checked.clone()),
+            contract: Box::new((*admitted).clone()),
+            positions: positions.clone(),
+            request_index: 0,
+            node_id: clause.clone(),
+        });
+        let settled = negotiate_contract_package(&checked, &admitted, &positions, &envelope)
+            .expect("the lowered temporal item negotiates per item");
+        let disposition = settled[0]
+            .backend
+            .as_ref()
+            .map(|backend| &backend.disposition);
+        match disposition {
+            Some(Disposition::Unsupported {
+                cause:
+                    Cause::KaniFormRefused {
+                        refusal:
+                            crate::kani::generate::outcome::UnsupportedObligation::NoFiniteEncoding {
+                                node_id,
+                                node_tag,
+                            },
+                        ..
+                    },
+            }) => {
+                assert_eq!(node_id, &clause);
+                assert_eq!(*node_tag, "temporal");
+            }
+            other => panic!("expected KaniFormRefused NoFiniteEncoding temporal: {other:?}"),
+        }
+
+        // A temporal node with a bad driver position still settles as a position mismatch.
+        let mut lookups = crate::kani::generate::negotiate::ScalarFormLookups::new();
+        let mismatched = crate::kani::generate::negotiate::classify_scalar_form(
+            &checked,
+            &admitted,
+            &positions,
+            1,
+            &clause,
+            &mut lookups,
+        );
+        assert!(
+            matches!(
+                mismatched,
+                crate::kani::generate::negotiate::ScalarFormAssessment::Invalid(
+                    crate::kani::generate::outcome::InvalidObligationItem::ScalarPositionMismatch
+                )
+            ),
+            "a bad position is not masked by the temporal check"
         );
     }
 

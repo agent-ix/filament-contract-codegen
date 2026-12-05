@@ -1407,6 +1407,7 @@ fn classify_node(
 /// This deliberately runs the same typed lowering classifier that the Kani
 /// obligation engine uses, so settlement cannot accept an operation or domain
 /// that its generator refuses.
+#[implements("FR-039-AC-12")]
 pub(crate) fn classify_scalar_form<'a>(
     package: &'a CheckedPackageV2,
     contract: &'a ContractPackageV1,
@@ -1429,6 +1430,18 @@ pub(crate) fn classify_scalar_form<'a>(
     };
     if items.driver_node(request_index) != Some(node_id) {
         return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarPositionMismatch);
+    }
+    // FR-039-AC-12: a requested temporal root is a valid item whose node family has no finite
+    // encoding in the scalar arm. After the position checks it settles `unsupported`, not as an
+    // invalid scalar form.
+    if lookups
+        .checked_node(package, node_id)
+        .is_some_and(|node| &*node.node_tag == CheckedNodeTag::Temporal.as_wire())
+    {
+        return ScalarFormAssessment::Unsupported(UnsupportedObligation::NoFiniteEncoding {
+            node_id: node_id.clone(),
+            node_tag: CheckedNodeTag::Temporal.as_wire(),
+        });
     }
     let Some(selection) = items.result_selection(request_index) else {
         return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarPositionMismatch);
