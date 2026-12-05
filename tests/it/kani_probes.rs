@@ -18,6 +18,11 @@ use filament_contract_codegen::{
     ObligationItem, ProofCeilings,
 };
 
+use ix_trace_rs::trace;
+
+use super::kani_obligations::{
+    routed_scalar_binary_subtraction_with_artifacts, run_scalar_under_real_kani,
+};
 use super::kani_obligations_state_frame::native_twin::Twin;
 use super::kani_obligations_v2_clause_controls::{
     run_installed, subject_module, ScratchCrate, SUBJECT,
@@ -367,4 +372,36 @@ fn harness_operation(op: NativeOp) -> &'static str {
         NativeOp::Mul => "filament.op.integer.mul",
         NativeOp::Chain => "filament.op.integer.mul+filament.op.integer.add",
     }
+}
+
+/// Timeout reproducer for the 4-bit general-route subtraction row. It uses two `Int[0, 9]`
+/// operands, unwind 3 and a 600 s Kani timeout.
+#[trace("FR-056-AC-15", "TC-070")]
+#[test]
+#[ignore = "measurement probe, run by name (no Kani lane): serially through ix-build with the 16 GiB Kani cap"]
+fn ir1530_probe_general_route_four_bit_subtraction() {
+    let (harness, artifacts) = routed_scalar_binary_subtraction_with_artifacts();
+    let arguments: Vec<_> = harness
+        .identity
+        .arguments
+        .iter()
+        .map(|argument| (argument.minimum, argument.maximum))
+        .collect();
+    assert_eq!(arguments, [(0, 9), (0, 9)]);
+    assert_eq!(harness.identity.unwind, 3);
+    let manifest = artifacts
+        .into_iter()
+        .find(|artifact| artifact.path == "Cargo.toml")
+        .expect("the oracle crate returns its manifest");
+    let evidence = run_scalar_under_real_kani("ir1530-sub4", &harness, &manifest);
+    assert!(
+        matches!(
+            evidence.outcome,
+            KaniRunOutcome::Inconclusive {
+                reason: filament_contract_codegen::KaniInconclusiveReason::TimedOut
+            }
+        ),
+        "the original 4-bit general-route subtraction shape must time out, got {:?}",
+        evidence.outcome
+    );
 }
