@@ -250,7 +250,7 @@ package before structural conversion; this rule admits no new segment form.
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-039-AC-12 | Through diagnostic node labeling and recorded-composite operand reconstruction, Name and nested Node segments preserve every package, path segment and ordinal. An Index, Operand or Dependency segment, directly or inside a Node segment, gives no structural key. A diagnostic keeps `<package>:[invalid path]:<ordinal>` on refusal; a recorded composite keeps `cg_composite_declaration_key` with that declaration's key as context. These consumers use `fsl_replay::structural_key`; CG contains no second structural segment converter, and its typed-node source renderer is unchanged. | Test and Inspection |
+| FR-039-AC-13 | Through diagnostic node labeling and recorded-composite operand reconstruction, Name and nested Node segments preserve every package, path segment and ordinal. An Index, Operand or Dependency segment, directly or inside a Node segment, gives no structural key. A diagnostic keeps `<package>:[invalid path]:<ordinal>` on refusal; a recorded composite keeps `cg_composite_declaration_key` with that declaration's key as context. These consumers use `fsl_replay::structural_key`; CG contains no second structural segment converter, and its typed-node source renderer is unchanged. | Test and Inspection |
 
 ## Verification
 
