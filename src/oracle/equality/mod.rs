@@ -799,7 +799,7 @@ pub(crate) fn encode_original_package(
 /// publication bounds, claim-map serialization, or an unknown Contract Runtime
 /// `#[non_exhaustive]` variant. Item-specific problems are refusals in the
 /// claim map.
-#[implements("FR-039-AC-12")]
+#[implements("FR-039-AC-13")]
 pub fn generate_composite_equality_oracles(
     package: &ContractPackageV1,
     original: Option<&CheckedPackageV2>,

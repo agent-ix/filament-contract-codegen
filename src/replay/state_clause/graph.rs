@@ -417,7 +417,7 @@ impl StateClauseReplay {
     /// [`StateClauseReplayError`] when no witness was decoded, the lock's dependencies are not
     /// admitted, FSL does not compile the unit or find the clause, the clause node is not the one
     /// FSL names, or a document or the transcript is not admitted.
-    #[implements("FR-039-AC-12")]
+    #[implements("FR-039-AC-13")]
     pub fn new_graph_invariant(
         inputs: GraphReplayInputs<'_>,
     ) -> Result<Self, StateClauseReplayError> {

@@ -642,7 +642,7 @@ impl StateClauseReplay {
     /// compile the unit or find the clause, the operation declares a parameter or a result, a
     /// state field has no playback or post-state value or its playback value is outside its range,
     /// or a document or the transcript is not admitted.
-    #[implements("FR-024-AC-72", "FR-039-AC-12")]
+    #[implements("FR-024-AC-72", "FR-039-AC-13")]
     pub fn new(inputs: StateClauseReplayInputs<'_>) -> Result<Self, StateClauseReplayError> {
         let StateClauseReplayInputs {
             run,
@@ -1231,7 +1231,7 @@ fn bind(
 
 /// One `DeclaredDomain` per state field that declares a range: the range, on `self`'s parameter
 /// node, at the field's child index among the framed object's members.
-#[implements("FR-039-AC-12")]
+#[implements("FR-039-AC-13")]
 fn declared_domains(
     package: &CheckedPackageV2,
     shape: &ClauseShape,

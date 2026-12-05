@@ -1007,7 +1007,7 @@ fn classify<'a>(
     }
 }
 
-#[implements("FR-015-AC-135", "FR-015-AC-136", "FR-039-AC-12")]
+#[implements("FR-015-AC-135", "FR-015-AC-136", "FR-039-AC-13")]
 fn classify_v2_clause<'a>(
     lookup: &mut CheckedLookup<'a>,
     clause: &'a CheckedNodeId,
