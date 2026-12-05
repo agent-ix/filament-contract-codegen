@@ -409,3 +409,11 @@ reduce AC-25's scope.
 | V2 `StateFrame` frame role for a `postcondition` whose frame grants every state field | Planned (IR-269) | All-fields-granted frame form; FR-015-AC-63 and AC-68 name this refusal shape. | `StateFrameRefused { NothingForbidden }` (`generate_state_frame_role`, FR-015-AC-63 and AC-68). |
 | Collection/graph claim whose IR-confirmed generated operation identity has no `ScalarOperation` renderer | Planned (IR-269) | Bounded collection and graph operations outside the integer renderer. | `OperationNotRendered` (`classify_claim` maps `ScalarLoweringRefusal::NoRenderer`). |
 | Collection/graph claim node refused by exact-scalar lowering as an unsupported node family | Planned (IR-269) | No-finite-encoding subpath for collection/graph nodes. | `NoFiniteEncoding` (`classify_claim` maps `ExactScalarRefusal::Unsupported`). |
+
+For FR-019-AC-55, admit the checked package of `function Small using v(n: Int[0, 9]): Boolean pure { n <= 9 }`
+under the routed lowering profile and settle three items through the public negotiation
+entry: the body root as `V2ValueClause` at its `declaration` occurrence (`unsupported`,
+`V2ValueClauseNotRendered`); the same node as `V2ScalarClaim` (`ScalarContextMismatch`,
+unchanged); and the same node as `V2ValueClause` at an `expression` occurrence
+(`ValueClauseOccurrenceMismatch`). Then settle an absent node, a non-`expression` node and a
+non-Boolean function root, each with its own typed refusal.
