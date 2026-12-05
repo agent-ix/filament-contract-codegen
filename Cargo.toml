@@ -39,9 +39,9 @@ filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent
 # replay adapter in src/replay/function.rs builds its requests from `call_site` and the crate's own
 # re-exports and goes through its `replay` entry. Cargo.lock records the selected public source.
 # These FSL crates share the evaluation-core pin used by this crate.
-fsl-replay = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
-fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
-fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
+fsl-replay = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
+fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
+fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
 filament-eval = { version = "0.1.6", git = "https://github.com/agent-ix/filament-eval", rev = "a9c5532d3c41fd179c9ff0907cdfc6f0c37c0ed0" }
 # RFC 8785 encoding for CG artifact JSON, document content hashes, and fixed-shape records.
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
@@ -62,13 +62,13 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 [dev-dependencies]
 # The temporal formula ids fsl-eval's traits take; the same revision as filament-eval.
 filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "a9c5532d3c41fd179c9ff0907cdfc6f0c37c0ed0" }
-fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
-fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
-fsl-analyze = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8", features = ["test-support"] }
-fsl-command = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
-fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
-fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
-fsl-route = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "114fee9879bad0c9dd8df76837ce1f435423cfc8" }
+fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
+fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
+fsl-analyze = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc", features = ["test-support"] }
+fsl-command = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
+fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
+fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
+fsl-route = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4a0be4ba127877c02f6b35b7516428bb0ba951fc" }
 filament-specification = { package = "filament-specification-qualification", version = "0.1.1", git = "https://github.com/agent-ix/filament-specification", rev = "3bb70de46a17a2943eb746c4bb7f89f74342d4af" }
 filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-ir", rev = "9767204c1a1a656fec28ba9b45bf65a4d81e153a", features = ["test-support"] }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
