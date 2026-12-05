@@ -41,7 +41,7 @@ fn meter() -> Meter {
         unit_edges: ceiling,
         value_occurrences: ceiling,
         work_units: ceiling,
-        result_units: ceiling,
+        result_units: ceiling, projection_bytes: u64::MAX,
     })
 }
 

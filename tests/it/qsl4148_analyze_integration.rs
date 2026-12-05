@@ -226,6 +226,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
                 value_occurrences: 1 << 20,
                 work_units: 1 << 30,
                 result_units: 1 << 30,
+                projection_bytes: u64::MAX,
             },
             emit: fsl_package::EmitLimits::fixture(),
         },

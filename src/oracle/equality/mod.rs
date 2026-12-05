@@ -4300,7 +4300,7 @@ fn deep_matches_shallow() {
             scale_expansion: u64::MAX, text_input_bytes: u64::MAX,
             text_scalars: u64::MAX, normalized_scalars: u64::MAX,
             unit_edges: u64::MAX, value_occurrences: u64::MAX,
-            work_units: u64::MAX, result_units: u64::MAX,
+            work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX,
         };
         let actual = oracle_test0(&deep, &deep_value, &deep_value, &mut exact::Meter::new(limits));
         let expected = shallow.check_equality(

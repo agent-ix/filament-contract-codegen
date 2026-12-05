@@ -1278,7 +1278,7 @@ fn make_campaign_harness(
     }
     calls.push_str("}\n");
     if modules.contains("use filament_exact as rt;") {
-        modules.push_str("\nfn live_meter() -> filament_exact::Meter {\n    filament_exact::Meter::new(filament_exact::ScalarLimits {\n        integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,\n        text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,\n        unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,\n        result_units: u64::MAX,\n    })\n}\n");
+        modules.push_str("\nfn live_meter() -> filament_exact::Meter {\n    filament_exact::Meter::new(filament_exact::ScalarLimits {\n        integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,\n        text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,\n        unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,\n        result_units: u64::MAX, projection_bytes: u64::MAX,\n    })\n}\n");
     }
     modules.push_str(&calls);
     Ok(modules)

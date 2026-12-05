@@ -40,6 +40,7 @@ filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent
 # re-exports and goes through its `replay` entry. Cargo.lock records the selected public source.
 # These FSL crates share the evaluation-core pin used by this crate.
 fsl-replay = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "38f34d1dd2d51cf35b4c1d253643fdfe9bf2ad31" }
+fsl-model-intake = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "38f34d1dd2d51cf35b4c1d253643fdfe9bf2ad31" }
 fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "38f34d1dd2d51cf35b4c1d253643fdfe9bf2ad31" }
 fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "38f34d1dd2d51cf35b4c1d253643fdfe9bf2ad31" }
 filament-eval = { version = "0.1.6", git = "https://github.com/agent-ix/filament-eval", rev = "ba51a6841c767d7a1c35fce97c9dd523e5a8c570" }

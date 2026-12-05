@@ -124,7 +124,7 @@ fn integer_add_refuses_a_result_leaving_its_declared_domain() {
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
-        result_units: u64::MAX,
+        result_units: u64::MAX, projection_bytes: u64::MAX,
     });
     let outcome = integer_add(
         &Integer::from(1000_i64),
@@ -1386,7 +1386,7 @@ fn tc_024_operand_width_mismatch_is_a_typed_stop_before_any_charge() {
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
-        result_units: u64::MAX,
+        result_units: u64::MAX, projection_bytes: u64::MAX,
     });
     let (narrow, wide) = (IeeeValue::binary32(0), IeeeValue::binary64(0));
     assert_eq!(

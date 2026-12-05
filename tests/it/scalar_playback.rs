@@ -771,9 +771,10 @@ fn original_renderer_limits_are_retained_with_genuine_routed_source() {
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
             result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         }
     );
-    assert!(harness.rust.contents.contains("rt::Meter::new(rt::ScalarLimits {\ninteger_bits: u64::MAX,\ndecimal_digits: u64::MAX,\nscale_expansion: u64::MAX,\ntext_input_bytes: u64::MAX,\ntext_scalars: u64::MAX,\nnormalized_scalars: u64::MAX,\nunit_edges: u64::MAX,\nvalue_occurrences: u64::MAX,\nwork_units: u64::MAX,\nresult_units: u64::MAX,\n})"));
+    assert!(harness.rust.contents.contains("rt::Meter::new(rt::ScalarLimits {\ninteger_bits: u64::MAX,\ndecimal_digits: u64::MAX,\nscale_expansion: u64::MAX,\ntext_input_bytes: u64::MAX,\ntext_scalars: u64::MAX,\nnormalized_scalars: u64::MAX,\nunit_edges: u64::MAX,\nvalue_occurrences: u64::MAX,\nwork_units: u64::MAX,\nresult_units: u64::MAX, projection_bytes: u64::MAX,\n})"));
     assert_eq!(
         harness
             .identity

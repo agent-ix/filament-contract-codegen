@@ -802,6 +802,7 @@ mod tests {
                         value_occurrences: 1 << 20,
                         work_units: 1 << 20,
                         result_units: 1 << 20,
+                        projection_bytes: u64::MAX,
                     },
                     emit: fsl_package::EmitLimits::new(1 << 20),
                 },

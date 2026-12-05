@@ -297,6 +297,7 @@ mod tests {
             value_occurrences: 10000,
             work_units: 10000,
             result_units: 10000,
+            projection_bytes: u64::MAX,
         }
     }
 

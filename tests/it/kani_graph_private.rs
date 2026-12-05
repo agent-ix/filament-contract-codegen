@@ -340,6 +340,7 @@ pub(crate) fn scalar_limits() -> ScalarLimits {
         value_occurrences: seed,
         work_units: seed,
         result_units: seed,
+        projection_bytes: u64::MAX,
     }
 }
 

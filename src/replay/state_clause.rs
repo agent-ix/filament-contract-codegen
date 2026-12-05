@@ -271,6 +271,8 @@ pub enum StateClauseReplayError {
     Dependencies(DependencyLockError),
     /// FSL could not compile the unit or find the clause in it.
     CallSite(Box<CallSiteRefusal>),
+    /// FCD package documents were refused before locating or replaying the clause.
+    ModelIntake(Box<fsl_model_intake::ModelRefusal>),
     /// A qualified name built from the operation's identifiers is not admitted.
     Name(EmptyQualifiedName),
     /// The harness text would change the witness transcript's field boundaries.
@@ -363,6 +365,7 @@ impl fmt::Display for StateClauseReplayError {
             }
             Self::Dependencies(cause) => cause.fmt(f),
             Self::CallSite(refusal) => write!(f, "the clause was not located: {refusal}"),
+            Self::ModelIntake(cause) => write!(f, "model package intake was refused: {cause:?}"),
             Self::Name(cause) => write!(f, "the operation's name is not admitted: {cause}"),
             Self::Transcript(cause) => write!(f, "the witness transcript is not admitted: {cause}"),
             Self::Envelope(cause) => write!(f, "the envelope is not admitted: {cause}"),
@@ -437,6 +440,7 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
             | StateClauseReplayError::ClauseSelectionMismatch => Self::CgDefect,
             StateClauseReplayError::Dependencies(cause) => cause.into(),
             StateClauseReplayError::CallSite(refusal) => refusal.as_ref().into(),
+            StateClauseReplayError::ModelIntake(_) => Self::CgDefect,
             StateClauseReplayError::RawPackage(_)
             | StateClauseReplayError::Name(_)
             | StateClauseReplayError::Transcript(_)
@@ -662,6 +666,10 @@ impl StateClauseReplay {
         } = inputs;
         let (run, dependencies, clocks) =
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
+        let model_packages = crate::replay::intake::package_input(
+            packages.iter().map(|package| package.bytes.as_slice()),
+        )
+        .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
         let located = crate::call_site_context()
             .call_site(
                 run.source.source_identity(),
@@ -670,7 +678,7 @@ impl StateClauseReplay {
                     &run.source.identity,
                     &run.source.bytes,
                 ),
-                packages.iter().map(|package| package.bytes.as_slice()),
+                &model_packages,
                 &dependencies,
                 &clocks,
                 &clause,
@@ -788,7 +796,9 @@ impl StateClauseReplay {
     /// As [`Self::replay_through`].
     pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
         let replay_limits = self.replay_limits;
-        self.replay_through(|wire, envelope| replay_state_clause(wire, envelope, replay_limits))
+        self.replay_through(|wire, packages, envelope| {
+            replay_state_clause(wire, packages, envelope, replay_limits)
+        })
     }
 
     /// Admits the envelope and hands the request and the envelope to `executor`, returning the
@@ -803,17 +813,26 @@ impl StateClauseReplay {
         self,
         executor: impl FnOnce(
             ReplayRequestWire,
+            &fsl_model_intake::ModelPackageInput,
             &WitnessEnvelope<StateClauseCounterexample>,
         ) -> Result<StateClauseReplayResult, ReplayRefusal>,
     ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
         let mut packet = self.packet;
         let envelope = WitnessEnvelope::reconstruct(packet.clone(), self.replay_limits)
             .map_err(StateClauseReplayError::Envelope)?;
-        let derived = derive_state_clause_witness(self.wire.clone(), &envelope, self.replay_limits);
+        let model_packages =
+            crate::replay::intake::package_input(self.wire.documents.iter().map(Vec::as_slice))
+                .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
+        let derived = derive_state_clause_witness(
+            self.wire.clone(),
+            &model_packages,
+            &envelope,
+            self.replay_limits,
+        );
         carry_derived_witness(&mut packet, derived)?;
         let envelope = WitnessEnvelope::reconstruct(packet, self.replay_limits)
             .map_err(StateClauseReplayError::Envelope)?;
-        executor(self.wire, &envelope)
+        executor(self.wire, &model_packages, &envelope)
             .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
     }
 }

@@ -497,7 +497,7 @@ fn meter() -> rt::Meter {
     rt::Meter::new(rt::ScalarLimits {
         integer_bits: ceiling, decimal_digits: ceiling, scale_expansion: ceiling,
         text_input_bytes: ceiling, text_scalars: ceiling, normalized_scalars: ceiling,
-        unit_edges: ceiling, value_occurrences: ceiling, work_units: ceiling, result_units: ceiling,
+        unit_edges: ceiling, value_occurrences: ceiling, work_units: ceiling, result_units: ceiling, projection_bytes: u64::MAX,
     })
 }
 "#;

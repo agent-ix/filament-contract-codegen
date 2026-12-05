@@ -64,7 +64,7 @@ fn original_red_green_truth_table_agrees_with_owner_and_counters() {
                 unit_edges: u64::MAX,
                 value_occurrences: u64::MAX,
                 work_units,
-                result_units: u64::MAX,
+                result_units: u64::MAX, projection_bytes: u64::MAX,
             };
             let mut direct_meter = Meter::new(limits);
             let direct = compare_enum(operator, red, right, &mut direct_meter)

@@ -1234,7 +1234,7 @@ mod {module} {{\n\
             unit_edges: u64::MAX,\n\
             value_occurrences: u64::MAX,\n\
             work_units: u64::MAX,\n\
-            result_units: u64::MAX,\n\
+            result_units: u64::MAX, projection_bytes: u64::MAX,\n\
         }});\n\
         let outcome = {symbol}({call_args}, &mut meter);\n\
         let exact: i128 = {exact};\n\

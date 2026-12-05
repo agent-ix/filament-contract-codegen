@@ -277,7 +277,7 @@ use filament_exact as rt;
 const LIMITS: rt::ScalarLimits = rt::ScalarLimits {
     integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096,
     text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096,
-    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096,
+    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096, projection_bytes: u64::MAX,
 };
 fn check(oracle: impl Fn(rt::IeeeValue, rt::IeeeValue, &mut rt::Meter) -> Result<rt::Outcome<bool>, String>, comparison: rt::IeeeComparison, narrow: bool) {
     let bits = if narrow {
@@ -294,7 +294,7 @@ fn check(oracle: impl Fn(rt::IeeeValue, rt::IeeeValue, &mut rt::Meter) -> Result
         (6, 7, false, true, false), (7, 6, false, false, false),
     ] {
         let expected = match comparison { rt::IeeeComparison::NumericEqual => equal, rt::IeeeComparison::TotalOrder => ordered, rt::IeeeComparison::BitIdentical => identical, _ => panic!("unexpected owner comparison") };
-        for limits in [LIMITS, rt::ScalarLimits { work_units: 0, ..LIMITS }, rt::ScalarLimits { result_units: 0, ..LIMITS }] {
+        for limits in [LIMITS, rt::ScalarLimits { work_units: 0, ..LIMITS }, rt::ScalarLimits { result_units: 0, projection_bytes: u64::MAX, ..LIMITS }] {
             let mut direct_meter = rt::Meter::new(limits);
             let mut generated_meter = rt::Meter::new(limits);
             let direct = rt::compare_ieee(comparison, value(bits[a]), value(bits[b]), &mut direct_meter).unwrap();
@@ -530,7 +530,7 @@ fn values_and_ledgers() {
     let operand = context.unit_table().resolve(quantity).unwrap();
     assert_eq!(operand.quantity().unit(), carried.unit());
     let limits = rt::ScalarLimits { integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096, text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096, unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096 };
-    for budget in [limits, rt::ScalarLimits { work_units: 0, ..limits }, rt::ScalarLimits { result_units: 0, ..limits }] {
+    for budget in [limits, rt::ScalarLimits { work_units: 0, ..limits }, rt::ScalarLimits { result_units: 0, projection_bytes: u64::MAX, ..limits }] {
         let mut direct_meter = rt::Meter::new(budget);
         let mut generated_meter = rt::Meter::new(budget);
         let direct = owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &mut direct_meter).unwrap();

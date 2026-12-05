@@ -1379,7 +1379,7 @@ fn tc_044_mixed_division_connective_retain_denial_is_typed() {
     let checks = format!(
         "#[test]\nfn completed_and_denied() {{
             assert_eq!({completed}, rt::Outcome::Completed(true));
-            let mut limited = rt::Meter::new(rt::ScalarLimits {{ result_units: 3, ..UNLIMITED }});
+            let mut limited = rt::Meter::new(rt::ScalarLimits {{ result_units: 3, projection_bytes: u64::MAX, ..UNLIMITED }});
             match {denied} {{
                 rt::Outcome::Incomplete(stop) => assert_eq!(stop.charge_point, rt::ChargePoint::BooleanResultRetain),
                 other => panic!(\"expected denied Boolean retain, got {{other:?}}\"),
@@ -1408,7 +1408,7 @@ const UNLIMITED: rt::ScalarLimits = rt::ScalarLimits {
     unit_edges: u64::MAX,
     value_occurrences: u64::MAX,
     work_units: u64::MAX,
-    result_units: u64::MAX,
+    result_units: u64::MAX, projection_bytes: u64::MAX,
 };
 
 fn meter() -> rt::Meter {
@@ -1909,7 +1909,7 @@ fn tc_044_native_connectives_retain_only_completed_results() {
         if label == "right_unreached" {
             writeln!(
                 checks,
-                "#[test]\nfn retain_denied() {{\n    let mut meter = rt::Meter::new(rt::ScalarLimits {{ result_units: 0, ..UNLIMITED }});\n    let outcome = {};\n    match outcome {{\n        rt::Outcome::Incomplete(incomplete) => assert_eq!(incomplete.charge_point, rt::ChargePoint::BooleanResultRetain),\n        other => panic!(\"expected a denied retain charge: {{other:?}}\"),\n    }}\n    assert_eq!(meter.consumed(rt::LimitKind::ResultUnits), 0);\n    assert!(meter.admitted_charges().is_empty());\n}}\n",
+                "#[test]\nfn retain_denied() {{\n    let mut meter = rt::Meter::new(rt::ScalarLimits {{ result_units: 0, projection_bytes: u64::MAX, ..UNLIMITED }});\n    let outcome = {};\n    match outcome {{\n        rt::Outcome::Incomplete(incomplete) => assert_eq!(incomplete.charge_point, rt::ChargePoint::BooleanResultRetain),\n        other => panic!(\"expected a denied retain charge: {{other:?}}\"),\n    }}\n    assert_eq!(meter.consumed(rt::LimitKind::ResultUnits), 0);\n    assert!(meter.admitted_charges().is_empty());\n}}\n",
                 call(&format!("crate::{module}"), &source, &arguments, "&mut meter")
             )
             .unwrap();
@@ -2000,7 +2000,7 @@ fn tc_044_pure_connective_subtrees_retain_within_a_metered_root() {
             &arguments,
             "&mut meter",
         );
-        writeln!(checks, "#[test]\nfn pure_{label}() {{\n    for budget in 0..={expected_retains} {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ result_units: budget, ..UNLIMITED }});\n        let outcome = {invocation};\n        if budget == {expected_retains} {{\n            assert_eq!(outcome, rt::Outcome::Completed(false), \"{label}: all completed connectives retain\");\n        }} else {{\n            match outcome {{\n                rt::Outcome::Incomplete(stop) => assert_eq!(stop.charge_point, rt::ChargePoint::BooleanResultRetain),\n                other => panic!(\"{label}: budget {{budget}} must deny a connective retain: {{other:?}}\"),\n            }}\n        }}\n        assert_eq!(meter.consumed(rt::LimitKind::ResultUnits), budget, \"{label}: no retention after a child stop\");\n        assert_eq!(meter.admitted_charges().len() as u64, budget);\n        assert!(meter.admitted_charges().iter().all(|charge| charge.point == rt::ChargePoint::BooleanResultRetain), \"{label}: unreachable right arithmetic must charge nothing\");\n    }}\n}}\n").unwrap();
+        writeln!(checks, "#[test]\nfn pure_{label}() {{\n    for budget in 0..={expected_retains} {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ result_units: budget, projection_bytes: u64::MAX, ..UNLIMITED }});\n        let outcome = {invocation};\n        if budget == {expected_retains} {{\n            assert_eq!(outcome, rt::Outcome::Completed(false), \"{label}: all completed connectives retain\");\n        }} else {{\n            match outcome {{\n                rt::Outcome::Incomplete(stop) => assert_eq!(stop.charge_point, rt::ChargePoint::BooleanResultRetain),\n                other => panic!(\"{label}: budget {{budget}} must deny a connective retain: {{other:?}}\"),\n            }}\n        }}\n        assert_eq!(meter.consumed(rt::LimitKind::ResultUnits), budget, \"{label}: no retention after a child stop\");\n        assert_eq!(meter.admitted_charges().len() as u64, budget);\n        assert!(meter.admitted_charges().iter().all(|charge| charge.point == rt::ChargePoint::BooleanResultRetain), \"{label}: unreachable right arithmetic must charge nothing\");\n    }}\n}}\n").unwrap();
         modules.push((module, source));
     }
     run_crate("pure-retain", &modules, &checks);

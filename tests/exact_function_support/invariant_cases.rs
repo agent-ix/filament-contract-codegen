@@ -225,7 +225,7 @@ fn meter() -> Meter {
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
-        result_units: u64::MAX,
+        result_units: u64::MAX, projection_bytes: u64::MAX,
     })
 }
 fn counters(meter: &Meter) -> Vec<u64> {

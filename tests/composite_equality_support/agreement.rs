@@ -61,7 +61,7 @@ macro_rules! shared_helpers {
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
-            result_units: u64::MAX,
+            result_units: u64::MAX, projection_bytes: u64::MAX,
         };
 
         /// `ScalarLimitsV1` in field order.
@@ -76,7 +76,7 @@ macro_rules! shared_helpers {
                 unit_edges: v[6],
                 value_occurrences: v[7],
                 work_units: v[8],
-                result_units: v[9],
+                result_units: v[9], projection_bytes: u64::MAX,
             }
         }
 

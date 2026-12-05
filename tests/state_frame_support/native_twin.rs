@@ -420,6 +420,7 @@ fn limits(seed: u64) -> ScalarLimits {
         value_occurrences: seed,
         work_units: seed,
         result_units: seed,
+        projection_bytes: u64::MAX,
     }
 }
 

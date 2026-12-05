@@ -314,6 +314,8 @@ pub enum FrameReplayError {
     Dependencies(DependencyLockError),
     /// FSL could not compile the unit or find the operation's frame in it.
     CallSite(Box<CallSiteRefusal>),
+    /// FCD package documents were refused before locating or replaying the frame.
+    ModelIntake(Box<fsl_model_intake::ModelRefusal>),
     /// A qualified name built from the operation's identifiers is not admitted.
     Name(EmptyQualifiedName),
     /// The harness text would change the witness transcript's field boundaries.
@@ -375,6 +377,7 @@ impl fmt::Display for FrameReplayError {
             Self::SelectedTarget(member) => write!(f, "selected frame target: {member}"),
             Self::Dependencies(cause) => cause.fmt(f),
             Self::CallSite(refusal) => write!(f, "the operation was not located: {refusal}"),
+            Self::ModelIntake(cause) => write!(f, "model package intake was refused: {cause:?}"),
             Self::Name(cause) => write!(f, "the operation's name is not admitted: {cause}"),
             Self::Transcript(cause) => write!(f, "the witness transcript is not admitted: {cause}"),
             Self::Envelope(cause) => write!(f, "the envelope is not admitted: {cause}"),
@@ -436,6 +439,7 @@ impl<'a> From<&'a FrameReplayError> for ReplaySettlement<'a> {
             FrameReplayError::SelectedTarget(_) => Self::CgDefect,
             FrameReplayError::Dependencies(cause) => cause.into(),
             FrameReplayError::CallSite(refusal) => refusal.as_ref().into(),
+            FrameReplayError::ModelIntake(_) => Self::CgDefect,
             FrameReplayError::RawPackage(_)
             | FrameReplayError::Name(_)
             | FrameReplayError::Transcript(_)
@@ -765,6 +769,10 @@ impl FrameReplay {
         let (check_text, values) = decoded_state(&harness, &playback, limits)?;
         let (run, dependencies, clocks) = run.admit().map_err(FrameReplayError::Dependencies)?;
         let replay_limits = run.replay_limits;
+        let model_packages = crate::replay::intake::package_input(
+            packages.iter().map(|package| package.bytes.as_slice()),
+        )
+        .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
         let located = crate::call_site_context()
             .call_site(
                 run.source.source_identity(),
@@ -773,7 +781,7 @@ impl FrameReplay {
                     &run.source.identity,
                     &run.source.bytes,
                 ),
-                packages.iter().map(|package| package.bytes.as_slice()),
+                &model_packages,
                 &dependencies,
                 &clocks,
                 &operation,
@@ -939,9 +947,14 @@ impl FrameReplay {
         }
         let envelope = WitnessEnvelope::reconstruct(packet, replay_limits)
             .map_err(FrameReplayError::Envelope)?;
-        replay_frame(wire, &envelope, replay_limits).map_err(|refusal| FrameReplayError::Refused {
-            refusal: Box::new(refusal),
-            unranged,
+        let model_packages =
+            crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
+                .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
+        replay_frame(wire, &model_packages, &envelope, replay_limits).map_err(|refusal| {
+            FrameReplayError::Refused {
+                refusal: Box::new(refusal),
+                unranged,
+            }
         })
     }
 }
