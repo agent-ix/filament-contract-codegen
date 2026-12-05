@@ -80,6 +80,7 @@ fn touches_kani(path: &str) -> bool {
         "tests/checked_package_support/draft_rows.rs",
         "tests/checked_package_support/rekey.rs",
         "tests/checked_package_support/temporal.rs",
+        "tests/checked_package_support/use_locations.rs",
         "Cargo.toml",
         "build.rs",
         "Cargo.lock",

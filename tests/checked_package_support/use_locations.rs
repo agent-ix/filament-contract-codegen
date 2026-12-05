@@ -5,7 +5,8 @@
 //! named claim root (FSpec FR-322). The fixture builders author the graph and the claim
 //! names, so the rows are derived from them here, by the same walk the contract-IR
 //! fixtures use (filament-contract-ir tests/it/support/use_location_inputs.rs, at the
-//! pinned revision); the reader still validates every row.
+//! pinned revision). Besides the rows, it writes the source facts they name (source_map
+//! regions, node occurrences and temporal_intervals); the reader still validates every row.
 
 use filament_contract_model::CheckedNodeId;
 use serde_json::{json, Value};
@@ -102,6 +103,10 @@ fn walk(
 
 /// Build the use-location rows, and the source facts they name, for the fixture's claim roots.
 pub fn author_use_locations(package: &mut Value) {
+    // A producer that already emitted rows (an FSL-built package) is never overwritten.
+    if package["checked_term_data"]["use_locations"].is_array() {
+        return;
+    }
     let Some(nodes) = package["semantic_graph"]["nodes"].as_array() else {
         return;
     };
@@ -291,10 +296,10 @@ pub fn author_use_locations(package: &mut Value) {
                 .or_insert(0_u64);
             rows.push(json!({"root":root,"visit":visit,"application":node["node_id"],"occurrence":occurrence,"term_ordinal":*count,"region":region,"location":{"up":0,"down":[]}}));
             *count += 1;
-            reached.push((at, occurrence, region, table, name_index));
+            reached.push((at, occurrence, region));
         }
     }
-    for (at, occurrence, region, table, name_index) in reached {
+    for (at, occurrence, region) in reached {
         // An owner with no source entry yet has the empty placeholder region
         // of `occurrence_region`; no source map may carry it, and a later
         // rebuild, once the owner has its source, gives the row a real one.
@@ -364,7 +369,6 @@ pub fn author_use_locations(package: &mut Value) {
             }
             package["source_map"].as_array_mut().unwrap().push(entry);
         }
-        let _ = (table, name_index);
     }
     let mut interval_rows = Vec::new();
     for formula in rows
