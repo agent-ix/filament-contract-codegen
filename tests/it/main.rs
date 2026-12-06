@@ -47,9 +47,9 @@ pub(crate) const fn unbounded_decode_limits() -> filament_contract_codegen::Witn
     }
 }
 
-pub(crate) fn empty_model_packages() -> fsl_model_intake::ModelPackageInput {
-    fsl_model_intake::ModelPackageInput::new()
-}
+#[path = "../common/empty_model_packages.rs"]
+mod model_packages_support;
+pub(crate) use model_packages_support::empty_model_packages;
 
 pub(crate) fn model_packages<'a>(
     documents: impl IntoIterator<Item = &'a [u8]>,
