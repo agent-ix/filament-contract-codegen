@@ -78,7 +78,7 @@ pub fn compile_source(source: &str) -> AdmittedCompilation {
             path: "composite-agreement.native",
             bytes: source.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),

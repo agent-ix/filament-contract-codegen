@@ -19,7 +19,8 @@ pub fn compile(
             path: "enum-comparison.native",
             bytes: source.as_bytes(),
         },
-        [document.as_bytes()],
+        &fsl_model_intake::package_input([document.as_bytes()])
+            .expect("the model document is valid"),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),

@@ -32,7 +32,7 @@ fn compiled(parameters: &str, result: &str, expression: &str) -> CheckedPackageV
             path: "scalar-literals.native",
             bytes: source.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),

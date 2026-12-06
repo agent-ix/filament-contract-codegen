@@ -23,7 +23,7 @@ fn genuine_inline_integer_literals_generate_and_wrong_descriptor_refuses() {
             path: "inline-integer-equality.native",
             bytes: SOURCE.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),

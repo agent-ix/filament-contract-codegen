@@ -296,7 +296,12 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
         replay_limits: limits,
     };
     let completed = completed_sum(&fixture);
-    let genuine = fsl_replay::replay_operator_parity(wire.clone(), claim.clone(), limits);
+    let genuine = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        claim.clone(),
+        limits,
+    );
     assert!(completed.settlement(&sent, Some(&genuine)).is_ok());
 
     let node = |package: &str| {
@@ -334,7 +339,12 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
             }
             _ => unreachable!(),
         }
-        let report = fsl_replay::replay_operator_parity(changed_wire, changed, limits);
+        let report = fsl_replay::replay_operator_parity(
+            changed_wire,
+            &crate::empty_model_packages(),
+            changed,
+            limits,
+        );
         assert_ne!(report.claim(), genuine.claim(), "member {member} differs");
         assert!(
             matches!(
@@ -355,7 +365,12 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
 fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
     let fixture = sum_fixture();
     let (wire, claim, limits) = genuine_request(&fixture);
-    let control = fsl_replay::replay_operator_parity(wire.clone(), claim.clone(), limits);
+    let control = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        claim.clone(),
+        limits,
+    );
     assert!(matches!(
         control.result(),
         OperatorParityResult::Agrees { .. }
@@ -379,7 +394,12 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
     for (member, changed_node) in nodes.into_iter().enumerate() {
         let mut changed = claim.clone();
         changed.node = changed_node;
-        let report = fsl_replay::replay_operator_parity(wire.clone(), changed, limits);
+        let report = fsl_replay::replay_operator_parity(
+            wire.clone(),
+            &crate::empty_model_packages(),
+            changed,
+            limits,
+        );
         assert!(
             matches!(
                 scalar_identity(&report),
@@ -401,7 +421,8 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         None,
         wire.obligation_identity.ordinal() + 1,
     );
-    let report = fsl_replay::replay_operator_parity(stale, claim, limits);
+    let report =
+        fsl_replay::replay_operator_parity(stale, &crate::empty_model_packages(), claim, limits);
     assert!(matches!(
         scalar_identity(&report),
         ScalarIdentityMismatch::Obligation { .. }
@@ -542,7 +563,8 @@ fn draw_order_is_kept_and_unrelated_enclosing_parameters_are_excluded() {
     };
     assert_eq!((left.value, right.value), (3, 15));
     assert!(matches!(
-        fsl_replay::replay_operator_parity(wire, claim, limits).result(),
+        fsl_replay::replay_operator_parity(wire, &crate::empty_model_packages(), claim, limits)
+            .result(),
         OperatorParityResult::Agrees { .. }
     ));
 }
@@ -566,7 +588,13 @@ fn invented_membership_is_refused_before_identity_comparison() {
     remint(&mut control_wire, &claim);
     assert!(
         matches!(
-            fsl_replay::replay_operator_parity(control_wire, claim.clone(), limits).result(),
+            fsl_replay::replay_operator_parity(
+                control_wire,
+                &crate::empty_model_packages(),
+                claim.clone(),
+                limits
+            )
+            .result(),
             OperatorParityResult::Agrees { .. }
         ),
         "the reminted genuine claim is accepted"
@@ -610,7 +638,12 @@ fn invented_membership_is_refused_before_identity_comparison() {
         }
         let mut changed_wire = wire.clone();
         remint(&mut changed_wire, &changed);
-        let report = fsl_replay::replay_operator_parity(changed_wire, changed, limits);
+        let report = fsl_replay::replay_operator_parity(
+            changed_wire,
+            &crate::empty_model_packages(),
+            changed,
+            limits,
+        );
         let mismatch = scalar_identity(&report);
         let expected = match member {
             0 => matches!(mismatch, ScalarIdentityMismatch::Occurrence { .. }),

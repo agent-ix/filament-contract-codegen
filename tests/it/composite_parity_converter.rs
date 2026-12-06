@@ -69,7 +69,13 @@ fn public_report(
         &claim,
         CompositeEvidence::Falsified(Box::new(evidence.clone())),
     );
-    let report = replay_composite_parity(wire, claim, evidence, replay_limits);
+    let report = replay_composite_parity(
+        wire,
+        &crate::empty_model_packages(),
+        claim,
+        evidence,
+        replay_limits,
+    );
     (sent, report)
 }
 
@@ -91,7 +97,7 @@ fn public_composite_fixture() -> PublicCompositeFixture {
             path: "ir666.native",
             bytes: source,
         },
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
@@ -517,6 +523,7 @@ fn tc_048_verified_public_rows_keep_their_fsl_terminal_values() {
         );
         let report = settle_verified_shadow(
             fixture.wire.clone(),
+            &crate::empty_model_packages(),
             fixture.claim.clone(),
             verified,
             ReplayLimits::default(),
@@ -586,6 +593,7 @@ fn tc_041_bound_prepare_refusal_precedes_disagreed() {
     );
     let report = replay_composite_parity(
         wire,
+        &crate::empty_model_packages(),
         claim,
         evidence,
         ReplayLimits::default().with_input_bytes(1),
@@ -635,7 +643,13 @@ fn tc_048_falsified_report_requires_every_sent_identity_member() {
         &claim,
         CompositeEvidence::Falsified(Box::new(evidence.clone())),
     );
-    let report = replay_composite_parity(wire, claim, evidence, ReplayLimits::default());
+    let report = replay_composite_parity(
+        wire,
+        &crate::empty_model_packages(),
+        claim,
+        evidence,
+        ReplayLimits::default(),
+    );
     let bound = composite_parity_terminal_value(&sent, Some(&report)).unwrap();
     assert!(matches!(
         bound.result(),
@@ -770,7 +784,13 @@ fn tc_048_changed_request_binds_to_its_actual_sent_identity() {
         &claim,
         CompositeEvidence::Falsified(Box::new(evidence.clone())),
     );
-    let report = replay_composite_parity(wire, claim, evidence, ReplayLimits::default());
+    let report = replay_composite_parity(
+        wire,
+        &crate::empty_model_packages(),
+        claim,
+        evidence,
+        ReplayLimits::default(),
+    );
     let bound = composite_parity_terminal_value(&sent, Some(&report)).unwrap();
     assert!(matches!(
         bound.result(),
@@ -798,7 +818,13 @@ fn tc_048_native_cause_is_part_of_the_bound_observation() {
         &claim,
         CompositeEvidence::Falsified(Box::new(evidence.clone())),
     );
-    let report = replay_composite_parity(wire, claim, evidence, ReplayLimits::default());
+    let report = replay_composite_parity(
+        wire,
+        &crate::empty_model_packages(),
+        claim,
+        evidence,
+        ReplayLimits::default(),
+    );
     let bound = composite_parity_terminal_value(&sent, Some(&report)).unwrap();
     let CompositeParityResult::GeneratedFault { native } = bound.result() else {
         panic!("expected F-2, got {:?}", bound.result());
@@ -886,7 +912,13 @@ fn tc_048_verified_report_requires_success_count_and_refinement() {
         &claim,
         CompositeEvidence::Verified(verified),
     );
-    let report = settle_verified_shadow(wire, claim, verified, ReplayLimits::default());
+    let report = settle_verified_shadow(
+        wire,
+        &crate::empty_model_packages(),
+        claim,
+        verified,
+        ReplayLimits::default(),
+    );
     let bound = verified_shadow_terminal_value(&sent, Some(&report)).unwrap();
     assert!(matches!(
         bound.result(),
@@ -944,6 +976,7 @@ fn tc_048_verified_prepare_refusal_passes_through() {
     );
     let report = settle_verified_shadow(
         fixture.wire,
+        &crate::empty_model_packages(),
         fixture.claim,
         verified,
         ReplayLimits::default().with_input_bytes(1),
@@ -1152,6 +1185,7 @@ fn tc_048_each_strength_settles_to_the_terminal_value_fsl_reports() {
         );
         let report = settle_verified_shadow(
             fixture.wire.clone(),
+            &crate::empty_model_packages(),
             fixture.claim.clone(),
             verified,
             ReplayLimits::default(),

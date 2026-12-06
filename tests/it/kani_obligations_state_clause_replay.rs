@@ -557,7 +557,13 @@ fn direct(replay: StateClauseReplay) -> StateClauseReplayResult {
     let replay_limits = replay.replay_limits();
     let envelope = WitnessEnvelope::reconstruct(replay.packet, replay_limits)
         .expect("a complete packet reconstructs");
-    replay_state_clause(replay.wire, &envelope, replay_limits).expect("FSL settles the replay")
+    replay_state_clause(
+        replay.wire,
+        &crate::empty_model_packages(),
+        &envelope,
+        replay_limits,
+    )
+    .expect("FSL settles the replay")
 }
 
 /// The violating run: the debiting subject takes `balance` from 5 to 4.
@@ -700,7 +706,7 @@ fn tc_035_missing_packet_members_stop_before_replay() {
     replay
         .replay_through(|wire, envelope| {
             calls += 1;
-            replay_state_clause(wire, envelope, limits)
+            replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits)
         })
         .expect("present trace position with no value is admitted");
     assert_eq!(calls, 1);

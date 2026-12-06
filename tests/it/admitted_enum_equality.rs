@@ -22,7 +22,7 @@ fn foreign_context() -> fsl_replay::AdmittedCompilation {
             path: "foreign-enums.native",
             bytes: fixture::SOURCE.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),

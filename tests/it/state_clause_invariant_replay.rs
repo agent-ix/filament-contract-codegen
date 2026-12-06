@@ -487,7 +487,7 @@ fn through(replay: StateClauseReplay) -> (Value, String, StateClauseReplayResult
                 snapshots[0]["populations"][0]["objects"][0]["fields"].clone(),
                 witness.transcript().to_owned(),
             ));
-            replay_state_clause(wire, envelope, limits)
+            replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits)
         })
         .expect("FSL settles the replay");
     let (fields, transcript) = captured.into_inner().expect("the executor ran");
@@ -737,7 +737,8 @@ fn tc_035_invariant_replay_returns_the_executor_result_unchanged() {
         let through = fixture
             .built(&twin, CLAUSE, &[value])
             .replay_through(|wire, envelope| {
-                let result = replay_state_clause(wire, envelope, limits);
+                let result =
+                    replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits);
                 direct.set(Some(()));
                 result
             })
@@ -1099,7 +1100,7 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
                     *bytes = document.to_string().into_bytes();
                 }
             }
-            replay_state_clause(wire, envelope, limits)
+            replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits)
         })
         .err()
         .expect("FSL refuses the wrong anchor");

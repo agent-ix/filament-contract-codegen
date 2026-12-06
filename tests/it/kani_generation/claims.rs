@@ -23,7 +23,7 @@ fn checked_source(source: &str) -> filament_contract_model::CheckedPackageV2 {
             path: "implication.native",
             bytes: source.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),

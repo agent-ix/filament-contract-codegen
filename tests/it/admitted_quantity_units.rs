@@ -37,7 +37,7 @@ fn compile() -> AdmittedCompilation {
             path: "quantity-owner.native",
             bytes: SOURCE.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
@@ -225,7 +225,7 @@ fn nested_quantity_stays_unsupported_with_owner_metadata_and_healthy_unions() {
                 .replace("function healthy", "function foreign_healthy")
                 .as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),

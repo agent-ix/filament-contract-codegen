@@ -581,7 +581,7 @@ fn integer_scalar(operation_identity: &str) -> KaniForm {
                 path: "selected-add.native",
                 bytes: source.as_bytes(),
             },
-            [],
+            &crate::empty_model_packages(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
