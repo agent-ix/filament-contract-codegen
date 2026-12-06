@@ -9,11 +9,11 @@ use ix_trace_rs::implements;
 #[cfg(test)]
 extern crate self as filament_contract_codegen;
 
-#[cfg(test)]
-#[path = "../tests/empty_model_packages.rs"]
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/common/empty_model_packages.rs"]
 mod model_packages_support;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use model_packages_support::empty_model_packages;
 
 #[cfg(test)]

@@ -47,7 +47,7 @@ pub(crate) const fn unbounded_decode_limits() -> filament_contract_codegen::Witn
     }
 }
 
-#[path = "../empty_model_packages.rs"]
+#[path = "../common/empty_model_packages.rs"]
 mod model_packages_support;
 pub(crate) use model_packages_support::empty_model_packages;
 
