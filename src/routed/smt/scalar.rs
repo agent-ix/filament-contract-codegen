@@ -7,6 +7,9 @@
 use std::{ffi::OsString, num::NonZeroU64, path::PathBuf};
 
 use filament_exact::Cancel;
+use fsl_foundation::RequestIndex;
+use fsl_foundation::budget::OutputAdmission;
+use ix_trace_rs::implements;
 
 use super::{
     ProcessLimits, ProcessRun, SolverRunError, SolverStatus, next_attempt, run_query_bytes,
@@ -54,6 +57,73 @@ impl<ProviderSelection, Query> ScalarInvocationSelection<ProviderSelection, Quer
 pub trait ScalarQueryBytes {
     /// The query bytes that must be passed unchanged to a solver.
     fn scalar_query_bytes(&self) -> &[u8];
+}
+
+impl ScalarQueryBytes for fsl_replay::ScalarSmtQuery<'_, '_> {
+    fn scalar_query_bytes(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
+/// Why Codegen could not prepare an FSL-authenticated scalar query.
+#[derive(Debug)]
+pub enum ScalarQueryPreparationError {
+    /// The provider request could not authenticate the selected item and target.
+    Selection(fsl_analyze::provider::ScalarQuerySelectionRefusal),
+    /// FSL refused to encode the selected source obligation.
+    Encoding(fsl_analyze::provider::ScalarQueryEncodingRefusal),
+}
+
+impl std::fmt::Display for ScalarQueryPreparationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Selection(error) => write!(formatter, "FSL scalar selection: {error}"),
+            Self::Encoding(error) => write!(formatter, "FSL scalar encoding: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ScalarQueryPreparationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Selection(error) => Some(error),
+            Self::Encoding(error) => Some(error),
+        }
+    }
+}
+
+/// Authenticate one provider item/target pair and ask FSL for its actual query.
+///
+/// The same mutable request owner is forwarded to FSL's encoder. Codegen does
+/// not construct or rewrite the scalar formula.
+#[implements("FR-058-AC-1", "FR-058-AC-3", "FR-058-AC-5")]
+pub fn prepare_scalar_query<'request, 'data>(
+    request: &'request fsl_analyze::provider::ProviderRequest<'data>,
+    request_index: RequestIndex,
+    limits: &fsl_replay::SmtEncodingLimits,
+    output_admission: &mut OutputAdmission,
+    cancel: &Cancel,
+) -> Result<
+    ScalarInvocationSelection<
+        fsl_analyze::provider::ScalarQuerySelection<'request, 'data>,
+        fsl_replay::ScalarSmtQuery<'request, 'data>,
+    >,
+    ScalarQueryPreparationError,
+> {
+    let provider_selection = request
+        .scalar_query_selection(request_index)
+        .map_err(ScalarQueryPreparationError::Selection)?;
+    let query = fsl_analyze::provider::encode_scalar_smt_query(
+        &provider_selection,
+        limits,
+        output_admission,
+        cancel,
+    )
+    .map_err(ScalarQueryPreparationError::Encoding)?;
+    Ok(ScalarInvocationSelection::from_fsl(
+        provider_selection,
+        query,
+    ))
 }
 
 /// An FSL scalar selection paired with the unique CG invocation attempt.
