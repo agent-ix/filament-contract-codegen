@@ -21,6 +21,7 @@ use crate::kani::run::process::{
 pub use crate::kani::run::process::ProcessLimits;
 pub use fsl_replay::SolverStatus;
 
+pub mod scalar;
 pub mod temporal;
 pub mod z3;
 
@@ -156,7 +157,33 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
         selection,
         attempt: next_attempt()?,
     };
-    let process = if association.selection.query_bytes.len() > limits.input_bytes.get() {
+    let (status, process) = run_query_bytes(
+        &association.selection.query_bytes,
+        executable,
+        arguments,
+        limits,
+        cancel,
+    )?;
+    Ok(SolverExecution {
+        query: QueryRun {
+            association,
+            status,
+        },
+        process,
+    })
+}
+
+/// Run one exact FSL query through the common bounded child and status parser.
+/// Scalar and temporal selections share this invocation path and its limits.
+#[implements("FR-045-AC-3", "FR-058-AC-3", "FR-058-AC-5")]
+pub(super) fn run_query_bytes(
+    query_bytes: &[u8],
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    limits: ProcessLimits,
+    cancel: Cancel,
+) -> Result<(SolverStatus, ProcessRun), SolverRunError> {
+    let process = if query_bytes.len() > limits.input_bytes.get() {
         ProcessRun {
             executable,
             arguments,
@@ -170,7 +197,7 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
         run_bounded_process(ProcessRequest {
             executable,
             arguments,
-            stdin: association.selection.query_bytes.clone(),
+            stdin: query_bytes.to_vec(),
             limits,
             cancel,
         })?
@@ -191,13 +218,7 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
         | ProcessOutcome::OutputUnread { .. }
         | ProcessOutcome::InputUnread { .. } => SolverStatus::ProcessFailed,
     };
-    Ok(SolverExecution {
-        query: QueryRun {
-            association,
-            status,
-        },
-        process,
-    })
+    Ok((status, process))
 }
 
 fn parse_solver_status(stdout: &[u8]) -> SolverStatus {
