@@ -57,7 +57,7 @@ fn native_fixture() -> Fixture {
             path: "scalar-playback.native",
             bytes: SOURCE.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
@@ -320,7 +320,8 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
         claim: claim.clone(),
         replay_limits: limits,
     };
-    let report = fsl_replay::replay_operator_parity(wire, claim, limits);
+    let report =
+        fsl_replay::replay_operator_parity(wire, &crate::empty_model_packages(), claim, limits);
     assert!(
         matches!(report.result(), OperatorParityResult::Diverged { .. }),
         "the mutant diverges from exact addition: {:?}",

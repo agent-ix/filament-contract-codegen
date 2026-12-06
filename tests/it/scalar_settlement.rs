@@ -95,6 +95,7 @@ fn reachable_reports(
         let sent = sent_of(&completed);
         let report = fsl_replay::replay_operator_parity(
             sent.wire.clone(),
+            &crate::empty_model_packages(),
             sent.claim.clone(),
             sent.replay_limits,
         );
@@ -144,7 +145,12 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         panic!("addition")
     };
     left.value = 10;
-    let refused_input = fsl_replay::replay_operator_parity(wire.clone(), out_of_range, limits);
+    let refused_input = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        out_of_range,
+        limits,
+    );
     assert!(matches!(
         refused_input.result(),
         OperatorParityResult::RefusedInput(_)
@@ -156,7 +162,12 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
 
     let mut exhausted = claim.clone();
     exhausted.limits.work_units = 0;
-    let incomplete = fsl_replay::replay_operator_parity(wire.clone(), exhausted, limits);
+    let incomplete = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        exhausted,
+        limits,
+    );
     assert!(matches!(
         incomplete.result(),
         OperatorParityResult::Incomplete(_)
@@ -171,7 +182,12 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         fsl_replay::Role::new("expression"),
         claim.occurrence.ordinal() + 1,
     );
-    let refused = fsl_replay::replay_operator_parity(wire, occurrence, limits);
+    let refused = fsl_replay::replay_operator_parity(
+        wire,
+        &crate::empty_model_packages(),
+        occurrence,
+        limits,
+    );
     let OperatorParityResult::Refused(refusal) = refused.result() else {
         panic!("a changed occurrence is refused: {:?}", refused.result())
     };
@@ -203,6 +219,7 @@ fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report(
     let (completed, sent) = completed_sum(&fixture);
     let report = fsl_replay::replay_operator_parity(
         sent.wire.clone(),
+        &crate::empty_model_packages(),
         sent.claim.clone(),
         sent.replay_limits,
     );
@@ -215,8 +232,12 @@ fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report(
         claim: sent.claim.clone(),
         replay_limits: smaller,
     };
-    let changed_report =
-        fsl_replay::replay_operator_parity(sent.wire.clone(), sent.claim.clone(), smaller);
+    let changed_report = fsl_replay::replay_operator_parity(
+        sent.wire.clone(),
+        &crate::empty_model_packages(),
+        sent.claim.clone(),
+        smaller,
+    );
     assert!(matches!(
         completed.settlement(&changed, Some(&changed_report)),
         Err(ScalarBuildError::SentContext)
@@ -525,6 +546,7 @@ fn step_12_an_omitted_or_refused_settlement_leaves_no_terminal_value() {
     other.claim.generated = NativeOutcome::Completed(Integer::from(7_i64));
     let other_report = fsl_replay::replay_operator_parity(
         other.wire.clone(),
+        &crate::empty_model_packages(),
         other.claim.clone(),
         other.replay_limits,
     );
@@ -835,8 +857,12 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
         claim: sent.claim.clone(),
         replay_limits: smaller,
     };
-    let budget_report =
-        fsl_replay::replay_operator_parity(sent.wire.clone(), sent.claim.clone(), smaller);
+    let budget_report = fsl_replay::replay_operator_parity(
+        sent.wire.clone(),
+        &crate::empty_model_packages(),
+        sent.claim.clone(),
+        smaller,
+    );
     let sent_context = completed
         .settlement(&budget, Some(&budget_report))
         .unwrap_err();
@@ -846,6 +872,7 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
     other.claim.generated = NativeOutcome::Completed(Integer::from(7_i64));
     let other_report = fsl_replay::replay_operator_parity(
         other.wire.clone(),
+        &crate::empty_model_packages(),
         other.claim.clone(),
         other.replay_limits,
     );
@@ -941,7 +968,8 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
         claim: claim.clone(),
         replay_limits: limits,
     };
-    let report = fsl_replay::replay_operator_parity(wire, claim, limits);
+    let report =
+        fsl_replay::replay_operator_parity(wire, &crate::empty_model_packages(), claim, limits);
     let settlement = completed.settlement(&sent, Some(&report)).unwrap();
     assert!(
         scalar_run_terminal_value(&synthetic_evidence(falsified(), 0), Some(settlement)).is_ok()
@@ -1043,6 +1071,7 @@ fn increment_fixture_has_no_out_of_result_range_value_and_agrees_natively() {
     let sent = sent_of(&completed);
     let report = fsl_replay::replay_operator_parity(
         sent.wire.clone(),
+        &crate::empty_model_packages(),
         sent.claim.clone(),
         sent.replay_limits,
     );

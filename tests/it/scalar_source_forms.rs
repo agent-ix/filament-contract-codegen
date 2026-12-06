@@ -25,7 +25,7 @@ pub(crate) fn emitted(declarations: &str) -> Vec<u8> {
             path: "scalar-source-forms.native",
             bytes: source.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
@@ -495,7 +495,7 @@ fn values_and_ledgers() {
     let admitted = fsl_replay::compile_admitted(fsl_replay::CompileUnit {
         source: fsl_replay::SourceIdentity::new("test", "scalar-source-forms.native"),
         package_name: "scalar-source-forms".to_owned(), path: "scalar-source-forms.native", bytes: source.as_bytes(),
-    }, [], &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default()).unwrap();
+    }, &crate::empty_model_packages(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default()).unwrap();
     let context = admitted.context();
     let unit = |name: &str| context.units().find(|unit| unit.qualified_name().last().map(|part| part.as_str()) == Some(name)).unwrap();
     let cm = unit("cm");

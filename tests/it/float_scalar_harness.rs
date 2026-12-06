@@ -49,7 +49,7 @@ fn compiled_bytes() -> Vec<u8> {
             path: "float-row.native",
             bytes: SOURCE.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),

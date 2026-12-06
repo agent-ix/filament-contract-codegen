@@ -88,7 +88,7 @@ fn package_with_bounded_value() -> CheckedPackage {
     CheckedPackage::link(graph)
 }
 
-fn temporal_package() -> (CheckedPackage, fsl_semantics::model::intake::PackageInput) {
+fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
     let model_id = "qsl4148/model";
     let model_uri = format!("ix://{model_id}");
     let cell_uri = format!("{model_uri}/Cell");
@@ -119,7 +119,7 @@ fn temporal_package() -> (CheckedPackage, fsl_semantics::model::intake::PackageI
             "kind": {"module": model_id, "name": "population"}, "members": [cell_uri],
             "extent": "closed", "origin": provenance()}]
     }).to_string().into_bytes();
-    let model_input = fsl_semantics::model::intake::package_input([model_document.as_slice()])
+    let model_input = fsl_model_intake::package_input([model_document.as_slice()])
         .expect("the model package input admits");
     let source = "language \"ix:native\" edition \"1-draft\";\n\
         profile v = \"filament.value.complete/v1\";\n\

@@ -47,7 +47,7 @@ fn compiled_with_profile(
             .expect("owner admits one actual division definition");
         compile_package_with_integer_division(
             unit,
-            [],
+            &crate::empty_model_packages(),
             &DependencyInput::default(),
             &selection,
             StageLimits::default(),
@@ -56,7 +56,7 @@ fn compiled_with_profile(
     } else {
         compile_package(
             unit,
-            [],
+            &crate::empty_model_packages(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),

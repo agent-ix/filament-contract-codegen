@@ -255,7 +255,12 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         claim: claim.clone(),
         replay_limits: limits,
     };
-    let report = fsl_replay::replay_operator_parity(wire.clone(), claim.clone(), limits);
+    let report = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        claim.clone(),
+        limits,
+    );
     assert!(
         matches!(report.result(), OperatorParityResult::Agrees { .. }),
         "real FSL result: {:?}",
@@ -273,7 +278,12 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         panic!("addition")
     };
     left.range = IntegerInterval::spanning(Integer::from(0_i64), Integer::from(8_i64));
-    let range_report = fsl_replay::replay_operator_parity(wire.clone(), range, limits);
+    let range_report = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        range,
+        limits,
+    );
     assert!(matches!(
         range_report.result(),
         OperatorParityResult::Agrees { .. }
@@ -284,7 +294,12 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
     ));
     let mut kind = claim.clone();
     kind.obligation_kind = "other_opaque_kind".to_owned();
-    let kind_report = fsl_replay::replay_operator_parity(wire.clone(), kind, limits);
+    let kind_report = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        kind,
+        limits,
+    );
     assert!(matches!(
         kind_report.result(),
         OperatorParityResult::Agrees { .. }
@@ -340,7 +355,12 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     let observation = observe(&fixture, &original, false);
     let completed = original.complete(observation.clone()).unwrap();
     let (wire, claim, limits) = completed.request();
-    let report = fsl_replay::replay_operator_parity(wire.clone(), claim.clone(), limits);
+    let report = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        claim.clone(),
+        limits,
+    );
     assert!(matches!(
         report.result(),
         OperatorParityResult::Agrees { .. }
@@ -365,15 +385,24 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         claim: claim.clone(),
         replay_limits: limits,
     };
-    let other_report = fsl_replay::replay_operator_parity(other_wire, claim.clone(), limits);
+    let other_report = fsl_replay::replay_operator_parity(
+        other_wire,
+        &crate::empty_model_packages(),
+        claim.clone(),
+        limits,
+    );
     assert_eq!(other_report.claim(), report.claim(), "the actual equal-claim/different-function report exposes why claim equality is insufficient");
     assert!(matches!(
         completed.settlement(&other_sent, Some(&other_report)),
         Err(ScalarBuildError::SentContext)
     ));
     let smaller_limits = limits.with_input_bytes(limits.input_bytes - 1);
-    let changed_budget_report =
-        fsl_replay::replay_operator_parity(wire.clone(), claim.clone(), smaller_limits);
+    let changed_budget_report = fsl_replay::replay_operator_parity(
+        wire.clone(),
+        &crate::empty_model_packages(),
+        claim.clone(),
+        smaller_limits,
+    );
     let changed_budget = ScalarSentRequest {
         wire: wire.clone(),
         claim: claim.clone(),
@@ -386,8 +415,12 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     ));
     let mut changed_bytes = wire.clone();
     changed_bytes.byte_provision[0].2.push(b' ');
-    let changed_bytes_report =
-        fsl_replay::replay_operator_parity(changed_bytes.clone(), claim.clone(), limits);
+    let changed_bytes_report = fsl_replay::replay_operator_parity(
+        changed_bytes.clone(),
+        &crate::empty_model_packages(),
+        claim.clone(),
+        limits,
+    );
     assert_eq!(changed_bytes_report.claim(), report.claim());
     assert!(matches!(
         completed.settlement(
@@ -433,7 +466,12 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
             claim: changed.clone(),
             replay_limits: limits,
         };
-        let changed_report = fsl_replay::replay_operator_parity(wire.clone(), changed, limits);
+        let changed_report = fsl_replay::replay_operator_parity(
+            wire.clone(),
+            &crate::empty_model_packages(),
+            changed,
+            limits,
+        );
         match member {
             0 => assert!(matches!(
                 changed_report.result(),

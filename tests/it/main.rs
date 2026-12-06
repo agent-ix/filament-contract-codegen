@@ -47,6 +47,16 @@ pub(crate) const fn unbounded_decode_limits() -> filament_contract_codegen::Witn
     }
 }
 
+pub(crate) fn empty_model_packages() -> fsl_model_intake::ModelPackageInput {
+    fsl_model_intake::ModelPackageInput::new()
+}
+
+pub(crate) fn model_packages<'a>(
+    documents: impl IntoIterator<Item = &'a [u8]>,
+) -> fsl_model_intake::ModelPackageInput {
+    fsl_model_intake::package_input(documents).expect("test model package documents are valid")
+}
+
 pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
     fsl_replay::InvocationDocumentRef {
         authority: "agent-ix".to_owned(),

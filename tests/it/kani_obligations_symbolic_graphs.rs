@@ -121,7 +121,7 @@ fn try_authored_clause(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", "graph.native"),
         fsl_replay::CallSiteUnit::new("graph".to_owned(), "graph.native", source.as_bytes()),
-        [bytes.as_slice()],
+        &crate::model_packages([bytes.as_slice()]),
         &DependencyInput::default(),
         &fsl_replay::RequestClocks::default(),
         &ClauseName(Identifier::new(clause_name).unwrap()),

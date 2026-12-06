@@ -1537,7 +1537,7 @@ fn tc_029_ac8_a_duplicate_field_is_refused_with_its_declaration_cause() {
             path: "duplicate-field.native",
             bytes: source.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),

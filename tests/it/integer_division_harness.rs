@@ -83,7 +83,7 @@ pub(crate) fn compile(text: &str, profile: DivisionProfile) -> CheckedPackageV2 
         .expect("owner admits one actual division definition");
     let compiled = compile_package_with_integer_division(
         unit,
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         &selection,
         StageLimits::default(),

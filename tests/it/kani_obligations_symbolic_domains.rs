@@ -32,7 +32,6 @@ use fsl_replay::{
     ReplayResult, ReplaySource, RequestTargetWire, ScalarLimits, SelectedObject, SnapshotValue,
     SourceIdentity, SpineLimits, StateEnvironment, WitnessValue,
 };
-use fsl_semantics::model::intake::PackageInput;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, env, fs, path::PathBuf, process::Command, time::Duration};
@@ -624,7 +623,7 @@ fn replay_collection_function(
             "ir268-symbolic.native",
             fixture.source.as_bytes(),
         ),
-        [fixture.model_bytes.as_slice()],
+        &crate::model_packages([fixture.model_bytes.as_slice()]),
         &DependencyInput::default(),
         &fsl_replay::RequestClocks::default(),
         &selection,
@@ -638,7 +637,8 @@ fn replay_collection_function(
         package: model.identity.clone(),
         node: NODE_ID.to_owned(),
     };
-    let packages = PackageInput::from([(model.identity.clone(), fixture.model_bytes.clone())]);
+    let packages = fsl_model_intake::package_input([fixture.model_bytes.as_slice()])
+        .expect("model package input is valid");
     let model_selections = [DomainPackageRef {
         identity: model.identity.clone(),
     }];
@@ -725,7 +725,8 @@ fn replay_collection_function(
             environment.provision_document(),
         ],
     };
-    replay(request, ReplayLimits::default()).expect("FSL admits and executes the native replay")
+    replay(request, &packages, ReplayLimits::default())
+        .expect("FSL admits and executes the native replay")
 }
 
 fn assert_native_collection_result(
@@ -797,7 +798,7 @@ fn try_emitted_from_document_and_body(document: Value, body: &str) -> Result<Emi
             "ir268-symbolic.native",
             unit.as_bytes(),
         ),
-        [document_bytes.as_slice()],
+        &crate::model_packages([document_bytes.as_slice()]),
         &DependencyInput::default(),
         &fsl_replay::RequestClocks::default(),
         &selection,
@@ -824,7 +825,7 @@ fn try_emitted_from_document_and_clause(
             "ir1091-clause.native",
             unit.as_bytes(),
         ),
-        [document_bytes.as_slice()],
+        &crate::model_packages([document_bytes.as_slice()]),
         &DependencyInput::default(),
         &fsl_replay::RequestClocks::default(),
         &ClauseName(Identifier::new("CollectionReady").expect("clause name")),
@@ -1999,7 +2000,8 @@ fn native_collection_precondition(
         package_name: fixture.package.name().to_owned(),
         path: "ir1091-clause.native".to_owned(),
         bytes: fixture.source.as_bytes().to_vec(),
-        packages: vec![fixture.model_bytes.clone()],
+        packages: fsl_model_intake::package_input([fixture.model_bytes.as_slice()])
+            .expect("model package input is valid"),
         dependencies: DependencyInput::default(),
         clause: "CollectionReady".to_owned(),
         observation: ClauseObservation::PreCall {

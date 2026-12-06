@@ -31,7 +31,7 @@ fn replayed(
     let result = replay
         .replay_through(|wire, envelope| {
             carried = envelope.family_payload().witness.clone();
-            replay_state_clause(wire, envelope, limits)
+            replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits)
         })
         .expect("the replay settles");
     let ReplayResult::Witness(arm) = result.result() else {

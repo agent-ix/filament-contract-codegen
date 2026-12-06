@@ -249,6 +249,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     // facade call supplies no generated backend proof or native pair-count credit.
     let report = fsl_replay::settle_verified_shadow(
         wire.clone(),
+        &crate::empty_model_packages(),
         claim,
         fsl_replay::VerifiedShadow {
             success_checks: 1,

@@ -78,7 +78,7 @@ fn fixture_with_body(doc: &Value, preconditions: &str, body: &str) -> CheckedPac
             "ir1091-operation.native",
             source.as_bytes(),
         ),
-        [bytes.as_slice()],
+        &crate::model_packages([bytes.as_slice()]),
         &DependencyInput::default(),
         &fsl_replay::RequestClocks::default(),
         &ClauseName(Identifier::new("CollectionReady").unwrap()),

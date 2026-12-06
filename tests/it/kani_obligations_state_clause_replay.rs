@@ -555,9 +555,14 @@ fn inputs<'a>(
 /// called directly.
 fn direct(replay: StateClauseReplay) -> StateClauseReplayResult {
     let replay_limits = replay.replay_limits();
+    let packages = fsl_model_intake::package_input_from_documents(
+        replay.wire.documents.iter().map(Vec::as_slice),
+    )
+    .expect("the replay retains its selected model document");
     let envelope = WitnessEnvelope::reconstruct(replay.packet, replay_limits)
         .expect("a complete packet reconstructs");
-    replay_state_clause(replay.wire, &envelope, replay_limits).expect("FSL settles the replay")
+    replay_state_clause(replay.wire, &packages, &envelope, replay_limits)
+        .expect("FSL settles the replay")
 }
 
 /// The violating run: the debiting subject takes `balance` from 5 to 4.
@@ -700,7 +705,11 @@ fn tc_035_missing_packet_members_stop_before_replay() {
     replay
         .replay_through(|wire, envelope| {
             calls += 1;
-            replay_state_clause(wire, envelope, limits)
+            let packages = fsl_model_intake::package_input_from_documents(
+                wire.documents.iter().map(Vec::as_slice),
+            )
+            .expect("the replay retains its selected model document");
+            replay_state_clause(wire, &packages, envelope, limits)
         })
         .expect("present trace position with no value is admitted");
     assert_eq!(calls, 1);

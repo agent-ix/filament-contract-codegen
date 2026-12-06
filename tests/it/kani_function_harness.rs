@@ -78,7 +78,7 @@ fn host_prepared(
             path: PATH,
             bytes: source.as_bytes(),
         },
-        [],
+        &crate::empty_model_packages(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
