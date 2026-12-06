@@ -129,7 +129,15 @@ does not reuse the separate plugin transport ceilings as semantic bounds.
 
 FSL retains its encoding, decoding, certificate and replay meters and
 cancellation outcomes. CG SHALL preserve those causes on handoff instead of
-reclassifying them as solver failure. In particular `unknown` is inconclusive;
+reclassifying them as solver failure. In particular, the adapter SHALL carry
+the original mutable request `OutputAdmission` through FSL
+[FR-1065](ix://agent-ix/filament-spec-language/FR-1065)'s fallible provider
+handoff without creating a fresh/default owner or resetting its counters. FSL
+pre-allocation model funding failures SHALL propagate unchanged to the
+`AnalyzeRefusal` boundary, preserving the `OutputAdmissionFailure` variant and
+exact `limit`, `consumed` and `requested` fields; the adapter SHALL NOT turn
+them into missing answers, `Unknown`, solver failure, unsupported or partial
+assignments. In particular `unknown` is inconclusive;
 wall-clock/input/output stops remain incomplete; memory stop remains
 inconclusive; missing tool is unavailable execution; mechanism failure is
 failure. None is unsat. The ordinary FSL negotiation path, with no registered
@@ -168,7 +176,7 @@ only the result/accounting fields the existing provider contract permits.
 | FR-058-AC-2 | Out-of-fragment quantifier/recursive/rational/object/state items, bounded results, nonlinear products and division-dependent operands/guards keep typed unsupported with no process; invalid binding keeps invalid-request; unbounded Integer against bounded-only support keeps requires-bound. A false reachability guard yields unsat, a source guard above 2^100 remains in the exact query, and unsupported accounting does not shift another request's target. | Test |
 | FR-058-AC-3 | Captured stdin equals FSL's retained bytes exactly. A changed package, dependency, request index, occurrence, profile, law, guard, parameter selection, attempt or query fails handoff association; swapping two valid same-byte records cannot pass. No model/proof supplied outside the recorded successful invocation passes authentication. | Test |
 | FR-058-AC-4 | Real solver captures with parameter entries reordered and magnitudes above 2^100 reach FSL unchanged; missing/malformed/nonintegral/duplicate model controls retain FSL's typed decoder failures. A model that replays holds produces replay-parity inconclusive. Saved replay succeeds with solver launch forbidden and tools absent. | Test |
-| FR-058-AC-5 | Missing cvc5, unknown, no status, contradictory statuses, nonzero exit, input/time/capture/memory stop and cancellation preserve their typed outcomes and never prove/refute. Input excess launches nothing; cancellation/stop leaves no owned child running. Encoding/model/replay exhaustion retains its FSL owner. The whole call never resets its deadline between phases. | Test |
+| FR-058-AC-5 | Missing cvc5, unknown, no status, contradictory statuses, nonzero exit, input/time/capture/memory stop and cancellation preserve their typed outcomes and never prove/refute. Input excess launches nothing; cancellation/stop leaves no owned child running. Encoding/model/replay exhaustion retains its FSL owner. With an already-partially-consumed request OutputAdmission, and with one-below pre-allocation model funding, the adapter preserves the original FSL OutputAdmissionFailure variant and exact limit/consumed/requested fields through AnalyzeRefusal, without replenishing funding, allocating the refused model operation, emitting a partial assignment or substituting Unknown/solver failure. The whole call never resets its deadline between phases. | Test |
 | FR-058-AC-6 | Z3 sees byte-identical query and original scalar binding with a distinct attempt. Every FSpec FR-349 cross-check table row is exercised, including missing/probe-failed Z3 warning, completed unknown/disagreement, certificate rejection, replay mismatch and a primary failure with successful Z3. No Z3 verdict rescues failure or certifies a proof. | Test |
 | FR-058-AC-7 | Unsat without scalar core-checker acceptance remains uncertified and RequireCertified makes it inconclusive. A rejected certificate retains certificate-rejected despite Z3 agreement. Temporal depth/product certificate fabrication is refused; neither runner nor adapter constructs a terminal proof status independently. | Test |
 | FR-058-AC-8 | Inspection finds one shared bounded launcher, FSL-owned scalar encoding/decoding/replay, one linked adapter seam and no CG Process execution arm or new provider wire member. Scalar evidence and source-backed parity are reported separately from the still-required unbounded-quantifier and broader parity obligations. | Inspection |
