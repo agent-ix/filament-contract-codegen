@@ -98,7 +98,7 @@ fn div14_holding_and_mutated_divisor_are_source_checked_targets() {
     assert_ne!(holding.claim(), mutated.claim());
 }
 
-#[trace("FR-058-AC-1")]
+#[trace("FR-058-AC-8")]
 #[test]
 fn div14_without_a_registered_scalar_provider_stays_unsupported() {
     let (package, occurrence) = checked_division_source(

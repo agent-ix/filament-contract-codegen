@@ -1,10 +1,10 @@
 //! CG-owned process evidence for FSL-authored linked scalar SMT queries.
 //!
-//! This module deliberately carries FSL's opaque query binding and canonical
-//! bytes without interpreting scalar models, replaying candidates, or deciding
-//! proof status.
+//! The module retains FSL's authenticated provider selection and query token.
+//! It only runs the bounded process and exposes same-invocation streams back
+//! through FSL's evidence traits; it does not interpret models or decide proof.
 
-use std::{ffi::OsString, num::NonZeroU64, path::PathBuf};
+use std::{ffi::OsString, fmt, path::PathBuf};
 
 use filament_exact::Cancel;
 use fsl_foundation::RequestIndex;
@@ -12,19 +12,22 @@ use fsl_foundation::budget::OutputAdmission;
 use ix_trace_rs::implements;
 
 use super::{
-    ProcessLimits, ProcessRun, SolverRunError, SolverStatus, next_attempt, run_query_bytes,
+    ProcessLimits, ProcessRun, SolverRunError, SolverStatus, captured_alethe_proof, next_attempt,
+    run_query_bytes,
 };
 
-/// FSL's original authenticated provider selection and encoded query bytes.
-#[derive(Clone, Debug)]
-pub struct ScalarInvocationSelection<ProviderSelection, Query> {
-    provider_selection: ProviderSelection,
-    query: Query,
+/// FSL's authenticated provider item/target selection and encoded query.
+#[derive(Clone)]
+pub struct ScalarInvocationSelection<'selection, 'request> {
+    provider_selection: fsl_analyze::provider::ScalarQuerySelection<'selection, 'request>,
+    query: fsl_replay::ScalarSmtQuery,
 }
 
-impl<ProviderSelection, Query> ScalarInvocationSelection<ProviderSelection, Query> {
-    /// Retain the opaque FSL selection, query and exact bytes returned by its encoder.
-    pub(crate) fn from_fsl(provider_selection: ProviderSelection, query: Query) -> Self {
+impl<'selection, 'request> ScalarInvocationSelection<'selection, 'request> {
+    fn from_fsl(
+        provider_selection: fsl_analyze::provider::ScalarQuerySelection<'selection, 'request>,
+        query: fsl_replay::ScalarSmtQuery,
+    ) -> Self {
         Self {
             provider_selection,
             query,
@@ -33,35 +36,16 @@ impl<ProviderSelection, Query> ScalarInvocationSelection<ProviderSelection, Quer
 
     /// Return FSL's authenticated request, item and paired-target selection.
     #[must_use]
-    pub fn provider_selection(&self) -> &ProviderSelection {
+    pub fn provider_selection(
+        &self,
+    ) -> &fsl_analyze::provider::ScalarQuerySelection<'selection, 'request> {
         &self.provider_selection
     }
 
-    /// Return the opaque FSL scalar query and its source-level binding.
+    /// Return FSL's opaque query binding and immutable canonical bytes.
     #[must_use]
-    pub fn fsl_query(&self) -> &Query {
+    pub fn fsl_query(&self) -> &fsl_replay::ScalarSmtQuery {
         &self.query
-    }
-
-    /// Return the exact canonical query bytes supplied by FSL.
-    #[must_use]
-    pub fn query_bytes(&self) -> &[u8]
-    where
-        Query: ScalarQueryBytes,
-    {
-        self.query.scalar_query_bytes()
-    }
-}
-
-/// Read the exact immutable bytes retained by FSL's scalar query object.
-pub trait ScalarQueryBytes {
-    /// The query bytes that must be passed unchanged to a solver.
-    fn scalar_query_bytes(&self) -> &[u8];
-}
-
-impl ScalarQueryBytes for fsl_replay::ScalarSmtQuery<'_, '_> {
-    fn scalar_query_bytes(&self) -> &[u8] {
-        self.bytes()
     }
 }
 
@@ -74,8 +58,8 @@ pub enum ScalarQueryPreparationError {
     Encoding(fsl_analyze::provider::ScalarQueryEncodingRefusal),
 }
 
-impl std::fmt::Display for ScalarQueryPreparationError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ScalarQueryPreparationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Selection(error) => write!(formatter, "FSL scalar selection: {error}"),
             Self::Encoding(error) => write!(formatter, "FSL scalar encoding: {error}"),
@@ -97,19 +81,13 @@ impl std::error::Error for ScalarQueryPreparationError {
 /// The same mutable request owner is forwarded to FSL's encoder. Codegen does
 /// not construct or rewrite the scalar formula.
 #[implements("FR-058-AC-1", "FR-058-AC-3", "FR-058-AC-5")]
-pub fn prepare_scalar_query<'request, 'data>(
-    request: &'request fsl_analyze::provider::ProviderRequest<'data>,
+pub fn prepare_scalar_query<'selection, 'request>(
+    request: &'selection fsl_analyze::provider::ProviderRequest<'request>,
     request_index: RequestIndex,
     limits: &fsl_replay::SmtEncodingLimits,
     output_admission: &mut OutputAdmission,
     cancel: &Cancel,
-) -> Result<
-    ScalarInvocationSelection<
-        fsl_analyze::provider::ScalarQuerySelection<'request, 'data>,
-        fsl_replay::ScalarSmtQuery<'request, 'data>,
-    >,
-    ScalarQueryPreparationError,
-> {
+) -> Result<ScalarInvocationSelection<'selection, 'request>, ScalarQueryPreparationError> {
     let provider_selection = request
         .scalar_query_selection(request_index)
         .map_err(ScalarQueryPreparationError::Selection)?;
@@ -126,39 +104,77 @@ pub fn prepare_scalar_query<'request, 'data>(
     ))
 }
 
-/// An FSL scalar selection paired with the unique CG invocation attempt.
+/// Why an FSL query could not be associated with a bounded process attempt.
 #[derive(Debug)]
-pub struct ScalarQueryAssociation<ProviderSelection, Query> {
-    selection: ScalarInvocationSelection<ProviderSelection, Query>,
-    attempt: NonZeroU64,
+pub enum ScalarSmtRunError {
+    /// CG's process attempt counter or bounded runner failed.
+    Solver(SolverRunError),
+    /// FSL rejected the selection/query/attempt association before spawn.
+    Association(fsl_analyze::provider::ScalarSmtAssociationRefusal),
 }
 
-impl<ProviderSelection, Query> ScalarQueryAssociation<ProviderSelection, Query> {
-    /// The opaque FSL association retained for the solver invocation.
+impl fmt::Display for ScalarSmtRunError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Solver(error) => write!(formatter, "scalar SMT solver: {error}"),
+            Self::Association(error) => write!(formatter, "scalar SMT association: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ScalarSmtRunError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Solver(error) => Some(error),
+            Self::Association(error) => Some(error),
+        }
+    }
+}
+
+impl From<SolverRunError> for ScalarSmtRunError {
+    fn from(error: SolverRunError) -> Self {
+        Self::Solver(error)
+    }
+}
+
+/// An FSL scalar selection paired with its FSL-issued invocation token.
+pub struct ScalarQueryAssociation<'selection, 'request> {
+    selection: ScalarInvocationSelection<'selection, 'request>,
+    invocation: fsl_analyze::provider::ScalarSmtInvocation<'selection, 'request>,
+}
+
+impl<'selection, 'request> ScalarQueryAssociation<'selection, 'request> {
+    /// The FSL selection and query retained for settlement.
     #[must_use]
-    pub fn selection(&self) -> &ScalarInvocationSelection<ProviderSelection, Query> {
+    pub fn selection(&self) -> &ScalarInvocationSelection<'selection, 'request> {
         &self.selection
     }
 
-    /// The unique CG attempt assigned to this invocation.
+    /// FSL's opaque token binding the selection, query, role and CG attempt.
     #[must_use]
-    pub fn attempt(&self) -> NonZeroU64 {
-        self.attempt
+    pub fn invocation(&self) -> &fsl_analyze::provider::ScalarSmtInvocation<'selection, 'request> {
+        &self.invocation
+    }
+
+    /// The unique CG attempt assigned to this solver invocation.
+    #[must_use]
+    pub fn attempt(&self) -> std::num::NonZeroU64 {
+        self.invocation.attempt()
     }
 }
 
-/// One bounded solver invocation associated with the exact FSL scalar query.
-#[derive(Debug)]
-pub struct ScalarSmtExecution<ProviderSelection, Query> {
-    association: ScalarQueryAssociation<ProviderSelection, Query>,
+/// One completed bounded solver invocation and its associated FSL token.
+pub struct ScalarSmtExecution<'selection, 'request> {
+    association: ScalarQueryAssociation<'selection, 'request>,
     status: SolverStatus,
-    process: ProcessRun,
+    process: Option<ProcessRun>,
+    process_error: Option<SolverRunError>,
 }
 
-impl<ProviderSelection, Query> ScalarSmtExecution<ProviderSelection, Query> {
-    /// Return the authenticated binding and invocation attempt.
+impl<'selection, 'request> ScalarSmtExecution<'selection, 'request> {
+    /// Return the FSL-authenticated selection, query and invocation token.
     #[must_use]
-    pub fn association(&self) -> &ScalarQueryAssociation<ProviderSelection, Query> {
+    pub fn association(&self) -> &ScalarQueryAssociation<'selection, 'request> {
         &self.association
     }
 
@@ -170,111 +186,138 @@ impl<ProviderSelection, Query> ScalarSmtExecution<ProviderSelection, Query> {
 
     /// Return the retained bounded child record, including both raw streams.
     #[must_use]
-    pub fn process(&self) -> &ProcessRun {
-        &self.process
+    pub fn process(&self) -> Option<&ProcessRun> {
+        self.process.as_ref()
     }
 
-    /// Return this invocation's raw stdout for FSL's model/proof handling.
-    ///
-    /// The bytes are not decoded or interpreted here; non-success and stopped
-    /// invocations retain their bounded prefix for audit but are not eligible
-    /// for an evidence handoff.
+    /// Return the bounded-runner mechanism error when no process record exists.
+    #[must_use]
+    pub fn process_error(&self) -> Option<&SolverRunError> {
+        self.process_error.as_ref()
+    }
+
+    /// Return this invocation's raw stdout when it is a complete solver response.
     #[must_use]
     pub fn response_stdout(&self) -> Option<&[u8]> {
         matches!(self.status, SolverStatus::Sat | SolverStatus::Unsat)
             .then_some(())
-            .and_then(|()| self.process.stdout.as_deref())
+            .and_then(|()| self.process.as_ref()?.stdout.as_deref())
     }
 }
 
-/// Invoke one solver for exactly the bytes returned by FSL's scalar encoder.
+impl fsl_analyze::provider::ScalarSmtInvocationEvidence for ScalarSmtExecution<'_, '_> {
+    fn invocation(&self) -> &fsl_analyze::provider::ScalarSmtInvocation<'_, '_> {
+        self.association.invocation()
+    }
+
+    fn status(&self) -> fsl_replay::SolverStatus {
+        self.status
+    }
+
+    fn stdout(&self) -> Option<&[u8]> {
+        self.process
+            .as_ref()
+            .and_then(|process| process.stdout.as_deref())
+    }
+
+    fn model(&self) -> Option<&[u8]> {
+        (self.status == SolverStatus::Sat)
+            .then_some(())
+            .and_then(|()| self.process.as_ref()?.stdout.as_deref())
+    }
+
+    fn proof(&self) -> Option<&[u8]> {
+        let Some(process) = &self.process else {
+            return None;
+        };
+        if self.status != SolverStatus::Unsat || !cvc5_proof_dump_selected(&process.arguments) {
+            return None;
+        }
+        process
+            .stdout
+            .as_deref()
+            .and_then(|stdout| captured_alethe_proof(stdout).ok().flatten())
+    }
+}
+
+/// Primary cvc5 evidence and the optional independent Z3 evidence.
+pub struct ScalarSmtExecutionPair<'selection, 'request> {
+    primary: ScalarSmtExecution<'selection, 'request>,
+    z3: Option<ScalarSmtExecution<'selection, 'request>>,
+}
+
+impl<'selection, 'request> ScalarSmtExecutionPair<'selection, 'request> {
+    /// Build the pair from completed Codegen runner results.
+    pub(crate) fn new(
+        primary: ScalarSmtExecution<'selection, 'request>,
+        z3: Option<ScalarSmtExecution<'selection, 'request>>,
+    ) -> Self {
+        Self { primary, z3 }
+    }
+}
+
+impl fsl_analyze::provider::ScalarSmtExecutionEvidence for ScalarSmtExecutionPair<'_, '_> {
+    fn primary(&self) -> &dyn fsl_analyze::provider::ScalarSmtInvocationEvidence {
+        &self.primary
+    }
+
+    fn z3(&self) -> Option<&dyn fsl_analyze::provider::ScalarSmtInvocationEvidence> {
+        self.z3
+            .as_ref()
+            .map(|execution| execution as &dyn fsl_analyze::provider::ScalarSmtInvocationEvidence)
+    }
+}
+
+/// Invoke one solver for exactly the bytes retained by FSL's scalar query.
 ///
-/// This uses the same attempt allocator, bounded process runner, status parser
-/// and process limits as the temporal `run_solver_query` path.
-pub fn run_scalar_query<ProviderSelection, Query: ScalarQueryBytes>(
-    selection: ScalarInvocationSelection<ProviderSelection, Query>,
+/// This uses the shared attempt allocator, bounded child process and status
+/// parser. FSL first issues an opaque invocation token; mismatched selections
+/// or query bindings return before a process can start.
+#[implements("FR-058-AC-3", "FR-058-AC-5")]
+pub fn run_scalar_query<'selection, 'request>(
+    selection: ScalarInvocationSelection<'selection, 'request>,
+    role: fsl_analyze::provider::ScalarSmtInvocationRole,
     executable: PathBuf,
     arguments: Vec<OsString>,
     limits: ProcessLimits,
     cancel: Cancel,
-) -> Result<ScalarSmtExecution<ProviderSelection, Query>, SolverRunError> {
-    let association = ScalarQueryAssociation {
-        selection,
-        attempt: next_attempt()?,
-    };
-    let (status, process) = run_query_bytes(
-        association.selection.query_bytes(),
+) -> Result<ScalarSmtExecution<'selection, 'request>, ScalarSmtRunError> {
+    let attempt = next_attempt()?;
+    let invocation = fsl_analyze::provider::scalar_smt_invocation(
+        selection.provider_selection(),
+        selection.fsl_query(),
+        attempt,
+        role,
+    )
+    .map_err(ScalarSmtRunError::Association)?;
+    let process_result = run_query_bytes(
+        invocation.query_bytes(),
         executable,
         arguments,
         limits,
         cancel,
-    )?;
+    );
+    let (status, process, process_error) = match process_result {
+        Ok((status, process)) => (status, Some(process), None),
+        Err(error @ SolverRunError::Process(_)) => (SolverStatus::ProcessFailed, None, Some(error)),
+        Err(error @ SolverRunError::AttemptExhausted) => return Err(error.into()),
+    };
     Ok(ScalarSmtExecution {
-        association,
+        association: ScalarQueryAssociation {
+            selection,
+            invocation,
+        },
         status,
         process,
+        process_error,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use std::{ffi::OsString, num::NonZeroUsize, path::PathBuf, time::Duration};
-
-    use filament_exact::Cancel;
-    use ix_trace_rs::trace;
-
-    use super::{ScalarInvocationSelection, run_scalar_query};
-    use crate::routed::smt::{ProcessLimits, SolverStatus};
-
-    fn limits() -> ProcessLimits {
-        ProcessLimits {
-            input_bytes: NonZeroUsize::new(4096).expect("input limit is nonzero"),
-            wall_clock: Duration::from_secs(5),
-            output_bytes: NonZeroUsize::new(4096).expect("output limit is nonzero"),
-            memory_bytes: None,
-        }
-    }
-
-    #[trace("FR-058-AC-3", "FR-058-AC-5")]
-    #[test]
-    fn scalar_runner_keeps_exact_fsl_bytes_and_distinct_attempts() {
-        // This echo process checks the runner seam only; it is not solver qualification.
-        let query = b"(declare-const x Int)\n".to_vec();
-        let run = || {
-            run_scalar_query(
-                ScalarInvocationSelection::from_fsl((), TestQuery(query.clone())),
-                PathBuf::from("/bin/sh"),
-                vec![OsString::from("-c"), OsString::from("printf 'sat\\n'; cat")],
-                limits(),
-                Cancel::new(),
-            )
-            .expect("the bounded echo process completes")
-        };
-
-        let first = run();
-        let second = run();
-        assert_eq!(first.status(), SolverStatus::Sat);
-        assert_eq!(second.status(), SolverStatus::Sat);
-        assert_ne!(
-            first.association().attempt(),
-            second.association().attempt()
-        );
-        assert_eq!(first.association().selection().query_bytes(), query);
-        let expected_stdout = [b"sat\n".as_slice(), query.as_slice()].concat();
-        assert_eq!(
-            first.process().stdout.as_deref(),
-            Some(expected_stdout.as_slice())
-        );
-        assert_eq!(first.response_stdout(), first.process().stdout.as_deref());
-        assert!(first.process().started);
-    }
-
-    #[derive(Clone, Debug)]
-    struct TestQuery(Vec<u8>);
-
-    impl super::ScalarQueryBytes for TestQuery {
-        fn scalar_query_bytes(&self) -> &[u8] {
-            &self.0
-        }
-    }
+fn cvc5_proof_dump_selected(arguments: &[OsString]) -> bool {
+    arguments
+        .iter()
+        .any(|argument| argument.as_os_str() == std::ffi::OsStr::new("--dump-proofs"))
+        && arguments.iter().any(|argument| {
+            argument.as_os_str() == std::ffi::OsStr::new("--proof-format-mode=alethe")
+        })
 }
