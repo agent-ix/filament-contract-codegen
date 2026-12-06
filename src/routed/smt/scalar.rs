@@ -4,7 +4,7 @@
 //! bytes without interpreting scalar models, replaying candidates, or deciding
 //! proof status.
 
-use std::{ffi::OsString, num::NonZeroU64, path::PathBuf, sync::Arc};
+use std::{ffi::OsString, num::NonZeroU64, path::PathBuf};
 
 use filament_exact::Cancel;
 
@@ -17,20 +17,14 @@ use super::{
 pub struct ScalarInvocationSelection<ProviderSelection, Query> {
     provider_selection: ProviderSelection,
     query: Query,
-    query_bytes: Arc<[u8]>,
 }
 
 impl<ProviderSelection, Query> ScalarInvocationSelection<ProviderSelection, Query> {
     /// Retain the opaque FSL selection, query and exact bytes returned by its encoder.
-    pub(crate) fn from_fsl(
-        provider_selection: ProviderSelection,
-        query: Query,
-        query_bytes: Arc<[u8]>,
-    ) -> Self {
+    pub(crate) fn from_fsl(provider_selection: ProviderSelection, query: Query) -> Self {
         Self {
             provider_selection,
             query,
-            query_bytes,
         }
     }
 
@@ -48,9 +42,18 @@ impl<ProviderSelection, Query> ScalarInvocationSelection<ProviderSelection, Quer
 
     /// Return the exact canonical query bytes supplied by FSL.
     #[must_use]
-    pub fn query_bytes(&self) -> &[u8] {
-        &self.query_bytes
+    pub fn query_bytes(&self) -> &[u8]
+    where
+        Query: ScalarQueryBytes,
+    {
+        self.query.scalar_query_bytes()
     }
+}
+
+/// Read the exact immutable bytes retained by FSL's scalar query object.
+pub trait ScalarQueryBytes {
+    /// The query bytes that must be passed unchanged to a solver.
+    fn scalar_query_bytes(&self) -> &[u8];
 }
 
 /// An FSL scalar selection paired with the unique CG invocation attempt.
@@ -118,7 +121,7 @@ impl<ProviderSelection, Query> ScalarSmtExecution<ProviderSelection, Query> {
 ///
 /// This uses the same attempt allocator, bounded process runner, status parser
 /// and process limits as the temporal `run_solver_query` path.
-pub fn run_scalar_query<ProviderSelection, Query>(
+pub fn run_scalar_query<ProviderSelection, Query: ScalarQueryBytes>(
     selection: ScalarInvocationSelection<ProviderSelection, Query>,
     executable: PathBuf,
     arguments: Vec<OsString>,
@@ -169,7 +172,7 @@ mod tests {
         let query = b"(declare-const x Int)\n".to_vec();
         let run = || {
             run_scalar_query(
-                ScalarInvocationSelection::from_fsl((), (), Arc::from(query.clone())),
+                ScalarInvocationSelection::from_fsl((), TestQuery(query.clone())),
                 PathBuf::from("/bin/sh"),
                 vec![OsString::from("-c"), OsString::from("printf 'sat\\n'; cat")],
                 limits(),
@@ -194,5 +197,14 @@ mod tests {
         );
         assert_eq!(first.response_stdout(), first.process().stdout.as_deref());
         assert!(first.process().started);
+    }
+
+    #[derive(Clone, Debug)]
+    struct TestQuery(Vec<u8>);
+
+    impl super::ScalarQueryBytes for TestQuery {
+        fn scalar_query_bytes(&self) -> &[u8] {
+            &self.0
+        }
     }
 }
