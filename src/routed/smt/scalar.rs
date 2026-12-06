@@ -4,7 +4,7 @@
 //! bytes without interpreting scalar models, replaying candidates, or deciding
 //! proof status.
 
-use std::{ffi::OsString, num::NonZeroU64, path::PathBuf};
+use std::{ffi::OsString, num::NonZeroU64, path::PathBuf, sync::Arc};
 
 use filament_exact::Cancel;
 
@@ -12,23 +12,35 @@ use super::{
     ProcessLimits, ProcessRun, SolverRunError, SolverStatus, next_attempt, run_query_bytes,
 };
 
-/// One authenticated FSL binding paired with its exact canonical query bytes.
-///
-/// The binding type is supplied by FSL. Its constructor is crate-private so
-/// callers cannot create a CG-authenticated query from a caller assertion.
+/// FSL's original authenticated provider selection and encoded query bytes.
 #[derive(Clone, Debug)]
-pub struct ScalarInvocationSelection<Query> {
+pub struct ScalarInvocationSelection<ProviderSelection, Query> {
+    provider_selection: ProviderSelection,
     query: Query,
-    query_bytes: Vec<u8>,
+    query_bytes: Arc<[u8]>,
 }
 
-impl<Query> ScalarInvocationSelection<Query> {
-    /// Retain the opaque FSL query and the exact bytes returned by its encoder.
-    pub(crate) fn from_fsl(query: Query, query_bytes: Vec<u8>) -> Self {
-        Self { query, query_bytes }
+impl<ProviderSelection, Query> ScalarInvocationSelection<ProviderSelection, Query> {
+    /// Retain the opaque FSL selection, query and exact bytes returned by its encoder.
+    pub(crate) fn from_fsl(
+        provider_selection: ProviderSelection,
+        query: Query,
+        query_bytes: Arc<[u8]>,
+    ) -> Self {
+        Self {
+            provider_selection,
+            query,
+            query_bytes,
+        }
     }
 
-    /// Return the opaque FSL query, including its authenticated request binding.
+    /// Return FSL's authenticated request, item and paired-target selection.
+    #[must_use]
+    pub fn provider_selection(&self) -> &ProviderSelection {
+        &self.provider_selection
+    }
+
+    /// Return the opaque FSL scalar query and its source-level binding.
     #[must_use]
     pub fn fsl_query(&self) -> &Query {
         &self.query
@@ -43,15 +55,15 @@ impl<Query> ScalarInvocationSelection<Query> {
 
 /// An FSL scalar selection paired with the unique CG invocation attempt.
 #[derive(Debug)]
-pub struct ScalarQueryAssociation<Query> {
-    selection: ScalarInvocationSelection<Query>,
+pub struct ScalarQueryAssociation<ProviderSelection, Query> {
+    selection: ScalarInvocationSelection<ProviderSelection, Query>,
     attempt: NonZeroU64,
 }
 
-impl<Query> ScalarQueryAssociation<Query> {
+impl<ProviderSelection, Query> ScalarQueryAssociation<ProviderSelection, Query> {
     /// The opaque FSL association retained for the solver invocation.
     #[must_use]
-    pub fn selection(&self) -> &ScalarInvocationSelection<Query> {
+    pub fn selection(&self) -> &ScalarInvocationSelection<ProviderSelection, Query> {
         &self.selection
     }
 
@@ -64,16 +76,16 @@ impl<Query> ScalarQueryAssociation<Query> {
 
 /// One bounded solver invocation associated with the exact FSL scalar query.
 #[derive(Debug)]
-pub struct ScalarSmtExecution<Query> {
-    association: ScalarQueryAssociation<Query>,
+pub struct ScalarSmtExecution<ProviderSelection, Query> {
+    association: ScalarQueryAssociation<ProviderSelection, Query>,
     status: SolverStatus,
     process: ProcessRun,
 }
 
-impl<Query> ScalarSmtExecution<Query> {
+impl<ProviderSelection, Query> ScalarSmtExecution<ProviderSelection, Query> {
     /// Return the authenticated binding and invocation attempt.
     #[must_use]
-    pub fn association(&self) -> &ScalarQueryAssociation<Query> {
+    pub fn association(&self) -> &ScalarQueryAssociation<ProviderSelection, Query> {
         &self.association
     }
 
@@ -106,13 +118,13 @@ impl<Query> ScalarSmtExecution<Query> {
 ///
 /// This uses the same attempt allocator, bounded process runner, status parser
 /// and process limits as the temporal `run_solver_query` path.
-pub fn run_scalar_query<Query>(
-    selection: ScalarInvocationSelection<Query>,
+pub fn run_scalar_query<ProviderSelection, Query>(
+    selection: ScalarInvocationSelection<ProviderSelection, Query>,
     executable: PathBuf,
     arguments: Vec<OsString>,
     limits: ProcessLimits,
     cancel: Cancel,
-) -> Result<ScalarSmtExecution<Query>, SolverRunError> {
+) -> Result<ScalarSmtExecution<ProviderSelection, Query>, SolverRunError> {
     let association = ScalarQueryAssociation {
         selection,
         attempt: next_attempt()?,
@@ -157,7 +169,7 @@ mod tests {
         let query = b"(declare-const x Int)\n".to_vec();
         let run = || {
             run_scalar_query(
-                ScalarInvocationSelection::from_fsl((), query.clone()),
+                ScalarInvocationSelection::from_fsl((), (), Arc::from(query.clone())),
                 PathBuf::from("/bin/sh"),
                 vec![OsString::from("-c"), OsString::from("printf 'sat\\n'; cat")],
                 limits(),
