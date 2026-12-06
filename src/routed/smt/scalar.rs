@@ -51,27 +51,34 @@ impl<'selection, 'request> ScalarInvocationSelection<'selection, 'request> {
 
 /// Why Codegen could not prepare an FSL-authenticated scalar query.
 #[derive(Debug)]
-pub enum ScalarQueryPreparationError {
+pub enum ScalarQueryPreparationError<'selection, 'request> {
     /// The provider request could not authenticate the selected item and target.
     Selection(fsl_analyze::provider::ScalarQuerySelectionRefusal),
     /// FSL refused to encode the selected source obligation.
-    Encoding(fsl_analyze::provider::ScalarQueryEncodingRefusal),
+    Encoding {
+        /// The authenticated item and target that FSL selected.
+        selection: fsl_analyze::provider::ScalarQuerySelection<'selection, 'request>,
+        /// FSL's exact typed refusal.
+        refusal: fsl_analyze::provider::ScalarQueryEncodingRefusal,
+    },
 }
 
-impl fmt::Display for ScalarQueryPreparationError {
+impl fmt::Display for ScalarQueryPreparationError<'_, '_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Selection(error) => write!(formatter, "FSL scalar selection: {error}"),
-            Self::Encoding(error) => write!(formatter, "FSL scalar encoding: {error}"),
+            Self::Encoding { refusal, .. } => {
+                write!(formatter, "FSL scalar encoding: {refusal}")
+            }
         }
     }
 }
 
-impl std::error::Error for ScalarQueryPreparationError {
+impl std::error::Error for ScalarQueryPreparationError<'_, '_> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Selection(error) => Some(error),
-            Self::Encoding(error) => Some(error),
+            Self::Encoding { refusal, .. } => Some(refusal),
         }
     }
 }
@@ -87,7 +94,10 @@ pub fn prepare_scalar_query<'selection, 'request>(
     limits: &fsl_replay::SmtEncodingLimits,
     output_admission: &mut OutputAdmission,
     cancel: &Cancel,
-) -> Result<ScalarInvocationSelection<'selection, 'request>, ScalarQueryPreparationError> {
+) -> Result<
+    ScalarInvocationSelection<'selection, 'request>,
+    ScalarQueryPreparationError<'selection, 'request>,
+> {
     let provider_selection = request
         .scalar_query_selection(request_index)
         .map_err(ScalarQueryPreparationError::Selection)?;
@@ -97,7 +107,10 @@ pub fn prepare_scalar_query<'selection, 'request>(
         output_admission,
         cancel,
     )
-    .map_err(ScalarQueryPreparationError::Encoding)?;
+    .map_err(|refusal| ScalarQueryPreparationError::Encoding {
+        selection: provider_selection,
+        refusal,
+    })?;
     Ok(ScalarInvocationSelection::from_fsl(
         provider_selection,
         query,

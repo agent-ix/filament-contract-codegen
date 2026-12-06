@@ -3,7 +3,7 @@
 
 use filament_contract_codegen as cg;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
-use fsl_analyze::analyze::{analyze_items, value_item, DispositionKind, Engines, Settlement};
+use fsl_analyze::analyze::{DispositionKind, Engines, Settlement, analyze_items, value_item};
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
 use fsl_package::CheckedPackage;
@@ -12,8 +12,8 @@ use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, R
 use ix_trace_rs::trace;
 use serde_json::json;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 const BACKEND: &str = "qsl4148-kani";
@@ -166,7 +166,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use filament_exact::{Cancel, ScalarLimits};
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_analyze::analyze::{
-        checked_model_subject, ClaimItem, ItemForm, ItemOptions, TemporalItem,
+        ClaimItem, ItemForm, ItemOptions, TemporalItem, checked_model_subject,
     };
     use fsl_analyze::model_check::smt::BoundSmtProofRequest;
     use fsl_foundation::RequestIndex;
@@ -283,10 +283,12 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         !settlement.queries.is_empty(),
         "the solver settlement contains at least one query"
     );
-    assert!(settlement
-        .queries
-        .iter()
-        .all(|query| query.process().started));
+    assert!(
+        settlement
+            .queries
+            .iter()
+            .all(|query| query.process().started)
+    );
 }
 
 fn descriptor() -> BackendDescriptor {
@@ -313,9 +315,13 @@ impl fsl_analyze::provider::ExternalProvider for CountingValueProvider {
         &self,
         request: &fsl_analyze::provider::ProviderRequest<'_>,
         _cancel: &filament_exact::Cancel,
-    ) -> Vec<fsl_analyze::provider::ProviderAnswer> {
+        _output_admission: &mut fsl_foundation::budget::OutputAdmission,
+    ) -> Result<
+        Vec<fsl_analyze::provider::ProviderAnswer>,
+        fsl_foundation::budget::OutputAdmissionFailure,
+    > {
         self.0.fetch_add(1, Ordering::SeqCst);
-        request
+        Ok(request
             .targets()
             .iter()
             .enumerate()
@@ -326,7 +332,7 @@ impl fsl_analyze::provider::ExternalProvider for CountingValueProvider {
                 )
                 .expect("an ordinary verdict answer is well formed")
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -553,9 +559,13 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
         &self,
         request: &fsl_analyze::provider::ProviderRequest<'_>,
         cancel: &filament_exact::Cancel,
-    ) -> Vec<fsl_analyze::provider::ProviderAnswer> {
+        _output_admission: &mut fsl_foundation::budget::OutputAdmission,
+    ) -> Result<
+        Vec<fsl_analyze::provider::ProviderAnswer>,
+        fsl_foundation::budget::OutputAdmissionFailure,
+    > {
         self.0.fetch_add(1, Ordering::SeqCst);
-        request
+        Ok(request
             .targets()
             .iter()
             .enumerate()
@@ -586,7 +596,7 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
                 )
                 .expect("an ordinary verdict answer is well formed")
             })
-            .collect()
+            .collect())
     }
 }
 
