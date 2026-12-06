@@ -3,7 +3,9 @@
 
 use filament_contract_codegen as cg;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
-use fsl_analyze::analyze::{DispositionKind, Engines, Settlement, analyze_items, value_item};
+use fsl_analyze::analyze::{
+    AnalyzeLimits, DeadlineSupply, DispositionKind, Engines, Settlement, analyze_items, value_item,
+};
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
 use fsl_package::CheckedPackage;
@@ -469,12 +471,21 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
             .expect("the FSL engine accepts the Codegen backend identity"),
         )
         .expect("the Codegen engine identity is unique");
+    let analyze_limits = AnalyzeLimits::published(DeadlineSupply::Unbounded);
+    let mut output_admission = fsl_foundation::budget::OutputAdmission::new(
+        fsl_foundation::budget::OutputAdmissionLimits {
+            work_units: analyze_limits.accounting.work_units,
+            output_bytes: analyze_limits.emit.output_bytes,
+        },
+    );
     let records = analyze_items(
         &engines,
         vec![item],
         &filament_exact::Cancel::new(),
         fsl_replay::CertificationPolicy::AdmitAny,
-    );
+        &mut output_admission,
+    )
+    .expect("the declared analysis output allowance admits the request");
     let Settlement::Disposed(settled) = &records[0].settlement else {
         panic!("requires-bound must stop before value evaluation");
     };

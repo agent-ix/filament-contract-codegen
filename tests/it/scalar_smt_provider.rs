@@ -4,14 +4,18 @@ use filament_contract_codegen as cg;
 use filament_exact::Cancel;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    AnalyzeLimits, DeadlineSupply, DispositionKind, Engines, Settlement, analyze_items,
+    AnalyzeLimits, BackendTool, DeadlineSupply, DispositionKind, Engine, Engines, Settlement,
+    analyze_items,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionLimits};
-use fsl_foundation::{RequestIndex, SourceIdentity};
+use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
-use fsl_route::routing::Disposition;
+use fsl_route::{
+    BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, descriptor_from_manifest,
+    routing::Disposition,
+};
 use ix_trace_rs::trace;
 
 fn checked_division_source(
@@ -83,6 +87,24 @@ fn analyze_output_admission() -> OutputAdmission {
     })
 }
 
+const SCALAR_BACKEND: &str = "qsl3125-scalar-smt";
+
+fn scalar_provider_descriptor() -> BackendDescriptor {
+    descriptor_from_manifest(
+        Candidate::new(BackendId::new(SCALAR_BACKEND)),
+        ProviderOrigin::Linked,
+        [(Some("value-validity"), Some("unbounded"))],
+        ManifestMembers {
+            domains: Some(&["integer"]),
+            fairness_kinds: None,
+            evidence_kinds: None,
+            memory_models: None,
+            reductions: None,
+        },
+    )
+    .expect("the scalar SMT descriptor is valid")
+}
+
 #[trace("FR-058-AC-1")]
 #[test]
 fn div14_holding_and_mutated_divisor_are_source_checked_targets() {
@@ -152,4 +174,93 @@ fn div14_without_a_registered_scalar_provider_stays_unsupported() {
     };
     assert_eq!(disposed.kind, DispositionKind::Unsupported);
     assert!(records[0].terminal().is_none());
+}
+
+fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::AnalyzeRecord {
+    use std::{ffi::OsString, num::NonZeroUsize, path::PathBuf, time::Duration};
+
+    let executable = std::env::var_os("CVC5_BIN")
+        .map(PathBuf::from)
+        .expect("real scalar SMT qualification requires CVC5_BIN");
+    assert!(
+        executable.is_absolute(),
+        "CVC5_BIN must be an absolute path"
+    );
+    let (package, occurrence) = checked_division_source(package_name, body);
+    let target = selected_target(&package, &occurrence);
+    let item = fsl_analyze::analyze::value_item(
+        RequestIndex::new(0),
+        &package,
+        &occurrence,
+        Ok(ValueRequest {
+            target,
+            max_cases: None,
+            reported: None,
+        }),
+    )
+    .disposed(
+        Disposition::Supported(Candidate::new(BackendId::new(SCALAR_BACKEND))),
+        None,
+    );
+    let provider = cg::smt::scalar::ScalarSmtProvider::new(
+        cg::smt::scalar::ScalarSmtSolverSelection {
+            executable,
+            arguments: ["--lang=smt2", "--produce-models", "--dump-models"]
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+        },
+        None,
+        cg::smt::ProcessLimits {
+            input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+            wall_clock: Duration::from_secs(30),
+            output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+            memory_bytes: None,
+        },
+        fsl_replay::SmtEncodingLimits::default(),
+    );
+    let engine = Engine::external(
+        scalar_provider_descriptor(),
+        BackendTool::new("qsl3125", "real-cvc5-scalar")
+            .expect("the linked provider tool identity is valid"),
+        Box::new(provider),
+    )
+    .expect("the FSL engine registers the linked scalar provider");
+    let mut engines = Engines::default();
+    engines
+        .with(engine)
+        .expect("the scalar provider backend identity is unique");
+    let mut output_admission = analyze_output_admission();
+    analyze_items(
+        &engines,
+        vec![item],
+        &Cancel::new(),
+        fsl_replay::CertificationPolicy::AdmitAny,
+        &mut output_admission,
+    )
+    .expect("the provider result settles through FSL")
+    .remove(0)
+}
+
+#[trace("FR-058-AC-1")]
+#[ignore = "requires the real cvc5 binary through CVC5_BIN on Titan"]
+#[test]
+fn real_cvc5_div14_holding_and_mutated_divisor_settle_through_fsl_replay() {
+    let holding = run_with_real_cvc5(
+        "if b != 0 then a div b else 0",
+        "qsl-3125-div14-real-holding",
+    );
+    assert!(matches!(
+        holding.terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Proved { .. })
+    ));
+
+    let mutated = run_with_real_cvc5(
+        "if b == 0 then a div b else 0",
+        "qsl-3125-div14-real-mutated",
+    );
+    assert!(matches!(
+        mutated.terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Refuted)
+    ));
 }

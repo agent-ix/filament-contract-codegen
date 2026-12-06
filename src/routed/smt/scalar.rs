@@ -4,7 +4,12 @@
 //! It only runs the bounded process and exposes same-invocation streams back
 //! through FSL's evidence traits; it does not interpret models or decide proof.
 
-use std::{ffi::OsString, fmt, path::PathBuf};
+use std::{
+    ffi::OsString,
+    fmt,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use filament_exact::Cancel;
 use fsl_foundation::RequestIndex;
@@ -115,6 +120,160 @@ pub fn prepare_scalar_query<'selection, 'request>(
         provider_selection,
         query,
     ))
+}
+
+/// Direct solver selection and argument vector for one scalar invocation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScalarSmtSolverSelection {
+    /// Absolute executable path selected by the caller.
+    pub executable: PathBuf,
+    /// Direct arguments passed without shell interpretation.
+    pub arguments: Vec<OsString>,
+}
+
+/// Linked FSL provider that runs authentic scalar queries through the shared bounded runner.
+#[derive(Debug)]
+pub struct ScalarSmtProvider {
+    primary: ScalarSmtSolverSelection,
+    z3: Option<ScalarSmtSolverSelection>,
+    process_limits: ProcessLimits,
+    encoding_limits: fsl_replay::SmtEncodingLimits,
+}
+
+impl ScalarSmtProvider {
+    /// Configure cvc5, optional Z3, scalar encoding limits and per-process ceilings.
+    pub fn new(
+        primary: ScalarSmtSolverSelection,
+        z3: Option<ScalarSmtSolverSelection>,
+        process_limits: ProcessLimits,
+        encoding_limits: fsl_replay::SmtEncodingLimits,
+    ) -> Self {
+        Self {
+            primary,
+            z3,
+            process_limits,
+            encoding_limits,
+        }
+    }
+}
+
+impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
+    #[implements("FR-058-AC-1", "FR-058-AC-3", "FR-058-AC-5", "FR-058-AC-6")]
+    fn settle(
+        &self,
+        request: &fsl_analyze::provider::ProviderRequest<'_>,
+        cancel: &Cancel,
+        output_admission: &mut OutputAdmission,
+    ) -> Result<
+        Vec<fsl_analyze::provider::ProviderAnswer>,
+        fsl_foundation::budget::OutputAdmissionFailure,
+    > {
+        let deadline = Instant::now().checked_add(Duration::from_millis(request.deadline_ms()));
+        let mut answers = Vec::with_capacity(request.items().len());
+        for item in request.items() {
+            let index = item.index();
+            let selection = match prepare_scalar_query(
+                request,
+                index,
+                &self.encoding_limits,
+                output_admission,
+                cancel,
+            ) {
+                Ok(selection) => selection,
+                Err(ScalarQueryPreparationError::Selection(refusal)) => {
+                    answers.push(
+                        fsl_analyze::provider::scalar_query_selection_refusal_answer(
+                            index,
+                            refusal,
+                            output_admission,
+                        )?,
+                    );
+                    continue;
+                }
+                Err(ScalarQueryPreparationError::Encoding { selection, refusal }) => {
+                    answers.push(fsl_analyze::provider::scalar_smt_encoding_refusal_answer(
+                        &selection,
+                        refusal,
+                        output_admission,
+                    )?);
+                    continue;
+                }
+            };
+
+            let provider_selection = *selection.provider_selection();
+            let query = selection.fsl_query().clone();
+            let primary = match run_scalar_query(
+                selection.clone(),
+                fsl_analyze::provider::ScalarSmtInvocationRole::Primary,
+                self.primary.executable.clone(),
+                self.primary.arguments.clone(),
+                self.limits_for(deadline),
+                cancel.clone(),
+            ) {
+                Ok(execution) => execution,
+                Err(ScalarSmtRunError::Association(refusal)) => {
+                    answers.push(
+                        fsl_analyze::provider::scalar_smt_association_refusal_answer(
+                            index,
+                            refusal,
+                            output_admission,
+                        )?,
+                    );
+                    continue;
+                }
+                Err(ScalarSmtRunError::Solver(SolverRunError::AttemptExhausted)) => {
+                    answers.push(
+                        fsl_analyze::provider::scalar_smt_attempt_unavailable_answer(
+                            &provider_selection,
+                            output_admission,
+                        )?,
+                    );
+                    continue;
+                }
+                Err(ScalarSmtRunError::Solver(SolverRunError::Process(_))) => continue,
+            };
+            let z3 = self.z3.as_ref().and_then(|solver| {
+                matches!(primary.status(), SolverStatus::Sat | SolverStatus::Unsat).then(|| {
+                    run_scalar_query(
+                        selection,
+                        fsl_analyze::provider::ScalarSmtInvocationRole::Z3,
+                        solver.executable.clone(),
+                        solver.arguments.clone(),
+                        self.limits_for(deadline),
+                        cancel.clone(),
+                    )
+                })
+            });
+            let z3 = match z3 {
+                Some(Ok(execution)) => Some(execution),
+                Some(Err(_)) | None => None,
+            };
+            let evidence = ScalarSmtExecutionPair::new(primary, z3);
+            answers.push(fsl_analyze::provider::settle_scalar_smt_provider_answer(
+                &provider_selection,
+                &query,
+                &evidence,
+                output_admission,
+                cancel,
+            )?);
+        }
+        Ok(answers)
+    }
+}
+
+impl ScalarSmtProvider {
+    fn limits_for(&self, deadline: Option<Instant>) -> ProcessLimits {
+        let Some(deadline) = deadline else {
+            return self.process_limits;
+        };
+        ProcessLimits {
+            wall_clock: self
+                .process_limits
+                .wall_clock
+                .min(deadline.saturating_duration_since(Instant::now())),
+            ..self.process_limits
+        }
+    }
 }
 
 /// Why an FSL query could not be associated with a bounded process attempt.
