@@ -16,7 +16,7 @@ use super::{
 ///
 /// The binding type is supplied by FSL. Its constructor is crate-private so
 /// callers cannot create a CG-authenticated query from a caller assertion.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ScalarInvocationSelection<Query> {
     query: Query,
     query_bytes: Vec<u8>,
