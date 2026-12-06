@@ -10,6 +10,13 @@ use ix_trace_rs::implements;
 extern crate self as filament_contract_codegen;
 
 #[cfg(test)]
+#[path = "../tests/empty_model_packages.rs"]
+mod model_packages_support;
+
+#[cfg(test)]
+pub(crate) use model_packages_support::empty_model_packages;
+
+#[cfg(test)]
 #[path = "../tests/checked_package_support/evidence.rs"]
 pub(crate) mod checked_package_evidence;
 
