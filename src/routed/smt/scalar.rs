@@ -130,3 +130,57 @@ pub fn run_scalar_query<Query>(
         process,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsString, num::NonZeroUsize, path::PathBuf, time::Duration};
+
+    use filament_exact::Cancel;
+    use ix_trace_rs::trace;
+
+    use super::{ScalarInvocationSelection, run_scalar_query};
+    use crate::routed::smt::{ProcessLimits, SolverStatus};
+
+    fn limits() -> ProcessLimits {
+        ProcessLimits {
+            input_bytes: NonZeroUsize::new(4096).expect("input limit is nonzero"),
+            wall_clock: Duration::from_secs(5),
+            output_bytes: NonZeroUsize::new(4096).expect("output limit is nonzero"),
+            memory_bytes: None,
+        }
+    }
+
+    #[trace("FR-058-AC-3", "FR-058-AC-5")]
+    #[test]
+    fn scalar_runner_keeps_exact_fsl_bytes_and_distinct_attempts() {
+        // This echo process checks the runner seam only; it is not solver qualification.
+        let query = b"(declare-const x Int)\n".to_vec();
+        let run = || {
+            run_scalar_query(
+                ScalarInvocationSelection::from_fsl((), query.clone()),
+                PathBuf::from("/bin/sh"),
+                vec![OsString::from("-c"), OsString::from("printf 'sat\\n'; cat")],
+                limits(),
+                Cancel::new(),
+            )
+            .expect("the bounded echo process completes")
+        };
+
+        let first = run();
+        let second = run();
+        assert_eq!(first.status(), SolverStatus::Sat);
+        assert_eq!(second.status(), SolverStatus::Sat);
+        assert_ne!(
+            first.association().attempt(),
+            second.association().attempt()
+        );
+        assert_eq!(first.association().selection().query_bytes(), query);
+        let expected_stdout = [b"sat\n".as_slice(), query.as_slice()].concat();
+        assert_eq!(
+            first.process().stdout.as_deref(),
+            Some(expected_stdout.as_slice())
+        );
+        assert_eq!(first.response_stdout(), first.process().stdout.as_deref());
+        assert!(first.process().started);
+    }
+}
