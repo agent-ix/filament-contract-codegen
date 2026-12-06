@@ -78,7 +78,7 @@ proptest = { version = "1.5.0", default-features = false, features = ["std"] }
 filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "bb83fe6e82f952bc5008b82e6ed7b852d1d5bc5d", features = ["proptest", "exact"] }
 # The home of the checked-operation catalog Contract IR validates against; tests select law
 # definitions from it instead of copying them.
-filament-verification-contracts = { version = "0.2.1", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "e8167ac733a57bc01c90592b8afa41ceed8ca210" }
+filament-verification-contracts = { version = "0.2.1", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "ed348066f72daa4ab05582b7ee71fafa4c59fb77" }
 
 
 [profile.release]

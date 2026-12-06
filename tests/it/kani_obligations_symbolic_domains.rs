@@ -725,12 +725,8 @@ fn replay_collection_function(
             environment.provision_document(),
         ],
     };
-    replay(
-        request,
-        &crate::empty_model_packages(),
-        ReplayLimits::default(),
-    )
-    .expect("FSL admits and executes the native replay")
+    replay(request, &packages, ReplayLimits::default())
+        .expect("FSL admits and executes the native replay")
 }
 
 fn assert_native_collection_result(
