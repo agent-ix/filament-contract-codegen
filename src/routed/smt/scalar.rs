@@ -262,6 +262,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
 }
 
 impl ScalarSmtProvider {
+    #[implements("FR-058-AC-5")]
     fn limits_for(&self, deadline: Option<Instant>) -> ProcessLimits {
         let Some(deadline) = deadline else {
             return self.process_limits;
@@ -378,26 +379,31 @@ impl<'selection, 'request> ScalarSmtExecution<'selection, 'request> {
 }
 
 impl fsl_analyze::provider::ScalarSmtInvocationEvidence for ScalarSmtExecution<'_, '_> {
+    #[implements("FR-058-AC-3")]
     fn invocation(&self) -> &fsl_analyze::provider::ScalarSmtInvocation<'_, '_> {
         self.association.invocation()
     }
 
+    #[implements("FR-058-AC-3", "FR-058-AC-5")]
     fn status(&self) -> fsl_replay::SolverStatus {
         self.status
     }
 
+    #[implements("FR-058-AC-3", "FR-058-AC-4")]
     fn stdout(&self) -> Option<&[u8]> {
         self.process
             .as_ref()
             .and_then(|process| process.stdout.as_deref())
     }
 
+    #[implements("FR-058-AC-3", "FR-058-AC-4")]
     fn model(&self) -> Option<&[u8]> {
         (self.status == SolverStatus::Sat)
             .then_some(())
             .and_then(|()| self.process.as_ref()?.stdout.as_deref())
     }
 
+    #[implements("FR-058-AC-3", "FR-058-AC-4")]
     fn proof(&self) -> Option<&[u8]> {
         let Some(process) = &self.process else {
             return None;
@@ -429,10 +435,12 @@ impl<'selection, 'request> ScalarSmtExecutionPair<'selection, 'request> {
 }
 
 impl fsl_analyze::provider::ScalarSmtExecutionEvidence for ScalarSmtExecutionPair<'_, '_> {
+    #[implements("FR-058-AC-6")]
     fn primary(&self) -> &dyn fsl_analyze::provider::ScalarSmtInvocationEvidence {
         &self.primary
     }
 
+    #[implements("FR-058-AC-6")]
     fn z3(&self) -> Option<&dyn fsl_analyze::provider::ScalarSmtInvocationEvidence> {
         self.z3
             .as_ref()
@@ -485,6 +493,7 @@ pub fn run_scalar_query<'selection, 'request>(
     })
 }
 
+#[implements("FR-058-AC-3", "FR-058-AC-4")]
 fn cvc5_proof_dump_selected(arguments: &[OsString]) -> bool {
     arguments
         .iter()
