@@ -4,15 +4,15 @@
 
 use super::kani_obligations::boolean_implies_scalar;
 use super::scalar_playback::{
-    replay_fixture, replay_fixture_with_extra, transcript, ReplayFixture,
+    ReplayFixture, replay_fixture, replay_fixture_with_extra, transcript,
 };
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    run_terminal_value, scalar_ir_outcome_terminal_value, scalar_run_terminal_value,
     CompletedScalarReplay, KaniInconclusiveReason, KaniRunOutcome, LockedSource,
-    OriginalScalarContext, ReplayInputs, ScalarAuthorityError, ScalarBuildError, ScalarSentRequest,
-    ScalarSettlement, TerminalPairError, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
+    OriginalScalarContext, ReplayInputs, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
+    ScalarBuildError, ScalarSentRequest, ScalarSettlement, TerminalPairError, WitnessDecodeLimits,
+    run_terminal_value, scalar_ir_outcome_terminal_value, scalar_run_terminal_value,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_contract_model::CheckedPackageReadLimits;
@@ -232,9 +232,11 @@ fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report(
         sent.replay_limits,
         &mut crate::test_output_owner(),
     );
-    assert!(completed
-        .settlement(&sent, Some(&report), &mut crate::test_output_owner())
-        .is_ok());
+    assert!(
+        completed
+            .settlement(&sent, Some(&report), &mut crate::test_output_owner())
+            .is_ok()
+    );
     let smaller = sent
         .replay_limits
         .with_input_bytes(sent.replay_limits.input_bytes - 1);
@@ -376,7 +378,7 @@ fn denies_wildcards(function: &syn::ItemFn) -> bool {
 #[trace("TC-047", "FR-032-AC-21", "FR-032-AC-24")]
 #[test]
 fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value() {
-    use syn::{visit::Visit, Expr, ExprMatch, ExprMethodCall, Item};
+    use syn::{Expr, ExprMatch, ExprMethodCall, Item, visit::Visit};
     #[derive(Default)]
     struct Scan {
         matches: usize,
@@ -716,6 +718,7 @@ fn expected_cg_defect(error: &ScalarBuildError) -> bool {
         | ScalarBuildError::Identity(_) => true,
         ScalarBuildError::BodyMismatch
         | ScalarBuildError::Context(_)
+        | ScalarBuildError::ContextFunding(_)
         | ScalarBuildError::Artifacts
         | ScalarBuildError::UnavailableFamily(_)
         | ScalarBuildError::Operation
