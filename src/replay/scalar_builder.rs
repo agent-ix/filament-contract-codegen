@@ -5,6 +5,7 @@ use filament_contract_model::{
 };
 use filament_exact::{Integer, IntegerInterval};
 use fsl_foundation::budget::OutputAdmission;
+use fsl_package::ObligationIdentity;
 use fsl_replay::{
     Domain, NativeOutcome, OperandIdentity, OperatorClaim, OperatorIdentity, OperatorParityReport,
     ParityArgument, ParityPreimage, ReplayLimits, ReplayRequestWire, ReplaySource,
@@ -14,7 +15,7 @@ use ix_trace_rs::implements;
 
 use super::{
     composite_builder::{
-        origin, wire_node, CompositeBuildError, ContextComparisonRefusal, OriginalReplayContext,
+        CompositeBuildError, ContextComparisonRefusal, OriginalReplayContext, origin, wire_node,
     },
     function::{LockedSource, ReplayInputs},
     scalar::decode_scalar_falsification,
@@ -678,7 +679,7 @@ fn charge_qualified_name(
 
 #[implements("FR-032-AC-20")]
 fn charge_obligation(
-    identity: &fsl_replay::ObligationIdentity,
+    identity: &ObligationIdentity,
     owner: &mut OutputAdmission,
 ) -> Result<(), ContextComparisonRefusal> {
     charge_node_key(identity.node(), owner)?;
@@ -1027,8 +1028,8 @@ fn same_source(left: &ReplaySource, right: &ReplaySource) -> bool {
 #[cfg(test)]
 mod context_comparison_tests {
     use super::{
-        charge_node_key, charge_witness_value, ContextComparisonRefusal,
-        MAX_CONTEXT_COMPARISON_NESTING,
+        ContextComparisonRefusal, MAX_CONTEXT_COMPARISON_NESTING, charge_node_key,
+        charge_witness_value,
     };
     use filament_exact::{NodeKey, PathSegment};
     use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure, OutputAdmissionLimits};

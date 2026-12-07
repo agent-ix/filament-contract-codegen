@@ -22,21 +22,21 @@ use filament_contract_model::{
 };
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use fsl_replay::{
-    compile_admitted, parity_obligation, settle_verified_shadow, AdmittedCompilation,
-    AdmittedContext, AdmittedRefusal, BoundEntries, CompileUnit, CompositeEvidence,
-    CompositeIdentity, CompositeParityClaim, DependencyInput, Domain, DomainKey, EnvelopeSource,
-    EqualityOperator, FalsifiedParity, Identifier, IdentityEncodeError, NoPayload, OccurrenceKey,
-    OperandIdentity, Origin, ParityArgument, ParityPreimage, ProofBound, QualifiedName,
-    ReplayRequest, ReplayRequestRefusal, ReplayRequestWire, ReplayTarget, ReplayTargetMembers,
-    RequestTargetWire, Role, VerifiedShadow, VerifiedShadowReport, WitnessEnvelope, WitnessPacket,
-    WitnessRefusal,
+    AdmittedCompilation, AdmittedContext, AdmittedRefusal, BoundEntries, CompileUnit,
+    CompositeEvidence, CompositeIdentity, CompositeParityClaim, DependencyInput, Domain, DomainKey,
+    EnvelopeSource, EqualityOperator, FalsifiedParity, Identifier, IdentityEncodeError, NoPayload,
+    OccurrenceKey, OperandIdentity, Origin, ParityArgument, ParityPreimage, ProofBound,
+    QualifiedName, ReplayRequest, ReplayRequestRefusal, ReplayRequestWire, ReplayTarget,
+    ReplayTargetMembers, RequestTargetWire, Role, VerifiedShadow, VerifiedShadowReport,
+    WitnessEnvelope, WitnessPacket, WitnessRefusal, compile_admitted, parity_obligation,
+    settle_verified_shadow,
 };
-use fsl_replay::{replay_composite_parity, CompositeParityReport};
+use fsl_replay::{CompositeParityReport, replay_composite_parity};
 
 use super::{
     composite::{
-        composite_parity_terminal_value, verified_shadow_terminal_value, CompositeParitySettlement,
-        CompositeReportError, VerifiedShadowSettlement,
+        CompositeParitySettlement, CompositeReportError, VerifiedShadowSettlement,
+        composite_parity_terminal_value, verified_shadow_terminal_value,
     },
     function::{DependencyLockError, LockedSource, ReplayInputs},
 };
@@ -217,6 +217,9 @@ impl fmt::Display for CompositeBuildError {
                 )
             }
             Self::Report(cause) => cause.fmt(f),
+            Self::ContextFunding(cause) => {
+                write!(f, "original context comparison funding refused: {cause:?}")
+            }
         }
     }
 }
@@ -856,16 +859,16 @@ impl OriginalReplayContext {
             match CheckedPackageV2::read(compiled.package().bytes(), self.read_limits, &evidence) {
                 CheckedPackageV2ReadResult::Admitted(package) => package,
                 CheckedPackageV2ReadResult::CatalogUnavailable(cause) => {
-                    return Err(CompositeBuildError::CatalogUnavailable(cause))
+                    return Err(CompositeBuildError::CatalogUnavailable(cause));
                 }
                 CheckedPackageV2ReadResult::Refused(cause) => {
-                    return Err(CompositeBuildError::PackageRead(Box::new(cause)))
+                    return Err(CompositeBuildError::PackageRead(Box::new(cause)));
                 }
                 CheckedPackageV2ReadResult::Incomplete(cause) => {
-                    return Err(CompositeBuildError::PackageReadLimit(cause))
+                    return Err(CompositeBuildError::PackageReadLimit(cause));
                 }
                 CheckedPackageV2ReadResult::HostAllocationFailed(cause) => {
-                    return Err(CompositeBuildError::HostAllocationFailed(cause))
+                    return Err(CompositeBuildError::HostAllocationFailed(cause));
                 }
             };
         if self.original.as_ref() != recompiled.as_ref() {
