@@ -481,11 +481,11 @@ impl TractabilityDecider for TractabilityTable {
 }
 
 impl TractabilityTable {
-    fn matching_not_tractable<'a>(
+    fn matching_not_tractable<'a, 'f>(
         &'a self,
-        features: &ClauseFeatures,
+        features: &'f ClauseFeatures,
         stale: bool,
-    ) -> Option<(&'a TractabilityRow, &'a str, u32)> {
+    ) -> Option<(&'a TractabilityRow, &'f str, u32)> {
         let mut best: Option<(&TractabilityRow, &str, u32)> = None;
         for row in &self.rows {
             if row.route != features.route
