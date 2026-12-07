@@ -23,7 +23,7 @@ use std::{
     num::NonZeroUsize,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -108,6 +108,61 @@ fn division_claim(
     occurrence.clone()
 }
 
+fn value_claim(
+    package: &CheckedPackage,
+    owner: &str,
+) -> filament_semantic_value::provenance::OccurrenceKey {
+    let (occurrence, _) = package
+        .graph()
+        .requirements()
+        .iter()
+        .find(|(_, record)| {
+            record.requirements().kind() == fsl_semantics::check::Capability::ValueValidity
+                && record.owner() == Some(owner)
+        })
+        .expect("the named source function has a value-validity claim");
+    occurrence.clone()
+}
+
+/// Select only a claim that the public encoder identifies as an IntegerDivision
+/// and then refuses while validating an unsupported enclosing/operand form.
+/// Other operator claims (for example `n - 1`) fail earlier with the distinct
+/// `selected occurrence is not integer div/rem/mod` refusal and cannot match.
+fn scalar_division_claim_for_out_of_fragment(
+    package: &CheckedPackage,
+    owner: &str,
+) -> filament_semantic_value::provenance::OccurrenceKey {
+    package
+        .graph()
+        .requirements()
+        .iter()
+        .find_map(|(occurrence, record)| {
+            if record.requirements().kind() != fsl_semantics::check::Capability::ValueValidity
+                || record.owner() != Some(owner)
+            {
+                return None;
+            }
+            let target = ValueTarget::select(package, owner, occurrence).ok()?;
+            let mut admission = analyze_output_admission();
+            matches!(
+                fsl_replay::encode_scalar_smt_query(
+                    &target,
+                    &fsl_replay::SmtEncodingLimits::default(),
+                    &mut admission,
+                    &Cancel::new(),
+                ),
+                Err(fsl_replay::ScalarSmtEncodingRefusal::Unsupported(
+                    fsl_replay::SmtEncodingRefusal::Refused(fsl_replay::Refusal::OutOfFragment {
+                        form: "expression outside total linear scalar fragment",
+                        ..
+                    })
+                ))
+            )
+            .then(|| occurrence.clone())
+        })
+        .expect("the function has a division occurrence with an out-of-fragment operand")
+}
+
 fn selected_target<'a>(
     package: &'a CheckedPackage,
     owner: &str,
@@ -115,6 +170,67 @@ fn selected_target<'a>(
 ) -> ValueTarget<'a> {
     ValueTarget::select(package, owner, occurrence)
         .expect("the exact source occurrence selects its value target")
+}
+
+fn empty_model_packages() -> &'static fsl_semantics::model::intake::ModelPackageInput {
+    static PACKAGES: OnceLock<fsl_semantics::model::intake::ModelPackageInput> = OnceLock::new();
+    PACKAGES.get_or_init(fsl_semantics::model::intake::ModelPackageInput::default)
+}
+
+fn scalar_provider_item<'a>(
+    index: RequestIndex,
+    package: &'a CheckedPackage,
+    claim: &filament_semantic_value::provenance::OccurrenceKey,
+    target: ValueTarget<'a>,
+) -> fsl_analyze::analyze::AnalyzeItem<'a> {
+    scalar_provider_item_with_descriptor(
+        index,
+        package,
+        claim,
+        target,
+        &scalar_provider_descriptor(),
+    )
+}
+
+fn scalar_provider_item_with_descriptor<'a>(
+    index: RequestIndex,
+    package: &'a CheckedPackage,
+    claim: &filament_semantic_value::provenance::OccurrenceKey,
+    target: ValueTarget<'a>,
+    descriptor: &BackendDescriptor,
+) -> fsl_analyze::analyze::AnalyzeItem<'a> {
+    let canonical_claim = package
+        .graph()
+        .requirements()
+        .iter()
+        .find_map(|(canonical, _)| (canonical == claim).then_some(canonical))
+        .expect("the provider item claim is a canonical package occurrence");
+    let backend = BackendId::new(SCALAR_BACKEND);
+    let routed = fsl_analyze::provider::routed_item(
+        package,
+        [descriptor],
+        index,
+        canonical_claim,
+        Some(&backend),
+    );
+    fsl_analyze::provider::provider_item(
+        index,
+        &backend,
+        fsl_analyze::provider::ProviderItemInput {
+            package,
+            packages: empty_model_packages(),
+            claim: canonical_claim,
+            routed,
+            emit: fsl_package::EmitLimits::new(u64::MAX),
+            read: fsl_package::V2ReadLimits::bounded(0),
+            selection: Ok(target),
+        },
+    )
+    .at_claim(
+        package,
+        fsl_route::request::ItemKind::Formula,
+        canonical_claim,
+    )
 }
 
 fn analyze_output_admission() -> OutputAdmission {
@@ -141,6 +257,25 @@ fn scalar_provider_descriptor() -> BackendDescriptor {
         },
     )
     .expect("the scalar SMT descriptor is valid")
+}
+
+fn broad_scalar_test_descriptor() -> BackendDescriptor {
+    // The production descriptor is integer-only. This test-only registry
+    // entry routes other checked scalar domains to the provider so its own
+    // typed out-of-fragment refusal is exercised before a solver launch.
+    descriptor_from_manifest(
+        Candidate::new(BackendId::new(SCALAR_BACKEND)),
+        ProviderOrigin::Linked,
+        [(Some("value-validity"), Some("unbounded"))],
+        ManifestMembers {
+            domains: None,
+            fairness_kinds: None,
+            evidence_kinds: None,
+            memory_models: None,
+            reductions: None,
+        },
+    )
+    .expect("the broad test descriptor is valid")
 }
 
 fn negotiate_scalar_disposition(
@@ -250,6 +385,10 @@ fn one_below_sat_model_funding_preserves_failure_after_solver_launch() {
     };
     assert_eq!(first_limit, upper);
     assert_eq!(consumed, first_limit);
+    assert!(
+        consumed >= 1,
+        "the model-funding refusal retains the wrapper's pre-consumed admission"
+    );
     assert!(requested > 0);
 
     let one_below = consumed + requested - 1;
@@ -364,6 +503,41 @@ fn bounded_only_candidate_keeps_requires_bound_for_unbounded_integer() {
     ));
 }
 
+#[trace("FR-058-AC-2")]
+#[test]
+fn mismatched_target_binding_is_invalid_and_does_not_launch_a_solver() {
+    let declarations = "\
+        function quotient using v(a: Integer, b: Integer): Integer pure { if b != 0 then a div b else 0 }\n\
+        function other using v(a: Integer, b: Integer): Integer pure { if b != 0 then a div b else 0 }\n";
+    let package = checked_source("qsl-3125-invalid-binding", declarations);
+    let occurrence = division_claim(&package, "quotient");
+    let foreign_package = checked_source("qsl-3125-foreign-binding", declarations);
+    let foreign_occurrence = division_claim(&foreign_package, "quotient");
+    let target = selected_target(&foreign_package, "quotient", &foreign_occurrence);
+    assert_ne!(occurrence, foreign_occurrence);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let records = run_provider_for_items(
+        vec![item],
+        shell_solver("invalid-binding", b"unsat\n", &captured),
+        None,
+        fsl_replay::CertificationPolicy::AdmitAny,
+    );
+    let terminal = records[0]
+        .terminal()
+        .expect("the mismatched target settles as an invalid-input terminal");
+    assert!(matches!(
+        terminal.value(),
+        fsl_replay::TerminalValue::Declined {
+            cause: fsl_replay::ProofRefusalCause::InvalidInput,
+            code: fsl_replay::DeclineCode::Fsl(fsl_foundation::diagnostic::Code::InvalidRequest),
+        }
+    ));
+    assert!(terminal.diagnostic().is_some());
+    let bytes = captured_bytes(&captured_paths(&captured));
+    assert!(bytes.iter().all(Vec::is_empty));
+}
+
 fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::AnalyzeRecord {
     let executable = std::env::var_os("CVC5_BIN")
         .map(PathBuf::from)
@@ -374,18 +548,7 @@ fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::A
     );
     let (package, occurrence) = checked_division_source(package_name, body);
     let target = selected_target(&package, "quotient", &occurrence);
-    let disposition = negotiate_scalar_disposition(&package, &occurrence);
-    let item = fsl_analyze::analyze::value_item(
-        RequestIndex::new(0),
-        &package,
-        &occurrence,
-        Ok(ValueRequest {
-            target,
-            max_cases: None,
-            reported: None,
-        }),
-    )
-    .disposed(disposition, None);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
     let provider = cg::smt::scalar::ScalarSmtProvider::new(
         cg::smt::scalar::ScalarSmtSolverSelection {
             executable,
@@ -450,21 +613,52 @@ fn shell_solver(
         .lock()
         .expect("capture log lock is not poisoned")
         .push(CapturedQuery { path: path.clone() });
+    let (command, response) = if output == b"__qsl3125_wall_clock_stop__"
+        || output == b"__qsl3125_cancellation_stop__"
+    {
+        (
+            "cat >> \"$1\"; (printf '\\n--qsl3125-run--\\n' >> \"$1\"; sleep 1; printf 'child-survived' >> \"$1\") & wait; printf 'unsat\\n'",
+            Vec::new(),
+        )
+    } else if output == b"__qsl3125_primary_delay__" {
+        (
+            "cat >> \"$1\"; printf '\\n--qsl3125-run--\\n' >> \"$1\"; sleep 0.9; printf '%s' \"$2\"",
+            b"unsat\n".to_vec(),
+        )
+    } else if output == b"__qsl3125_z3_delay__" {
+        (
+            "cat >> \"$1\"; printf '\\n--qsl3125-run--\\n' >> \"$1\"; sleep 0.8; printf '%s' \"$2\"",
+            b"unsat\n".to_vec(),
+        )
+    } else {
+        (
+            "cat >> \"$1\"; printf '\\n--qsl3125-run--\\n' >> \"$1\"; printf '%s' \"$2\"",
+            output.to_vec(),
+        )
+    };
     cg::smt::scalar::ScalarSmtSolverSelection {
         executable: PathBuf::from("/bin/sh"),
-        arguments: [
-            "-c",
-            "cat >> \"$1\"; printf '\\n--qsl3125-run--\\n' >> \"$1\"; printf '%s' \"$2\"",
-            "fake-scalar-solver",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .chain([
-            path.into_os_string(),
-            OsString::from(String::from_utf8_lossy(output).into_owned()),
-        ])
-        .collect(),
+        arguments: ["-c", command, "fake-scalar-solver"]
+            .into_iter()
+            .map(OsString::from)
+            .chain([
+                path.into_os_string(),
+                OsString::from(String::from_utf8_lossy(&response).into_owned()),
+            ])
+            .collect(),
     }
+}
+
+fn shell_solver_nonzero_exit(
+    role: &str,
+    output: &[u8],
+    captured: &Arc<Mutex<Vec<CapturedQuery>>>,
+) -> cg::smt::scalar::ScalarSmtSolverSelection {
+    let mut solver = shell_solver(role, output, captured);
+    solver.arguments[1] = OsString::from(
+        "cat >> \"$1\"; printf '\\n--qsl3125-run--\\n' >> \"$1\"; printf '%s' \"$2\"; exit 7",
+    );
+    solver
 }
 
 fn run_with_fake_solver(
@@ -504,18 +698,7 @@ fn run_fake_source(
         .map(|(index, owner)| {
             let occurrence = division_claim(&package, owner);
             let target = selected_target(&package, owner, &occurrence);
-            let disposition = negotiate_scalar_disposition(&package, &occurrence);
-            fsl_analyze::analyze::value_item(
-                RequestIndex::new(index),
-                &package,
-                &occurrence,
-                Ok(ValueRequest {
-                    target,
-                    max_cases: None,
-                    reported: None,
-                }),
-            )
-            .disposed(disposition, None)
+            scalar_provider_item(RequestIndex::new(index), &package, &occurrence, target)
         })
         .collect::<Vec<_>>();
     let captured = Arc::new(Mutex::new(Vec::new()));
@@ -535,6 +718,77 @@ fn run_provider_for_items<'a>(
     z3: Option<cg::smt::scalar::ScalarSmtSolverSelection>,
     certification: fsl_replay::CertificationPolicy,
 ) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
+    run_provider_for_items_with_descriptor(
+        items,
+        primary,
+        z3,
+        certification,
+        scalar_provider_descriptor(),
+    )
+}
+
+fn run_provider_for_items_with_descriptor<'a>(
+    items: Vec<fsl_analyze::analyze::AnalyzeItem<'a>>,
+    primary: cg::smt::scalar::ScalarSmtSolverSelection,
+    z3: Option<cg::smt::scalar::ScalarSmtSolverSelection>,
+    certification: fsl_replay::CertificationPolicy,
+    descriptor: BackendDescriptor,
+) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
+    run_provider_for_items_with_descriptor_and_cancel(
+        items,
+        primary,
+        z3,
+        certification,
+        descriptor,
+        Cancel::new(),
+    )
+}
+
+fn run_provider_for_items_with_cancel<'a>(
+    items: Vec<fsl_analyze::analyze::AnalyzeItem<'a>>,
+    primary: cg::smt::scalar::ScalarSmtSolverSelection,
+    z3: Option<cg::smt::scalar::ScalarSmtSolverSelection>,
+    certification: fsl_replay::CertificationPolicy,
+    cancel: Cancel,
+) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
+    run_provider_for_items_with_descriptor_and_cancel(
+        items,
+        primary,
+        z3,
+        certification,
+        scalar_provider_descriptor(),
+        cancel,
+    )
+}
+
+fn run_provider_for_items_with_descriptor_and_cancel<'a>(
+    items: Vec<fsl_analyze::analyze::AnalyzeItem<'a>>,
+    primary: cg::smt::scalar::ScalarSmtSolverSelection,
+    z3: Option<cg::smt::scalar::ScalarSmtSolverSelection>,
+    certification: fsl_replay::CertificationPolicy,
+    descriptor: BackendDescriptor,
+    cancel: Cancel,
+) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
+    run_provider_for_items_with_descriptor_cancel_and_options(
+        items,
+        primary,
+        z3,
+        certification,
+        descriptor,
+        cancel,
+        fsl_analyze::provider::ProviderOptions::default(),
+    )
+}
+
+fn run_provider_for_items_with_descriptor_cancel_and_options<'a>(
+    items: Vec<fsl_analyze::analyze::AnalyzeItem<'a>>,
+    primary: cg::smt::scalar::ScalarSmtSolverSelection,
+    z3: Option<cg::smt::scalar::ScalarSmtSolverSelection>,
+    certification: fsl_replay::CertificationPolicy,
+    descriptor: BackendDescriptor,
+    cancel: Cancel,
+    options: fsl_analyze::provider::ProviderOptions,
+) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
     let provider = cg::smt::scalar::ScalarSmtProvider::new(
         primary,
         z3,
@@ -547,13 +801,13 @@ fn run_provider_for_items<'a>(
         fsl_replay::SmtEncodingLimits::default(),
     );
     let engine = Engine::external(
-        scalar_provider_descriptor(),
+        descriptor,
         BackendTool::new("qsl3125", "fake-scalar-solver")
             .expect("the linked provider tool identity is valid"),
         Box::new(provider),
     )
     .expect("the FSL engine registers the linked scalar provider");
-    let mut engines = Engines::default();
+    let mut engines = Engines::default().under(options);
     engines
         .with(engine)
         .expect("the scalar provider backend identity is unique");
@@ -561,7 +815,7 @@ fn run_provider_for_items<'a>(
     let records = analyze_items(
         &engines,
         items,
-        &Cancel::new(),
+        &cancel,
         certification,
         &mut output_admission,
     )
@@ -579,17 +833,7 @@ fn run_single_item_with_output_limit(
     let (package, occurrence) =
         checked_division_source(package_name, "if b == 0 then a div b else 0");
     let target = selected_target(&package, "quotient", &occurrence);
-    let item = fsl_analyze::analyze::value_item(
-        RequestIndex::new(0),
-        &package,
-        &occurrence,
-        Ok(ValueRequest {
-            target,
-            max_cases: None,
-            reported: None,
-        }),
-    )
-    .disposed(negotiate_scalar_disposition(&package, &occurrence), None);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
     let captured = Arc::new(Mutex::new(Vec::new()));
     let provider = cg::smt::scalar::ScalarSmtProvider::new(
         shell_solver(
@@ -671,7 +915,11 @@ struct ScalarAssociationProbe {
 
 struct ScalarSettlementProbe {
     stdout: Vec<u8>,
+    z3_stdout: Option<Vec<u8>>,
+    primary_nonzero_exit: bool,
+    process_limits: cg::smt::ProcessLimits,
     settlement: Arc<Mutex<Option<fsl_analyze::provider::ScalarQuerySettlement>>>,
+    invocations: Arc<Mutex<Vec<(NonZeroU64, Vec<u8>)>>>,
     captured: Arc<Mutex<Vec<CapturedQuery>>>,
 }
 
@@ -701,6 +949,7 @@ impl fsl_analyze::provider::ExternalProvider for PrechargedScalarProvider {
 
 struct ScalarSettlementEvidence<'selection, 'request> {
     primary: cg::smt::scalar::ScalarSmtExecution<'selection, 'request>,
+    z3: Option<cg::smt::scalar::ScalarSmtExecution<'selection, 'request>>,
 }
 
 impl fsl_analyze::provider::ScalarSmtExecutionEvidence for ScalarSettlementEvidence<'_, '_> {
@@ -709,7 +958,9 @@ impl fsl_analyze::provider::ScalarSmtExecutionEvidence for ScalarSettlementEvide
     }
 
     fn z3(&self) -> Option<&dyn fsl_analyze::provider::ScalarSmtInvocationEvidence> {
-        None
+        self.z3
+            .as_ref()
+            .map(|execution| execution as &dyn fsl_analyze::provider::ScalarSmtInvocationEvidence)
     }
 }
 
@@ -738,22 +989,53 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSettlementProbe {
         };
         let provider_selection = *selection.provider_selection();
         let query = selection.fsl_query().clone();
-        let executable = shell_solver("settlement-probe", &self.stdout, &self.captured);
-        let execution = cg::smt::scalar::run_scalar_query(
-            selection,
+        let executable = if self.primary_nonzero_exit {
+            shell_solver_nonzero_exit("settlement-probe", &self.stdout, &self.captured)
+        } else {
+            shell_solver("settlement-probe", &self.stdout, &self.captured)
+        };
+        let primary = cg::smt::scalar::run_scalar_query(
+            selection.clone(),
             fsl_analyze::provider::ScalarSmtInvocationRole::Primary,
             executable.executable,
             executable.arguments,
-            cg::smt::ProcessLimits {
-                input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-                wall_clock: Duration::from_secs(2),
-                output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
-                memory_bytes: None,
-            },
+            self.process_limits,
             cancel.clone(),
         )
         .expect("the bounded settlement probe solver completes");
-        let evidence = ScalarSettlementEvidence { primary: execution };
+        let z3 = self.z3_stdout.as_ref().map(|stdout| {
+            let executable = shell_solver("settlement-probe-z3", stdout, &self.captured);
+            cg::smt::scalar::run_scalar_query(
+                selection,
+                fsl_analyze::provider::ScalarSmtInvocationRole::Z3,
+                executable.executable,
+                executable.arguments,
+                self.process_limits,
+                cancel.clone(),
+            )
+            .expect("the bounded settlement probe Z3 solver completes")
+        });
+        let mut invocations = self
+            .invocations
+            .lock()
+            .expect("invocation log lock is not poisoned");
+        invocations.push((
+            primary.association().attempt(),
+            primary
+                .association()
+                .selection()
+                .fsl_query()
+                .bytes()
+                .to_vec(),
+        ));
+        if let Some(z3) = &z3 {
+            invocations.push((
+                z3.association().attempt(),
+                z3.association().selection().fsl_query().bytes().to_vec(),
+            ));
+        }
+        drop(invocations);
+        let evidence = ScalarSettlementEvidence { primary, z3 };
         let settlement = fsl_analyze::provider::settle_scalar_smt_query(
             &provider_selection,
             &query,
@@ -765,7 +1047,14 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSettlementProbe {
             .settlement
             .lock()
             .expect("settlement log lock is not poisoned") = Some(settlement);
-        Ok(Vec::new())
+        let answer = fsl_analyze::provider::settle_scalar_smt_provider_answer(
+            &provider_selection,
+            &query,
+            &evidence,
+            output_admission,
+            cancel,
+        )?;
+        Ok(vec![answer])
     }
 }
 
@@ -831,17 +1120,7 @@ fn probe_same_byte_association(package_name: &str, declarations: &str) -> (Vec<u
         .map(|(index, owner)| {
             let occurrence = division_claim(&package, owner);
             let target = selected_target(&package, owner, &occurrence);
-            fsl_analyze::analyze::value_item(
-                RequestIndex::new(index),
-                &package,
-                &occurrence,
-                Ok(ValueRequest {
-                    target,
-                    max_cases: None,
-                    reported: None,
-                }),
-            )
-            .disposed(negotiate_scalar_disposition(&package, &occurrence), None)
+            scalar_provider_item(RequestIndex::new(index), &package, &occurrence, target)
         })
         .collect::<Vec<_>>();
     let observed = Arc::new(Mutex::new(None));
@@ -875,36 +1154,88 @@ fn probe_same_byte_association(package_name: &str, declarations: &str) -> (Vec<u
     result
 }
 
-fn probe_scalar_model_settlement(
+fn probe_scalar_settlement(
     package_name: &str,
+    body: &str,
     stdout: &[u8],
+    z3_stdout: Option<&[u8]>,
+    primary_nonzero_exit: bool,
+    process_limits: cg::smt::ProcessLimits,
+    cancel: Cancel,
 ) -> (
     fsl_analyze::provider::ScalarQuerySettlement,
     Arc<Mutex<Vec<CapturedQuery>>>,
+    Arc<Mutex<Vec<(NonZeroU64, Vec<u8>)>>>,
+    fsl_analyze::analyze::AnalyzeRecord,
 ) {
-    let (package, occurrence) =
-        checked_division_source(package_name, "if b == 0 then a div b else 0");
-    let target = selected_target(&package, "quotient", &occurrence);
-    let item = fsl_analyze::analyze::value_item(
-        RequestIndex::new(0),
-        &package,
-        &occurrence,
-        Ok(ValueRequest {
-            target,
-            max_cases: None,
-            reported: None,
-        }),
+    probe_scalar_settlement_with_capture(
+        package_name,
+        body,
+        stdout,
+        z3_stdout,
+        primary_nonzero_exit,
+        process_limits,
+        cancel,
+        Arc::new(Mutex::new(Vec::new())),
     )
-    .disposed(negotiate_scalar_disposition(&package, &occurrence), None);
+}
+
+fn probe_scalar_settlement_with_capture(
+    package_name: &str,
+    body: &str,
+    stdout: &[u8],
+    z3_stdout: Option<&[u8]>,
+    primary_nonzero_exit: bool,
+    process_limits: cg::smt::ProcessLimits,
+    cancel: Cancel,
+    captured: Arc<Mutex<Vec<CapturedQuery>>>,
+) -> (
+    fsl_analyze::provider::ScalarQuerySettlement,
+    Arc<Mutex<Vec<CapturedQuery>>>,
+    Arc<Mutex<Vec<(NonZeroU64, Vec<u8>)>>>,
+    fsl_analyze::analyze::AnalyzeRecord,
+) {
+    let (package, occurrence) = checked_division_source(package_name, body);
+    let target = selected_target(&package, "quotient", &occurrence);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
+    probe_scalar_settlement_for_item(
+        item,
+        stdout,
+        z3_stdout,
+        primary_nonzero_exit,
+        process_limits,
+        cancel,
+        captured,
+    )
+}
+
+fn probe_scalar_settlement_for_item<'a>(
+    item: fsl_analyze::analyze::AnalyzeItem<'a>,
+    stdout: &[u8],
+    z3_stdout: Option<&[u8]>,
+    primary_nonzero_exit: bool,
+    process_limits: cg::smt::ProcessLimits,
+    cancel: Cancel,
+    captured: Arc<Mutex<Vec<CapturedQuery>>>,
+) -> (
+    fsl_analyze::provider::ScalarQuerySettlement,
+    Arc<Mutex<Vec<CapturedQuery>>>,
+    Arc<Mutex<Vec<(NonZeroU64, Vec<u8>)>>>,
+    fsl_analyze::analyze::AnalyzeRecord,
+) {
     let settlement = Arc::new(Mutex::new(None));
-    let captured = Arc::new(Mutex::new(Vec::new()));
+    let invocations = Arc::new(Mutex::new(Vec::new()));
     let engine = Engine::external(
         scalar_provider_descriptor(),
         BackendTool::new("qsl3125", "scalar-settlement-probe")
             .expect("the linked provider tool identity is valid"),
         Box::new(ScalarSettlementProbe {
             stdout: stdout.to_vec(),
+            z3_stdout: z3_stdout.map(<[u8]>::to_vec),
+            primary_nonzero_exit,
+            process_limits,
             settlement: Arc::clone(&settlement),
+            invocations: Arc::clone(&invocations),
             captured: Arc::clone(&captured),
         }),
     )
@@ -914,10 +1245,10 @@ fn probe_scalar_model_settlement(
         .with(engine)
         .expect("the settlement probe backend identity is unique");
     let mut output_admission = analyze_output_admission();
-    let _records = analyze_items(
+    let records = analyze_items(
         &engines,
         vec![item],
-        &Cancel::new(),
+        &cancel,
         fsl_replay::CertificationPolicy::AdmitAny,
         &mut output_admission,
     )
@@ -927,7 +1258,11 @@ fn probe_scalar_model_settlement(
         .expect("settlement log lock is not poisoned")
         .take()
         .expect("the SAT solver reached scalar FSL settlement");
-    (result, captured)
+    let record = records
+        .into_iter()
+        .next()
+        .expect("the scalar settlement probe returns one provider answer");
+    (result, captured, invocations, record)
 }
 
 #[trace("FR-058-AC-1")]
@@ -950,6 +1285,20 @@ fn real_cvc5_div14_holding_and_mutated_divisor_settle_through_fsl_replay() {
     assert!(matches!(
         mutated.terminal().map(|terminal| terminal.value()),
         Some(fsl_replay::TerminalValue::Refuted)
+    ));
+}
+
+#[trace("FR-058-AC-2")]
+#[ignore = "requires the real cvc5 binary through CVC5_BIN on Titan"]
+#[test]
+fn real_cvc5_false_reachability_guard_proves_the_division_safe() {
+    let record = run_with_real_cvc5(
+        "if false then a div b else 0",
+        "qsl-3125-div14-false-reachability",
+    );
+    assert!(matches!(
+        record.terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Proved { .. })
     ));
 }
 
@@ -1028,6 +1377,112 @@ fn nonlinear_item_is_unsupported_without_shifting_the_supported_target() {
 
 #[trace("FR-058-AC-2")]
 #[test]
+fn recursive_and_rational_scalar_targets_are_typed_unsupported_without_launch() {
+    let package = checked_source(
+        "qsl-3125-unsupported-recursive-rational",
+        "function recursive using v(n: Int[0, 20], divisor: Integer): Integer pure decreases(n) { if n = 0 then 0 else recursive(n - 1, divisor) div divisor }\n",
+    );
+    let claim = scalar_division_claim_for_out_of_fragment(&package, "recursive");
+    let target = selected_target(&package, "recursive", &claim);
+    let descriptor = broad_scalar_test_descriptor();
+    let item = scalar_provider_item_with_descriptor(
+        RequestIndex::new(0),
+        &package,
+        &claim,
+        target,
+        &descriptor,
+    );
+    let rational = checked_source(
+        "qsl-3125-rational-operand",
+        "function rational_div using v(a: Rational[1, 9; 1, 9], b: Rational[1, 1; 1, 1]): Rational[1, 9; 1, 9] pure { a / b }\n",
+    );
+    let rational_claim = value_claim(&rational, "rational_div");
+    let rational_target = selected_target(&rational, "rational_div", &rational_claim);
+    let rational_item = scalar_provider_item_with_descriptor(
+        RequestIndex::new(1),
+        &rational,
+        &rational_claim,
+        rational_target,
+        &descriptor,
+    );
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let records = run_provider_for_items_with_descriptor(
+        vec![item, rational_item],
+        shell_solver("unsupported-recursive-rational", b"unsat\n", &captured),
+        None,
+        fsl_replay::CertificationPolicy::AdmitAny,
+        descriptor,
+    );
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|record| matches!(
+        record.terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Unsupported(
+            fsl_replay::UnavailabilityCause::ValueCheck {
+                form: fsl_replay::value_check::ClaimForm::ScalarOperation,
+                reason: fsl_replay::ValueCheckUnsupported::EvaluationRefused,
+            }
+        ))
+    )));
+    assert!(
+        captured_bytes(&captured_paths(&captured))
+            .iter()
+            .all(Vec::is_empty)
+    );
+}
+
+#[trace("FR-058-AC-2")]
+#[test]
+fn quantified_and_object_navigation_operands_are_refused_before_solver_launch() {
+    let package = checked_source(
+        "qsl-3125-quantifier-object-fragment",
+        "profile m = \"filament.model.complete/v1\";\n\
+         object Dog identity (age) { age: Integer; }\n\
+         function quantified using v(s: Sequence<Integer>[0, 3]): Boolean pure { forall(x in s: if x != 0 then 1 div x >= 0 else true) }\n\
+         function object_div using v(r: Reference<Dog>): Integer pure { 1 div deref(r).age }\n",
+    );
+    let descriptor = broad_scalar_test_descriptor();
+    let items = ["quantified", "object_div"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, owner)| {
+            let claim = scalar_division_claim_for_out_of_fragment(&package, owner);
+            let target = selected_target(&package, owner, &claim);
+            scalar_provider_item_with_descriptor(
+                RequestIndex::new(index),
+                &package,
+                &claim,
+                target,
+                &descriptor,
+            )
+        })
+        .collect();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let records = run_provider_for_items_with_descriptor(
+        items,
+        shell_solver("quantifier-object-fragment", b"unsat\n", &captured),
+        None,
+        fsl_replay::CertificationPolicy::AdmitAny,
+        descriptor,
+    );
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|record| matches!(
+        record.terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Unsupported(
+            fsl_replay::UnavailabilityCause::ValueCheck {
+                form: fsl_replay::value_check::ClaimForm::ScalarOperation,
+                reason: fsl_replay::ValueCheckUnsupported::EvaluationRefused,
+            }
+        ))
+    )));
+    assert!(
+        captured_bytes(&captured_paths(&captured))
+            .iter()
+            .all(Vec::is_empty)
+    );
+}
+
+#[trace("FR-058-AC-2")]
+#[test]
 fn source_guard_above_two_to_the_hundred_remains_in_the_query() {
     const LARGE_GUARD: &str = "1267650600228229401496703205377";
     let body = format!("if b > {LARGE_GUARD} then a div b else 0");
@@ -1048,17 +1503,7 @@ fn large_reordered_model_replays_and_nonreproducing_model_stays_inconclusive() {
         "if b == 0 then a div b else 0",
     );
     let target = selected_target(&package, "quotient", &occurrence);
-    let item = fsl_analyze::analyze::value_item(
-        RequestIndex::new(0),
-        &package,
-        &occurrence,
-        Ok(ValueRequest {
-            target,
-            max_cases: None,
-            reported: None,
-        }),
-    )
-    .disposed(negotiate_scalar_disposition(&package, &occurrence), None);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
     let refuted_capture = Arc::new(Mutex::new(Vec::new()));
     let refuted = run_provider_for_items(
         vec![item],
@@ -1154,8 +1599,20 @@ fn missing_nonintegral_and_duplicate_models_remain_inconclusive_through_provider
     ];
     for (case, (stdout, expected)) in cases.into_iter().enumerate() {
         let package_name = format!("qsl-3125-model-control-{case}");
-        let (settlement, captured) =
-            probe_scalar_model_settlement(&package_name, stdout.as_bytes());
+        let (settlement, captured, _, _) = probe_scalar_settlement(
+            &package_name,
+            "if b == 0 then a div b else 0",
+            stdout.as_bytes(),
+            None,
+            false,
+            cg::smt::ProcessLimits {
+                input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+                wall_clock: Duration::from_secs(2),
+                output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+                memory_bytes: None,
+            },
+            Cancel::new(),
+        );
         assert!(matches!(
             settlement,
             fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
@@ -1170,17 +1627,341 @@ fn missing_nonintegral_and_duplicate_models_remain_inconclusive_through_provider
 #[trace("FR-058-AC-5")]
 #[test]
 fn unknown_solver_status_stays_inconclusive() {
-    let (record, captured) = run_with_fake_solver(
-        "if b != 0 then a div b else 0",
+    let (settlement, captured, invocations, _) = probe_scalar_settlement(
         "qsl-3125-unknown-status",
+        "if b != 0 then a div b else 0",
         b"unknown\n",
         None,
+        false,
+        cg::smt::ProcessLimits {
+            input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+            wall_clock: Duration::from_secs(2),
+            output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+            memory_bytes: None,
+        },
+        Cancel::new(),
     );
     assert!(matches!(
-        record[0].terminal().map(|terminal| terminal.value()),
-        Some(fsl_replay::TerminalValue::Inconclusive(_))
+        settlement,
+        fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+            cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Solver(
+                fsl_replay::SolverStatus::Unknown
+            ),
+            z3: None,
+        }
+    ));
+    let paths = captured_paths(&captured);
+    let bytes = captured_bytes(&paths);
+    let invocations = invocations
+        .lock()
+        .expect("invocation log lock is not poisoned");
+    assert_eq!(invocations.len(), 1);
+    assert_eq!(first_captured_query(&bytes[0]), invocations[0].1);
+}
+
+#[trace("FR-058-AC-5")]
+#[test]
+fn absent_or_contradictory_solver_status_never_settles() {
+    for (case, stdout) in [
+        ("absent", b"".as_slice()),
+        ("contradictory", b"sat\nunsat\n"),
+    ] {
+        let (settlement, captured, invocations, _) = probe_scalar_settlement(
+            &format!("qsl-3125-status-{case}"),
+            "if b != 0 then a div b else 0",
+            stdout,
+            None,
+            false,
+            cg::smt::ProcessLimits {
+                input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+                wall_clock: Duration::from_secs(2),
+                output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+                memory_bytes: None,
+            },
+            Cancel::new(),
+        );
+        assert!(matches!(
+            settlement,
+            fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+                cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Solver(
+                    fsl_replay::SolverStatus::MalformedResponse
+                ),
+                z3: None,
+            }
+        ));
+        let paths = captured_paths(&captured);
+        let bytes = captured_bytes(&paths);
+        let invocations = invocations
+            .lock()
+            .expect("invocation log lock is not poisoned");
+        assert_eq!(paths.len(), 1);
+        assert_eq!(invocations.len(), 1);
+        assert_eq!(first_captured_query(&bytes[0]), invocations[0].1);
+    }
+}
+
+#[trace("FR-058-AC-5")]
+#[test]
+fn input_stop_and_cancellation_keep_typed_scalar_causes() {
+    let limits = cg::smt::ProcessLimits {
+        input_bytes: NonZeroUsize::new(1).expect("input bound is positive"),
+        wall_clock: Duration::from_secs(2),
+        output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+        memory_bytes: None,
+    };
+    let (input_stop, captured, _, _) = probe_scalar_settlement(
+        "qsl-3125-input-stop",
+        "if b != 0 then a div b else 0",
+        b"unsat\n",
+        None,
+        false,
+        limits,
+        Cancel::new(),
+    );
+    assert!(matches!(
+        input_stop,
+        fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+            cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Solver(
+                fsl_replay::SolverStatus::StoppedAtInputLimit
+            ),
+            z3: None,
+        }
+    ));
+    assert!(
+        captured_bytes(&captured_paths(&captured))
+            .iter()
+            .all(Vec::is_empty)
+    );
+
+    let mut output = b"unsat\n".to_vec();
+    output.extend([b'x'; 128]);
+    let (output_stop, captured, _, _) = probe_scalar_settlement(
+        "qsl-3125-output-stop",
+        "if b != 0 then a div b else 0",
+        &output,
+        None,
+        false,
+        cg::smt::ProcessLimits {
+            input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+            wall_clock: Duration::from_secs(2),
+            output_bytes: NonZeroUsize::new(4).expect("capture bound is positive"),
+            memory_bytes: None,
+        },
+        Cancel::new(),
+    );
+    assert!(matches!(
+        output_stop,
+        fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+            cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Solver(
+                fsl_replay::SolverStatus::StoppedAtOutputLimit
+            ),
+            z3: None,
+        }
     ));
     let _ = captured_bytes(&captured_paths(&captured));
+
+    let cancel = Cancel::new();
+    cancel.cancel(filament_exact::CancelCause::Requested);
+    let (package, occurrence) =
+        checked_division_source("qsl-3125-pre-cancelled", "if b != 0 then a div b else 0");
+    let target = selected_target(&package, "quotient", &occurrence);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let records = run_provider_for_items_with_cancel(
+        vec![item],
+        shell_solver("pre-cancelled", b"unsat\n", &captured),
+        None,
+        fsl_replay::CertificationPolicy::AdmitAny,
+        cancel,
+    );
+    assert!(matches!(
+        records[0].terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Incomplete(
+            fsl_replay::IncompleteCause::Cancelled {
+                source: filament_exact::CancelCause::Requested,
+            }
+        ))
+    ));
+    let _ = captured_bytes(&captured_paths(&captured));
+}
+
+#[trace("FR-058-AC-5")]
+#[test]
+fn wall_clock_stop_is_typed() {
+    let (settlement, captured, _, _) = probe_scalar_settlement(
+        "qsl-3125-wall-clock-stop",
+        "if b != 0 then a div b else 0",
+        b"__qsl3125_wall_clock_stop__",
+        None,
+        false,
+        cg::smt::ProcessLimits {
+            input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+            wall_clock: Duration::from_millis(20),
+            output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+            memory_bytes: None,
+        },
+        Cancel::new(),
+    );
+    assert!(matches!(
+        settlement,
+        fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+            cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Solver(
+                fsl_replay::SolverStatus::StoppedAtWallClockLimit
+            ),
+            z3: None,
+        }
+    ));
+    let _ = captured_bytes(&captured_paths(&captured));
+}
+
+#[trace("FR-058-AC-5")]
+#[test]
+fn memory_stop_is_typed_for_a_live_solver_child() {
+    let (settlement, captured, _, _) = probe_scalar_settlement(
+        "qsl-3125-memory-stop",
+        "if b != 0 then a div b else 0",
+        b"__qsl3125_wall_clock_stop__",
+        None,
+        false,
+        cg::smt::ProcessLimits {
+            input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+            wall_clock: Duration::from_secs(2),
+            output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+            memory_bytes: NonZeroU64::new(1024),
+        },
+        Cancel::new(),
+    );
+    assert!(matches!(
+        settlement,
+        fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+            cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Solver(
+                fsl_replay::SolverStatus::StoppedAtMemoryLimit
+            ),
+            z3: None,
+        }
+    ));
+    let _ = captured_bytes(&captured_paths(&captured));
+}
+
+#[trace("FR-058-AC-5")]
+#[test]
+fn cancellation_after_query_dispatch_terminates_the_solver_child() {
+    let (package, claim) = checked_division_source(
+        "qsl-3125-cancel-after-launch",
+        "if b != 0 then a div b else 0",
+    );
+    let target = selected_target(&package, "quotient", &claim);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &claim, target);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let cancel = Cancel::new();
+    let cancel_after_launch = cancel.clone();
+    let capture_for_watcher = Arc::clone(&captured);
+    let watcher = std::thread::spawn(move || {
+        for _ in 0..400 {
+            let marker_seen = captured_paths(&capture_for_watcher).iter().any(|path| {
+                std::fs::read(path).is_ok_and(|bytes| {
+                    bytes
+                        .windows(b"--qsl3125-run--".len())
+                        .any(|window| window == b"--qsl3125-run--")
+                })
+            });
+            if marker_seen {
+                cancel_after_launch.cancel(filament_exact::CancelCause::Requested);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the fake solver did not start and write its dispatch marker");
+    });
+    let (settlement, _, _, record) = probe_scalar_settlement_for_item(
+        item,
+        b"__qsl3125_cancellation_stop__",
+        None,
+        false,
+        cg::smt::ProcessLimits {
+            input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+            wall_clock: Duration::from_secs(2),
+            output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+            memory_bytes: None,
+        },
+        cancel,
+        Arc::clone(&captured),
+    );
+    watcher
+        .join()
+        .expect("the cancellation watcher observed launch");
+    assert!(matches!(
+        settlement,
+        fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+            cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Cancelled(
+                filament_exact::CancelCause::Requested
+            ),
+            z3: None,
+        }
+    ));
+    assert!(matches!(
+        record.terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Incomplete(
+            fsl_replay::IncompleteCause::Cancelled {
+                source: filament_exact::CancelCause::Requested,
+            }
+        ))
+    ));
+    let paths = captured_paths(&captured);
+    assert_eq!(paths.len(), 1);
+    std::thread::sleep(Duration::from_millis(1_100));
+    let bytes = std::fs::read(&paths[0]).expect("the child capture remains inspectable");
+    assert!(
+        !bytes
+            .windows(b"child-survived".len())
+            .any(|window| window == b"child-survived")
+    );
+    std::fs::remove_file(&paths[0]).expect("the captured query file is removed");
+}
+
+#[trace("FR-058-AC-5")]
+#[test]
+fn z3_uses_the_remaining_request_deadline_after_the_primary_run() {
+    let (package, claim) = checked_division_source(
+        "qsl-3125-shared-request-deadline",
+        "if b != 0 then a div b else 0",
+    );
+    let target = selected_target(&package, "quotient", &claim);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &claim, target);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let mut options = fsl_analyze::provider::ProviderOptions::default();
+    options.provider_limits.deadline_ms = 1_500;
+    let record = run_provider_for_items_with_descriptor_cancel_and_options(
+        vec![item],
+        shell_solver(
+            "shared-deadline-primary",
+            b"__qsl3125_primary_delay__",
+            &captured,
+        ),
+        Some(shell_solver(
+            "shared-deadline-z3",
+            b"__qsl3125_z3_delay__",
+            &captured,
+        )),
+        fsl_replay::CertificationPolicy::AdmitAny,
+        scalar_provider_descriptor(),
+        Cancel::new(),
+        options,
+    )
+    .remove(0);
+    assert!(matches!(
+        record.terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Inconclusive(
+            fsl_replay::InconclusiveCause::CrossCheckDisagreement {
+                tool,
+                primary: fsl_replay::CrossCheckVerdict::Proved,
+                cross_check: fsl_replay::CrossCheckVerdict::Inconclusive,
+            }
+        )) if tool == "z3"
+    ));
+    let paths = captured_paths(&captured);
+    assert_eq!(paths.len(), 2);
+    let _ = captured_bytes(&paths);
 }
 
 #[trace("FR-058-AC-5")]
@@ -1189,17 +1970,7 @@ fn missing_cvc5_is_unavailable_and_does_not_prove_or_refute() {
     let (package, occurrence) =
         checked_division_source("qsl-3125-missing-cvc5", "if b != 0 then a div b else 0");
     let target = selected_target(&package, "quotient", &occurrence);
-    let item = fsl_analyze::analyze::value_item(
-        RequestIndex::new(0),
-        &package,
-        &occurrence,
-        Ok(ValueRequest {
-            target,
-            max_cases: None,
-            reported: None,
-        }),
-    )
-    .disposed(negotiate_scalar_disposition(&package, &occurrence), None);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
     let captured = Arc::new(Mutex::new(Vec::new()));
     let mut primary = shell_solver("missing-primary", b"unsat\n", &captured);
     primary.executable = PathBuf::from("/qsl3125-no-such-solver");
@@ -1219,6 +1990,55 @@ fn missing_cvc5_is_unavailable_and_does_not_prove_or_refute() {
         captured_bytes(&captured_paths(&captured))
             .iter()
             .all(Vec::is_empty)
+    );
+}
+
+#[trace("FR-058-AC-6")]
+#[test]
+fn missing_z3_tool_keeps_primary_proof_with_absent_cross_check_warning() {
+    let (package, occurrence) =
+        checked_division_source("qsl-3125-missing-z3", "if b != 0 then a div b else 0");
+    let target = selected_target(&package, "quotient", &occurrence);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let primary = shell_solver("missing-z3-primary", b"unsat\n", &captured);
+    let mut z3 = shell_solver("missing-z3-z3", b"unsat\n", &captured);
+    z3.executable = PathBuf::from("/qsl3125-no-such-z3");
+    let record = run_provider_for_items(
+        vec![item],
+        primary,
+        Some(z3),
+        fsl_replay::CertificationPolicy::AdmitAny,
+    )
+    .remove(0);
+    let terminal = record.terminal().expect("the primary unsat result settles");
+    assert!(matches!(
+        terminal.value(),
+        fsl_replay::TerminalValue::Proved { .. }
+    ));
+    assert!(terminal.warnings().any(|warning| matches!(
+        warning,
+        fsl_replay::RecordedWarning::CrossCheckAbsent { tool } if tool == "z3"
+    )));
+
+    let target = selected_target(&package, "quotient", &occurrence);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
+    let record = run_provider_for_items(
+        vec![item],
+        shell_solver("unconfigured-z3-primary", b"unsat\n", &captured),
+        None,
+        fsl_replay::CertificationPolicy::AdmitAny,
+    )
+    .remove(0);
+    assert!(
+        record
+            .terminal()
+            .expect("unconfigured Z3 does not block the primary proof")
+            .warnings()
+            .any(|warning| matches!(
+                warning,
+                fsl_replay::RecordedWarning::CrossCheckAbsent { tool } if tool == "z3"
+            ))
     );
 }
 
@@ -1254,6 +2074,275 @@ fn z3_disagreement_is_inconclusive_and_agreement_retains_the_primary_result() {
         Some(fsl_replay::TerminalValue::Proved { .. })
     ));
     let _ = captured_bytes(&captured_paths(&agreement_capture));
+}
+
+#[trace("FR-058-AC-6")]
+#[test]
+fn replay_parity_remains_inconclusive_after_a_completed_z3_run() {
+    let (records, captured) = run_with_fake_solver(
+        "if b != 0 then a div b else 0",
+        "qsl-3125-replay-parity-z3",
+        b"sat\n((p0 7) (p1 2))\n",
+        Some(b"unsat\n"),
+    );
+    let terminal = records[0]
+        .terminal()
+        .expect("the completed scalar evidence has a terminal record");
+    assert!(matches!(
+        terminal.value(),
+        fsl_replay::TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::ReplayParity(_))
+    ));
+    assert!(terminal.cross_check().is_none());
+    let paths = captured_paths(&captured);
+    assert_eq!(paths.len(), 2);
+    let query_bytes = captured_bytes(&paths);
+    assert_eq!(
+        first_captured_query(&query_bytes[0]),
+        first_captured_query(&query_bytes[1]),
+        "completed Z3 receives the exact query that produced the non-replaying model"
+    );
+}
+
+#[trace("FR-058-AC-6")]
+#[test]
+fn fsl_owner_cross_check_table_preserves_primary_settlement_rules() {
+    let cases = [
+        ("unsat\n".as_bytes(), "unsat\n".as_bytes()),
+        ("unsat\n".as_bytes(), "sat\n".as_bytes()),
+        ("unsat\n".as_bytes(), "unknown\n".as_bytes()),
+        ("sat\n((p0 7) (p1 0))\n".as_bytes(), "sat\n".as_bytes()),
+        ("sat\n((p0 7) (p1 0))\n".as_bytes(), "unsat\n".as_bytes()),
+        ("sat\n((p0 7) (p1 0))\n".as_bytes(), "unknown\n".as_bytes()),
+        ("unknown\n".as_bytes(), "sat\n".as_bytes()),
+        ("unknown\n".as_bytes(), "unsat\n".as_bytes()),
+        ("unknown\n".as_bytes(), "unknown\n".as_bytes()),
+    ];
+    for (case, (primary, z3)) in cases.into_iter().enumerate() {
+        let body = if primary.starts_with(b"sat") {
+            "if b == 0 then a div b else 0"
+        } else {
+            "if b != 0 then a div b else 0"
+        };
+        let (settlement, captured, invocations, record) = probe_scalar_settlement(
+            &format!("qsl-3125-cross-check-table-{case}"),
+            body,
+            primary,
+            Some(z3),
+            false,
+            cg::smt::ProcessLimits {
+                input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+                wall_clock: Duration::from_secs(2),
+                output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+                memory_bytes: None,
+            },
+            Cancel::new(),
+        );
+        let primary_status = if primary.starts_with(b"unsat") {
+            fsl_replay::SolverStatus::Unsat
+        } else if primary.starts_with(b"sat") {
+            fsl_replay::SolverStatus::Sat
+        } else {
+            fsl_replay::SolverStatus::Unknown
+        };
+        let z3_status = if z3.starts_with(b"unsat") {
+            fsl_replay::SolverStatus::Unsat
+        } else if z3.starts_with(b"sat") {
+            fsl_replay::SolverStatus::Sat
+        } else {
+            fsl_replay::SolverStatus::Unknown
+        };
+        match (&settlement, primary_status) {
+            (
+                fsl_analyze::provider::ScalarQuerySettlement::Proved { z3: Some(found) },
+                fsl_replay::SolverStatus::Unsat,
+            ) if *found == z3_status => {}
+            (
+                fsl_analyze::provider::ScalarQuerySettlement::Refuted {
+                    z3: Some(found), ..
+                },
+                fsl_replay::SolverStatus::Sat,
+            ) if *found == z3_status => {}
+            (
+                fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+                    cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Solver(found),
+                    z3: Some(found_z3),
+                },
+                fsl_replay::SolverStatus::Unknown,
+            ) if *found == fsl_replay::SolverStatus::Unknown && *found_z3 == z3_status => {}
+            other => panic!("scalar settlement retains primary and Z3 statuses: {other:?}"),
+        }
+        if primary_status == z3_status && primary_status != fsl_replay::SolverStatus::Unknown {
+            assert!(
+                matches!(
+                    record.terminal().map(|terminal| terminal.value()),
+                    Some(fsl_replay::TerminalValue::Proved { .. })
+                        if primary_status == fsl_replay::SolverStatus::Unsat
+                ) || matches!(
+                    record.terminal().map(|terminal| terminal.value()),
+                    Some(fsl_replay::TerminalValue::Refuted)
+                        if primary_status == fsl_replay::SolverStatus::Sat
+                )
+            );
+            if primary_status == fsl_replay::SolverStatus::Unsat {
+                assert!(matches!(
+                    record.terminal().and_then(|terminal| terminal.cross_check()),
+                    Some(fsl_replay::CrossCheck {
+                        tool,
+                        verdict: fsl_replay::CrossCheckVerdict::Proved,
+                    }) if tool == "z3"
+                ));
+            }
+        } else if primary_status == fsl_replay::SolverStatus::Unknown
+            && z3_status == fsl_replay::SolverStatus::Unknown
+        {
+            assert!(matches!(
+                record.terminal().map(|terminal| terminal.value()),
+                Some(fsl_replay::TerminalValue::Inconclusive(_))
+            ));
+        } else {
+            assert!(matches!(
+                record.terminal().map(|terminal| terminal.value()),
+                Some(fsl_replay::TerminalValue::Inconclusive(
+                    fsl_replay::InconclusiveCause::CrossCheckDisagreement {
+                        tool,
+                        primary: found_primary,
+                        cross_check: found_cross_check,
+                    }
+                )) if tool == "z3"
+                    && *found_primary == match primary_status {
+                        fsl_replay::SolverStatus::Unsat => fsl_replay::CrossCheckVerdict::Proved,
+                        fsl_replay::SolverStatus::Sat => fsl_replay::CrossCheckVerdict::Refuted,
+                        _ => fsl_replay::CrossCheckVerdict::Inconclusive,
+                    }
+                    && *found_cross_check == match z3_status {
+                        fsl_replay::SolverStatus::Unsat => fsl_replay::CrossCheckVerdict::Proved,
+                        fsl_replay::SolverStatus::Sat => fsl_replay::CrossCheckVerdict::Refuted,
+                        _ => fsl_replay::CrossCheckVerdict::Inconclusive,
+                    }
+            ));
+        }
+        let paths = captured_paths(&captured);
+        assert_eq!(paths.len(), 2);
+        let queries = captured_bytes(&paths);
+        assert_eq!(
+            first_captured_query(&queries[0]),
+            first_captured_query(&queries[1]),
+            "both solvers receive the same FSL query"
+        );
+        let attempts = invocations
+            .lock()
+            .expect("invocation log lock is not poisoned");
+        assert_eq!(attempts.len(), 2);
+        assert_ne!(attempts[0].0, attempts[1].0);
+        assert_eq!(attempts[0].1, attempts[1].1);
+    }
+}
+
+#[trace("FR-058-AC-6")]
+#[test]
+fn fsl_owner_non_success_primary_is_not_rescued_by_z3() {
+    for (case, primary, nonzero_exit, primary_status, z3, z3_status) in [
+        (
+            "malformed-proved",
+            b"error\n".as_slice(),
+            false,
+            fsl_replay::SolverStatus::MalformedResponse,
+            b"unsat\n".as_slice(),
+            fsl_replay::SolverStatus::Unsat,
+        ),
+        (
+            "malformed-refuted",
+            b"error\n",
+            false,
+            fsl_replay::SolverStatus::MalformedResponse,
+            b"sat\n",
+            fsl_replay::SolverStatus::Sat,
+        ),
+        (
+            "malformed-inconclusive",
+            b"error\n",
+            false,
+            fsl_replay::SolverStatus::MalformedResponse,
+            b"unknown\n",
+            fsl_replay::SolverStatus::Unknown,
+        ),
+        (
+            "failed-proved",
+            b"unsat\n",
+            true,
+            fsl_replay::SolverStatus::ProcessFailed,
+            b"unsat\n",
+            fsl_replay::SolverStatus::Unsat,
+        ),
+        (
+            "failed-refuted",
+            b"unsat\n",
+            true,
+            fsl_replay::SolverStatus::ProcessFailed,
+            b"sat\n",
+            fsl_replay::SolverStatus::Sat,
+        ),
+        (
+            "failed-inconclusive",
+            b"unsat\n",
+            true,
+            fsl_replay::SolverStatus::ProcessFailed,
+            b"unknown\n",
+            fsl_replay::SolverStatus::Unknown,
+        ),
+    ] {
+        let (settlement, captured, invocations, record) = probe_scalar_settlement(
+            &format!("qsl-3125-malformed-primary-{case}"),
+            "if b != 0 then a div b else 0",
+            primary,
+            Some(z3),
+            nonzero_exit,
+            cg::smt::ProcessLimits {
+                input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+                wall_clock: Duration::from_secs(2),
+                output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
+                memory_bytes: None,
+            },
+            Cancel::new(),
+        );
+        assert!(matches!(
+            settlement,
+            fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+                cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::Solver(
+                    found_primary_status
+                ),
+                z3: Some(found),
+            } if found_primary_status == primary_status && found == z3_status
+        ));
+        if primary_status == fsl_replay::SolverStatus::ProcessFailed {
+            let terminal = record
+                .terminal()
+                .expect("failed solver has a terminal record");
+            assert!(matches!(
+                terminal.value(),
+                fsl_replay::TerminalValue::ToolFailed(fsl_replay::ToolFailure::Crash)
+            ));
+            assert!(terminal.cross_check().is_none());
+        } else {
+            let terminal = record
+                .terminal()
+                .expect("malformed primary solver has a terminal record");
+            assert!(matches!(
+                terminal.value(),
+                fsl_replay::TerminalValue::Inconclusive(_)
+            ));
+            assert!(terminal.cross_check().is_none());
+        }
+        let paths = captured_paths(&captured);
+        assert_eq!(paths.len(), 2);
+        let _ = captured_bytes(&paths);
+        let attempts = invocations
+            .lock()
+            .expect("invocation log lock is not poisoned");
+        assert_eq!(attempts.len(), 2);
+        assert_ne!(attempts[0].0, attempts[1].0);
+        assert_eq!(attempts[0].1, attempts[1].1);
+    }
 }
 
 #[trace("FR-058-AC-7")]
