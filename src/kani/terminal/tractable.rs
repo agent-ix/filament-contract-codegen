@@ -110,7 +110,8 @@ impl std::error::Error for DecidedRunRefusal {
 ///
 /// # Errors
 ///
-/// [`DecidedRunRefusal::NotTractable`] when the decider refuses.
+/// [`DecidedRunRefusal::NotTractable`] or [`DecidedRunRefusal::StaleEvidence`] when the decided-run
+/// preflight refuses the scalar harness.
 #[implements("FR-056-AC-18")]
 pub fn refuse_if_not_tractable(
     harness: &KaniExecutableHarness<'_>,
@@ -178,7 +179,8 @@ pub fn refuse_if_not_tractable(
 ///
 /// # Errors
 ///
-/// [`DecidedRunRefusal`]: `NotTractable`, or the runner's own refusal from [`execute_kani_obligation`] refuses.
+/// [`DecidedRunRefusal::NotTractable`] or [`DecidedRunRefusal::StaleEvidence`] when the preflight
+/// refuses a harness, or [`DecidedRunRefusal::Execution`] when the runner refuses.
 pub fn execute_kani_obligation_decided(
     request: &KaniExecutionRequest<'_>,
     decider: &dyn TractabilityDecider,
@@ -192,7 +194,8 @@ pub fn execute_kani_obligation_decided(
 ///
 /// # Errors
 ///
-/// [`DecidedRunRefusal`]: `NotTractable`, or the runner's own refusal from [`execute_kani_obligations`] refuses.
+/// [`DecidedRunRefusal::NotTractable`] or [`DecidedRunRefusal::StaleEvidence`] when the preflight
+/// refuses a batch member, or [`DecidedRunRefusal::Execution`] when the runner refuses.
 pub fn execute_kani_obligations_decided(
     requests: &[KaniExecutionRequest<'_>],
     decider: &dyn TractabilityDecider,

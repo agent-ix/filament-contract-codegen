@@ -2316,6 +2316,7 @@ fn tc_070_stale_not_tractable_scalar_evidence_blocks_before_kani() {
         assert_eq!(harness_path, harness.rust.path);
         assert_eq!(evidence.reason.operation_id, ADD);
         assert_eq!(evidence.reason.width_bits, 4);
+        assert_eq!(*evidence.evidence_row, table.rows()[0]);
         assert_eq!(
             evidence.evidence_row.generator_version,
             row["generator_version"].as_str().unwrap()
@@ -2332,6 +2333,59 @@ fn tc_070_stale_not_tractable_scalar_evidence_blocks_before_kani() {
             matches!(batch, Err(DecidedRunRefusal::StaleEvidence { .. })),
             "{name}"
         );
+    }
+
+    // Put an executable, crate-valid native-route member first, followed by stale general-route
+    // evidence. The marker makes a process launch observable even though the fake launcher exits
+    // immediately; whole-batch preflight must refuse before touching it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (native, _) = super::kani_obligations::native_scalar_increment();
+        let mut stale_row = row_json(&[ADD], 2, "not_tractable");
+        stale_row["kernel_version"] = json!(KERNEL_VERSION - 1);
+        let table = table_of(&[stale_row]);
+        let scratch = crate::scratch_crate::TemporaryDirectory::new("fr056-stale-batch-preflight");
+        let crate_directory = scratch.path.join("native-crate");
+        let source_directory = crate_directory.join("src");
+        let target_directory = scratch.path.join("target");
+        fs::create_dir_all(&source_directory).unwrap();
+        fs::create_dir_all(&target_directory).unwrap();
+        fs::write(
+            crate_directory.join("Cargo.toml"),
+            "[package]\nname = \"native_harness\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(source_directory.join("lib.rs"), &native.rust.contents).unwrap();
+
+        let marker = scratch.path.join("launched");
+        let launcher = scratch.path.join("fake-cargo-kani");
+        fs::write(
+            &launcher,
+            format!("#!/bin/sh\nprintf x >> '{}'\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        let installation = filament_contract_codegen::KaniInstallation::new(&launcher);
+        let cancel = filament_exact::Cancel::new();
+        let first_runnable = filament_contract_codegen::KaniExecutionRequest {
+            cancel: &cancel,
+            installation: &installation,
+            harness: (&native).into(),
+            crate_directory: &crate_directory,
+            target_directory: &target_directory,
+            home_directory: None,
+        };
+        let later_stale = unlaunchable(&cancel, &installation, (&harness).into(), missing);
+
+        match execute_kani_obligations_decided(&[first_runnable, later_stale], &table) {
+            Err(DecidedRunRefusal::StaleEvidence { harness_path, .. }) => {
+                assert_eq!(harness_path, harness.rust.path);
+            }
+            other => panic!("later stale member must refuse before any launch: {other:?}"),
+        }
+        assert!(!marker.exists(), "the earlier runnable member was launched");
     }
 
     let mut stale_tractable = row_json(&[ADD], 2, "tractable");
