@@ -39,7 +39,7 @@ const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \
 
 fn scalar_output_admission() -> fsl_foundation::budget::OutputAdmission {
     fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 8_000_000,
+        work_units: 1_000_000,
         output_bytes: 1_000_000,
     })
 }
@@ -258,7 +258,13 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
             },
             package_name: "scalar-playback".to_owned(),
             invocation: crate::test_invocation_ref(),
-            observation: Some(crate::test_observation_identity()),
+            function_observation: Some(crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "test:pre-snapshot".to_owned(),
+                },
+            )),
             source: source.clone(),
             dependencies: vec![],
             accounting_limits: mutant.original_scalar_limits().unwrap(),
@@ -347,8 +353,10 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
         &settlement,
         ScalarSettlement::Parity(result) if matches!(result, OperatorParityResult::Diverged { .. })
     ));
-    assert_eq!(
-        scalar_run_terminal_value(&evidence, Some(settlement)).unwrap(),
+    assert!(matches!(
+        scalar_run_terminal_value(&evidence, Some(settlement))
+            .unwrap()
+            .native_value(),
         TerminalValue::Failed
-    );
+    ));
 }

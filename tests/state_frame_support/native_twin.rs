@@ -1577,7 +1577,8 @@ impl Twin {
             0,
         );
         let source = String::from_utf8(twin.unit).expect("native unit");
-        let original = "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }";
+        let original =
+            "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }";
         let narrowed =
             "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance = 0 }";
         let source = source.replace(original, narrowed);
@@ -1645,8 +1646,9 @@ impl Twin {
             let original = format!(
                 "post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}"
             );
-            let changed =
-                format!("post {name} using v on Bank::Account::deposit {{ {condition} }}");
+            let changed = format!(
+                "post {name} using v on Bank::Account::deposit {{ {condition} }}"
+            );
             let updated = source.replace(&original, &changed);
             assert_ne!(updated, source, "{name} condition changed");
             source = updated;
@@ -2273,7 +2275,6 @@ impl Twin {
             },
             selected_target,
             invocation: invocation.reference.clone(),
-            observation: Some(crate::test_observation_identity()),
             change: ClaimedChange::FieldWrite {
                 object: SelectedObject {
                     population: population(),
@@ -2294,7 +2295,7 @@ impl Twin {
             decode_limits: unbounded_decode_limits(),
             package_name: self.identity.to_owned(),
             invocation: crate::test_invocation_ref(),
-            observation: Some(crate::test_observation_identity()),
+            function_observation: None,
             source: LockedSource {
                 authority: AUTHORITY.to_owned(),
                 identity: self.identity.to_owned(),

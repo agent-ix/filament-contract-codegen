@@ -497,11 +497,11 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
             refinement: None,
         },
         None,
-        &mut crate::fixture_output_admission(),
+        &mut crate::test_output_owner(),
     )
     .unwrap();
     eprintln!("ROUTE verified -> {:?}", settled.terminal);
-    assert_eq!(settled.terminal, TerminalValue::Tested);
+    crate::assert_terminal_value_eq!(settled.terminal, TerminalValue::Tested);
     assert_eq!(settled.route, ShadowRoute::Parity);
 
     let mut mutant = fx.harness.clone();
@@ -551,7 +551,7 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
         &fx.claim(),
         &run,
         Some(&driver(0)),
-        &mut crate::fixture_output_admission(),
+        &mut crate::test_output_owner(),
     )
     .unwrap();
     let CompositeParityResult::Diverged { exact, shadow, .. } = result_of(&probe) else {
@@ -562,13 +562,13 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
         probe.terminal
     );
     assert!(!exact.equal && shadow.equal);
-    assert_eq!(probe.terminal, TerminalValue::Failed);
+    crate::assert_terminal_value_eq!(probe.terminal, TerminalValue::Failed);
     let exact = *exact;
     let counted = settle_composite_shadow(
         &fx.claim(),
         &run,
         Some(&driver(exact.pair_count)),
-        &mut crate::fixture_output_admission(),
+        &mut crate::test_output_owner(),
     )
     .unwrap();
     assert!(matches!(

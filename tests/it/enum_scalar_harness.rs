@@ -8,6 +8,13 @@ use filament_contract_codegen::{
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use ix_trace_rs::trace;
 
+fn output_owner() -> fsl_foundation::budget::OutputAdmission {
+    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
+        work_units: 1_000_000,
+        output_bytes: 1_000_000,
+    })
+}
+
 use super::admitted_enum_equality::application;
 use super::admitted_enum_equality::checked;
 use super::admitted_enum_fixture::compile;
@@ -609,7 +616,13 @@ fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
             },
             package_name: "admitted-enums".to_owned(),
             invocation: crate::test_invocation_ref(),
-            observation: Some(crate::test_observation_identity()),
+            function_observation: Some(crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "test:pre-snapshot".to_owned(),
+                },
+            )),
             source: filament_contract_codegen::LockedSource {
                 authority: "test".to_owned(),
                 identity: "admitted-enums.native".to_owned(),
@@ -663,7 +676,7 @@ fn owner_result(function: &str, draws: &[i64]) -> (filament_contract_codegen::En
         &owner_package(function),
         &owner_declaration(&corpus, &generated),
         &witness,
-        &mut crate::fixture_output_admission(),
+        &mut output_owner(),
     )
     .expect("the owner route evaluates the members");
     (witness, owner)
@@ -706,7 +719,7 @@ fn a_member_the_owner_does_not_declare_is_refused_by_the_owner_route() {
         &owner_package("lt"),
         &owner_declaration(&corpus, &generated),
         &witness,
-        &mut crate::fixture_output_admission(),
+        &mut output_owner(),
     );
     assert!(refusal.is_err(), "{refusal:?}");
 }
@@ -1083,7 +1096,7 @@ fn kani_a_falsifying_counterexample_replays_through_the_owner_route() {
         &owner_package("lt"),
         &owner_declaration(&corpus, &generated),
         &witness,
-        &mut crate::fixture_output_admission(),
+        &mut output_owner(),
     )
     .expect("the owner route evaluates the members");
     assert!(
@@ -1223,7 +1236,7 @@ fn a_timeout_and_a_missing_verdict_settle_the_enum_harness_inconclusive() {
             reason: KaniInconclusiveReason::TimedOut
         }
     );
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         run_terminal_value(&timed, None).unwrap(),
         fsl_replay::TerminalValue::Incomplete(fsl_replay::IncompleteCause::TimedOut)
     );
@@ -1242,7 +1255,7 @@ fn a_timeout_and_a_missing_verdict_settle_the_enum_harness_inconclusive() {
             reason: KaniInconclusiveReason::NoVerdict
         }
     );
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         run_terminal_value(&silent, None).unwrap(),
         fsl_replay::TerminalValue::Failed
     );

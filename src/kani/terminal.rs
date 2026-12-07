@@ -31,7 +31,7 @@ pub enum ReplaySettlement<'a> {
     /// counterexample is a refutation.
     Reproduced,
     /// The replay settled `Inconclusive`, with FSL's typed cause.
-    Disagreement(&'a DisagreementCause),
+    Disagreement(DisagreementCause),
     /// `fsl_replay::replay`, `replay_frame` or `replay_state_clause` returned a refusal. The
     /// refusal is read by FSL's own rule ([`TerminalValue::from_replay_refusal`]): a fault is
     /// `Failed`, any other refusal is `Inconclusive` carrying the refusal's catalog code.

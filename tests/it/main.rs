@@ -47,6 +47,257 @@ pub(crate) const fn unbounded_decode_limits() -> filament_contract_codegen::Witn
     }
 }
 
+pub(crate) fn test_output_owner() -> fsl_foundation::budget::OutputAdmission {
+    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
+        work_units: 1_000_000,
+        output_bytes: 1_000_000,
+    })
+}
+
+pub(crate) fn assert_terminal_value(
+    actual: &fsl_replay::TerminalValue,
+    expected: &fsl_replay::TerminalValue,
+) {
+    use fsl_replay::TerminalValue;
+
+    let actual = actual.native_value();
+    let expected = expected.native_value();
+    assert_eq!(actual.category(), expected.category());
+    if let (
+        Some((actual_basis, actual_certification)),
+        Some((expected_basis, expected_certification)),
+    ) = (actual.proof_view(), expected.proof_view())
+    {
+        assert_eq!(actual_basis, expected_basis);
+        assert_eq!(actual_certification, expected_certification);
+        return;
+    }
+    if actual.proof_view().is_some() || expected.proof_view().is_some() {
+        panic!("only one terminal result is a proof");
+    }
+    assert_eq!(
+        std::mem::discriminant(actual),
+        std::mem::discriminant(expected),
+        "terminal variants differ"
+    );
+    match (actual, expected) {
+        (TerminalValue::Tested, TerminalValue::Tested)
+        | (TerminalValue::Refuted, TerminalValue::Refuted)
+        | (TerminalValue::Failed, TerminalValue::Failed) => {}
+        (
+            TerminalValue::Declined {
+                cause: actual_cause,
+                code: actual_code,
+            },
+            TerminalValue::Declined {
+                cause: expected_cause,
+                code: expected_code,
+            },
+        ) => {
+            assert_eq!(actual_cause, expected_cause);
+            assert_eq!(actual_code, expected_code);
+        }
+        (TerminalValue::Unsupported(actual_cause), TerminalValue::Unsupported(expected_cause)) => {
+            assert_eq!(
+                std::mem::discriminant(actual_cause),
+                std::mem::discriminant(expected_cause)
+            );
+            assert_eq!(actual_cause.as_str(), expected_cause.as_str());
+        }
+        (TerminalValue::Incomplete(_), TerminalValue::Incomplete(_))
+        | (TerminalValue::IncompleteShared(_), TerminalValue::IncompleteShared(_))
+        | (TerminalValue::Incomplete(_), TerminalValue::IncompleteShared(_))
+        | (TerminalValue::IncompleteShared(_), TerminalValue::Incomplete(_)) => {
+            let actual_cause = actual.incomplete_cause().expect("incomplete cause");
+            let expected_cause = expected.incomplete_cause().expect("incomplete cause");
+            assert_eq!(
+                std::mem::discriminant(actual_cause),
+                std::mem::discriminant(expected_cause)
+            );
+            assert_eq!(actual_cause.as_str(), expected_cause.as_str());
+            match (actual_cause, expected_cause) {
+                (
+                    fsl_replay::IncompleteCause::Cancelled { source: actual },
+                    fsl_replay::IncompleteCause::Cancelled { source: expected },
+                ) => assert_eq!(actual, expected),
+                (
+                    fsl_replay::IncompleteCause::LimitReached {
+                        limit: actual_limit,
+                        value: actual_value,
+                        required: actual_required,
+                    },
+                    fsl_replay::IncompleteCause::LimitReached {
+                        limit: expected_limit,
+                        value: expected_value,
+                        required: expected_required,
+                    },
+                ) => {
+                    assert_eq!(actual_limit, expected_limit);
+                    assert_eq!(actual_value, expected_value);
+                    assert_eq!(actual_required, expected_required);
+                }
+                (
+                    fsl_replay::IncompleteCause::PrecisionBudget {
+                        lower: actual_lower,
+                        upper: actual_upper,
+                    },
+                    fsl_replay::IncompleteCause::PrecisionBudget {
+                        lower: expected_lower,
+                        upper: expected_upper,
+                    },
+                ) => {
+                    assert_eq!(actual_lower, expected_lower);
+                    assert_eq!(actual_upper, expected_upper);
+                }
+                _ => {}
+            }
+        }
+        (
+            TerminalValue::Inconclusive(actual_cause),
+            TerminalValue::Inconclusive(expected_cause),
+        ) => {
+            assert_eq!(
+                std::mem::discriminant(actual_cause),
+                std::mem::discriminant(expected_cause)
+            );
+            assert_eq!(actual_cause.as_str(), expected_cause.as_str());
+            match (actual_cause, expected_cause) {
+                (
+                    fsl_replay::InconclusiveCause::ReplayRefused(actual),
+                    fsl_replay::InconclusiveCause::ReplayRefused(expected),
+                ) => assert_eq!(actual, expected),
+                (
+                    fsl_replay::InconclusiveCause::ReplayRefusedAtBound {
+                        code: actual_code,
+                        cause: actual_cause,
+                        setting: actual_setting,
+                        exceeded: actual_exceeded,
+                    },
+                    fsl_replay::InconclusiveCause::ReplayRefusedAtBound {
+                        code: expected_code,
+                        cause: expected_cause,
+                        setting: expected_setting,
+                        exceeded: expected_exceeded,
+                    },
+                ) => {
+                    assert_eq!(actual_code, expected_code);
+                    assert_eq!(actual_cause, expected_cause);
+                    assert_eq!(actual_setting, expected_setting);
+                    assert_eq!(actual_exceeded, expected_exceeded);
+                }
+                (
+                    fsl_replay::InconclusiveCause::ReplayRefusedAtLimit {
+                        code: actual_code,
+                        limit: actual_limit,
+                    },
+                    fsl_replay::InconclusiveCause::ReplayRefusedAtLimit {
+                        code: expected_code,
+                        limit: expected_limit,
+                    },
+                ) => {
+                    assert_eq!(actual_code, expected_code);
+                    assert_eq!(actual_limit.setting(), expected_limit.setting());
+                    assert_eq!(
+                        actual_limit.configured_bound(),
+                        expected_limit.configured_bound()
+                    );
+                    assert_eq!(actual_limit.actual(), expected_limit.actual());
+                }
+                _ => {}
+            }
+        }
+        (
+            TerminalValue::SpillStorageFailed(actual),
+            TerminalValue::SpillStorageFailed(expected),
+        ) => {
+            assert_eq!(actual.store, expected.store);
+            assert_eq!(actual.operation, expected.operation);
+            assert_eq!(actual.category, expected.category);
+            assert_eq!(actual.segment, expected.segment);
+        }
+        (TerminalValue::ToolFailed(actual), TerminalValue::ToolFailed(expected)) => {
+            assert_eq!(actual, expected)
+        }
+        (TerminalValue::Measured(actual), TerminalValue::Measured(expected)) => {
+            assert_eq!(actual, expected)
+        }
+        (TerminalValue::Proved { .. }, TerminalValue::Proved { .. })
+        | (TerminalValue::Shared(_), _)
+        | (TerminalValue::ProofView(_), _) => {
+            unreachable!("proof views handled above and shared values unwrapped")
+        }
+        _ => panic!("terminal variants differ"),
+    }
+}
+
+pub(crate) fn assert_terminal_result(
+    actual: Result<fsl_replay::TerminalValue, filament_contract_codegen::TerminalPairError>,
+    expected: Result<fsl_replay::TerminalValue, filament_contract_codegen::TerminalPairError>,
+) {
+    use filament_contract_codegen::TerminalPairError;
+    match (actual, expected) {
+        (Ok(actual), Ok(expected)) => assert_terminal_value(&actual, &expected),
+        (Err(TerminalPairError::MissingSettlement), Err(TerminalPairError::MissingSettlement))
+        | (
+            Err(TerminalPairError::UnexpectedSettlement),
+            Err(TerminalPairError::UnexpectedSettlement),
+        )
+        | (
+            Err(TerminalPairError::MissingProvedCount),
+            Err(TerminalPairError::MissingProvedCount),
+        ) => {}
+        (
+            Err(TerminalPairError::ProvedCountOutOfRange {
+                success_checks: actual,
+            }),
+            Err(TerminalPairError::ProvedCountOutOfRange {
+                success_checks: expected,
+            }),
+        ) => assert_eq!(actual, expected),
+        (
+            Err(TerminalPairError::InvalidCancellation(actual)),
+            Err(TerminalPairError::InvalidCancellation(expected)),
+        ) => {
+            assert_eq!(actual, expected);
+        }
+        (actual, expected) => {
+            panic!("terminal result variant mismatch: {actual:?} vs {expected:?}")
+        }
+    }
+}
+
+pub(crate) fn assert_terminal_option(
+    actual: Option<&fsl_replay::TerminalValue>,
+    expected: Option<&fsl_replay::TerminalValue>,
+) {
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => assert_terminal_value(actual, expected),
+        (None, None) => {}
+        _ => panic!("terminal option presence differs"),
+    }
+}
+
+#[macro_export]
+macro_rules! assert_terminal_result_eq {
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
+        $crate::assert_terminal_result($actual, $expected)
+    }};
+}
+
+#[macro_export]
+macro_rules! assert_terminal_option_eq {
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
+        $crate::assert_terminal_option($actual.as_ref(), $expected.as_ref())
+    }};
+}
+
+#[macro_export]
+macro_rules! assert_terminal_value_eq {
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
+        $crate::assert_terminal_value(&$actual, &$expected)
+    }};
+}
+
 #[path = "../common/empty_model_packages.rs"]
 mod model_packages_support;
 pub(crate) use model_packages_support::empty_model_packages;
@@ -66,18 +317,43 @@ pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
     }
 }
 
-pub(crate) fn test_observation_identity() -> fsl_replay::ObservationIdentity {
-    fsl_replay::ObservationIdentity {
-        authority: "agent-ix".to_owned(),
-        identity: "test:function-observation".to_owned(),
-    }
-}
-
-pub(crate) fn fixture_output_admission() -> fsl_foundation::budget::OutputAdmission {
-    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 8_000_000,
-        output_bytes: 1_000_000,
+pub(crate) fn function_source_observation(
+    invocation: &fsl_replay::InvocationDocumentRef,
+    identity: filament_semantic_value::value_path::ObservationIdentity,
+) -> filament_contract_codegen::FunctionSourceObservation {
+    let invocation_document = serde_json::json!({
+        "format": "filament.state.invocation/v1",
+        "identity": {
+            "authority": invocation.authority,
+            "identity": invocation.identity,
+            "revision_namespace": invocation.revision_namespace,
+            "revision": invocation.revision,
+        },
+        "context": "test:context",
+        "operation": "test:function",
+        "self": {"population": "test:population", "key": "test:self"},
+        "pre": {"identity": {"authority": identity.authority, "identity": identity.identity}},
+        "post": {"identity": {"authority": "agent-ix", "identity": "test:post-snapshot"}},
+        "parameters": {},
+        "result": null,
+        "created": [],
+        "deleted": [],
     })
+    .to_string()
+    .into_bytes();
+    let pre_snapshot_document = serde_json::json!({
+        "format": "filament.state.snapshot/v1",
+        "identity": {"authority": identity.authority, "identity": identity.identity},
+        "observation": "pre",
+        "populations": [],
+    })
+    .to_string()
+    .into_bytes();
+    filament_contract_codegen::FunctionSourceObservation {
+        identity,
+        invocation_document,
+        pre_snapshot_document,
+    }
 }
 
 mod admitted_composite_equality;
@@ -159,7 +435,6 @@ mod scalar_replay_acceptance;
 mod scalar_replay_binding;
 mod scalar_replay_residuals;
 mod scalar_settlement;
-mod scalar_smt_provider;
 pub(crate) mod scratch_crate;
 mod skeleton_spine;
 mod state_clause_derived_witness;

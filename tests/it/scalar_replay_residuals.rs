@@ -103,7 +103,7 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             &crate::empty_model_packages(),
             claim,
             limits,
-            &mut crate::fixture_output_admission(),
+            &mut crate::test_output_owner(),
         );
         assert!(
             matches!(report.result(), OperatorParityResult::Agrees { .. }),
@@ -111,7 +111,9 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             report.result()
         );
         assert!(matches!(
-            completed.settlement(&sent, Some(&report), &mut crate::fixture_output_admission()).unwrap(),
+            completed
+                .settlement(&sent, Some(&report), &mut crate::test_output_owner())
+                .unwrap(),
             filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
         ));
     }

@@ -10,7 +10,9 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use filament_semantic_value::{catalog::Category, supplied_stop::SuppliedLimits};
+use filament_semantic_value::{
+    catalog::Category, supplied_stop::SuppliedLimits, value_path::ObservationIdentity,
+};
 use fsl_foundation::budget::OutputAdmission;
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
@@ -40,7 +42,7 @@ use crate::{
 use crate::replay::witness::unbounded_decode_limits;
 
 #[cfg(test)]
-fn test_output_admission() -> OutputAdmission {
+fn test_output_owner() -> OutputAdmission {
     OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
         work_units: 1_000_000,
         output_bytes: 1_000_000,
@@ -184,12 +186,12 @@ impl From<MalformedTranscript> for SpineReplayError {
 fn replay_with_intake(
     wire: ReplayRequestWire,
     replay_limits: ReplayLimits,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<ReplayResult, ReplayRefusal> {
     let packages =
         fsl_model_intake::package_input_from_documents(wire.documents.iter().map(Vec::as_slice))
             .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
-    replay(wire, &packages, replay_limits, output_admission)
+    replay(wire, &packages, replay_limits, output_owner)
 }
 
 /// Replays one decoded falsification through [`fsl_replay::replay()`].
@@ -213,7 +215,7 @@ pub fn replay_falsification(
     parameters: &[ReplayParameter<'_>],
     request: impl FnOnce(ReplaySource) -> ReplayRequestWire,
     replay_limits: ReplayLimits,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<WitnessArmResult, SpineReplayError> {
     replay_falsification_through(
         harness,
@@ -222,7 +224,7 @@ pub fn replay_falsification(
         parameters,
         |source| Ok(request(source.into())),
         &mut |wire| {
-            replay_with_intake(wire, replay_limits, output_admission)
+            replay_with_intake(wire, replay_limits, output_owner)
                 .map_err(|cause| SpineReplayError::Refused(Box::new(cause)))
         },
     )
@@ -312,7 +314,7 @@ fn replay_falsification_through(
                 | WitnessValue::Bag(_) => {
                     return Err(SpineReplayError::UnsupportedWitnessValue {
                         argument: argument.clone(),
-                    });
+                    })
                 }
             };
             Ok((position, parameter.node_id, text))
@@ -399,9 +401,9 @@ pub struct ReplayInputs {
     /// The caller-selected invocation document for this function replay. This is passed through
     /// unchanged; it is not inferred from the function name, source identity or witness.
     pub invocation: InvocationDocumentRef,
-    /// The caller-selected observation identity for this function replay. This remains distinct
-    /// from the invocation and source identities and is passed through unchanged to FSL.
-    pub observation: Option<fsl_replay::ObservationIdentity>,
+    /// The independently selected pre-call observation and its source documents, required for
+    /// function targets and omitted for other replay targets.
+    pub function_observation: Option<FunctionSourceObservation>,
     /// The proved package lock's dependency selections, each with its own source.
     pub dependencies: Vec<DependencyLock>,
     /// The limits the replay run itself is charged against.
@@ -417,6 +419,17 @@ pub struct ReplayInputs {
     /// The clock selections the proving package recorded; FSL replays under these, never an empty
     /// selection (FR-016-AC-31).
     pub clocks: ReplayClocks,
+}
+
+/// Source documents that bind a function replay's selected invocation to its pre snapshot.
+#[derive(Clone, Debug)]
+pub struct FunctionSourceObservation {
+    /// The request-selected identity of the pre-call snapshot.
+    pub identity: ObservationIdentity,
+    /// The admitted `filament.state.invocation/v1` document.
+    pub invocation_document: Vec<u8>,
+    /// The admitted `filament.state.snapshot/v1` pre document.
+    pub pre_snapshot_document: Vec<u8>,
 }
 
 /// The clock selections a proving package recorded, in FSL's two namespaces. The program rows serve
@@ -544,9 +557,7 @@ impl ReplayInputs {
         obligation_identity: ObligationIdentity,
         documents: &[&[u8]],
     ) -> ReplayRequestWire {
-        let is_function_target = replay_target.members.function.is_some()
-            && replay_target.members.frame_operation.is_none()
-            && replay_target.members.state_clause.is_none();
+        let is_function_target = replay_target.members.function.is_some();
         let invocation = replay_target
             .members
             .function
@@ -558,11 +569,11 @@ impl ReplayInputs {
             } else {
                 None
             };
-        let observation = if is_function_target {
-            self.observation.clone()
-        } else {
-            None
-        };
+        let observation = replay_target.members.function.as_ref().and_then(|_| {
+            self.function_observation
+                .as_ref()
+                .map(|evidence| evidence.identity.clone())
+        });
         let dependencies = self
             .dependencies
             .iter()
@@ -605,7 +616,24 @@ impl ReplayInputs {
             supplied_limits: self.supplied_limits,
             declared_domains: self.declared_domains.clone(),
             byte_provision,
-            documents: documents.iter().map(|bytes| bytes.to_vec()).collect(),
+            documents: documents
+                .iter()
+                .map(|bytes| bytes.to_vec())
+                .chain(
+                    is_function_target
+                        .then(|| {
+                            self.function_observation.as_ref().map(|evidence| {
+                                [
+                                    evidence.invocation_document.clone(),
+                                    evidence.pre_snapshot_document.clone(),
+                                ]
+                            })
+                        })
+                        .into_iter()
+                        .flatten()
+                        .flatten(),
+                )
+                .collect(),
             // No Reference parameter is replayed on this path, so no object environment is supplied.
             object_environment: None,
         }
@@ -936,7 +964,7 @@ impl ReplayPackage {
     pub(crate) fn evaluate_boolean_function(
         &self,
         identity: &ReplayHarnessIdentity,
-        output_admission: &mut OutputAdmission,
+        output_owner: &mut OutputAdmission,
     ) -> Result<bool, SpineReplayError> {
         if !identity.matches_package(self) {
             return Err(SpineReplayError::PackageIdentity);
@@ -952,7 +980,7 @@ impl ReplayPackage {
                 request,
                 &fsl_model_intake::ModelPackageInput::new(),
                 self.inputs.replay_limits,
-                output_admission,
+                output_owner,
             )
         })? {
             ReplayResult::Input(result) => match result.value() {
@@ -982,7 +1010,7 @@ impl ReplayPackage {
     pub fn evaluate_boolean_over(
         &self,
         arguments: Vec<WitnessValue>,
-        output_admission: &mut OutputAdmission,
+        output_owner: &mut OutputAdmission,
     ) -> Result<bool, SpineReplayError> {
         let mut declared = self.site.site.parameters.iter().collect::<Vec<_>>();
         declared.sort_unstable_by(|left, right| left.1.cmp(&right.1));
@@ -1011,7 +1039,7 @@ impl ReplayPackage {
             &[],
         );
         match self.replay_request_through(request, |request| {
-            replay_with_intake(request, self.inputs.replay_limits, output_admission)
+            replay_with_intake(request, self.inputs.replay_limits, output_owner)
         })? {
             ReplayResult::Input(result) => match result.value() {
                 Some(fsl_replay::EvaluatedValue::Boolean(value)) => Ok(value),
@@ -1344,8 +1372,8 @@ pub enum BoundedCorpusReplayError {
 impl BoundedCorpusCase {
     /// Replays bounded, parsed Kani counterexample playback against this case's retained FSL package.
     ///
-    /// The caller supplies the selected invocation and observation identities and parses the
-    /// complete captured text through [`crate::parse_assertion_playback`].
+    /// The caller supplies the selected invocation document reference and parses the complete
+    /// captured text through [`crate::parse_assertion_playback`].
     /// The package is compiled from the generated unit and imported dependency source each time;
     /// the harness identity is then tied to FSL's selected function site. The replay checks the
     /// parsed source length and value count against `limits` before native execution.
@@ -1355,10 +1383,10 @@ impl BoundedCorpusCase {
     pub fn replay_counterexample(
         &self,
         invocation: InvocationDocumentRef,
-        observation: fsl_replay::ObservationIdentity,
+        observation: FunctionSourceObservation,
         playback: &Playback<'_>,
         limits: WitnessDecodeLimits,
-        output_admission: &mut OutputAdmission,
+        output_owner: &mut OutputAdmission,
     ) -> Result<ReplayVerdict, BoundedCorpusReplayError> {
         let package = compile_corpus_fsl_package(self, limits, invocation, observation)
             .map_err(BoundedCorpusReplayError::Package)?;
@@ -1368,22 +1396,19 @@ impl BoundedCorpusCase {
         let identity = package
             .harness_identity(None, self.harness_symbol.clone(), Vec::new())
             .map_err(|error| BoundedCorpusReplayError::Replay(SpineReplayError::Identity(error)))?;
-        replay_harness_counterexample(&identity, playback, &package, output_admission)
+        replay_harness_counterexample(&identity, playback, &package, output_owner)
             .map_err(BoundedCorpusReplayError::Replay)
     }
 
     #[cfg(test)]
     // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
     #[allow(clippy::result_large_err)]
-    pub(crate) fn fsl_source_matches_case_claim(
-        &self,
-        output_admission: &mut OutputAdmission,
-    ) -> Result<bool, BoundedCorpusReplayError> {
+    pub(crate) fn fsl_source_matches_case_claim(&self) -> Result<bool, BoundedCorpusReplayError> {
         let package = compile_corpus_fsl_package(
             self,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
-            crate::test_observation_identity(),
+            tests::test_function_observation(&crate::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         if !package.source_matches(self.artifacts.fsl_source.contents.as_bytes()) {
@@ -1396,7 +1421,7 @@ impl BoundedCorpusCase {
         Ok(package.parameters().is_empty()
             && identity.matches_package(&package)
             && package
-                .evaluate_boolean_function(&identity, output_admission)
+                .evaluate_boolean_function(&identity, &mut test_output_owner())
                 .ok()
                 == Some(expected))
     }
@@ -1412,7 +1437,7 @@ impl BoundedCorpusCase {
             self,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
-            crate::test_observation_identity(),
+            tests::test_function_observation(&crate::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let identity = package
@@ -1422,7 +1447,7 @@ impl BoundedCorpusCase {
             other,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
-            crate::test_observation_identity(),
+            tests::test_function_observation(&crate::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         Ok(!identity.matches_package(&other))
@@ -1440,7 +1465,7 @@ impl BoundedCorpusCase {
             self,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
-            crate::test_observation_identity(),
+            tests::test_function_observation(&crate::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let identity = package
@@ -1450,11 +1475,10 @@ impl BoundedCorpusCase {
             other,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
-            crate::test_observation_identity(),
+            tests::test_function_observation(&crate::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
-        let mut output_admission = test_output_admission();
-        replay_harness_counterexample(&identity, playback, &other, &mut output_admission)
+        replay_harness_counterexample(&identity, playback, &other, &mut test_output_owner())
             .map(|verdict| {
                 matches!(
                     verdict,
@@ -1475,7 +1499,7 @@ impl BoundedCorpusCase {
             self,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
-            crate::test_observation_identity(),
+            tests::test_function_observation(&crate::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let Ok(harness) = crate::core::identity::HarnessSymbol::try_from("another_harness") else {
@@ -1484,8 +1508,7 @@ impl BoundedCorpusCase {
         let identity = package
             .harness_identity(None, harness, Vec::new())
             .map_err(|error| BoundedCorpusReplayError::Replay(SpineReplayError::Identity(error)))?;
-        let mut output_admission = test_output_admission();
-        replay_harness_counterexample(&identity, playback, &package, &mut output_admission)
+        replay_harness_counterexample(&identity, playback, &package, &mut test_output_owner())
             .map(|verdict| {
                 matches!(
                     verdict,
@@ -1501,7 +1524,7 @@ fn compile_corpus_fsl_package(
     case: &BoundedCorpusCase,
     decode_limits: WitnessDecodeLimits,
     invocation: InvocationDocumentRef,
-    observation: fsl_replay::ObservationIdentity,
+    function_observation: FunctionSourceObservation,
 ) -> Result<ReplayPackage, ReplayPackageError> {
     use fsl_replay::{ReplayLimits, ScalarLimits};
     use std::collections::BTreeMap;
@@ -1523,7 +1546,7 @@ fn compile_corpus_fsl_package(
             decode_limits,
             package_name: PACKAGE_NAME.to_owned(),
             invocation,
-            observation: Some(observation),
+            function_observation: Some(function_observation),
             source: LockedSource {
                 authority: "agent-ix".to_owned(),
                 identity: case.artifacts.fsl_source.path.clone(),
@@ -1658,8 +1681,8 @@ impl<'a> From<&'a SpineReplayError> for ReplaySettlement<'a> {
     }
 }
 
-impl<'a> From<&'a EvidenceFailureCause> for ReplaySettlement<'a> {
-    fn from(cause: &'a EvidenceFailureCause) -> Self {
+impl<'a> From<EvidenceFailureCause> for ReplaySettlement<'a> {
+    fn from(cause: EvidenceFailureCause) -> Self {
         match cause {
             // A playback that does not type against the persisted bindings, and a value outside
             // the harness proof bound, are this repository's defects.
@@ -1681,8 +1704,8 @@ impl<'a> From<&'a EvidenceFailureCause> for ReplaySettlement<'a> {
     }
 }
 
-impl<'a> From<&'a ReplayVerdict> for ReplaySettlement<'a> {
-    fn from(verdict: &'a ReplayVerdict) -> Self {
+impl<'a> From<ReplayVerdict> for ReplaySettlement<'a> {
+    fn from(verdict: ReplayVerdict) -> Self {
         match verdict {
             ReplayVerdict::Reproduced => Self::Reproduced,
             ReplayVerdict::EvidenceFailure(cause) => cause.into(),
@@ -1706,10 +1729,10 @@ pub fn replay_counterexample(
     identity: &KaniObligationIdentity,
     playback: &Playback<'_>,
     package: &ReplayPackage,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<ReplayVerdict, SpineReplayError> {
     replay_counterexample_through(identity, playback, package, |wire| {
-        replay_with_intake(wire, package.inputs.replay_limits, output_admission)
+        replay_with_intake(wire, package.inputs.replay_limits, output_owner)
     })
 }
 
@@ -1726,10 +1749,10 @@ pub(crate) fn replay_harness_counterexample(
     identity: &ReplayHarnessIdentity,
     playback: &Playback<'_>,
     package: &ReplayPackage,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<ReplayVerdict, SpineReplayError> {
     replay_harness_counterexample_through(identity, playback, package, |wire| {
-        replay_with_intake(wire, package.inputs.replay_limits, output_admission)
+        replay_with_intake(wire, package.inputs.replay_limits, output_owner)
     })
 }
 
@@ -1763,7 +1786,7 @@ pub(crate) fn replay_harness_counterexample_through(
         Err(cause) => {
             return Ok(ReplayVerdict::EvidenceFailure(
                 EvidenceFailureCause::Decode(cause),
-            ));
+            ))
         }
     };
     if let Some(argument) = first_out_of_domain(&identity.arguments, &decoded.values) {
@@ -1883,7 +1906,7 @@ pub fn replay_enum_witness(
     package: &ReplayPackage,
     declaration: &NodeKey,
     witness: &crate::replay::scalar::EnumWitness,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<bool, SpineReplayError> {
     let member = |name: &str| WitnessValue::Enum {
         declaration: declaration.clone(),
@@ -1891,7 +1914,7 @@ pub fn replay_enum_witness(
     };
     package.evaluate_boolean_over(
         vec![member(&witness.left_member), member(&witness.right_member)],
-        output_admission,
+        output_owner,
     )
 }
 
@@ -1909,7 +1932,7 @@ pub fn replay_enum_witness(
 pub fn replay_float_witness(
     package: &ReplayPackage,
     witness: &crate::replay::scalar::FloatWitness,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<bool, SpineReplayError> {
     let arguments = package
         .parameters()
@@ -1935,7 +1958,7 @@ pub fn replay_float_witness(
             }
         })
         .collect::<Result<Vec<_>, SpineReplayError>>()?;
-    package.evaluate_boolean_over(arguments, output_admission)
+    package.evaluate_boolean_over(arguments, output_owner)
 }
 
 /// The verdict one witness-arm settlement decides: only an agreement with backend evidence in
@@ -1981,6 +2004,48 @@ mod tests {
     const UNIT: &str = "language \"ix:native\" edition \"1-draft\";\n\
         profile v = \"filament.value.complete/v1\";\n\
         function f using v(a: Int[0, 9], b: Int[0, 9]): Boolean pure { a <= b }\n";
+
+    pub(super) fn test_function_observation(
+        invocation: &InvocationDocumentRef,
+    ) -> FunctionSourceObservation {
+        let identity = ObservationIdentity {
+            authority: "agent-ix".to_owned(),
+            identity: "unit:pre-snapshot".to_owned(),
+        };
+        let invocation_document = serde_json::json!({
+            "format": "filament.state.invocation/v1",
+            "identity": {
+                "authority": invocation.authority,
+                "identity": invocation.identity,
+                "revision_namespace": invocation.revision_namespace,
+                "revision": invocation.revision,
+            },
+            "context": "test:context",
+            "operation": "test:function",
+            "self": {"population": "test:population", "key": "test:self"},
+            "pre": {"identity": {"authority": identity.authority, "identity": identity.identity}},
+            "post": {"identity": {"authority": "agent-ix", "identity": "unit:post-snapshot"}},
+            "parameters": {},
+            "result": null,
+            "created": [],
+            "deleted": [],
+        })
+        .to_string()
+        .into_bytes();
+        let pre_snapshot_document = serde_json::json!({
+            "format": "filament.state.snapshot/v1",
+            "identity": {"authority": identity.authority, "identity": identity.identity},
+            "observation": "pre",
+            "populations": [],
+        })
+        .to_string()
+        .into_bytes();
+        FunctionSourceObservation {
+            identity,
+            invocation_document,
+            pre_snapshot_document,
+        }
+    }
 
     fn fixture_node(name: &str) -> NodeKey {
         NodeKey::new("fixture", vec![PathSegment::Text(name.to_owned())], 0).expect("fixture node")
@@ -2048,7 +2113,7 @@ mod tests {
             },
             package_name: package_name.to_owned(),
             invocation: crate::test_invocation_ref(),
-            observation: Some(crate::test_observation_identity()),
+            function_observation: Some(test_function_observation(&crate::test_invocation_ref())),
             source: LockedSource {
                 authority: "agent-ix".to_owned(),
                 identity: "unit".to_owned(),
@@ -2208,10 +2273,6 @@ mod tests {
         assert_eq!(
             request.invocation.as_ref(),
             Some(&package.inputs.invocation)
-        );
-        assert_eq!(
-            request.observation.as_ref(),
-            package.inputs.observation.as_ref()
         );
         assert_eq!(
             request.source_invocation.as_ref(),
@@ -2395,6 +2456,7 @@ mod tests {
                 generated: generated.clone(),
             },
             package.inputs.replay_limits,
+            &mut test_output_owner(),
         );
         assert_eq!(report.claim().function.as_ref(), Some(&package.selection));
         assert_eq!(report.claim().obligation, obligation);
@@ -2614,29 +2676,6 @@ mod tests {
             .expect("FSL admits the input request with its selected invocation");
     }
 
-    #[test]
-    fn tc_035_missing_function_observation_identity_is_rejected_by_fsl() {
-        let mut package = package();
-        package.inputs.observation = None;
-        let obligation = package
-            .obligation_identity_for(
-                crate::kani::identity::ObligationKind::Postcondition,
-                &[binding("a"), binding("b")],
-            )
-            .expect("both arguments bind");
-        let request = package.request_for_input_oracle(obligation);
-        assert_eq!(request.observation, None);
-        let refusal = ReplayRequest::decode(request, package.inputs.replay_limits)
-            .expect_err("FSL requires the caller-selected function observation identity");
-        assert!(matches!(
-            refusal,
-            ReplayRequestRefusal::ObservationIdentity { .. }
-        ));
-        assert_eq!(refusal.code(), fsl_replay::Code::InvalidRuntimeInput);
-        assert_eq!(refusal.cause(), Some("missing-member"));
-        assert_eq!(refusal.pointer(), Some("/replay/observation"));
-    }
-
     /// FSL rejects a missing function occurrence before checking provided bytes.
     #[trace("FR-024-AC-45", "TC-035")]
     #[test]
@@ -2722,19 +2761,18 @@ mod tests {
                 2,
             )
             .expect("complete playback parses");
-            let mut output_admission = test_output_admission();
             let result =
                 replay_harness_counterexample_through(&identity, &parsed, &package, |wire| {
                     calls += 1;
-                    replay_with_intake(wire, package.inputs.replay_limits, &mut output_admission)
+                    replay_with_intake(wire, package.inputs.replay_limits, &mut test_output_owner())
                 });
             if expected_domain_failure {
                 assert_eq!(calls, 0, "{argument}={a},{b} must stop before replay");
                 assert!(matches!(
                     result.expect("domain failure is an evidence verdict"),
                     ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Domain {
-                        argument: actual_argument,
-                    }) if actual_argument == argument
+                        argument: actual,
+                    }) if actual == argument
                 ));
             } else {
                 assert_eq!(calls, 1, "{argument}={a},{b} must reach replay: {result:?}");

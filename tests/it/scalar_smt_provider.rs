@@ -4,8 +4,8 @@ use filament_contract_codegen as cg;
 use filament_exact::Cancel;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    analyze_items, AnalyzeLimits, BackendTool, DeadlineSupply, DispositionKind, Engine, Engines,
-    Settlement,
+    AnalyzeLimits, BackendTool, DeadlineSupply, DispositionKind, Engine, Engines, Settlement,
+    analyze_items,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionLimits};
@@ -13,8 +13,8 @@ use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
 use fsl_route::{
-    descriptor_from_manifest, routing::Disposition, BackendDescriptor, Candidate, ManifestMembers,
-    ProviderOrigin,
+    BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, descriptor_from_manifest,
+    routing::Disposition,
 };
 use ix_trace_rs::trace;
 
@@ -56,19 +56,31 @@ fn checked_division_source(
     );
     let graph = declarations
         .check(
-            CheckMode::Linked,
+            CheckMode::Kernel,
             CheckingLimits::default(),
             &fsl_eval::value::S6aRewardEvaluator,
         )
         .expect("the FSL source is checked into a package");
     let package = CheckedPackage::link(graph);
-    let division = package
+    let (occurrence, _) = package
         .graph()
         .requirements()
         .iter()
-        .find(|item| item.unbounded().len() == 2)
-        .expect("the source's division target has two unbounded Integer parameters");
-    (package, division.occurrence().clone())
+        .find(|(_, record)| {
+            record.requirements().kind() == fsl_semantics::check::Capability::ValueValidity
+                && record.owner() == Some("quotient")
+                && matches!(
+                    record.requirements().extent(),
+                    fsl_semantics::family::requirements::ClaimExtent::Unbounded(domains)
+                        if domains.iter().count() == 2
+                            && domains.iter().all(|(_, kind)| {
+                                kind == fsl_replay::DomainKind::Integer
+                            })
+                )
+        })
+        .expect("the quotient DIV-14 value requirement has unbounded parameters");
+    let occurrence = occurrence.clone();
+    (package, occurrence)
 }
 
 fn selected_target<'a>(
@@ -112,30 +124,44 @@ fn negotiate_scalar_disposition(
     let requirement = package
         .graph()
         .requirements()
-        .iter()
-        .find(|item| item.occurrence() == occurrence)
+        .get(occurrence)
         .expect("the checked package retains the selected division requirement");
+    let fsl_semantics::family::requirements::ClaimExtent::Unbounded(unbounded) =
+        requirement.requirements().extent()
+    else {
+        panic!("the selected division requirement has unbounded parameters");
+    };
     let request = cg::RequestItem {
         kind: cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity),
         extent: Some(cg::ExtentClassification {
             extent: cg::Mode::Unbounded,
             finite_bound_available: false,
-            domains: requirement
-                .unbounded()
+            domains: unbounded
                 .iter()
                 .map(|(domain, kind)| cg::ExtentDomain {
                     domain: domain.clone(),
-                    kind: *kind,
+                    kind,
                 })
                 .collect(),
             bounds: Vec::new(),
         }),
         named_backend: None,
-        candidates: cg::Candidates::Set(vec![Candidate::new(BackendId::new(SCALAR_BACKEND))]),
+        candidates: cg::Candidates::Set(vec![cg::Candidate {
+            identity: SCALAR_BACKEND.to_owned(),
+        }]),
         kani_form: None,
         requirements: cg::ItemRequirements::default(),
     };
-    let descriptor = scalar_provider_descriptor();
+    let descriptor = cg::BackendDescriptor {
+        identity: SCALAR_BACKEND.to_owned(),
+        advertised: vec![(cg::CapabilityKind::ValueValidity, cg::Mode::Unbounded)],
+        origin: cg::ProviderOrigin::Linked,
+        domains: Some(std::collections::BTreeSet::from([
+            fsl_replay::DomainKind::Integer,
+        ])),
+        bounds: None,
+        profile: Default::default(),
+    };
     match cg::negotiate_item(&[descriptor], &request)
         .expect("the exact source-backed request is negotiated")
     {

@@ -589,23 +589,32 @@ fn tc_035_replay_returns_the_direct_result_and_replay_through_returns_the_execut
         let through = built(&twin, &fixture, BALANCE, pre, post)
             .replay()
             .expect("the replay settles");
-        assert_eq!(
-            through,
-            direct(built(&twin, &fixture, BALANCE, pre, post)),
-            "replay is the direct call"
-        );
+        let direct_result = direct(built(&twin, &fixture, BALANCE, pre, post));
+        let ReplayResult::Witness(through_arm) = through.result() else {
+            panic!("the direct result uses the witness arm");
+        };
+        let ReplayResult::Witness(direct_arm) = direct_result.result() else {
+            panic!("the direct result uses the witness arm");
+        };
+        assert_eq!(through_arm.settlement(), direct_arm.settlement());
+        assert_eq!(through_arm.category(), direct_arm.category());
         results.push(through);
     }
     let [violating, respecting] = &results[..] else {
         panic!("two results");
     };
-    assert_ne!(violating, respecting, "the two runs settle differently");
+    assert!(
+        matches!(violating.result(), ReplayResult::Witness(arm) if arm.category() == Category::Violation)
+    );
+    assert!(
+        matches!(respecting.result(), ReplayResult::Witness(arm) if arm.settlement() == fsl_replay::WitnessSettlement::Inconclusive)
+    );
 
     // The executor sees the request and envelope the replay built, and its value comes back.
     let seen = RefCell::new(None);
     let replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
     let expected_package = replay.wire.package.clone();
-    let sentinel = respecting.clone();
+    let sentinel = direct(built(&twin, &fixture, BALANCE, RESPECTING.0, RESPECTING.1));
     let returned = replay
         .replay_through(|wire: ReplayRequestWire, envelope| {
             *seen.borrow_mut() = Some((
@@ -620,8 +629,18 @@ fn tc_035_replay_returns_the_direct_result_and_replay_through_returns_the_execut
             Ok(sentinel)
         })
         .expect("the executor's value is returned");
-    assert_eq!(&returned, respecting, "the sentinel replaces the verdict");
-    assert_ne!(&returned, violating);
+    let ReplayResult::Witness(returned_arm) = returned.result() else {
+        panic!("the sentinel returns a witness result");
+    };
+    let ReplayResult::Witness(respecting_arm) = respecting.result() else {
+        panic!("the respecting result uses the witness arm");
+    };
+    assert_eq!(returned_arm.settlement(), respecting_arm.settlement());
+    assert_eq!(returned_arm.category(), respecting_arm.category());
+    assert_ne!(
+        returned_arm.settlement(),
+        witness_arm(violating).settlement()
+    );
     let Some((package_name, clause, node)) = seen.take() else {
         panic!("the executor was called");
     };
@@ -1032,7 +1051,21 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
         changed, 3,
         "the invocation and both snapshots were reformatted"
     );
-    assert_eq!(direct(reformatted), expected);
+    let reformatted_result = direct(reformatted);
+    let ReplayResult::Witness(reformatted_arm) = reformatted_result.result() else {
+        panic!("reformatted request settles on its witness arm");
+    };
+    let ReplayResult::Witness(expected_arm) = expected.result() else {
+        panic!("original request settles on its witness arm");
+    };
+    assert_eq!(reformatted_arm.settlement(), expected_arm.settlement());
+    assert_eq!(reformatted_arm.category(), expected_arm.category());
+    assert_eq!(reformatted_arm.value(), expected_arm.value());
+    assert_eq!(reformatted_result.clause_node(), expected.clause_node());
+    assert_eq!(
+        reformatted_result.occurrence_key(),
+        expected.occurrence_key()
+    );
 
     let mut edited = built(&twin, &fixture, BALANCE, (10, 0), (9, 0));
     let pre = edited
@@ -1077,7 +1110,7 @@ fn tc_040_out_of_range_debit_post_state_is_exact_and_refuted() {
     let outcome = KaniRunOutcome::Falsified {
         counterexample: String::new(),
     };
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         run_terminal_value(
             &crate::terminal_map::synthetic_evidence(outcome.clone(), 0),
             Some((&result).into())
@@ -1261,13 +1294,12 @@ fn tc_035_a_violating_run_reproduces_and_a_respecting_run_is_inconclusive() {
         .expect("the replay settles");
     let arm = witness_arm(&respecting);
     assert_eq!(arm.settlement(), WitnessSettlement::Inconclusive);
-    assert_eq!(
+    assert!(matches!(
         arm.disagreement(),
-        Some(&DisagreementCause::Verdicts {
-            proved: Verdict::from_category(Category::Violation),
-            replayed: Verdict::from_category(Category::Success),
-        })
-    );
+        Some(DisagreementCause::Verdicts { proved, replayed })
+            if *proved == Verdict::from_category(Category::Violation)
+                && *replayed == Verdict::from_category(Category::Success)
+    ));
 }
 
 /// A playback value outside its field's declared range is refused by name, and the range's two
@@ -1570,7 +1602,7 @@ fn tc_040_real_kani_out_of_range_debit_replays_as_refuted() {
         WitnessSettlement::ReproducedWithEvaluatedWitness
     );
     assert_eq!(arm.category(), Category::Violation);
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         run_terminal_value(&evidence, Some((&result).into())).expect("falsified run maps"),
         TerminalValue::Refuted
     );

@@ -67,7 +67,13 @@ fn inputs(program: &str, with_library: bool, clocks: ReplayClocks) -> ReplayInpu
         },
         package_name: "clocks".to_owned(),
         invocation: crate::test_invocation_ref(),
-        observation: Some(crate::test_observation_identity()),
+        function_observation: Some(crate::function_source_observation(
+            &crate::test_invocation_ref(),
+            filament_semantic_value::value_path::ObservationIdentity {
+                authority: "agent-ix".to_owned(),
+                identity: "test:pre-snapshot".to_owned(),
+            },
+        )),
         source: locked(PROGRAM_ID, program),
         dependencies: if with_library {
             vec![DependencyLock {

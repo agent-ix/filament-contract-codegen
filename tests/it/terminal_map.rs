@@ -108,19 +108,19 @@ fn direct_cancelled_run_maps_exact_source_and_rejects_settlement() {
         (KaniCancellationSource::Deadline, CancelCause::Deadline),
     ] {
         let outcome = KaniRunOutcome::Cancelled { source };
-        assert_eq!(
+        assert!(matches!(
             run_terminal_value(&synthetic_evidence(outcome.clone(), 0), None),
             Ok(TerminalValue::Incomplete(IncompleteCause::Cancelled {
-                source: exact
-            }))
-        );
-        assert_eq!(
+                source: actual_source
+            })) if actual_source == exact
+        ));
+        assert!(matches!(
             run_terminal_value(
                 &synthetic_evidence(outcome.clone(), 0),
                 Some(ReplaySettlement::Reproduced)
             ),
             Err(TerminalPairError::UnexpectedSettlement)
-        );
+        ));
     }
 }
 
@@ -131,10 +131,6 @@ fn map_run(outcome: &KaniRunOutcome, settlement: Option<ReplaySettlement<'_>>) -
 
 fn map_settled<'a>(settlement: impl Into<ReplaySettlement<'a>>) -> TerminalValue {
     map_run(&falsified(), Some(settlement.into()))
-}
-
-fn replayed(code: Code) -> TerminalValue {
-    TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(code))
 }
 
 fn library(identity: &str, owner: &str) -> SuppliedLibrary {
@@ -184,17 +180,17 @@ fn non_fault_refusal() -> ReplayRefusal {
 #[trace("FR-029-AC-1", "TC-040")]
 #[test]
 fn tc_040_verified_proves_its_checks_and_a_reproduced_falsification_refutes() {
-    assert_eq!(
+    assert!(matches!(
         map_run(&KaniRunOutcome::Verified, None),
         TerminalValue::Proved {
             basis: ProofBasis::Checks { success_checks: 3 },
             certification: Certification::Certified,
         }
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         map_run(&falsified(), Some(ReplaySettlement::Reproduced)),
         TerminalValue::Refuted
-    );
+    ));
 }
 
 /// The vacuous-proof reason and `cover-unsatisfied` each map to a certified `Proved` with
@@ -210,18 +206,18 @@ fn tc_040_a_vacuous_proof_and_an_unsatisfied_cover_are_proved_with_zero_checks()
         },
     ] {
         let value = map_run(&outcome, None);
-        assert_eq!(
+        assert!(matches!(
             value,
             TerminalValue::Proved {
                 basis: ProofBasis::Checks { success_checks: 0 },
                 certification: Certification::Certified,
             }
-        );
+        ));
         assert_eq!(value.category(), Category::Inconclusive);
-        assert_eq!(
+        assert!(matches!(
             value.vacuous_proof_cause(),
             Some(ReportedInconclusiveCause::KaniVacuousProof)
-        );
+        ));
     }
 }
 
@@ -230,27 +226,27 @@ fn tc_040_a_vacuous_proof_and_an_unsatisfied_cover_are_proved_with_zero_checks()
 #[trace("TC-040", "FR-029-AC-3")]
 #[test]
 fn tc_040_a_timeout_and_an_exhausted_unwind_bound_are_incomplete() {
-    assert_eq!(
+    assert!(matches!(
         map_run(&inconclusive(KaniInconclusiveReason::TimedOut), None),
         TerminalValue::Incomplete(IncompleteCause::TimedOut)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         map_run(
             &inconclusive(KaniInconclusiveReason::UnwindBoundExhausted),
             None
         ),
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
-    );
+    ));
 }
 
 /// The no-verdict reason maps to `Failed`.
 #[trace("FR-029-AC-4", "TC-040")]
 #[test]
 fn tc_040_a_run_with_no_verdict_is_failed() {
-    assert_eq!(
+    assert!(matches!(
         map_run(&inconclusive(KaniInconclusiveReason::NoVerdict), None),
         TerminalValue::Failed
-    );
+    ));
 }
 
 /// The failure-without-counterexample and missing-cover-summary reasons each map to `Failed`.
@@ -261,7 +257,10 @@ fn tc_040_a_missing_counterexample_or_cover_summary_is_failed() {
         KaniInconclusiveReason::FailedWithoutCounterexample,
         KaniInconclusiveReason::MissingCoverSummary,
     ] {
-        assert_eq!(map_run(&inconclusive(reason), None), TerminalValue::Failed);
+        assert!(matches!(
+            map_run(&inconclusive(reason), None),
+            TerminalValue::Failed
+        ));
     }
 }
 
@@ -276,7 +275,9 @@ fn tc_040_no_outcome_maps_to_tested() {
     with_settlements(|settlement| values.push(map_settled(settlement)));
     assert!(values.len() > REASONS.len());
     assert!(
-        values.iter().all(|value| *value != TerminalValue::Tested),
+        values
+            .iter()
+            .all(|value| !matches!(value, TerminalValue::Tested)),
         "{values:?}"
     );
 }
@@ -286,17 +287,19 @@ fn tc_040_no_outcome_maps_to_tested() {
 #[trace("FR-029-AC-15", "TC-040")]
 #[test]
 fn tc_040_a_settlement_accompanies_a_falsified_outcome_only() {
-    assert_eq!(
+    assert!(matches!(
         run_terminal_value(&synthetic_evidence(falsified(), 0), None),
         Err(TerminalPairError::MissingSettlement)
-    );
+    ));
     for outcome in settlement_free_outcomes() {
-        assert_eq!(
-            run_terminal_value(
-                &synthetic_evidence(outcome.clone(), 3),
-                Some(ReplaySettlement::Reproduced)
+        assert!(
+            matches!(
+                run_terminal_value(
+                    &synthetic_evidence(outcome.clone(), 3),
+                    Some(ReplaySettlement::Reproduced)
+                ),
+                Err(TerminalPairError::UnexpectedSettlement)
             ),
-            Err(TerminalPairError::UnexpectedSettlement),
             "{outcome:?}"
         );
     }
@@ -310,33 +313,59 @@ fn tc_040_a_replay_disagreement_carries_its_cause() {
         Verdict::from_category(Category::Violation),
         Verdict::from_category(Category::Success),
     );
-    for cause in [
-        DisagreementCause::Verdicts {
+    let verdict = ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
+        settlement: fsl_replay::WitnessSettlement::Inconclusive,
+        category: Category::Violation,
+        disagreement: Some(DisagreementCause::Verdicts {
             proved: violation,
             replayed: success,
-        },
-        DisagreementCause::NoValue {
+        }),
+    });
+    assert!(matches!(
+        map_run(&falsified(), Some(verdict.into())),
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(
+            DisagreementCause::Verdicts { proved, replayed }
+        )) if proved == violation && replayed == success
+    ));
+
+    let verdict = ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
+        settlement: fsl_replay::WitnessSettlement::Inconclusive,
+        category: Category::Violation,
+        disagreement: Some(DisagreementCause::NoValue {
             proved: violation,
             replayed: violation,
-        },
-        DisagreementCause::Witness {
+        }),
+    });
+    assert!(matches!(
+        map_run(&falsified(), Some(verdict.into())),
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(
+            DisagreementCause::NoValue { proved, replayed }
+        )) if proved == violation && replayed == violation
+    ));
+
+    let verdict = ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
+        settlement: fsl_replay::WitnessSettlement::Inconclusive,
+        category: Category::Violation,
+        disagreement: Some(DisagreementCause::Witness {
             proved: violation,
             replayed: violation,
             given: None,
             derived: None,
             failure: WitnessFailure::Mismatch,
-        },
-    ] {
-        let verdict = ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
-            settlement: fsl_replay::WitnessSettlement::Inconclusive,
-            category: Category::Violation,
-            disagreement: Some(cause.clone()),
-        });
-        assert_eq!(
-            map_run(&falsified(), Some((&verdict).into())),
-            TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause))
-        );
-    }
+        }),
+    });
+    assert!(matches!(
+        map_run(&falsified(), Some(verdict.into())),
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(
+            DisagreementCause::Witness {
+                proved,
+                replayed,
+                given: None,
+                derived: None,
+                failure: WitnessFailure::Mismatch,
+            }
+        )) if proved == violation && replayed == violation
+    ));
 }
 
 /// A non-fault `ReplayRefusal` maps to `Inconclusive(ReplayRefused)` carrying its own code, bare
@@ -345,18 +374,26 @@ fn tc_040_a_replay_disagreement_carries_its_cause() {
 #[test]
 fn tc_040_a_replay_refusal_carries_its_code() {
     let refusal = non_fault_refusal();
-    let expected = replayed(refusal.code());
-    assert_eq!(
+    assert!(matches!(
         map_run(&falsified(), Some(ReplaySettlement::Refused(&refusal))),
-        expected
-    );
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+            if actual_code == refusal.code()
+    ));
     let spine = SpineReplayError::Refused(Box::new(non_fault_refusal()));
-    assert_eq!(map_settled(&spine), expected);
+    assert!(matches!(
+        map_settled(&spine),
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+            if actual_code == refusal.code()
+    ));
     let frame = FrameReplayError::Refused {
         refusal: Box::new(non_fault_refusal()),
         unranged: Vec::new(),
     };
-    assert_eq!(map_settled(&frame), expected);
+    assert!(matches!(
+        map_settled(&frame),
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+            if actual_code == refusal.code()
+    ));
 }
 
 /// Every failure this repository raises that carries no FSL catalog code maps to `Failed`, so no
@@ -365,10 +402,10 @@ fn tc_040_a_replay_refusal_carries_its_code() {
 #[test]
 fn tc_040_each_failure_this_repository_raises_is_failed() {
     for_each_cg_failure(|settlement| {
-        assert_eq!(
+        assert!(matches!(
             map_run(&falsified(), Some(settlement)),
             TerminalValue::Failed
-        );
+        ));
     });
 }
 
@@ -463,7 +500,7 @@ fn for_each_cg_failure(check: impl Fn(ReplaySettlement<'_>)) {
     });
     for cause in [domain, decode, reproduced_without_violation()] {
         let verdict = ReplayVerdict::EvidenceFailure(cause);
-        check((&verdict).into());
+        check(verdict.into());
     }
 }
 
@@ -529,7 +566,7 @@ fn for_each_fault(check: impl Fn(ReplaySettlement<'_>)) -> usize {
 #[test]
 fn tc_040_a_fault_in_any_replay_wrapper_is_failed() {
     let exercised = for_each_fault(|settlement| {
-        assert_eq!(map_settled(settlement), TerminalValue::Failed);
+        assert!(matches!(map_settled(settlement), TerminalValue::Failed));
     });
     assert_eq!(exercised, 1 + 2 * 4 + 4, "every named wrapper is exercised");
 }
@@ -542,29 +579,28 @@ fn tc_040_only_a_reproduced_replay_refutes() {
     let mut exercised = 0;
     with_settlements(|settlement| {
         exercised += 1;
-        assert_ne!(map_settled(settlement), TerminalValue::Refuted);
+        assert!(!matches!(map_settled(settlement), TerminalValue::Refuted));
     });
     assert_eq!(exercised, 5, "every reading but reproduced is exercised");
     let reproduced_without_violation =
         ReplayVerdict::EvidenceFailure(reproduced_without_violation());
-    assert_ne!(
-        map_settled(&reproduced_without_violation),
+    assert!(!matches!(
+        map_settled(reproduced_without_violation),
         TerminalValue::Refuted
-    );
-    assert_eq!(
-        map_settled(&ReplayVerdict::Reproduced),
+    ));
+    assert!(matches!(
+        map_settled(ReplayVerdict::Reproduced),
         TerminalValue::Refuted
-    );
+    ));
 }
 
 /// Hands `check` one settlement of each reading other than reproduced.
 fn with_settlements(mut check: impl FnMut(ReplaySettlement<'_>)) {
-    let cause = DisagreementCause::NoValue {
+    let refusal = non_fault_refusal();
+    check(ReplaySettlement::Disagreement(DisagreementCause::NoValue {
         proved: Verdict::from_category(Category::Violation),
         replayed: Verdict::from_category(Category::Success),
-    };
-    let refusal = non_fault_refusal();
-    check(ReplaySettlement::Disagreement(&cause));
+    }));
     check(ReplaySettlement::Refused(&refusal));
     check(ReplaySettlement::SetupRefused(Code::InvalidPackage));
     check(ReplaySettlement::Fault);
@@ -578,7 +614,11 @@ fn with_settlements(mut check: impl FnMut(ReplaySettlement<'_>)) {
 #[test]
 fn tc_040_a_setup_refusal_after_a_refutation_is_replay_refused_never_declined() {
     for_each_setup_refusal(|code, settlement| {
-        assert_eq!(map_run(&falsified(), Some(settlement)), replayed(code));
+        assert!(matches!(
+            map_run(&falsified(), Some(settlement)),
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+                if actual_code == code
+        ));
     });
 }
 
@@ -612,17 +652,20 @@ fn imported_function_setup_refusals_keep_their_codes() {
             Code::IllTyped,
         ),
     ] {
-        assert_eq!(
-            map_run(&falsified(), Some((&refusal).into())),
-            replayed(expected),
+        assert!(
+            matches!(
+                map_run(&falsified(), Some((&refusal).into())),
+                TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+                    if actual_code == expected
+            ),
             "{refusal}"
         );
     }
     let fault = CallSiteRefusal::Fault(InternalFault::new("call_site", "broken"));
-    assert_eq!(
+    assert!(matches!(
         map_run(&falsified(), Some((&fault).into())),
         TerminalValue::Failed
-    );
+    ));
 }
 
 /// Hands `check` the code FSL's refusal supplies and the settlement of each non-fault
@@ -726,9 +769,11 @@ fn for_each_setup_refusal(check: impl Fn(Code, ReplaySettlement<'_>)) {
 #[test]
 fn tc_040_a_repeated_dependency_identity_is_replay_refused_with_invalid_package() {
     let refusal = repeated_identity_refusal();
-    assert_eq!(
-        map_settled(&refusal),
-        replayed(Code::InvalidPackage),
+    assert!(
+        matches!(
+            map_settled(&refusal),
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::InvalidPackage))
+        ),
         "{refusal}"
     );
 }
@@ -764,7 +809,13 @@ fn repeated_identity_refusal() -> ReplayPackageError {
         decode_limits: crate::unbounded_decode_limits(),
         package_name: "terminal-map".to_owned(),
         invocation: crate::test_invocation_ref(),
-        observation: Some(crate::test_observation_identity()),
+        function_observation: Some(crate::function_source_observation(
+            &crate::test_invocation_ref(),
+            filament_semantic_value::value_path::ObservationIdentity {
+                authority: "agent-ix".to_owned(),
+                identity: "test:pre-snapshot".to_owned(),
+            },
+        )),
         source: locked("unit"),
         dependencies: vec![dependency("lib-one"), dependency("lib-two")],
         accounting_limits: unlimited,
@@ -807,15 +858,20 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
     };
     // Both directions of the result: a debiting run reproduces, a crediting run is a disagreement
     // carrying FSL's own cause.
-    assert_eq!(map_settled(&run((5, 0), (4, 0))), TerminalValue::Refuted);
+    assert!(matches!(
+        map_settled(&run((5, 0), (4, 0))),
+        TerminalValue::Refuted
+    ));
     let cause = DisagreementCause::Verdicts {
         proved: Verdict::from_category(Category::Violation),
         replayed: Verdict::from_category(Category::Success),
     };
-    assert_eq!(
+    assert!(matches!(
         map_settled(&run((5, 0), (6, 0))),
-        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause))
-    );
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(
+            DisagreementCause::Verdicts { proved, replayed }
+        )) if Some(proved) == cause.proved() && Some(replayed) == cause.replayed()
+    ));
 
     // The failures this repository raises, none of which carries a FSL code.
     let empty_packet = || WitnessPacket::<StateClauseCounterexample> {
@@ -872,35 +928,38 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
         },
     ];
     for defect in &defects {
-        assert_eq!(map_settled(defect), TerminalValue::Failed, "{defect}");
+        assert!(matches!(map_settled(defect), TerminalValue::Failed));
     }
 
     // The FSL refusals, read as the frame path reads them: by their own code, never `Failed`,
     // `Incomplete` or `Declined`.
     let refusal = non_fault_refusal();
-    let expected = replayed(refusal.code());
-    assert_eq!(
+    let expected_code = refusal.code();
+    assert!(matches!(
         map_settled(&StateClauseReplayError::Refused(Box::new(refusal))),
-        expected
-    );
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+            if actual_code == expected_code
+    ));
     let package = LibraryName::new("terminal-map").expect("fixture package name");
     let unknown = CallSiteRefusal::UnknownClause {
         selection: ClauseName(identifier("c")),
         package,
     };
     let code = unknown.code();
-    assert_eq!(
+    assert!(matches!(
         map_settled(&StateClauseReplayError::CallSite(Box::new(unknown))),
-        replayed(code)
-    );
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+            if actual_code == code
+    ));
     let input = shared_owner();
     let code = input.code();
-    assert_eq!(
+    assert!(matches!(
         map_settled(&StateClauseReplayError::Dependencies(
             DependencyLockError::Input(input)
         )),
-        replayed(code)
-    );
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+            if actual_code == code
+    ));
 }
 
 // FR-030: the map from a Contract IR outcome.
@@ -992,12 +1051,11 @@ fn tc_041_a_settlement_accompanies_a_counterexample_only() {
         let bare = ir_outcome_terminal_value(&outcome, None);
         let settled = ir_outcome_terminal_value(&outcome, Some(ReplaySettlement::Reproduced));
         if outcome.kind() == KaniOutcomeKind::Counterexample {
-            assert_eq!(bare, Err(TerminalPairError::MissingSettlement));
-            assert_eq!(settled, Ok(TerminalValue::Refuted));
+            assert!(matches!(bare, Err(TerminalPairError::MissingSettlement)));
+            assert!(matches!(settled, Ok(TerminalValue::Refuted)));
         } else {
-            assert_eq!(
-                settled,
-                Err(TerminalPairError::UnexpectedSettlement),
+            assert!(
+                matches!(settled, Err(TerminalPairError::UnexpectedSettlement)),
                 "{:?}",
                 outcome.kind()
             );
@@ -1034,13 +1092,14 @@ fn tc_041_a_refusal_before_the_run_is_declined_with_its_kind_and_ir_code() {
         (Kind::Refused, ProofRefusalCause::Refused, unregistered),
     ];
     for (kind, cause, code) in cases {
-        assert_eq!(
+        assert!(matches!(
             map_ir(&ir(kind, code)),
             TerminalValue::Declined {
-                cause,
-                code: DeclineCode::Std001(code),
+                cause: actual_cause,
+                code: actual_code,
             }
-        );
+            if actual_cause == cause && actual_code == DeclineCode::Std001(code)
+        ));
     }
 }
 
@@ -1069,10 +1128,58 @@ fn tc_041_a_limit_or_a_cancellation_is_incomplete_with_its_cause() {
             },
         ),
     ] {
-        assert_eq!(
-            map_ir(&ir(kind, Std001Code::KANI_BOUND_EXHAUSTED)),
-            TerminalValue::Incomplete(cause)
-        );
+        let value = map_ir(&ir(kind, Std001Code::KANI_BOUND_EXHAUSTED));
+        match cause {
+            IncompleteCause::TimedOut => assert!(matches!(
+                value,
+                TerminalValue::Incomplete(IncompleteCause::TimedOut)
+            )),
+            IncompleteCause::ResourceExhausted => assert!(matches!(
+                value,
+                TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
+            )),
+            IncompleteCause::Cancelled {
+                source: CancelCause::Requested,
+            } => assert!(matches!(
+                value,
+                TerminalValue::Incomplete(IncompleteCause::Cancelled {
+                    source: CancelCause::Requested
+                })
+            )),
+            IncompleteCause::Cancelled {
+                source: CancelCause::Deadline,
+            } => assert!(matches!(
+                value,
+                TerminalValue::Incomplete(IncompleteCause::Cancelled {
+                    source: CancelCause::Deadline
+                })
+            )),
+            IncompleteCause::FamilySemanticIncomplete(_) => {
+                panic!("unexpected family semantic incomplete cause")
+            }
+            IncompleteCause::RetainedFamilySemanticIncomplete(_) => {
+                panic!("unexpected retained family semantic incomplete cause")
+            }
+            IncompleteCause::SharedFamilySemanticIncomplete(_) => {
+                panic!("unexpected shared family semantic incomplete cause")
+            }
+            IncompleteCause::LimitReached {
+                limit: _,
+                value: _,
+                required: _,
+            } => panic!("unexpected limit reached cause"),
+            IncompleteCause::UnresolvedDynamics => panic!("unexpected unresolved dynamics cause"),
+            IncompleteCause::CertificateUnchecked => panic!("unexpected certificate cause"),
+            IncompleteCause::RouteUnavailableRegionMdp => {
+                panic!("unexpected unavailable region MDP cause")
+            }
+            IncompleteCause::PrecisionBudget { lower: _, upper: _ } => {
+                panic!("unexpected precision budget cause")
+            }
+            IncompleteCause::IdleTailUndecided(_) => {
+                panic!("unexpected undecided idle tail cause")
+            }
+        }
     }
 }
 
@@ -1083,17 +1190,17 @@ fn tc_041_a_limit_or_a_cancellation_is_incomplete_with_its_cause() {
 fn tc_041_a_proof_carries_its_check_count_and_a_reproduced_counterexample_refutes() {
     let proved = KaniOutcome::proved(3, "source", "context").expect("three proved checks");
     assert_eq!(proved.success_checks(), Some(3));
-    assert_eq!(
+    assert!(matches!(
         ir_outcome_terminal_value(&proved, None),
         Ok(TerminalValue::Proved {
             basis: ProofBasis::Checks { success_checks: 3 },
             certification: Certification::Certified,
         })
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         map_ir_settled(ReplaySettlement::Reproduced),
         TerminalValue::Refuted
-    );
+    ));
     let zero = KaniOutcome::proved(0, "source", "context").unwrap_err();
     assert_eq!(*zero.requested_kind(), KaniOutcomeKind::Proved);
     assert_eq!(zero.requested_code(), Std001Code::KANI_PROVED);
@@ -1103,12 +1210,11 @@ fn tc_041_a_proof_carries_its_check_count_and_a_reproduced_counterexample_refute
         let above_qsl = u32::MAX as usize + 1;
         let proved = KaniOutcome::proved(above_qsl, "source", "context")
             .expect("IR accepts a positive count above FSL's range");
-        assert_eq!(
+        assert!(matches!(
             ir_outcome_terminal_value(&proved, None),
-            Err(TerminalPairError::ProvedCountOutOfRange {
-                success_checks: above_qsl,
-            })
-        );
+            Err(TerminalPairError::ProvedCountOutOfRange { success_checks })
+                if success_checks == above_qsl
+        ));
     }
 }
 
@@ -1118,13 +1224,13 @@ fn tc_041_a_proof_carries_its_check_count_and_a_reproduced_counterexample_refute
 #[test]
 fn tc_041_a_vacuous_proof_is_proved_with_zero_checks_and_other_inconclusive_is_refused() {
     let outcome = |code| ir(KaniOutcomeKind::Inconclusive, code);
-    assert_eq!(
+    assert!(matches!(
         map_ir(&outcome(Std001Code::KANI_VACUOUS_PROOF)),
         TerminalValue::Proved {
             basis: ProofBasis::Checks { success_checks: 0 },
             certification: Certification::Certified,
         }
-    );
+    ));
     for code in [
         Std001Code::KANI_BOUND_INVALID,
         std001_code!("kani_no_interpretation"),
@@ -1151,7 +1257,9 @@ fn tc_041_no_outcome_maps_to_tested() {
     with_settlements(|settlement| values.push(map_ir_settled(settlement)));
     assert_eq!(values.len(), 10 + 1 + 5);
     assert!(
-        values.iter().all(|value| *value != TerminalValue::Tested),
+        values
+            .iter()
+            .all(|value| !matches!(value, TerminalValue::Tested)),
         "{values:?}"
     );
 }
@@ -1281,14 +1389,14 @@ fn tc_041_the_map_is_one_match_over_the_pair_with_no_wildcard_arm() {
 #[test]
 fn tc_041_an_absent_solver_or_backend_is_unsupported_with_its_cause() {
     let outcome = |code| ir(KaniOutcomeKind::Unavailable, code);
-    assert_eq!(
+    assert!(matches!(
         map_ir(&outcome(Std001Code::KANI_CHECKER_ABSENT)),
         TerminalValue::Unsupported(UnavailabilityCause::SolverAbsent)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         map_ir(&outcome(Std001Code::KANI_BACKEND_ABSENT)),
         TerminalValue::Unsupported(UnavailabilityCause::BackendAbsent)
-    );
+    ));
     let invalid = KaniOutcome::non_success(
         KaniOutcomeKind::Unavailable,
         Std001Code::KANI_CAPABILITY_MISSING,
@@ -1310,19 +1418,23 @@ fn tc_041_an_absent_solver_or_backend_is_unsupported_with_its_cause() {
 #[trace("FR-030-AC-9", "TC-041")]
 #[test]
 fn tc_041_a_counterexample_disagreement_or_refusal_is_inconclusive_with_its_cause() {
-    let cause = DisagreementCause::NoValue {
+    let result = map_ir_settled(ReplaySettlement::Disagreement(DisagreementCause::NoValue {
         proved: Verdict::from_category(Category::Violation),
         replayed: Verdict::from_category(Category::Success),
-    };
-    assert_eq!(
-        map_ir_settled(ReplaySettlement::Disagreement(&cause)),
-        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause.clone()))
-    );
+    }));
+    assert!(matches!(
+        result,
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(
+            DisagreementCause::NoValue { proved, replayed }
+        )) if proved == Verdict::from_category(Category::Violation)
+            && replayed == Verdict::from_category(Category::Success)
+    ));
     let refusal = non_fault_refusal();
-    assert_eq!(
+    assert!(matches!(
         map_ir_settled(ReplaySettlement::Refused(&refusal)),
-        replayed(refusal.code())
-    );
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+            if actual_code == refusal.code()
+    ));
 }
 
 /// A counterexample settles as `Failed` with a fault walked through every wrapper the run-outcome
@@ -1332,17 +1444,17 @@ fn tc_041_a_counterexample_disagreement_or_refusal_is_inconclusive_with_its_caus
 #[test]
 fn tc_041_a_counterexample_with_a_fault_or_a_cg_defect_is_failed() {
     let faults = for_each_fault(|settlement| {
-        assert_eq!(
+        assert!(matches!(
             ir_outcome_terminal_value(&counterexample(), Some(settlement)),
             Ok(TerminalValue::Failed)
-        );
+        ));
     });
     assert_eq!(faults, 1 + 2 * 4 + 4, "every named wrapper is exercised");
     for_each_cg_failure(|settlement| {
-        assert_eq!(
+        assert!(matches!(
             ir_outcome_terminal_value(&counterexample(), Some(settlement)),
             Ok(TerminalValue::Failed)
-        );
+        ));
     });
 }
 
@@ -1353,15 +1465,18 @@ fn tc_041_only_a_reproduced_replay_refutes_a_counterexample() {
     let mut exercised = 0;
     with_settlements(|settlement| {
         exercised += 1;
-        assert_ne!(map_ir_settled(settlement), TerminalValue::Refuted);
+        assert!(!matches!(
+            map_ir_settled(settlement),
+            TerminalValue::Refuted
+        ));
     });
     assert_eq!(exercised, 5, "every reading but reproduced is exercised");
-    assert_ne!(
-        map_ir_settled(&ReplayVerdict::EvidenceFailure(
+    assert!(!matches!(
+        map_ir_settled(ReplayVerdict::EvidenceFailure(
             reproduced_without_violation()
         )),
         TerminalValue::Refuted
-    );
+    ));
 }
 
 /// A counterexample with a non-fault `CallSiteRefusal` or a `DependencyLockError::Input`, bare and
@@ -1372,7 +1487,11 @@ fn tc_041_only_a_reproduced_replay_refutes_a_counterexample() {
 fn tc_041_a_setup_refusal_after_a_counterexample_is_replay_refused_never_declined() {
     for_each_setup_refusal(|code, settlement| {
         let value = map_ir_settled(settlement);
-        assert_eq!(value, replayed(code));
+        assert!(matches!(
+            value,
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
+                if actual_code == code
+        ));
         assert!(!matches!(value, TerminalValue::Declined { .. }));
     });
 }
@@ -1384,9 +1503,11 @@ fn tc_041_a_setup_refusal_after_a_counterexample_is_replay_refused_never_decline
 #[test]
 fn tc_041_a_repeated_dependency_identity_after_a_counterexample_is_replay_refused() {
     let refusal = repeated_identity_refusal();
-    assert_eq!(
-        map_ir_settled(&refusal),
-        replayed(Code::InvalidPackage),
+    assert!(
+        matches!(
+            map_ir_settled(&refusal),
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::InvalidPackage))
+        ),
         "{refusal}"
     );
 }
@@ -1421,6 +1542,10 @@ fn cause_probes() -> Vec<Option<KaniFailureCause>> {
 }
 
 /// Independent literal specification rows; the compiler checks every outcome and reason.
+fn repeated_terminal(mut make: impl FnMut() -> TerminalValue) -> [TerminalValue; 6] {
+    std::array::from_fn(|_| make())
+}
+
 fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 6]> {
     use KaniInconclusiveReason as R;
     use TerminalValue::{Failed, Incomplete};
@@ -1428,22 +1553,27 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
         basis: ProofBasis::Checks { success_checks },
         certification: Certification::Certified,
     };
-    let repeated = |value: TerminalValue| std::array::from_fn(|_| value.clone());
     Some(match outcome {
-        KaniRunOutcome::Verified => repeated(proved(count)),
-        KaniRunOutcome::CoverUnsatisfied { .. } => repeated(proved(0)),
+        KaniRunOutcome::Verified => repeated_terminal(|| proved(count)),
+        KaniRunOutcome::CoverUnsatisfied { .. } => repeated_terminal(|| proved(0)),
         KaniRunOutcome::Falsified { .. } => return None,
-        KaniRunOutcome::Cancelled { source } => repeated(Incomplete(IncompleteCause::Cancelled {
-            source: match source {
-                KaniCancellationSource::Requested => CancelCause::Requested,
-                KaniCancellationSource::Deadline => CancelCause::Deadline,
-            },
-        })),
+        KaniRunOutcome::Cancelled { source } => repeated_terminal(|| {
+            Incomplete(IncompleteCause::Cancelled {
+                source: match source {
+                    KaniCancellationSource::Requested => CancelCause::Requested,
+                    KaniCancellationSource::Deadline => CancelCause::Deadline,
+                },
+            })
+        }),
         KaniRunOutcome::Inconclusive { reason } => match reason {
-            R::VacuousProof => repeated(proved(0)),
-            R::TimedOut => repeated(Incomplete(IncompleteCause::TimedOut)),
-            R::UnwindBoundExhausted => repeated(Incomplete(IncompleteCause::ResourceExhausted)),
-            R::NoVerdict | R::MissingCoverSummary | R::WitnessDisagreed => repeated(Failed),
+            R::VacuousProof => repeated_terminal(|| proved(0)),
+            R::TimedOut => repeated_terminal(|| Incomplete(IncompleteCause::TimedOut)),
+            R::UnwindBoundExhausted => {
+                repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
+            }
+            R::NoVerdict | R::MissingCoverSummary | R::WitnessDisagreed => {
+                repeated_terminal(|| Failed)
+            }
             R::FailedWithoutCounterexample => [
                 Failed,
                 Failed,
@@ -1458,16 +1588,98 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
 
 /// Exhaust the closed replay vocabulary independently of the run-map implementation.
 fn assert_settlement_row(evidence: &KaniExecutionEvidence, settlement: ReplaySettlement<'_>) {
-    let expected = match &settlement {
-        ReplaySettlement::Reproduced => TerminalValue::Refuted,
+    match settlement {
         ReplaySettlement::Disagreement(cause) => {
-            TerminalValue::Inconclusive(InconclusiveCause::ReplayParity((*cause).clone()))
+            let expected_proved = cause.proved();
+            let expected_replayed = cause.replayed();
+            let is_verdicts = matches!(
+                &cause,
+                DisagreementCause::Verdicts {
+                    proved: _,
+                    replayed: _,
+                }
+            );
+            let is_no_value = matches!(
+                &cause,
+                DisagreementCause::NoValue {
+                    proved: _,
+                    replayed: _,
+                }
+            );
+            let is_witness = matches!(
+                &cause,
+                DisagreementCause::Witness {
+                    given: None,
+                    derived: None,
+                    failure: WitnessFailure::Mismatch,
+                    proved: _,
+                    replayed: _,
+                }
+            );
+            let projected =
+                run_terminal_value(evidence, Some(ReplaySettlement::Disagreement(cause)));
+            let Ok(TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(actual))) =
+                projected
+            else {
+                panic!("expected replay parity cause");
+            };
+            match actual {
+                DisagreementCause::Verdicts { proved, replayed } => assert!(
+                    is_verdicts
+                        && Some(proved) == expected_proved
+                        && Some(replayed) == expected_replayed
+                ),
+                DisagreementCause::NoValue { proved, replayed } => assert!(
+                    is_no_value
+                        && Some(proved) == expected_proved
+                        && Some(replayed) == expected_replayed
+                ),
+                DisagreementCause::Witness {
+                    proved,
+                    replayed,
+                    given: None,
+                    derived: None,
+                    failure: WitnessFailure::Mismatch,
+                } => assert!(
+                    is_witness
+                        && Some(proved) == expected_proved
+                        && Some(replayed) == expected_replayed
+                ),
+                DisagreementCause::Witness {
+                    proved: _,
+                    replayed: _,
+                    given: _,
+                    derived: _,
+                    failure: _,
+                } => panic!("witness disagreement fields differ"),
+                DisagreementCause::HybridTrace(_) => {
+                    panic!("unexpected hybrid trace disagreement cause")
+                }
+            }
         }
-        ReplaySettlement::Refused(refusal) => TerminalValue::from_replay_refusal(refusal),
-        ReplaySettlement::SetupRefused(code) => replayed(*code),
-        ReplaySettlement::Fault | ReplaySettlement::CgDefect => TerminalValue::Failed,
-    };
-    assert_eq!(run_terminal_value(evidence, Some(settlement)), Ok(expected));
+        ReplaySettlement::Reproduced => assert!(matches!(
+            run_terminal_value(evidence, Some(ReplaySettlement::Reproduced)),
+            Ok(TerminalValue::Refuted)
+        )),
+        ReplaySettlement::Refused(refusal) => assert!(matches!(
+            run_terminal_value(evidence, Some(ReplaySettlement::Refused(refusal))),
+            Ok(TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code)))
+                if actual_code == refusal.code()
+        )),
+        ReplaySettlement::SetupRefused(code) => assert!(matches!(
+            run_terminal_value(evidence, Some(ReplaySettlement::SetupRefused(code))),
+            Ok(TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code)))
+                if actual_code == code
+        )),
+        ReplaySettlement::Fault => assert!(matches!(
+            run_terminal_value(evidence, Some(ReplaySettlement::Fault)),
+            Ok(TerminalValue::Failed)
+        )),
+        ReplaySettlement::CgDefect => assert!(matches!(
+            run_terminal_value(evidence, Some(ReplaySettlement::CgDefect)),
+            Ok(TerminalValue::Failed)
+        )),
+    }
 }
 
 /// Cross every closed outcome/reason with every cause, payload probes and varied evidence counts.
@@ -1505,11 +1717,50 @@ fn cause_matrix_preserves_literal_terminal_rows_and_pair_refusals() {
                 let before = evidence.clone();
                 if let Some(row) = ordinary_row(outcome, count) {
                     let value = map(&evidence, None).unwrap();
-                    assert_eq!(
-                        value,
-                        row[cause_column(evidence.failure_cause.as_ref())],
-                        "{evidence:?}"
-                    );
+                    match (&value, &row[cause_column(evidence.failure_cause.as_ref())]) {
+                        (
+                            TerminalValue::Proved {
+                                basis:
+                                    ProofBasis::Checks {
+                                        success_checks: actual_checks,
+                                    },
+                                certification: Certification::Certified,
+                            },
+                            TerminalValue::Proved {
+                                basis:
+                                    ProofBasis::Checks {
+                                        success_checks: expected_checks,
+                                    },
+                                certification: Certification::Certified,
+                            },
+                        ) if actual_checks == expected_checks => {}
+                        (
+                            TerminalValue::Incomplete(IncompleteCause::TimedOut),
+                            TerminalValue::Incomplete(IncompleteCause::TimedOut),
+                        )
+                        | (
+                            TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
+                            TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
+                        )
+                        | (
+                            TerminalValue::Incomplete(IncompleteCause::Cancelled {
+                                source: CancelCause::Requested,
+                            }),
+                            TerminalValue::Incomplete(IncompleteCause::Cancelled {
+                                source: CancelCause::Requested,
+                            }),
+                        )
+                        | (
+                            TerminalValue::Incomplete(IncompleteCause::Cancelled {
+                                source: CancelCause::Deadline,
+                            }),
+                            TerminalValue::Incomplete(IncompleteCause::Cancelled {
+                                source: CancelCause::Deadline,
+                            }),
+                        )
+                        | (TerminalValue::Failed, TerminalValue::Failed) => {}
+                        _ => panic!("terminal row differs for {evidence:?}"),
+                    }
                     if matches!(
                         outcome,
                         KaniRunOutcome::CoverUnsatisfied { .. }
@@ -1518,45 +1769,56 @@ fn cause_matrix_preserves_literal_terminal_rows_and_pair_refusals() {
                             }
                     ) {
                         assert_eq!(value.category(), Category::Inconclusive);
-                        assert_eq!(
+                        assert!(matches!(
                             value.vacuous_proof_cause(),
                             Some(ReportedInconclusiveCause::KaniVacuousProof)
-                        );
+                        ));
                     }
-                    assert_eq!(
+                    assert!(matches!(
                         map(&evidence, Some(ReplaySettlement::Reproduced)),
                         Err(TerminalPairError::UnexpectedSettlement)
-                    );
+                    ));
                     with_settlements(|settlement| {
-                        assert_eq!(
+                        assert!(matches!(
                             map(&evidence, Some(settlement)),
                             Err(TerminalPairError::UnexpectedSettlement)
-                        )
+                        ))
                     });
                 } else {
-                    assert_eq!(
+                    assert!(matches!(
                         map(&evidence, None),
                         Err(TerminalPairError::MissingSettlement)
-                    );
-                    assert_eq!(
+                    ));
+                    assert!(matches!(
                         map(&evidence, Some(ReplaySettlement::Reproduced)),
                         Ok(TerminalValue::Refuted)
-                    );
+                    ));
                     with_settlements(|settlement| assert_settlement_row(&evidence, settlement));
                     for_each_fault(|settlement| {
-                        assert_eq!(map(&evidence, Some(settlement)), Ok(TerminalValue::Failed))
+                        assert!(matches!(
+                            map(&evidence, Some(settlement)),
+                            Ok(TerminalValue::Failed)
+                        ))
                     });
                     for_each_cg_failure(|settlement| {
-                        assert_eq!(map(&evidence, Some(settlement)), Ok(TerminalValue::Failed))
+                        assert!(matches!(
+                            map(&evidence, Some(settlement)),
+                            Ok(TerminalValue::Failed)
+                        ))
                     });
                     for_each_setup_refusal(|code, settlement| {
-                        assert_eq!(map(&evidence, Some(settlement)), Ok(replayed(code)))
+                        assert!(matches!(
+                            map(&evidence, Some(settlement)),
+                            Ok(TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code)))
+                                if actual_code == code
+                        ))
                     });
                     let refusal = non_fault_refusal();
-                    assert_eq!(
+                    assert!(matches!(
                         map(&evidence, Some(ReplaySettlement::Refused(&refusal))),
-                        Ok(replayed(refusal.code()))
-                    );
+                        Ok(TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code)))
+                            if actual_code == refusal.code()
+                    ));
                     for cause in [
                         DisagreementCause::Verdicts {
                             proved: Verdict::from_category(Category::Violation),
@@ -1574,12 +1836,7 @@ fn cause_matrix_preserves_literal_terminal_rows_and_pair_refusals() {
                             failure: WitnessFailure::Mismatch,
                         },
                     ] {
-                        assert_eq!(
-                            map(&evidence, Some(ReplaySettlement::Disagreement(&cause))),
-                            Ok(TerminalValue::Inconclusive(
-                                InconclusiveCause::ReplayParity(cause.clone())
-                            ))
-                        );
+                        assert_settlement_row(&evidence, ReplaySettlement::Disagreement(cause));
                     }
                 }
                 assert_eq!(evidence, before, "terminal projection retains raw evidence");
@@ -1604,17 +1861,17 @@ fn tc_040_a_refused_clock_row_settles_as_a_cg_defect() {
         ReplaySettlement::from(&clock()),
         ReplaySettlement::CgDefect
     ));
-    assert_eq!(map_settled(&clock()), TerminalValue::Failed);
-    assert_eq!(
+    assert!(matches!(map_settled(&clock()), TerminalValue::Failed));
+    assert!(matches!(
         map_settled(&ReplayPackageError::Dependencies(clock())),
         TerminalValue::Failed
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         map_settled(&FrameReplayError::Dependencies(clock())),
         TerminalValue::Failed
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         map_settled(&StateClauseReplayError::Dependencies(clock())),
         TerminalValue::Failed
-    );
+    ));
 }

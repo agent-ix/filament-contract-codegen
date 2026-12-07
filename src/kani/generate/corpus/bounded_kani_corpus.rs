@@ -791,15 +791,7 @@ pub(crate) mod tests {
             .unwrap(),
         ];
         for case in &cases {
-            let mut output_admission = fsl_foundation::budget::OutputAdmission::new(
-                fsl_foundation::budget::OutputAdmissionLimits {
-                    work_units: 1_000_000,
-                    output_bytes: 1_000_000,
-                },
-            );
-            assert!(case
-                .fsl_source_matches_case_claim(&mut output_admission)
-                .unwrap());
+            assert!(case.fsl_source_matches_case_claim().unwrap());
         }
         assert!(cases[0].fsl_identity_rejects_case(&cases[1]).unwrap());
         assert_ne!(

@@ -94,7 +94,13 @@ fn inputs(source: &str) -> ReplayInputs {
         decode_limits: crate::unbounded_decode_limits(),
         package_name: "original-eq".to_owned(),
         invocation: crate::test_invocation_ref(),
-        observation: Some(crate::test_observation_identity()),
+        function_observation: Some(crate::function_source_observation(
+            &crate::test_invocation_ref(),
+            filament_semantic_value::value_path::ObservationIdentity {
+                authority: "agent-ix".to_owned(),
+                identity: "test:pre-snapshot".to_owned(),
+            },
+        )),
         source: LockedSource {
             authority: "test".to_owned(),
             identity: "original-eq.native".to_owned(),
@@ -402,7 +408,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
         refinement: Refinement::NotExhausted,
     };
     let report = request
-        .settle_verified(verified, &mut crate::fixture_output_admission())
+        .settle_verified(verified, &mut crate::test_output_owner())
         .unwrap();
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.sent().harness_bounds, bounds);
@@ -410,7 +416,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
     assert_eq!(report.report().claim(), report.sent());
     let settlement = report.settlement().unwrap();
     assert!(matches!(settlement.result(), VerifiedShadowResult::Tested));
-    assert_eq!(settlement.terminal_value(), TerminalValue::Tested);
+    crate::assert_terminal_value_eq!(settlement.terminal_value(), TerminalValue::Tested);
 }
 
 /// Eq literal graph children keep singleton source domains, not parameter-bound substitutions.
@@ -492,7 +498,7 @@ fn original_literal_operands_retain_graph_children_and_empty_bounds() {
                     success_checks: 1,
                     refinement: Refinement::NotExhausted,
                 },
-                &mut crate::fixture_output_admission(),
+                &mut crate::test_output_owner(),
             )
             .unwrap();
         assert!(matches!(
@@ -543,13 +549,13 @@ fn original_ne_parameter_operands_keep_order_and_operator() {
                 success_checks: 1,
                 refinement: Refinement::NotExhausted,
             },
-            &mut crate::fixture_output_admission(),
+            &mut crate::test_output_owner(),
         )
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.report().claim(), report.sent());
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         report.settlement().unwrap().terminal_value(),
         TerminalValue::Tested
     );
@@ -586,12 +592,12 @@ fn original_ne_literal_operand_keeps_empty_bounds() {
                 success_checks: 1,
                 refinement: Refinement::NotExhausted,
             },
-            &mut crate::fixture_output_admission(),
+            &mut crate::test_output_owner(),
         )
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     assert_eq!(report.report().claim(), report.sent());
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         report.settlement().unwrap().terminal_value(),
         TerminalValue::Tested
     );
@@ -734,7 +740,7 @@ fn self_comparison_keeps_two_positional_arguments() {
                 success_checks: 1,
                 refinement: Refinement::NotExhausted,
             },
-            &mut crate::fixture_output_admission(),
+            &mut crate::test_output_owner(),
         )
         .unwrap();
     assert!(matches!(
@@ -783,11 +789,11 @@ fn original_ne_literal_literal_keeps_two_empty_bounds_children() {
                 success_checks: 1,
                 refinement: Refinement::NotExhausted,
             },
-            &mut crate::fixture_output_admission(),
+            &mut crate::test_output_owner(),
         )
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         report.settlement().unwrap().terminal_value(),
         TerminalValue::Tested
     );
@@ -877,11 +883,11 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
                 success_checks: 1,
                 refinement: Refinement::NotExhausted,
             },
-            &mut crate::fixture_output_admission(),
+            &mut crate::test_output_owner(),
         )
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         report.settlement().unwrap().terminal_value(),
         TerminalValue::Tested
     );
@@ -1430,7 +1436,7 @@ fn another_functions_node_reaches_binding_checked_fsl_refusal() {
                 success_checks: 1,
                 refinement: Refinement::Disagreed,
             },
-            &mut crate::fixture_output_admission(),
+            &mut crate::test_output_owner(),
         )
         .unwrap();
     assert_eq!(report.sent().obligation, obligation);
@@ -1442,7 +1448,7 @@ fn another_functions_node_reaches_binding_checked_fsl_refusal() {
     assert!(
         matches!(&**refusal, ReplayRefusal::ScalarIdentity(cause) if matches!(&**cause, ScalarIdentityMismatch::Function { node: refused, .. } if *refused == node_key(&package, &node)))
     );
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         settlement.terminal_value(),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code()))
     );
@@ -1501,7 +1507,7 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
                 success_checks: 1,
                 refinement: Refinement::Disagreed,
             },
-            &mut crate::fixture_output_admission(),
+            &mut crate::test_output_owner(),
         )
         .unwrap();
     assert_eq!(report.sent().obligation, obligation);
@@ -1514,7 +1520,7 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
     assert!(
         matches!(&**refusal, ReplayRefusal::ParityBound(cause) if matches!(&**cause, ParityBoundRefusal::HarnessUnknownKey { key: refused } if *refused == key))
     );
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         settlement.terminal_value(),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code()))
     );
@@ -1797,9 +1803,7 @@ fn retained_context_kr_families_preserve_complete_request_outputs_and_refused_si
             } else {
                 expected_across_request_counts = Some(expected_in_context);
             }
-            println!(
-                "retained composite baseline K={requests} R={unrelated} G={graph_nodes}: Eq/Ne outputs, original package identities and typed refused siblings preserved"
-            );
+            println!("retained composite baseline K={requests} R={unrelated} G={graph_nodes}: Eq/Ne outputs, original package identities and typed refused siblings preserved");
         }
     }
 }

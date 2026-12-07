@@ -32,8 +32,8 @@ use fsl_replay::{
 use super::{
     composite_artifact::AuthenticatedCompositeArtifact,
     composite_builder::{
-        wire_node, CompositeBuildError, OriginalCompositeEqContext, OriginalCompositeEqReport,
-        OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport,
+        CompositeBuildError, OriginalCompositeEqContext, OriginalCompositeEqReport,
+        OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport, wire_node,
     },
     composite_leaves::reconstruct_composite_operands,
     witness::DecodeFailure,
@@ -43,14 +43,14 @@ use crate::{
     kani::{
         classify::KaniRunOutcome,
         identity::{
-            leaf_binding::{integer_positions, LeafBindingRefusal},
+            SymbolicArgumentBounds, SymbolicBounds,
+            leaf_binding::{LeafBindingRefusal, integer_positions},
             refinement::{ProofSubject, RefinementClass, RefinementSummary},
             shadow::{KaniShadowHarness, OperandSource, ShadowIdentity},
-            SymbolicArgumentBounds, SymbolicBounds,
         },
         output::playback::parse_assertion_playback,
         run::execute::KaniExecutionEvidence,
-        terminal::{run_terminal_value, ReplaySettlement, TerminalPairError},
+        terminal::{ReplaySettlement, TerminalPairError, run_terminal_value},
     },
 };
 
@@ -408,7 +408,7 @@ pub fn settle_composite_shadow(
     claim: &ShadowClaim<'_>,
     run: &ShadowRun<'_>,
     driver: Option<&DriverFalsification<'_>>,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
     let context = claim.context;
     let original = context.original_context();
@@ -426,10 +426,10 @@ pub fn settle_composite_shadow(
     if refinement == Refinement::Disagreed
         && !matches!(evidence.outcome, KaniRunOutcome::Cancelled { .. })
     {
-        return verified_entry(request, evidence, refinement, output_admission);
+        return verified_entry(request, evidence, refinement, output_owner);
     }
     match &evidence.outcome {
-        KaniRunOutcome::Verified => verified_entry(request, evidence, refinement, output_admission),
+        KaniRunOutcome::Verified => verified_entry(request, evidence, refinement, output_owner),
         KaniRunOutcome::Falsified { counterexample } => {
             let limits = original.inputs.decode_limits;
             let operands = parse_assertion_playback(
@@ -461,7 +461,7 @@ pub fn settle_composite_shadow(
                 }
             };
             let driver = driver.ok_or(CompositeShadowError::MissingDriverEvidence)?;
-            falsified_entry(request, operands, refinement, driver, output_admission)
+            falsified_entry(request, operands, refinement, driver, output_owner)
         }
         KaniRunOutcome::CoverUnsatisfied { .. }
         | KaniRunOutcome::Inconclusive { .. }
@@ -494,14 +494,14 @@ fn verified_entry(
     request: OriginalCompositeEqRequest,
     evidence: &KaniExecutionEvidence,
     refinement: Refinement,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
     let report = request.settle_verified(
         VerifiedShadow {
             success_checks: evidence.success_checks,
             refinement,
         },
-        output_admission,
+        output_owner,
     )?;
     let terminal = report
         .settlement()
@@ -520,7 +520,7 @@ fn falsified_entry(
     operands: [WitnessValue; 2],
     refinement: Refinement,
     driver: &DriverFalsification<'_>,
-    output_admission: &mut OutputAdmission,
+    output_owner: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
     let artifact = driver.artifact;
     let (_, artifact_claim, _) = artifact.request();
@@ -537,7 +537,7 @@ fn falsified_entry(
     if tie(&artifact_claim) != tie(request.claim()) || artifact.operands() != &operands {
         return Err(CompositeShadowError::ArtifactMismatch);
     }
-    artifact.check_sent_context(request.wire(), request.replay_limits(), output_admission)?;
+    artifact.check_sent_context(request.wire(), request.replay_limits(), output_owner)?;
     let native = driver
         .native
         .clone()
@@ -552,7 +552,7 @@ fn falsified_entry(
             native,
             refinement,
         },
-        output_admission,
+        output_owner,
     )?;
     let terminal = report
         .settlement()

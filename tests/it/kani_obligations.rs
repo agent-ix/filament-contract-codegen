@@ -1966,7 +1966,7 @@ fn tc_043_the_terminal_value_of_no_verdict_evidence_ignores_its_diagnostics() {
     assert_eq!(record.stderr.text, "error: unexpected argument\n");
     assert_eq!(record.phase, KaniFailurePhase::Launcher);
     let terminal = run_terminal_value(&evidence, None).unwrap();
-    assert_eq!(terminal, fsl_replay::TerminalValue::Failed);
+    crate::assert_terminal_value_eq!(terminal, fsl_replay::TerminalValue::Failed);
     evidence.diagnostics = Some(record);
     let wire = serde_json::to_value(&evidence).unwrap();
     assert_eq!(wire["diagnostics"]["phase"], "launcher");
@@ -2117,7 +2117,7 @@ fn cbmc_failure_terminal_value_reads_the_retained_cause() {
             "{status}"
         );
         let terminal = run_terminal_value(&evidence, None).unwrap();
-        assert_eq!(terminal, expected, "{status}");
+        crate::assert_terminal_value(&terminal, &expected);
     }
 }
 
@@ -2164,7 +2164,7 @@ fn tc_027_real_kani_unknown_cbmc_option_keeps_exit_code_64_as_the_failure_cause(
         json!({ "kind": "exit_code", "code": 64 }),
         "{wire}"
     );
-    assert_eq!(
+    crate::assert_terminal_result_eq!(
         run_terminal_value(&evidence, None),
         Ok(fsl_replay::TerminalValue::Failed)
     );

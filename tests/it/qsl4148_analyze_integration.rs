@@ -3,11 +3,12 @@
 
 use filament_contract_codegen as cg;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
-use fsl_analyze::analyze::{
-    analyze_items, value_item, AnalyzeLimits, DeadlineSupply, DispositionKind, Engines, Settlement,
-};
+use fsl_analyze::analyze::{analyze_items, value_item, DispositionKind, Engines, Settlement};
 use fsl_analyze::value_check::ValueRequest;
-use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
+use fsl_foundation::{
+    budget::{OutputAdmission, OutputAdmissionLimits},
+    BackendId, RequestIndex, SourceIdentity,
+};
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
 use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, Registry};
@@ -255,12 +256,6 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     };
     let bound = BoundSmtProofRequest::new(&routed_item, BackendId::new("qsl4148-smt"), request)
         .expect("the Codegen solver run binds to the exact FSL claim");
-    let mut output_admission = fsl_foundation::budget::OutputAdmission::new(
-        fsl_foundation::budget::OutputAdmissionLimits {
-            work_units: 1 << 20,
-            output_bytes: 1 << 20,
-        },
-    );
     let settled = cg::smt::temporal::run_and_settle_temporal_smt_proof(
         bound.certificate_request(),
         SmtProofBasis::BoundedComplete { depth: 0 },
@@ -277,7 +272,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
             memory_bytes: None,
         },
         &CertificateCheckLimits::default(),
-        &mut output_admission,
+        &mut OutputAdmission::new(OutputAdmissionLimits {
+            work_units: 1_000_000,
+            output_bytes: 1_000_000,
+        }),
         &Cancel::new(),
     )
     .expect("the Codegen run returns typed solver settlement");
@@ -286,7 +284,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     };
     assert!(matches!(
         settlement.terminal(),
-        fsl_replay::TerminalValue::Proved { .. }
+        &fsl_replay::TerminalValue::Proved { .. }
     ));
     assert!(
         !settlement.queries.is_empty(),
@@ -476,21 +474,14 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
             .expect("the FSL engine accepts the Codegen backend identity"),
         )
         .expect("the Codegen engine identity is unique");
-    let analyze_limits = AnalyzeLimits::published(DeadlineSupply::Unbounded);
-    let mut output_admission = fsl_foundation::budget::OutputAdmission::new(
-        fsl_foundation::budget::OutputAdmissionLimits {
-            work_units: analyze_limits.accounting.work_units,
-            output_bytes: analyze_limits.emit.output_bytes,
-        },
-    );
     let records = analyze_items(
         &engines,
         vec![item],
         &filament_exact::Cancel::new(),
         fsl_replay::CertificationPolicy::AdmitAny,
-        &mut output_admission,
+        &mut crate::test_output_owner(),
     )
-    .expect("the declared analysis output allowance admits the request");
+    .expect("FSL accepts the request-owned analyze budget");
     let Settlement::Disposed(settled) = &records[0].settlement else {
         panic!("requires-bound must stop before value evaluation");
     };
