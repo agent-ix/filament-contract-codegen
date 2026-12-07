@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// CG's generator version: the version of this crate.
@@ -269,6 +270,15 @@ pub struct NotTractable {
     pub width_bits: u32,
 }
 
+/// A matching historical `not_tractable` row that must be refreshed before a decided run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StaleNotTractable {
+    /// The operation and width selected by the stale row.
+    pub reason: NotTractable,
+    /// The full historical row that matched.
+    pub evidence_row: Box<TractabilityRow>,
+}
+
 /// A decider's answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Decision {
@@ -290,6 +300,15 @@ pub enum Decision {
 pub trait TractabilityDecider {
     /// Decide one clause.
     fn decide(&self, features: &ClauseFeatures) -> Decision;
+
+    /// Return matching stale `not_tractable` evidence for a decided scalar run, if available.
+    ///
+    /// Custom deciders need not supply measured-table history, so the default is no stale
+    /// evidence. The shipped table overrides this using the same route, operation, width and
+    /// ordering rule as [`Self::decide`].
+    fn stale_not_tractable(&self, _features: &ClauseFeatures) -> Option<StaleNotTractable> {
+        None
+    }
 }
 
 /// A table that fails to load.
@@ -436,9 +455,43 @@ impl TractabilityDecider for TractabilityTable {
     /// matches. Of several qualifying rows the smallest `max_operand_bits` wins, then file
     /// order, then the clause's operation order.
     fn decide(&self, features: &ClauseFeatures) -> Decision {
+        self.matching_not_tractable(features, false).map_or(
+            Decision::Run,
+            |(row, operation, bits)| Decision::Refuse {
+                reason: NotTractable {
+                    operation_id: operation.to_owned(),
+                    width_bits: bits,
+                },
+                evidence_row: Box::new(row.clone()),
+            },
+        )
+    }
+
+    #[implements("FR-056-AC-18")]
+    fn stale_not_tractable(&self, features: &ClauseFeatures) -> Option<StaleNotTractable> {
+        self.matching_not_tractable(features, true)
+            .map(|(row, operation, bits)| StaleNotTractable {
+                reason: NotTractable {
+                    operation_id: operation.to_owned(),
+                    width_bits: bits,
+                },
+                evidence_row: Box::new(row.clone()),
+            })
+    }
+}
+
+impl TractabilityTable {
+    fn matching_not_tractable<'a, 'f>(
+        &'a self,
+        features: &'f ClauseFeatures,
+        stale: bool,
+    ) -> Option<(&'a TractabilityRow, &'f str, u32)> {
         let mut best: Option<(&TractabilityRow, &str, u32)> = None;
         for row in &self.rows {
-            if row.verdict != RowVerdict::NotTractable || !row.is_current(features) {
+            if row.route != features.route
+                || row.verdict != RowVerdict::NotTractable
+                || row.is_current(features) == stale
+            {
                 continue;
             }
             let Some((operation, bits)) = features.operations.iter().find_map(|operation| {
@@ -455,13 +508,7 @@ impl TractabilityDecider for TractabilityTable {
                 best = Some((row, operation, bits));
             }
         }
-        best.map_or(Decision::Run, |(row, operation, bits)| Decision::Refuse {
-            reason: NotTractable {
-                operation_id: operation.to_owned(),
-                width_bits: bits,
-            },
-            evidence_row: Box::new(row.clone()),
-        })
+        best
     }
 }
 

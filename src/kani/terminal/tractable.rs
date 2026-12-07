@@ -21,11 +21,13 @@ use crate::{
             harness::KaniExecutableHarness,
         },
         tractability::{
-            ClauseFeatures, Decision, InputBound, IntegerRoute, OperationWidth, TractabilityDecider,
+            ClauseFeatures, Decision, InputBound, IntegerRoute, OperationWidth, StaleNotTractable,
+            TractabilityDecider,
         },
     },
     oracle::clause::interval_bits,
 };
+use ix_trace_rs::implements;
 
 /// Why a decided run did not produce evidence.
 #[derive(Debug)]
@@ -38,6 +40,18 @@ pub enum DecidedRunRefusal {
         harness_path: String,
         /// The typed refusal.
         refusal: Box<UnsupportedObligation>,
+    },
+    /// A stale table row matches the scalar harness, so its measurement must be refreshed before
+    /// execution. This is distinct from a current not-tractable decision.
+    StaleEvidence {
+        /// The generated artifact path.
+        harness_path: String,
+        /// The selected historical measurement.
+        evidence: StaleNotTractable,
+        /// CG's current generator version.
+        current_generator_version: String,
+        /// CG's current kernel version.
+        current_kernel_version: u32,
     },
     /// The decider ran the harness and the runner refused it.
     Execution(KaniExecutionRefusal),
@@ -60,6 +74,21 @@ impl std::fmt::Display for DecidedRunRefusal {
                 ),
                 other => write!(formatter, "{harness_path} is not tractable: {other:?}"),
             },
+            Self::StaleEvidence {
+                harness_path,
+                evidence,
+                current_generator_version,
+                current_kernel_version,
+            } => write!(
+                formatter,
+                "{harness_path} is blocked by stale not-tractable evidence: {} at {} bits (recorded generator {}, kernel {}; current generator {}, kernel {})",
+                evidence.reason.operation_id,
+                evidence.reason.width_bits,
+                evidence.evidence_row.generator_version,
+                evidence.evidence_row.kernel_version,
+                current_generator_version,
+                current_kernel_version,
+            ),
             Self::Execution(refusal) => write!(formatter, "{refusal}"),
         }
     }
@@ -69,7 +98,7 @@ impl std::error::Error for DecidedRunRefusal {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Execution(refusal) => Some(refusal),
-            Self::NotTractable { .. } => None,
+            Self::NotTractable { .. } | Self::StaleEvidence { .. } => None,
         }
     }
 }
@@ -81,7 +110,9 @@ impl std::error::Error for DecidedRunRefusal {
 ///
 /// # Errors
 ///
-/// [`DecidedRunRefusal::NotTractable`] when the decider refuses.
+/// [`DecidedRunRefusal::NotTractable`] or [`DecidedRunRefusal::StaleEvidence`] when the decided-run
+/// preflight refuses the scalar harness.
+#[implements("FR-056-AC-18")]
 pub fn refuse_if_not_tractable(
     harness: &KaniExecutableHarness<'_>,
     decider: &dyn TractabilityDecider,
@@ -117,7 +148,16 @@ pub fn refuse_if_not_tractable(
         None,
     );
     match decider.decide(&features) {
-        Decision::Run => Ok(()),
+        Decision::Run => decider
+            .stale_not_tractable(&features)
+            .map_or(Ok(()), |evidence| {
+                Err(DecidedRunRefusal::StaleEvidence {
+                    harness_path: scalar.rust.path.clone(),
+                    evidence,
+                    current_generator_version: features.generator_version,
+                    current_kernel_version: features.kernel_version,
+                })
+            }),
         Decision::Refuse {
             reason,
             evidence_row,
@@ -139,7 +179,8 @@ pub fn refuse_if_not_tractable(
 ///
 /// # Errors
 ///
-/// [`DecidedRunRefusal`]: `NotTractable`, or the runner's own refusal from [`execute_kani_obligation`] refuses.
+/// [`DecidedRunRefusal::NotTractable`] or [`DecidedRunRefusal::StaleEvidence`] when the preflight
+/// refuses a harness, or [`DecidedRunRefusal::Execution`] when the runner refuses.
 pub fn execute_kani_obligation_decided(
     request: &KaniExecutionRequest<'_>,
     decider: &dyn TractabilityDecider,
@@ -153,7 +194,8 @@ pub fn execute_kani_obligation_decided(
 ///
 /// # Errors
 ///
-/// [`DecidedRunRefusal`]: `NotTractable`, or the runner's own refusal from [`execute_kani_obligations`] refuses.
+/// [`DecidedRunRefusal::NotTractable`] or [`DecidedRunRefusal::StaleEvidence`] when the preflight
+/// refuses a batch member, or [`DecidedRunRefusal::Execution`] when the runner refuses.
 pub fn execute_kani_obligations_decided(
     requests: &[KaniExecutionRequest<'_>],
     decider: &dyn TractabilityDecider,

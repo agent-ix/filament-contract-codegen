@@ -2268,6 +2268,199 @@ fn tc_070_a_general_route_scalar_harness_is_refused_before_kani_with_its_row() {
     );
 }
 
+/// FR-056-AC-18: a matching stale `not_tractable` measurement blocks the scalar launch without
+/// changing the decider result, while stale rows with other verdicts do not block.
+#[trace("TC-070", "FR-056-AC-18")]
+#[test]
+fn tc_070_stale_not_tractable_scalar_evidence_blocks_before_kani() {
+    use filament_contract_codegen::{
+        execute_kani_obligation_decided, execute_kani_obligations_decided, DecidedRunRefusal,
+        KaniExecutionRefusal,
+    };
+
+    let (harness, _) = super::kani_obligations::routed_scalar_increment();
+    let cancel = filament_exact::Cancel::new();
+    let installation = filament_contract_codegen::KaniInstallation::new("/nonexistent/cargo-kani");
+    let missing = Path::new("/nonexistent/crate");
+    let request = unlaunchable(&cancel, &installation, (&harness).into(), missing);
+    let current_features = features(vec![op_width(ADD, 4)]);
+
+    for (name, mutate) in [
+        (
+            "generator version",
+            Box::new(|row: &mut Value| row["generator_version"] = json!("0.0.0-stale"))
+                as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "kernel version",
+            Box::new(|row: &mut Value| row["kernel_version"] = json!(KERNEL_VERSION - 1))
+                as Box<dyn Fn(&mut Value)>,
+        ),
+    ] {
+        let mut row = row_json(&[ADD], 2, "not_tractable");
+        mutate(&mut row);
+        let table = table_of(&[row.clone()]);
+        assert_eq!(table.decide(&current_features), Decision::Run, "{name}");
+
+        let refusal = execute_kani_obligation_decided(&request, &table)
+            .expect_err("stale negative evidence blocks launch");
+        let DecidedRunRefusal::StaleEvidence {
+            harness_path,
+            evidence,
+            current_generator_version,
+            current_kernel_version,
+        } = refusal
+        else {
+            panic!("expected stale evidence refusal for {name}, got {refusal:?}");
+        };
+        assert_eq!(harness_path, harness.rust.path);
+        assert_eq!(evidence.reason.operation_id, ADD);
+        assert_eq!(evidence.reason.width_bits, 4);
+        assert_eq!(*evidence.evidence_row, table.rows()[0]);
+        assert_eq!(
+            evidence.evidence_row.generator_version,
+            row["generator_version"].as_str().unwrap()
+        );
+        assert_eq!(
+            evidence.evidence_row.kernel_version,
+            u32::try_from(row["kernel_version"].as_u64().unwrap()).unwrap()
+        );
+        assert_eq!(current_generator_version, GENERATOR_VERSION);
+        assert_eq!(current_kernel_version, KERNEL_VERSION);
+
+        let batch = execute_kani_obligations_decided(std::slice::from_ref(&request), &table);
+        assert!(
+            matches!(batch, Err(DecidedRunRefusal::StaleEvidence { .. })),
+            "{name}"
+        );
+    }
+
+    // Put an executable, crate-valid native-route member first, followed by stale general-route
+    // evidence. The marker makes a process launch observable even though the fake launcher exits
+    // immediately; whole-batch preflight must refuse before touching it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (native, _) = super::kani_obligations::native_scalar_increment();
+        let mut stale_row = row_json(&[ADD], 2, "not_tractable");
+        stale_row["kernel_version"] = json!(KERNEL_VERSION - 1);
+        let table = table_of(&[stale_row]);
+        let scratch = crate::scratch_crate::TemporaryDirectory::new("fr056-stale-batch-preflight");
+        let crate_directory = scratch.path.join("native-crate");
+        let source_directory = crate_directory.join("src");
+        let target_directory = scratch.path.join("target");
+        fs::create_dir_all(&source_directory).unwrap();
+        fs::create_dir_all(&target_directory).unwrap();
+        fs::write(
+            crate_directory.join("Cargo.toml"),
+            "[package]\nname = \"native_harness\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(source_directory.join("lib.rs"), &native.rust.contents).unwrap();
+
+        let marker = scratch.path.join("launched");
+        let launcher = scratch.path.join("fake-cargo-kani");
+        fs::write(
+            &launcher,
+            format!("#!/bin/sh\nprintf x >> '{}'\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        let installation = filament_contract_codegen::KaniInstallation::new(&launcher);
+        let cancel = filament_exact::Cancel::new();
+        let first_runnable = filament_contract_codegen::KaniExecutionRequest {
+            cancel: &cancel,
+            installation: &installation,
+            harness: (&native).into(),
+            crate_directory: &crate_directory,
+            target_directory: &target_directory,
+            home_directory: None,
+        };
+        let later_stale = unlaunchable(&cancel, &installation, (&harness).into(), missing);
+
+        match execute_kani_obligations_decided(&[first_runnable, later_stale], &table) {
+            Err(DecidedRunRefusal::StaleEvidence { harness_path, .. }) => {
+                assert_eq!(harness_path, harness.rust.path);
+            }
+            other => panic!("later stale member must refuse before any launch: {other:?}"),
+        }
+        assert!(!marker.exists(), "the earlier runnable member was launched");
+    }
+
+    let mut stale_tractable = row_json(&[ADD], 2, "tractable");
+    stale_tractable["kernel_version"] = json!(KERNEL_VERSION - 1);
+    let mut stale_proved = row_json(&[ADD], 2, "verus_proved");
+    stale_proved["kernel_version"] = json!(KERNEL_VERSION - 1);
+    stale_proved["wall_seconds"] = Value::Null;
+    stale_proved["peak_bytes"] = Value::Null;
+    stale_proved["verus_proof"] = json!({
+        "records": ["FR-056-AC-18", "TC-070"],
+        "changes": ["test-only historical fixture"],
+        "theorems": ["fixture-control"],
+        "proved": "fixture control only",
+        "not_proved": "Kani tractability",
+        "assumes": "valid row fixture",
+        "run": "host test fixture"
+    });
+
+    for (name, row) in [
+        ("stale tractable", stale_tractable),
+        ("stale verus_proved", stale_proved),
+    ] {
+        let table = table_of(&[row]);
+        assert!(
+            matches!(
+                execute_kani_obligation_decided(&request, &table),
+                Err(DecidedRunRefusal::Execution(
+                    KaniExecutionRefusal::HarnessNotInCrate { .. } | KaniExecutionRefusal::Tool(_)
+                ))
+            ),
+            "{name} rows do not block execution at the stale-evidence boundary"
+        );
+    }
+
+    let mut wrong_route = row_json(&[ADD], 2, "not_tractable");
+    wrong_route["route"] = json!("native");
+    let mut wrong_operation = row_json(&["filament.op.integer.sub"], 2, "not_tractable");
+    wrong_operation["kernel_version"] = json!(KERNEL_VERSION - 1);
+    let mut too_wide = row_json(&[ADD], 5, "not_tractable");
+    too_wide["kernel_version"] = json!(KERNEL_VERSION - 1);
+    for (name, row) in [
+        ("other route", wrong_route),
+        ("other operation", wrong_operation),
+        ("row wider than harness", too_wide),
+    ] {
+        let table = table_of(&[row]);
+        assert!(
+            matches!(
+                execute_kani_obligation_decided(&request, &table),
+                Err(DecidedRunRefusal::Execution(
+                    KaniExecutionRefusal::HarnessNotInCrate { .. } | KaniExecutionRefusal::Tool(_)
+                ))
+            ),
+            "{name} rows do not match the harness"
+        );
+    }
+
+    let mut broader = row_json(&[ADD], 3, "not_tractable");
+    broader["kernel_version"] = json!(KERNEL_VERSION - 1);
+    let mut narrow = row_json(&[ADD], 2, "not_tractable");
+    narrow["kernel_version"] = json!(KERNEL_VERSION - 1);
+    let table = table_of(&[broader, narrow.clone()]);
+    let DecidedRunRefusal::StaleEvidence { evidence, .. } =
+        execute_kani_obligation_decided(&request, &table)
+            .expect_err("matching stale evidence blocks launch")
+    else {
+        panic!("expected stale evidence to block launch");
+    };
+    assert_eq!(evidence.evidence_row.max_operand_bits, 2);
+    assert_eq!(
+        evidence.evidence_row.generator_version,
+        narrow["generator_version"].as_str().unwrap()
+    );
+}
+
 #[trace("TC-070", "FR-056-AC-15")]
 #[test]
 fn tc_070_native_route_and_v2_clause_features_are_not_refused_by_the_general_row() {
