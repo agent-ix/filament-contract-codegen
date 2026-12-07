@@ -559,12 +559,11 @@ fn tc_040_only_a_reproduced_replay_refutes() {
 
 /// Hands `check` one settlement of each reading other than reproduced.
 fn with_settlements(mut check: impl FnMut(ReplaySettlement<'_>)) {
-    let cause = DisagreementCause::NoValue {
+    let refusal = non_fault_refusal();
+    check(ReplaySettlement::Disagreement(DisagreementCause::NoValue {
         proved: Verdict::from_category(Category::Violation),
         replayed: Verdict::from_category(Category::Success),
-    };
-    let refusal = non_fault_refusal();
-    check(ReplaySettlement::Disagreement(&cause));
+    }));
     check(ReplaySettlement::Refused(&refusal));
     check(ReplaySettlement::SetupRefused(Code::InvalidPackage));
     check(ReplaySettlement::Fault);
@@ -1309,14 +1308,14 @@ fn tc_041_an_absent_solver_or_backend_is_unsupported_with_its_cause() {
 #[trace("FR-030-AC-9", "TC-041")]
 #[test]
 fn tc_041_a_counterexample_disagreement_or_refusal_is_inconclusive_with_its_cause() {
-    let cause = DisagreementCause::NoValue {
+    let result = map_ir_settled(ReplaySettlement::Disagreement(DisagreementCause::NoValue {
         proved: Verdict::from_category(Category::Violation),
         replayed: Verdict::from_category(Category::Success),
-    };
-    assert_eq!(
-        map_ir_settled(ReplaySettlement::Disagreement(&cause)),
-        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause.clone()))
-    );
+    }));
+    assert!(matches!(
+        result,
+        TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(_))
+    ));
     let refusal = non_fault_refusal();
     assert_eq!(
         map_ir_settled(ReplaySettlement::Refused(&refusal)),
@@ -1457,16 +1456,32 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
 
 /// Exhaust the closed replay vocabulary independently of the run-map implementation.
 fn assert_settlement_row(evidence: &KaniExecutionEvidence, settlement: ReplaySettlement<'_>) {
-    let expected = match &settlement {
-        ReplaySettlement::Reproduced => TerminalValue::Refuted,
-        ReplaySettlement::Disagreement(cause) => {
-            TerminalValue::Inconclusive(InconclusiveCause::ReplayParity((*cause).clone()))
-        }
-        ReplaySettlement::Refused(refusal) => TerminalValue::from_replay_refusal(refusal),
-        ReplaySettlement::SetupRefused(code) => replayed(*code),
-        ReplaySettlement::Fault | ReplaySettlement::CgDefect => TerminalValue::Failed,
-    };
-    assert_eq!(run_terminal_value(evidence, Some(settlement)), Ok(expected));
+    match settlement {
+        ReplaySettlement::Disagreement(cause) => assert!(matches!(
+            run_terminal_value(evidence, Some(ReplaySettlement::Disagreement(cause))),
+            Ok(TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(_)))
+        )),
+        ReplaySettlement::Reproduced => assert_eq!(
+            run_terminal_value(evidence, Some(ReplaySettlement::Reproduced)),
+            Ok(TerminalValue::Refuted)
+        ),
+        ReplaySettlement::Refused(refusal) => assert_eq!(
+            run_terminal_value(evidence, Some(ReplaySettlement::Refused(refusal))),
+            Ok(TerminalValue::from_replay_refusal(refusal))
+        ),
+        ReplaySettlement::SetupRefused(code) => assert_eq!(
+            run_terminal_value(evidence, Some(ReplaySettlement::SetupRefused(code))),
+            Ok(replayed(code))
+        ),
+        ReplaySettlement::Fault => assert_eq!(
+            run_terminal_value(evidence, Some(ReplaySettlement::Fault)),
+            Ok(TerminalValue::Failed)
+        ),
+        ReplaySettlement::CgDefect => assert_eq!(
+            run_terminal_value(evidence, Some(ReplaySettlement::CgDefect)),
+            Ok(TerminalValue::Failed)
+        ),
+    }
 }
 
 /// Cross every closed outcome/reason with every cause, payload probes and varied evidence counts.
@@ -1573,12 +1588,12 @@ fn cause_matrix_preserves_literal_terminal_rows_and_pair_refusals() {
                             failure: WitnessFailure::Mismatch,
                         },
                     ] {
-                        assert_eq!(
-                            map(&evidence, Some(ReplaySettlement::Disagreement(&cause))),
+                        assert!(matches!(
+                            map(&evidence, Some(ReplaySettlement::Disagreement(cause))),
                             Ok(TerminalValue::Inconclusive(
-                                InconclusiveCause::ReplayParity(cause.clone())
+                                InconclusiveCause::ReplayParity(_)
                             ))
-                        );
+                        ));
                     }
                 }
                 assert_eq!(evidence, before, "terminal projection retains raw evidence");

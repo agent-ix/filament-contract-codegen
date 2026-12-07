@@ -10,6 +10,7 @@ use std::{
 };
 
 use filament_exact::Cancel;
+use fsl_foundation::budget::{OutputAdmission, OutputAdmissionLimits};
 use ix_trace_rs::implements;
 
 use crate::kani::run::process::ProcessError;
@@ -118,14 +119,20 @@ impl TemporalSmtProofResult {
 pub struct TemporalSmtProofSettlement {
     /// The proof basis and certificate offered to FSL.
     pub outcome: SmtProofOutcome,
-    /// FSL's terminal settlement after checking the certificate.
-    pub terminal: TerminalValue,
     /// The genuine solver invocations that supplied the certificate fields.
     pub queries: Vec<TemporalProofQuery>,
     /// The separate Z3 cross-check evidence supplied to FSL settlement.
     pub cross_check: super::z3::Z3CrossCheckResult,
     /// FSL's settlement carrying the same cross-check run for FR-290.
     pub fsl_settlement: fsl_replay::SmtProofSettlement,
+}
+
+impl TemporalSmtProofSettlement {
+    /// FSL's terminal value, borrowed from the retained settlement.
+    #[must_use]
+    pub fn terminal(&self) -> &TerminalValue {
+        self.fsl_settlement.value()
+    }
 }
 
 /// Why the production adapter could not prepare or execute a temporal query.
@@ -145,6 +152,8 @@ pub enum TemporalSmtProofError {
         /// The original runner error.
         error: SolverRunError,
     },
+    /// FSL could not retain the original terminal settlement under the request output budget.
+    Settlement(fsl_replay::ModelCheckSettlementError),
 }
 
 impl fmt::Display for TemporalSmtProofError {
@@ -160,6 +169,7 @@ impl fmt::Display for TemporalSmtProofError {
             Self::Solver { kind, error } => {
                 write!(formatter, "{} query solver run: {error}", kind.name())
             }
+            Self::Settlement(error) => write!(formatter, "FSL proof settlement: {error}"),
         }
     }
 }
@@ -169,6 +179,7 @@ impl std::error::Error for TemporalSmtProofError {
         match self {
             Self::Encoding { refusal, .. } => Some(refusal),
             Self::Solver { error, .. } => Some(error),
+            Self::Settlement(error) => Some(error),
         }
     }
 }
@@ -269,19 +280,24 @@ fn run_and_settle_temporal_smt_proof_with(
             cross_check,
         });
     };
+    let mut output_owner = OutputAdmission::new(OutputAdmissionLimits {
+        work_units: certificate_limits.max_check_work,
+        output_bytes: certificate_limits.max_certificate_bytes,
+    });
     let fsl_settlement = fsl_replay::settle_smt_proof_with_evidence(
         request,
         &outcome,
         Some(cross_check.run.clone()),
         certificate_limits,
+        &mut output_owner,
         cancel,
     );
-    Ok(project_fsl_settlement(
+    project_fsl_settlement(
         outcome,
         queries,
         cross_check,
         fsl_settlement,
-    ))
+    )
 }
 
 #[implements("FR-290-AC-21", "FR-045-AC-3")]
@@ -289,27 +305,29 @@ fn project_fsl_settlement(
     outcome: SmtProofOutcome,
     queries: Vec<TemporalProofQuery>,
     cross_check: super::z3::Z3CrossCheckResult,
-    settlement: Result<fsl_replay::SmtProofSettlement, fsl_eval::simulation::ExpansionStop>,
-) -> TemporalSmtProofResult {
+    settlement: Result<
+        fsl_replay::SmtProofSettlement,
+        fsl_replay::ModelCheckSettlementError,
+    >,
+) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
     let fsl_settlement = match settlement {
         Ok(settlement) => settlement,
-        Err(stop) => {
-            return TemporalSmtProofResult::Stopped {
+        Err(fsl_replay::ModelCheckSettlementError::NativeConstruction(stop)) => {
+            return Ok(TemporalSmtProofResult::Stopped {
                 outcome,
                 stop,
                 queries,
                 cross_check,
-            };
+            });
         }
+        Err(error) => return Err(TemporalSmtProofError::Settlement(error)),
     };
-    let terminal = fsl_settlement.value().clone();
-    TemporalSmtProofResult::Settled(Box::new(TemporalSmtProofSettlement {
+    Ok(TemporalSmtProofResult::Settled(Box::new(TemporalSmtProofSettlement {
         outcome,
-        terminal,
         queries,
         cross_check,
         fsl_settlement,
-    }))
+    })))
 }
 
 impl TemporalProofQuery {
@@ -504,7 +522,13 @@ mod tests {
             queries: Vec::new(),
         };
 
-        let result = project_fsl_settlement(outcome.clone(), vec![query], cross_check, Err(stop));
+        let result = project_fsl_settlement(
+            outcome.clone(),
+            vec![query],
+            cross_check,
+            Err(fsl_replay::ModelCheckSettlementError::NativeConstruction(stop)),
+        )
+        .expect("a native construction stop remains a typed result");
         let TemporalSmtProofResult::Stopped {
             outcome: retained_outcome,
             stop: retained_stop,
@@ -930,8 +954,8 @@ mod tests {
             Some(fsl_replay::CrossCheckRun::Absent { tool }) if tool == "z3"
         ));
         assert_eq!(
-            settlement.terminal,
-            TerminalValue::Proved {
+            settlement.terminal(),
+            &TerminalValue::Proved {
                 basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
                 certification: fsl_replay::Certification::Uncertified,
             }
@@ -1062,8 +1086,8 @@ mod tests {
             Some(&settlement.cross_check.run)
         );
         assert_eq!(
-            settlement.terminal,
-            TerminalValue::Proved {
+            settlement.terminal(),
+            &TerminalValue::Proved {
                 basis: fsl_replay::ProofBasis::Inductive { depth: 1 },
                 certification: fsl_replay::Certification::Uncertified,
             }
@@ -1134,8 +1158,8 @@ mod tests {
                 Some(&settlement.cross_check.run)
             );
             assert_eq!(
-                settlement.terminal,
-                settlement.fsl_settlement.value().clone()
+                settlement.terminal(),
+                settlement.fsl_settlement.value()
             );
             let record = TerminalRecord::from_smt_settlement(
                 RequestIndex::new(0),
@@ -1251,8 +1275,8 @@ mod tests {
         assert_eq!(settlement.queries.len(), 1);
         assert_eq!(settlement.queries[0].status(), SolverStatus::Unsat);
         assert!(matches!(
-            settlement.terminal,
-            TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
+            settlement.terminal(),
+            &TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
                 rule: fsl_replay::CertificateRule::NotRefutation,
                 ..
             })
@@ -1347,8 +1371,8 @@ mod tests {
         assert!(settlement.queries[0].process().started);
         assert!(settlement.outcome.certificate.is_none());
         assert_eq!(
-            settlement.terminal,
-            TerminalValue::Proved {
+            settlement.terminal(),
+            &TerminalValue::Proved {
                 basis: fsl_replay::ProofBasis::Inductive { depth: 1 },
                 certification: fsl_replay::Certification::Uncertified,
             }
@@ -1380,8 +1404,8 @@ mod tests {
             .iter()
             .all(|query| query.proof_bytes().is_some()));
         assert!(matches!(
-            settlement.terminal,
-            TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
+            settlement.terminal(),
+            &TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
                 rule: fsl_replay::CertificateRule::NotRefutation,
                 ..
             })

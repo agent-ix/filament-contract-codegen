@@ -276,8 +276,8 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         panic!("the unsatisfiable query settles through FSL: {settled:?}");
     };
     assert!(matches!(
-        settlement.terminal,
-        fsl_replay::TerminalValue::Proved { .. }
+        settlement.terminal(),
+        &fsl_replay::TerminalValue::Proved { .. }
     ));
     assert!(
         !settlement.queries.is_empty(),

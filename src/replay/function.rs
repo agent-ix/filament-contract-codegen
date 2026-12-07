@@ -10,7 +10,11 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use filament_semantic_value::{catalog::Category, supplied_stop::SuppliedLimits};
+use filament_semantic_value::{
+    catalog::Category,
+    supplied_stop::SuppliedLimits,
+    value_path::ObservationIdentity,
+};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
     replay, witness_entry_name, BackendId, CallSite, CallSiteRefusal, CanonicalAssignment,
@@ -572,6 +576,10 @@ impl ReplayInputs {
             replay_target,
             source,
             invocation,
+            observation: Some(ObservationIdentity {
+                authority: self.source.authority.clone(),
+                identity: self.source.identity.clone(),
+            }),
             source_invocation,
             certificate: None,
             obligation_identity,
@@ -1416,7 +1424,10 @@ impl BoundedCorpusCase {
         .map_err(BoundedCorpusReplayError::Package)?;
         replay_harness_counterexample(&identity, playback, &other)
             .map(|verdict| {
-                verdict == ReplayVerdict::EvidenceFailure(EvidenceFailureCause::PackageIdentity)
+                matches!(
+                    verdict,
+                    ReplayVerdict::EvidenceFailure(EvidenceFailureCause::PackageIdentity)
+                )
             })
             .map_err(BoundedCorpusReplayError::Replay)
     }
@@ -1511,7 +1522,7 @@ fn compile_corpus_fsl_package(
 
 /// Why a counterexample is evidence failure: the backend's evidence and the native replay do not
 /// establish the same typed violation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum EvidenceFailureCause {
     /// The parsed playback did not decode against the obligation's schema or names another harness.
     Decode(DecodeFailure),
@@ -1536,7 +1547,7 @@ pub enum EvidenceFailureCause {
 
 /// The verdict on one backend counterexample. A counterexample that is not reproduced is never
 /// a clause success or failure: it is evidence failure, whatever its cause.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum ReplayVerdict {
     /// Native replay reproduced the violation the backend reported.
     Reproduced,
@@ -1611,8 +1622,8 @@ impl<'a> From<&'a SpineReplayError> for ReplaySettlement<'a> {
     }
 }
 
-impl<'a> From<&'a EvidenceFailureCause> for ReplaySettlement<'a> {
-    fn from(cause: &'a EvidenceFailureCause) -> Self {
+impl<'a> From<EvidenceFailureCause> for ReplaySettlement<'a> {
+    fn from(cause: EvidenceFailureCause) -> Self {
         match cause {
             // A playback that does not type against the persisted bindings, and a value outside
             // the harness proof bound, are this repository's defects.
@@ -1634,8 +1645,8 @@ impl<'a> From<&'a EvidenceFailureCause> for ReplaySettlement<'a> {
     }
 }
 
-impl<'a> From<&'a ReplayVerdict> for ReplaySettlement<'a> {
-    fn from(verdict: &'a ReplayVerdict) -> Self {
+impl<'a> From<ReplayVerdict> for ReplaySettlement<'a> {
+    fn from(verdict: ReplayVerdict) -> Self {
         match verdict {
             ReplayVerdict::Reproduced => Self::Reproduced,
             ReplayVerdict::EvidenceFailure(cause) => cause.into(),
@@ -1749,11 +1760,10 @@ pub(crate) fn replay_harness_counterexample_through(
         },
         &mut |wire| package.replay_request_through(wire, &mut execute),
     )?;
-    Ok(verdict_of(
-        result.settlement(),
-        result.category(),
-        result.disagreement(),
-    ))
+    let settlement = result.settlement();
+    let category = result.category();
+    let disagreement = result.into_disagreement();
+    Ok(verdict_of(settlement, category, disagreement))
 }
 
 /// [`replay_counterexample`] with the request handed to `execute` instead of straight to
@@ -1814,11 +1824,10 @@ pub fn replay_counterexample_through(
         },
         &mut |wire| package.replay_request_through(wire, &mut execute),
     )?;
-    Ok(verdict_of(
-        result.settlement(),
-        result.category(),
-        result.disagreement(),
-    ))
+    let settlement = result.settlement();
+    let category = result.category();
+    let disagreement = result.into_disagreement();
+    Ok(verdict_of(settlement, category, disagreement))
 }
 
 /// Replays a decoded enum comparison counterexample through the owner route: the selected FSL
@@ -1895,7 +1904,7 @@ pub fn replay_float_witness(
 fn verdict_of(
     settlement: WitnessSettlement,
     category: Category,
-    disagreement: Option<&DisagreementCause>,
+    disagreement: Option<DisagreementCause>,
 ) -> ReplayVerdict {
     match (settlement, category) {
         (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation) => {
@@ -1907,7 +1916,7 @@ fn verdict_of(
         ) => ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
             settlement,
             category,
-            disagreement: disagreement.cloned(),
+            disagreement,
         }),
     }
 }
@@ -2652,12 +2661,12 @@ mod tests {
                 });
             if expected_domain_failure {
                 assert_eq!(calls, 0, "{argument}={a},{b} must stop before replay");
-                assert_eq!(
+                assert!(matches!(
                     result.expect("domain failure is an evidence verdict"),
                     ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Domain {
-                        argument: argument.to_owned(),
-                    })
-                );
+                        argument: actual,
+                    }) if actual == argument
+                ));
             } else {
                 assert_eq!(calls, 1, "{argument}={a},{b} must reach replay: {result:?}");
                 assert!(result.is_ok(), "{argument}={a},{b}: {result:?}");
@@ -2771,22 +2780,24 @@ mod tests {
     fn only_a_reproduced_violation_reproduces() {
         use WitnessSettlement::{Inconclusive, ReproducedWithEvaluatedWitness as Reproduced};
         let category: filament_semantic_value::catalog::Category = Category::Violation;
-        assert_eq!(
+        assert!(matches!(
             verdict_of(Reproduced, category, None),
             ReplayVerdict::Reproduced
-        );
+        ));
         for (settlement, category) in [
             (Reproduced, Category::Success),
             (Inconclusive, Category::Violation),
             (Inconclusive, Category::Success),
         ] {
-            assert_eq!(
-                verdict_of(settlement, category, None),
-                ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
-                    settlement,
-                    category,
-                    disagreement: None,
-                }),
+            assert!(
+                matches!(
+                    verdict_of(settlement, category, None),
+                    ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
+                        settlement: actual_settlement,
+                        category: actual_category,
+                        disagreement: None,
+                    }) if actual_settlement == settlement && actual_category == category
+                ),
                 "{settlement:?} {category:?}"
             );
         }

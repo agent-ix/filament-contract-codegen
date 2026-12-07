@@ -485,6 +485,7 @@ pub(crate) fn same_wire(left: &ReplayRequestWire, right: &ReplayRequestWire) -> 
         replay_target,
         source,
         invocation,
+        observation,
         source_invocation,
         certificate,
         obligation_identity,
@@ -502,8 +503,9 @@ pub(crate) fn same_wire(left: &ReplayRequestWire, right: &ReplayRequestWire) -> 
         && profile_selections == &right.profile_selections
         && dependencies == &right.dependencies
         && replay_target == &right.replay_target
-        && source == &right.source
+        && same_scalar_source(source, &right.source)
         && invocation == &right.invocation
+        && observation == &right.observation
         && source_invocation == &right.source_invocation
         && certificate == &right.certificate
         && obligation_identity == &right.obligation_identity
@@ -516,4 +518,23 @@ pub(crate) fn same_wire(left: &ReplayRequestWire, right: &ReplayRequestWire) -> 
         && declared_domains == &right.declared_domains
         && byte_provision == &right.byte_provision
         && documents == &right.documents
+}
+
+fn same_scalar_source(
+    left: &fsl_replay::ReplaySource,
+    right: &fsl_replay::ReplaySource,
+) -> bool {
+    use fsl_replay::ReplaySource;
+
+    match (left, right) {
+        (ReplaySource::Witness(left), ReplaySource::Witness(right)) => {
+            left.transcript() == right.transcript()
+        }
+        (ReplaySource::Input(left), ReplaySource::Input(right)) => left == right,
+        (ReplaySource::ClaimFree, ReplaySource::ClaimFree)
+        | (ReplaySource::ModelTrace, ReplaySource::ModelTrace) => true,
+        // Scalar function replay uses only witness, input, or claim-free sources. Other source
+        // forms have no equality contract in FSL and therefore fail closed here.
+        _ => false,
+    }
 }
