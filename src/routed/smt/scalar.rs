@@ -7,6 +7,7 @@
 use std::{
     ffi::OsString,
     fmt,
+    ops::Range,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -352,6 +353,7 @@ pub struct ScalarSmtExecution<'selection, 'request> {
     association: ScalarQueryAssociation<'selection, 'request>,
     status: SolverStatus,
     process: Option<ProcessRun>,
+    proof_range: Option<Range<usize>>,
     process_error: Option<SolverRunError>,
 }
 
@@ -422,10 +424,8 @@ impl fsl_analyze::provider::ScalarSmtInvocationEvidence for ScalarSmtExecution<'
         if self.status != SolverStatus::Unsat || !cvc5_proof_dump_selected(&process.arguments) {
             return None;
         }
-        process
-            .stdout
-            .as_deref()
-            .and_then(|stdout| captured_alethe_proof(stdout).ok().flatten())
+        let range = self.proof_range.as_ref()?;
+        process.stdout.as_deref()?.get(range.clone())
     }
 }
 
@@ -493,6 +493,12 @@ pub fn run_scalar_query<'selection, 'request>(
         Err(error @ SolverRunError::Process(_)) => (SolverStatus::ProcessFailed, None, Some(error)),
         Err(error @ SolverRunError::AttemptExhausted) => return Err(error.into()),
     };
+    let (status, proof_range) = match &process {
+        Some(process) => {
+            captured_proof_range(status, &process.arguments, process.stdout.as_deref())
+        }
+        None => (status, None),
+    };
     Ok(ScalarSmtExecution {
         association: ScalarQueryAssociation {
             selection,
@@ -500,8 +506,65 @@ pub fn run_scalar_query<'selection, 'request>(
         },
         status,
         process,
+        proof_range,
         process_error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{captured_proof_range, SolverStatus};
+    use ix_trace_rs::trace;
+    use std::ffi::OsString;
+
+    fn proof_arguments() -> Vec<OsString> {
+        ["--dump-proofs", "--proof-format-mode=alethe"]
+            .into_iter()
+            .map(OsString::from)
+            .collect()
+    }
+
+    #[trace("FR-058-AC-4")]
+    #[test]
+    fn malformed_selected_proof_is_not_flattened_to_absent_proof() {
+        let arguments = proof_arguments();
+        assert_eq!(
+            captured_proof_range(SolverStatus::Unsat, &arguments, Some(b"unsat\n")),
+            (SolverStatus::Unsat, None),
+            "a valid unsat response with no proof remains distinct"
+        );
+        assert_eq!(
+            captured_proof_range(
+                SolverStatus::Unsat,
+                &arguments,
+                Some(b"unsat\n((step s0 (cl) :rule resolution) trailing"),
+            ),
+            (SolverStatus::MalformedResponse, None),
+            "malformed proof framing becomes an explicit typed response status"
+        );
+    }
+}
+
+#[implements("FR-058-AC-4")]
+fn captured_proof_range(
+    status: SolverStatus,
+    arguments: &[OsString],
+    stdout: Option<&[u8]>,
+) -> (SolverStatus, Option<Range<usize>>) {
+    if status != SolverStatus::Unsat || !cvc5_proof_dump_selected(arguments) {
+        return (status, None);
+    }
+    let Some(stdout) = stdout else {
+        return (SolverStatus::MalformedResponse, None);
+    };
+    match captured_alethe_proof(stdout) {
+        Ok(Some(proof)) => {
+            let start = (proof.as_ptr() as usize).saturating_sub(stdout.as_ptr() as usize);
+            (status, Some(start..start.saturating_add(proof.len())))
+        }
+        Ok(None) => (status, None),
+        Err(_) => (SolverStatus::MalformedResponse, None),
+    }
 }
 
 #[implements("FR-058-AC-3", "FR-058-AC-4")]

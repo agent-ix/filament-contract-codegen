@@ -394,9 +394,17 @@ impl CompletedScalarReplay {
         report: Option<&'r OperatorParityReport>,
         output_admission: &mut OutputAdmission,
     ) -> Result<ScalarSettlement<'r>, ScalarBuildError> {
-        let same_wire = same_wire(&actual_sent.wire, &self.wire, output_admission)
-            .map_err(ScalarBuildError::ContextFunding)?;
-        if actual_sent.replay_limits != self.replay_limits || !same_wire {
+        if actual_sent.replay_limits != self.replay_limits {
+            return Err(ScalarBuildError::SentContext);
+        }
+        let same_wire = same_wire(
+            &actual_sent.wire,
+            &self.wire,
+            self.replay_limits.input_bytes,
+            output_admission,
+        )
+        .map_err(ScalarBuildError::ContextFunding)?;
+        if !same_wire {
             return Err(ScalarBuildError::SentContext);
         }
         let actual_claim = actual_sent
@@ -483,10 +491,13 @@ pub struct ScalarSentRequest {
 pub(crate) fn same_wire(
     left: &ReplayRequestWire,
     right: &ReplayRequestWire,
+    input_byte_limit: u64,
     output_admission: &mut OutputAdmission,
 ) -> Result<bool, OutputAdmissionFailure> {
-    output_admission
-        .admit_work(wire_comparison_work(left).saturating_add(wire_comparison_work(right)))?;
+    // Each wire is bounded by the same replay input ceiling. Admit the full two-sided
+    // comparison allowance before traversing either wire, so even sizing cannot run unpaid.
+    output_admission.admit_work(input_byte_limit)?;
+    output_admission.admit_work(input_byte_limit)?;
     // Exhaustive destructuring deliberately makes an upstream wire extension a compile error,
     // requiring its original-context tie to be considered rather than silently omitted.
     let ReplayRequestWire {
@@ -529,171 +540,6 @@ pub(crate) fn same_wire(
         && declared_domains == &right.declared_domains
         && byte_provision == &right.byte_provision
         && documents == &right.documents)
-}
-
-fn wire_comparison_work(wire: &ReplayRequestWire) -> u64 {
-    let mut work = std::mem::size_of::<ReplayRequestWire>();
-    let mut add = |amount: usize| work = work.saturating_add(amount);
-    add(wire.package.bytes().len());
-    add(wire.backend.len());
-    add(wire
-        .profile_selections
-        .len()
-        .saturating_mul(std::mem::size_of::<fsl_replay::ProfileSelection>()));
-    for selection in &wire.profile_selections {
-        add(selection.profile().len());
-        add(selection.value().len());
-    }
-    for dependency in &wire.dependencies {
-        add(std::mem::size_of_val(dependency));
-        add(dependency.identity.len());
-        add(dependency
-            .sources
-            .iter()
-            .map(std::mem::size_of_val)
-            .sum::<usize>());
-        if let Some(rows) = &dependency.refinement_internals {
-            add(rows.iter().map(std::mem::size_of_val).sum::<usize>());
-            for row in rows {
-                add(row.refinement.len());
-                for internal in &row.internal {
-                    add(internal.len());
-                }
-            }
-        }
-    }
-    for (name, _) in &wire.stage_limits {
-        add(std::mem::size_of::<u64>());
-        add(name.len());
-    }
-    for (name, value) in wire.state_environment.entries() {
-        add(name.len());
-        add(value.len());
-    }
-    for (authority, identity, bytes) in &wire.byte_provision {
-        add(authority.len());
-        add(identity.len());
-        add(bytes.len());
-    }
-    for document in &wire.documents {
-        add(document.len());
-    }
-    for reference in [&wire.invocation, &wire.source_invocation]
-        .into_iter()
-        .flatten()
-    {
-        add(reference.authority.len());
-        add(reference.identity.len());
-        add(reference.revision_namespace.len());
-        add(reference.revision.len());
-    }
-    if let Some(observation) = &wire.observation {
-        add(observation.authority.len());
-        add(observation.identity.len());
-    }
-    if let Some(certificate) = &wire.certificate {
-        add(json_value_comparison_work(certificate));
-    }
-    add(replay_source_comparison_work(&wire.source));
-    // Account for fixed-size fields, target members and each declared bound without serializing
-    // or allocating a second representation of the request.
-    add(std::mem::size_of_val(&wire.replay_target));
-    add(std::mem::size_of_val(&wire.obligation_identity));
-    add(std::mem::size_of_val(&wire.state_environment));
-    add(std::mem::size_of_val(&wire.accounting_limits));
-    add(std::mem::size_of_val(&wire.supplied_limits));
-    add(std::mem::size_of_val(&wire.declared_domains));
-    u64::try_from(work).unwrap_or(u64::MAX)
-}
-
-fn replay_source_comparison_work(source: &ReplaySource) -> usize {
-    match source {
-        ReplaySource::Witness(witness) => witness.transcript().len(),
-        ReplaySource::Input(assignments) => assignments.iter().fold(
-            assignments
-                .len()
-                .saturating_mul(std::mem::size_of::<fsl_replay::CanonicalAssignment>()),
-            |work, assignment| {
-                work.saturating_add(assignment.parameter.view().package().len())
-                    .saturating_add(witness_value_comparison_work(&assignment.value))
-            },
-        ),
-        ReplaySource::ClaimFree | ReplaySource::ModelTrace => 1,
-        ReplaySource::ObservedTemporal(_)
-        | ReplaySource::Hybrid(_)
-        | ReplaySource::ModelGraph(_)
-        | ReplaySource::ProtocolAnalysis(_) => std::mem::size_of_val(source),
-    }
-}
-
-fn witness_value_comparison_work(value: &fsl_replay::WitnessValue) -> usize {
-    use fsl_replay::WitnessValue;
-    let mut work = std::mem::size_of_val(value);
-    match value {
-        WitnessValue::Text(text)
-        | WitnessValue::Uuid(text)
-        | WitnessValue::Timestamp(text)
-        | WitnessValue::String(text) => work = work.saturating_add(text.len()),
-        WitnessValue::Enum { member, .. } => {
-            work = work.saturating_add(member.len());
-        }
-        WitnessValue::Reference { identity, .. } => work = work.saturating_add(identity.len()),
-        WitnessValue::Option(Some(inner)) => {
-            work = work.saturating_add(witness_value_comparison_work(inner));
-        }
-        WitnessValue::Record { fields, .. } => {
-            for field in fields {
-                work = work.saturating_add(field.name.len());
-                if let fsl_replay::WitnessSlot::Present(inner) = &field.slot {
-                    work = work.saturating_add(witness_value_comparison_work(inner));
-                }
-            }
-        }
-        WitnessValue::Tuple { components, .. }
-        | WitnessValue::Sequence(components)
-        | WitnessValue::OrderedSet(components)
-        | WitnessValue::Set(components)
-        | WitnessValue::Bag(components) => {
-            for component in components {
-                work = work.saturating_add(witness_value_comparison_work(component));
-            }
-        }
-        WitnessValue::Union {
-            member, components, ..
-        } => {
-            work = work.saturating_add(member.len());
-            for component in components {
-                work = work.saturating_add(witness_value_comparison_work(component));
-            }
-        }
-        WitnessValue::Boolean(_)
-        | WitnessValue::Integer(_)
-        | WitnessValue::ExactInteger(_)
-        | WitnessValue::Rational { .. }
-        | WitnessValue::Decimal { .. }
-        | WitnessValue::Float32(_)
-        | WitnessValue::Float64(_)
-        | WitnessValue::Quantity { .. }
-        | WitnessValue::Option(None) => {}
-    }
-    work
-}
-
-fn json_value_comparison_work(value: &serde_json::Value) -> usize {
-    match value {
-        serde_json::Value::Null => 1,
-        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => std::mem::size_of_val(value),
-        serde_json::Value::String(text) => text.len(),
-        serde_json::Value::Array(values) => values.iter().fold(values.len(), |work, value| {
-            work.saturating_add(json_value_comparison_work(value))
-        }),
-        serde_json::Value::Object(values) => {
-            values.iter().fold(values.len(), |work, (key, value)| {
-                work.saturating_add(key.len())
-                    .saturating_add(json_value_comparison_work(value))
-            })
-        }
-    }
 }
 
 fn same_source(left: &ReplaySource, right: &ReplaySource) -> bool {

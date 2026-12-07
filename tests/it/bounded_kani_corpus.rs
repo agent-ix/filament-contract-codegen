@@ -351,7 +351,12 @@ fn tc_023_real_corpus_playback_replays_through_its_fsl_source() {
     let parsed = typed_playback(&playback, limits);
     assert_eq!(
         graph
-            .replay_counterexample(crate::test_invocation_ref(), &parsed, limits)
+            .replay_counterexample(
+                crate::test_invocation_ref(),
+                crate::test_observation_identity(),
+                &parsed,
+                limits
+            )
             .unwrap(),
         ReplayVerdict::Reproduced,
     );
@@ -387,8 +392,13 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
     };
     let parsed = typed_playback(&playback, limits);
     assert_eq!(
-        case.replay_counterexample(crate::test_invocation_ref(), &parsed, limits)
-            .unwrap(),
+        case.replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::test_observation_identity(),
+            &parsed,
+            limits
+        )
+        .unwrap(),
         ReplayVerdict::Reproduced,
     );
     let poisoned = format!("{playback}\ntrailing captured output");
@@ -411,7 +421,12 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         "cg_witness_decode_bytes_limit"
     );
     let verdict = case
-        .replay_counterexample(crate::test_invocation_ref(), &parsed, limits)
+        .replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::test_observation_identity(),
+            &parsed,
+            limits,
+        )
         .expect("over-bound evidence yields a verdict");
     assert!(matches!(
         verdict,
@@ -419,7 +434,12 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         if cause.code == "cg_witness_decode_bytes_limit"
     ));
     let control = case
-        .replay_counterexample(crate::test_invocation_ref(), &parsed, wider_bytes)
+        .replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::test_observation_identity(),
+            &parsed,
+            wider_bytes,
+        )
         .expect("the complete source fits the byte bound");
     assert_eq!(control, ReplayVerdict::Reproduced);
     let poisoned_value = playback.replace(
@@ -450,7 +470,12 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         "cg_witness_decode_values_limit"
     );
     let verdict = case
-        .replay_counterexample(crate::test_invocation_ref(), &parsed, zero_values)
+        .replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::test_observation_identity(),
+            &parsed,
+            zero_values,
+        )
         .expect("over-bound value yields a verdict");
     assert!(matches!(
         verdict,
@@ -458,7 +483,12 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         if cause.code == "cg_witness_decode_values_limit"
     ));
     let control = case
-        .replay_counterexample(crate::test_invocation_ref(), &parsed, one_value)
+        .replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::test_observation_identity(),
+            &parsed,
+            one_value,
+        )
         .expect("extra value yields a decode verdict");
     assert!(matches!(
         control,

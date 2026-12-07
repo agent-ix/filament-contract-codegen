@@ -547,6 +547,7 @@ impl ReplayInputs {
             } else {
                 None
             };
+        let observation = invocation.as_ref().and(self.observation.clone());
         let dependencies = self
             .dependencies
             .iter()
@@ -578,7 +579,7 @@ impl ReplayInputs {
             replay_target,
             source,
             invocation,
-            observation: self.observation.clone(),
+            observation,
             source_invocation,
             certificate: None,
             obligation_identity,
@@ -1328,8 +1329,8 @@ pub enum BoundedCorpusReplayError {
 impl BoundedCorpusCase {
     /// Replays bounded, parsed Kani counterexample playback against this case's retained FSL package.
     ///
-    /// The caller supplies the selected invocation document reference and parses the complete
-    /// captured text through [`crate::parse_assertion_playback`].
+    /// The caller supplies the selected invocation and observation identities and parses the
+    /// complete captured text through [`crate::parse_assertion_playback`].
     /// The package is compiled from the generated unit and imported dependency source each time;
     /// the harness identity is then tied to FSL's selected function site. The replay checks the
     /// parsed source length and value count against `limits` before native execution.
@@ -1339,11 +1340,12 @@ impl BoundedCorpusCase {
     pub fn replay_counterexample(
         &self,
         invocation: InvocationDocumentRef,
+        observation: fsl_replay::ObservationIdentity,
         playback: &Playback<'_>,
         limits: WitnessDecodeLimits,
         output_admission: &mut OutputAdmission,
     ) -> Result<ReplayVerdict, BoundedCorpusReplayError> {
-        let package = compile_corpus_fsl_package(self, limits, invocation)
+        let package = compile_corpus_fsl_package(self, limits, invocation, observation)
             .map_err(BoundedCorpusReplayError::Package)?;
         if !package.source_matches(self.artifacts.fsl_source.contents.as_bytes()) {
             return Err(BoundedCorpusReplayError::SourceMismatch);
@@ -1366,6 +1368,7 @@ impl BoundedCorpusCase {
             self,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
+            crate::test_observation_identity(),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         if !package.source_matches(self.artifacts.fsl_source.contents.as_bytes()) {
@@ -1394,6 +1397,7 @@ impl BoundedCorpusCase {
             self,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
+            crate::test_observation_identity(),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let identity = package
@@ -1403,6 +1407,7 @@ impl BoundedCorpusCase {
             other,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
+            crate::test_observation_identity(),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         Ok(!identity.matches_package(&other))
@@ -1420,6 +1425,7 @@ impl BoundedCorpusCase {
             self,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
+            crate::test_observation_identity(),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let identity = package
@@ -1429,6 +1435,7 @@ impl BoundedCorpusCase {
             other,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
+            crate::test_observation_identity(),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let mut output_admission = test_output_admission();
@@ -1453,6 +1460,7 @@ impl BoundedCorpusCase {
             self,
             unbounded_decode_limits(),
             crate::test_invocation_ref(),
+            crate::test_observation_identity(),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let Ok(harness) = crate::core::identity::HarnessSymbol::try_from("another_harness") else {
@@ -1478,6 +1486,7 @@ fn compile_corpus_fsl_package(
     case: &BoundedCorpusCase,
     decode_limits: WitnessDecodeLimits,
     invocation: InvocationDocumentRef,
+    observation: fsl_replay::ObservationIdentity,
 ) -> Result<ReplayPackage, ReplayPackageError> {
     use fsl_replay::{ReplayLimits, ScalarLimits};
     use std::collections::BTreeMap;
@@ -1499,6 +1508,7 @@ fn compile_corpus_fsl_package(
             decode_limits,
             package_name: PACKAGE_NAME.to_owned(),
             invocation,
+            observation: Some(observation),
             source: LockedSource {
                 authority: "agent-ix".to_owned(),
                 identity: case.artifacts.fsl_source.path.clone(),

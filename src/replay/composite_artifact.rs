@@ -219,8 +219,13 @@ impl AuthenticatedCompositeArtifact {
         if actual_limits != self.replay_limits {
             return Err(CompositeBuildError::ContextMismatch);
         }
-        if !super::scalar_builder::same_wire(actual_wire, self.request.wire(), output_admission)
-            .map_err(CompositeBuildError::ContextFunding)?
+        if !super::scalar_builder::same_wire(
+            actual_wire,
+            self.request.wire(),
+            self.replay_limits.input_bytes,
+            output_admission,
+        )
+        .map_err(CompositeBuildError::ContextFunding)?
         {
             return Err(CompositeBuildError::ContextMismatch);
         }

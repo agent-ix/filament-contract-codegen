@@ -75,7 +75,7 @@ pub(crate) fn test_observation_identity() -> fsl_replay::ObservationIdentity {
 
 pub(crate) fn fixture_output_admission() -> fsl_foundation::budget::OutputAdmission {
     fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 1_000_000,
+        work_units: 8_000_000,
         output_bytes: 1_000_000,
     })
 }
