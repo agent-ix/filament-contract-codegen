@@ -4,8 +4,8 @@ use filament_contract_codegen as cg;
 use filament_exact::Cancel;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    AnalyzeLimits, BackendTool, DeadlineSupply, DispositionKind, Engine, Engines, Settlement,
-    analyze_items,
+    analyze_items, AnalyzeLimits, BackendTool, DeadlineSupply, DispositionKind, Engine, Engines,
+    Settlement,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionLimits};
@@ -13,8 +13,8 @@ use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
 use fsl_route::{
-    BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, descriptor_from_manifest,
-    routing::Disposition,
+    descriptor_from_manifest, routing::Disposition, BackendDescriptor, Candidate, ManifestMembers,
+    ProviderOrigin,
 };
 use ix_trace_rs::trace;
 
@@ -105,6 +105,47 @@ fn scalar_provider_descriptor() -> BackendDescriptor {
     .expect("the scalar SMT descriptor is valid")
 }
 
+fn negotiate_scalar_disposition(
+    package: &CheckedPackage,
+    occurrence: &fsl_semantic_value::provenance::OccurrenceKey,
+) -> Disposition {
+    let requirement = package
+        .graph()
+        .requirements()
+        .iter()
+        .find(|item| item.occurrence() == occurrence)
+        .expect("the checked package retains the selected division requirement");
+    let request = cg::RequestItem {
+        kind: cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity),
+        extent: Some(cg::ExtentClassification {
+            extent: cg::Mode::Unbounded,
+            finite_bound_available: false,
+            domains: requirement
+                .unbounded()
+                .iter()
+                .map(|(domain, kind)| cg::ExtentDomain {
+                    domain: domain.clone(),
+                    kind: *kind,
+                })
+                .collect(),
+            bounds: Vec::new(),
+        }),
+        named_backend: None,
+        candidates: cg::Candidates::Set(vec![Candidate::new(BackendId::new(SCALAR_BACKEND))]),
+        kani_form: None,
+        requirements: cg::ItemRequirements::default(),
+    };
+    let descriptor = scalar_provider_descriptor();
+    match cg::negotiate_item(&[descriptor], &request)
+        .expect("the exact source-backed request is negotiated")
+    {
+        cg::Disposition::Supported { backend } => {
+            Disposition::Supported(Candidate::new(BackendId::new(backend)))
+        }
+        other => panic!("the registered scalar provider must negotiate the DIV-14 item: {other:?}"),
+    }
+}
+
 #[trace("FR-058-AC-1")]
 #[test]
 fn div14_holding_and_mutated_divisor_are_source_checked_targets() {
@@ -112,14 +153,23 @@ fn div14_holding_and_mutated_divisor_are_source_checked_targets() {
         checked_division_source("qsl-3125-div14-holds", "if b != 0 then a div b else 0");
     let holding = selected_target(&holding_package, &holding_claim);
     assert_eq!(holding.claim(), &holding_claim);
+    assert!(matches!(
+        negotiate_scalar_disposition(&holding_package, &holding_claim),
+        Disposition::Supported(_)
+    ));
 
     let (mutated_package, mutated_claim) =
         checked_division_source("qsl-3125-div14-mutated", "if b == 0 then a div b else 0");
     let mutated = selected_target(&mutated_package, &mutated_claim);
     assert_eq!(mutated.claim(), &mutated_claim);
+    assert!(matches!(
+        negotiate_scalar_disposition(&mutated_package, &mutated_claim),
+        Disposition::Supported(_)
+    ));
     assert_ne!(holding.claim(), mutated.claim());
 }
 
+#[trace("FR-058-AC-2")]
 #[test]
 fn div14_without_a_registered_scalar_provider_stays_unsupported() {
     let (package, occurrence) = checked_division_source(
@@ -187,6 +237,7 @@ fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::A
     );
     let (package, occurrence) = checked_division_source(package_name, body);
     let target = selected_target(&package, &occurrence);
+    let disposition = negotiate_scalar_disposition(&package, &occurrence);
     let item = fsl_analyze::analyze::value_item(
         RequestIndex::new(0),
         &package,
@@ -197,10 +248,7 @@ fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::A
             reported: None,
         }),
     )
-    .disposed(
-        Disposition::Supported(Candidate::new(BackendId::new(SCALAR_BACKEND))),
-        None,
-    );
+    .disposed(disposition, None);
     let provider = cg::smt::scalar::ScalarSmtProvider::new(
         cg::smt::scalar::ScalarSmtSolverSelection {
             executable,

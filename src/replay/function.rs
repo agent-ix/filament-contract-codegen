@@ -536,6 +536,9 @@ impl ReplayInputs {
         obligation_identity: ObligationIdentity,
         documents: &[&[u8]],
     ) -> ReplayRequestWire {
+        let is_function_target = replay_target.members.function.is_some()
+            && replay_target.members.frame_operation.is_none()
+            && replay_target.members.state_clause.is_none();
         let invocation = replay_target
             .members
             .function
@@ -547,7 +550,11 @@ impl ReplayInputs {
             } else {
                 None
             };
-        let observation = invocation.as_ref().and(self.observation.clone());
+        let observation = if is_function_target {
+            self.observation.clone()
+        } else {
+            None
+        };
         let dependencies = self
             .dependencies
             .iter()
