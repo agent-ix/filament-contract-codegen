@@ -20,16 +20,20 @@ fn bounded_single_reports_project_resource_causes_and_keep_other_failures() {
             evidence.checks.is_empty(),
             "fixture {status} has no listed checks"
         );
-        let expected = match status {
-            "out_of_memory" => TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
-            "timeout" => TerminalValue::Incomplete(IncompleteCause::TimedOut),
-            _ => TerminalValue::Failed,
-        };
-        assert_eq!(
-            run_terminal_value(evidence, None),
-            Ok(expected),
-            "fixture {status}"
-        );
+        let projected = run_terminal_value(evidence, None);
+        match status {
+            "out_of_memory" => assert!(matches!(
+                projected,
+                Ok(TerminalValue::Incomplete(
+                    IncompleteCause::ResourceExhausted
+                ))
+            )),
+            "timeout" => assert!(matches!(
+                projected,
+                Ok(TerminalValue::Incomplete(IncompleteCause::TimedOut))
+            )),
+            _ => assert!(matches!(projected, Ok(TerminalValue::Failed))),
+        }
     });
 }
 
@@ -41,9 +45,11 @@ fn bounded_failed_check_reports_keep_both_absent_cause_shapes_failed() {
             !evidence.checks.is_empty(),
             "fixture {label} lists a failed assertion"
         );
-        assert_eq!(
-            run_terminal_value(evidence, None),
-            Ok(TerminalValue::Failed),
+        assert!(
+            matches!(
+                run_terminal_value(evidence, None),
+                Ok(TerminalValue::Failed)
+            ),
             "fixture {label}"
         );
     });
@@ -53,24 +59,32 @@ fn bounded_failed_check_reports_keep_both_absent_cause_shapes_failed() {
 #[test]
 fn bounded_five_member_batch_keeps_classifications_and_agrees_on_timeouts() {
     failure_cause::batch_failure_reports(|evidence| {
-        assert_eq!(
-            evidence
-                .iter()
-                .map(|member| run_terminal_value(member, None).unwrap())
-                .collect::<Vec<_>>(),
-            [
-                TerminalValue::Proved {
-                    basis: ProofBasis::Checks {
-                        success_checks: evidence[0].success_checks
-                    },
-                    certification: Certification::Certified
-                },
-                TerminalValue::Failed,
-                TerminalValue::Incomplete(IncompleteCause::TimedOut),
-                TerminalValue::Incomplete(IncompleteCause::TimedOut),
-                TerminalValue::Failed,
-            ]
-        );
+        let projected = evidence
+            .iter()
+            .map(|member| run_terminal_value(member, None).unwrap())
+            .collect::<Vec<_>>();
+        let [proved, failed_first, timeout_first, timeout_second, failed_second] =
+            projected.as_slice()
+        else {
+            panic!("expected five terminal projections");
+        };
+        assert!(matches!(
+            proved,
+            TerminalValue::Proved {
+                basis: ProofBasis::Checks { success_checks },
+                certification: Certification::Certified
+            } if *success_checks == evidence[0].success_checks
+        ));
+        assert!(matches!(failed_first, TerminalValue::Failed));
+        assert!(matches!(
+            timeout_first,
+            TerminalValue::Incomplete(IncompleteCause::TimedOut)
+        ));
+        assert!(matches!(
+            timeout_second,
+            TerminalValue::Incomplete(IncompleteCause::TimedOut)
+        ));
+        assert!(matches!(failed_second, TerminalValue::Failed));
         assert!(evidence[0].success_checks > 0);
     });
 }
@@ -80,16 +94,19 @@ fn bounded_five_member_batch_keeps_classifications_and_agrees_on_timeouts() {
 fn bounded_cause_changes_only_terminal_projection_and_retains_evidence() {
     failure_cause::cause_independent_classification(|status, evidence| {
         let before = evidence.clone();
-        let expected = match status {
-            "out_of_memory" => TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
-            "exit_code_64" | "cbmc_exploded" => TerminalValue::Failed,
+        let projected = run_terminal_value(evidence, None);
+        match status {
+            "out_of_memory" => assert!(matches!(
+                projected,
+                Ok(TerminalValue::Incomplete(
+                    IncompleteCause::ResourceExhausted
+                ))
+            )),
+            "exit_code_64" | "cbmc_exploded" => {
+                assert!(matches!(projected, Ok(TerminalValue::Failed)))
+            }
             _ => panic!("unexpected fixture {status}"),
-        };
-        assert_eq!(
-            run_terminal_value(evidence, None),
-            Ok(expected),
-            "fixture {status}"
-        );
+        }
         assert_eq!(evidence, &before);
     });
 }

@@ -53,6 +53,13 @@ fn context(
             },
             package_name: "composite-agreement".to_owned(),
             invocation: crate::test_invocation_ref(),
+            function_observation: Some(crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "test:pre-snapshot".to_owned(),
+                },
+            )),
             source: source(),
             dependencies: vec![],
             accounting_limits: limits(),
@@ -243,7 +250,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     assert_eq!(authenticated.native_outcome(), &Outcome::Completed(true));
     let (wire, claim, replay_limits) = authenticated.request();
     authenticated
-        .check_sent_context(&wire, replay_limits)
+        .check_sent_context(&wire, replay_limits, &mut crate::test_output_owner())
         .unwrap();
     // Supplied verified evidence is independent of native execution. This real
     // facade call supplies no generated backend proof or native pair-count credit.
@@ -256,6 +263,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
             refinement: fsl_replay::Refinement::NotExhausted,
         },
         replay_limits,
+        &mut crate::test_output_owner(),
     );
     assert!(matches!(
         report.result(),
@@ -375,7 +383,11 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     let mut changed_wire = wire;
     changed_wire.byte_provision[0].2.push(b' ');
     assert!(matches!(
-        authenticated.check_sent_context(&changed_wire, replay_limits),
+        authenticated.check_sent_context(
+            &changed_wire,
+            replay_limits,
+            &mut crate::test_output_owner(),
+        ),
         Err(CompositeBuildError::ContextMismatch)
     ));
 }

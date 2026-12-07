@@ -37,6 +37,13 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction subject using v(x: Int[0, 9]): Int[0, 10] pure { x + 1 }\n";
 
+fn scalar_output_admission() -> fsl_foundation::budget::OutputAdmission {
+    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
+        work_units: 1_000_000,
+        output_bytes: 1_000_000,
+    })
+}
+
 fn application(body: &CheckedTerm, operation: &str) -> bool {
     matches!(body, CheckedTerm::Application { operation: found, .. } if found.identity() == Some(operation))
 }
@@ -251,6 +258,13 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
             },
             package_name: "scalar-playback".to_owned(),
             invocation: crate::test_invocation_ref(),
+            function_observation: Some(crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "test:pre-snapshot".to_owned(),
+                },
+            )),
             source: source.clone(),
             dependencies: vec![],
             accounting_limits: mutant.original_scalar_limits().unwrap(),
@@ -320,20 +334,29 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
         claim: claim.clone(),
         replay_limits: limits,
     };
-    let report =
-        fsl_replay::replay_operator_parity(wire, &crate::empty_model_packages(), claim, limits);
+    let report = fsl_replay::replay_operator_parity(
+        wire,
+        &crate::empty_model_packages(),
+        claim,
+        limits,
+        &mut scalar_output_admission(),
+    );
     assert!(
         matches!(report.result(), OperatorParityResult::Diverged { .. }),
         "the mutant diverges from exact addition: {:?}",
         report.result()
     );
-    let settlement = completed.settlement(&sent, Some(&report)).unwrap();
+    let settlement = completed
+        .settlement(&sent, Some(&report), &mut scalar_output_admission())
+        .unwrap();
     assert!(matches!(
         &settlement,
         ScalarSettlement::Parity(result) if matches!(result, OperatorParityResult::Diverged { .. })
     ));
-    assert_eq!(
-        scalar_run_terminal_value(&evidence, Some(settlement)).unwrap(),
+    assert!(matches!(
+        scalar_run_terminal_value(&evidence, Some(settlement))
+            .unwrap()
+            .native_value(),
         TerminalValue::Failed
-    );
+    ));
 }

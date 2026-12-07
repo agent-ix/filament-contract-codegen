@@ -20,27 +20,46 @@ use filament_contract_model::{
     CheckedPackageRefusal, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedScalarOperandChild,
     CheckedSourceRef, ContractSourceKeyV1,
 };
+use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use fsl_replay::{
-    compile_admitted, parity_obligation, settle_verified_shadow, AdmittedCompilation,
-    AdmittedContext, AdmittedRefusal, BoundEntries, CompileUnit, CompositeEvidence,
-    CompositeIdentity, CompositeParityClaim, DependencyInput, Domain, DomainKey, EnvelopeSource,
-    EqualityOperator, FalsifiedParity, Identifier, IdentityEncodeError, NoPayload, OccurrenceKey,
-    OperandIdentity, Origin, ParityArgument, ParityPreimage, ProofBound, QualifiedName,
-    ReplayRequest, ReplayRequestRefusal, ReplayRequestWire, ReplayTarget, ReplayTargetMembers,
-    RequestTargetWire, Role, VerifiedShadow, VerifiedShadowReport, WitnessEnvelope, WitnessPacket,
-    WitnessRefusal,
+    AdmittedCompilation, AdmittedContext, AdmittedRefusal, BoundEntries, CompileUnit,
+    CompositeEvidence, CompositeIdentity, CompositeParityClaim, DependencyInput, Domain, DomainKey,
+    EnvelopeSource, EqualityOperator, FalsifiedParity, Identifier, IdentityEncodeError, NoPayload,
+    OccurrenceKey, OperandIdentity, Origin, ParityArgument, ParityPreimage, ProofBound,
+    QualifiedName, ReplayRequest, ReplayRequestRefusal, ReplayRequestWire, ReplayTarget,
+    ReplayTargetMembers, RequestTargetWire, Role, VerifiedShadow, VerifiedShadowReport,
+    WitnessEnvelope, WitnessPacket, WitnessRefusal, compile_admitted, parity_obligation,
+    settle_verified_shadow,
 };
-use fsl_replay::{replay_composite_parity, CompositeParityReport};
+use fsl_replay::{CompositeParityReport, replay_composite_parity};
 
 use super::{
     composite::{
-        composite_parity_terminal_value, verified_shadow_terminal_value, CompositeParitySettlement,
-        CompositeReportError, VerifiedShadowSettlement,
+        CompositeParitySettlement, CompositeReportError, VerifiedShadowSettlement,
+        composite_parity_terminal_value, verified_shadow_terminal_value,
     },
     function::{DependencyLockError, LockedSource, ReplayInputs},
 };
 
 const PARITY_PRODUCER: &str = "filament-contract-codegen";
+
+/// A context comparison refused either by its charged owner or by the bounded nesting guard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextComparisonRefusal {
+    /// The caller-owned output admission refused comparison work.
+    Admission(OutputAdmissionFailure),
+    /// A caller-owned nested value exceeded the bounded comparison depth.
+    NestingLimit {
+        /// The maximum number of nested values accepted by the comparison walker.
+        maximum: usize,
+    },
+}
+
+impl From<OutputAdmissionFailure> for ContextComparisonRefusal {
+    fn from(cause: OutputAdmissionFailure) -> Self {
+        Self::Admission(cause)
+    }
+}
 
 /// A pre-invocation construction refusal. No FSL report or terminal value exists on this path.
 #[derive(Debug)]
@@ -105,6 +124,8 @@ pub enum CompositeBuildError {
     PacketMismatch(CompositePacketMember),
     /// A genuine FSL report did not bind to the request actually sent.
     Report(CompositeReportError),
+    /// Owner-funded comparison of actual facade context was refused.
+    ContextFunding(ContextComparisonRefusal),
 }
 
 /// The checked parity claim member that did not match an independently supplied packet.
@@ -196,6 +217,9 @@ impl fmt::Display for CompositeBuildError {
                 )
             }
             Self::Report(cause) => cause.fmt(f),
+            Self::ContextFunding(cause) => {
+                write!(f, "original context comparison funding refused: {cause:?}")
+            }
         }
     }
 }
@@ -619,6 +643,7 @@ impl OriginalCompositeEqRequest {
     pub fn settle_verified(
         self,
         verified: VerifiedShadow,
+        output_owner: &mut OutputAdmission,
     ) -> Result<OriginalCompositeEqReport, CompositeBuildError> {
         let sent = CompositeIdentity::new(
             self.wire.obligation_identity.clone(),
@@ -634,6 +659,7 @@ impl OriginalCompositeEqRequest {
             self.claim,
             verified,
             self.replay_limits,
+            output_owner,
         );
         verified_shadow_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;
@@ -654,6 +680,7 @@ impl OriginalCompositeEqRequest {
     pub fn settle_falsified(
         self,
         falsified: FalsifiedParity,
+        output_owner: &mut OutputAdmission,
     ) -> Result<OriginalCompositeFalsifiedReport, CompositeBuildError> {
         let sent = CompositeIdentity::new(
             self.wire.obligation_identity.clone(),
@@ -669,6 +696,7 @@ impl OriginalCompositeEqRequest {
             self.claim,
             falsified,
             self.replay_limits,
+            output_owner,
         );
         composite_parity_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;
@@ -831,16 +859,16 @@ impl OriginalReplayContext {
             match CheckedPackageV2::read(compiled.package().bytes(), self.read_limits, &evidence) {
                 CheckedPackageV2ReadResult::Admitted(package) => package,
                 CheckedPackageV2ReadResult::CatalogUnavailable(cause) => {
-                    return Err(CompositeBuildError::CatalogUnavailable(cause))
+                    return Err(CompositeBuildError::CatalogUnavailable(cause));
                 }
                 CheckedPackageV2ReadResult::Refused(cause) => {
-                    return Err(CompositeBuildError::PackageRead(Box::new(cause)))
+                    return Err(CompositeBuildError::PackageRead(Box::new(cause)));
                 }
                 CheckedPackageV2ReadResult::Incomplete(cause) => {
-                    return Err(CompositeBuildError::PackageReadLimit(cause))
+                    return Err(CompositeBuildError::PackageReadLimit(cause));
                 }
                 CheckedPackageV2ReadResult::HostAllocationFailed(cause) => {
-                    return Err(CompositeBuildError::HostAllocationFailed(cause))
+                    return Err(CompositeBuildError::HostAllocationFailed(cause));
                 }
             };
         if self.original.as_ref() != recompiled.as_ref() {

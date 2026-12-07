@@ -20,6 +20,13 @@ use filament_contract_ir::kani::{
     PopulationCompleteness, ProfileSelection, ResourceBounds, SemanticFamily,
 };
 use ix_trace_rs::trace;
+
+fn output_owner() -> fsl_foundation::budget::OutputAdmission {
+    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
+        work_units: 1_000_000,
+        output_bytes: 1_000_000,
+    })
+}
 use jsonschema::{Draft, JSONSchema};
 
 use filament_contract_model::{std001_code, Std001Code};
@@ -349,12 +356,24 @@ fn tc_023_real_corpus_playback_replays_through_its_fsl_source() {
         values: 0,
     };
     let parsed = typed_playback(&playback, limits);
-    assert_eq!(
+    assert!(matches!(
         graph
-            .replay_counterexample(crate::test_invocation_ref(), &parsed, limits)
+            .replay_counterexample(
+                crate::test_invocation_ref(),
+                crate::function_source_observation(
+                    &crate::test_invocation_ref(),
+                    filament_semantic_value::value_path::ObservationIdentity {
+                        authority: "agent-ix".to_owned(),
+                        identity: "corpus:pre-snapshot".to_owned(),
+                    },
+                ),
+                &parsed,
+                limits,
+                &mut output_owner(),
+            )
             .unwrap(),
-        ReplayVerdict::Reproduced,
-    );
+        ReplayVerdict::Reproduced
+    ));
 }
 
 /// The caller parses the complete captured text; the public corpus replay entry rechecks its
@@ -386,11 +405,23 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         values: 0,
     };
     let parsed = typed_playback(&playback, limits);
-    assert_eq!(
-        case.replay_counterexample(crate::test_invocation_ref(), &parsed, limits)
-            .unwrap(),
-        ReplayVerdict::Reproduced,
-    );
+    assert!(matches!(
+        case.replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "corpus:pre-snapshot".to_owned(),
+                },
+            ),
+            &parsed,
+            limits,
+            &mut output_owner(),
+        )
+        .unwrap(),
+        ReplayVerdict::Reproduced
+    ));
     let poisoned = format!("{playback}\ntrailing captured output");
     let wider_bytes = WitnessDecodeLimits {
         bytes: poisoned.len(),
@@ -411,7 +442,19 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         "cg_witness_decode_bytes_limit"
     );
     let verdict = case
-        .replay_counterexample(crate::test_invocation_ref(), &parsed, limits)
+        .replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "corpus:pre-snapshot".to_owned(),
+                },
+            ),
+            &parsed,
+            limits,
+            &mut output_owner(),
+        )
         .expect("over-bound evidence yields a verdict");
     assert!(matches!(
         verdict,
@@ -419,9 +462,21 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         if cause.code == "cg_witness_decode_bytes_limit"
     ));
     let control = case
-        .replay_counterexample(crate::test_invocation_ref(), &parsed, wider_bytes)
+        .replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "corpus:pre-snapshot".to_owned(),
+                },
+            ),
+            &parsed,
+            wider_bytes,
+            &mut output_owner(),
+        )
         .expect("the complete source fits the byte bound");
-    assert_eq!(control, ReplayVerdict::Reproduced);
+    assert!(matches!(control, ReplayVerdict::Reproduced));
     let poisoned_value = playback.replace(
         "let concrete_vals: Vec<Vec<u8>> = vec![\n    ];",
         "let concrete_vals: Vec<Vec<u8>> = vec![\n        // 0\n        vec![0, 0, 0, 0, 0, 0, 0, 0],\n    ];",
@@ -450,7 +505,19 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         "cg_witness_decode_values_limit"
     );
     let verdict = case
-        .replay_counterexample(crate::test_invocation_ref(), &parsed, zero_values)
+        .replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "corpus:pre-snapshot".to_owned(),
+                },
+            ),
+            &parsed,
+            zero_values,
+            &mut output_owner(),
+        )
         .expect("over-bound value yields a verdict");
     assert!(matches!(
         verdict,
@@ -458,7 +525,19 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         if cause.code == "cg_witness_decode_values_limit"
     ));
     let control = case
-        .replay_counterexample(crate::test_invocation_ref(), &parsed, one_value)
+        .replay_counterexample(
+            crate::test_invocation_ref(),
+            crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "corpus:pre-snapshot".to_owned(),
+                },
+            ),
+            &parsed,
+            one_value,
+            &mut output_owner(),
+        )
         .expect("extra value yields a decode verdict");
     assert!(matches!(
         control,

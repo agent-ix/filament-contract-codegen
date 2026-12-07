@@ -35,6 +35,13 @@ const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:skeleton-spine";
 const FUNCTION: &str = "balance_never_grows";
 
+fn output_owner() -> fsl_foundation::budget::OutputAdmission {
+    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
+        work_units: 1_000_000,
+        output_bytes: 1_000_000,
+    })
+}
+
 /// The native twin of the clause over the subject: the FSL function the replay evaluates.
 fn native_source(post_balance: &str) -> String {
     format!(
@@ -92,6 +99,13 @@ fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
         decode_limits: FUNCTION_PLAYBACK_LIMITS,
         package_name: "skeleton-spine".to_owned(),
         invocation: crate::test_invocation_ref(),
+        function_observation: Some(crate::function_source_observation(
+            &crate::test_invocation_ref(),
+            filament_semantic_value::value_path::ObservationIdentity {
+                authority: "agent-ix".to_owned(),
+                identity: "test:pre-snapshot".to_owned(),
+            },
+        )),
         source: locked(IDENTITY, source.as_bytes()),
         dependencies,
         accounting_limits: UNLIMITED,
@@ -172,6 +186,7 @@ fn replay_against(
         &package.parameters(),
         |source| request_of(&package, source),
         ReplayLimits::default(),
+        &mut output_owner(),
     )
 }
 
@@ -341,6 +356,7 @@ fn tc_026_a_boolean_value_replays_as_zero_or_one() {
             &package.parameters(),
             |witness| request_of(&package, witness),
             ReplayLimits::default(),
+            &mut output_owner(),
         )
         .expect("the replay settles")
     };
@@ -369,6 +385,7 @@ fn tc_026_each_adapter_refusal_is_its_own_typed_error() {
         &parameters,
         build,
         ReplayLimits::default(),
+        &mut output_owner(),
     );
     assert!(matches!(delimiter, Err(SpineReplayError::FieldDelimiter)));
 
@@ -384,6 +401,7 @@ fn tc_026_each_adapter_refusal_is_its_own_typed_error() {
             &parameters,
             build,
             ReplayLimits::default(),
+            &mut output_owner(),
         );
         assert!(matches!(
             unsupported,
@@ -403,6 +421,7 @@ fn tc_026_each_adapter_refusal_is_its_own_typed_error() {
         &bad_node,
         build,
         ReplayLimits::default(),
+        &mut output_owner(),
     );
     assert!(matches!(transcript, Err(SpineReplayError::Transcript(_))));
 
@@ -422,6 +441,7 @@ fn tc_026_each_adapter_refusal_is_its_own_typed_error() {
             wire
         },
         ReplayLimits::default(),
+        &mut output_owner(),
     );
     assert!(matches!(refused, Err(SpineReplayError::Refused(_))));
 
@@ -443,6 +463,7 @@ fn tc_026_each_adapter_refusal_is_its_own_typed_error() {
             request_of(&package, ReplaySource::Input(input))
         },
         ReplayLimits::default(),
+        &mut output_owner(),
     );
     assert!(matches!(wrong_arm, Err(SpineReplayError::WrongArm)));
 
@@ -453,6 +474,7 @@ fn tc_026_each_adapter_refusal_is_its_own_typed_error() {
         &parameters,
         build,
         ReplayLimits::default().with_input_bytes(1),
+        &mut output_owner(),
     );
     assert!(matches!(
         reader,
@@ -628,6 +650,7 @@ fn replay_q(
         &package.parameters(),
         |source| request_of(package, source),
         ReplayLimits::default(),
+        &mut output_owner(),
     )
 }
 
@@ -810,6 +833,7 @@ fn tc_026_fsl_refuses_a_dependency_the_unit_does_not_select() {
         &package.parameters(),
         |source| request_of(&package, source),
         ReplayLimits::default(),
+        &mut output_owner(),
     )
     .expect_err("FSL refuses the unselected dependency");
     assert!(
@@ -897,10 +921,10 @@ fn tc_035_function_replay_refuses_another_proving_run_identity_before_execution(
         },
     )
     .expect("a mismatched identity is an evidence failure");
-    assert_eq!(
+    assert!(matches!(
         verdict,
         ReplayVerdict::EvidenceFailure(EvidenceFailureCause::PackageIdentity)
-    );
+    ));
     assert_eq!(calls, 0);
 }
 
@@ -993,9 +1017,10 @@ fn tc_026_an_in_domain_counterexample_the_twin_falsifies_is_reproduced() {
         &harness,
         &typed_playback(&playback(&harness, 1, 5)),
         &package,
+        &mut output_owner(),
     )
     .expect("the replay settles");
-    assert_eq!(verdict, ReplayVerdict::Reproduced);
+    assert!(matches!(verdict, ReplayVerdict::Reproduced));
 }
 
 #[trace("TC-026", "FR-016-AC-6")]
@@ -1025,10 +1050,10 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         limits.values,
     )
     .expect("the complete captured playback fits the proving-run bounds");
-    assert_eq!(
-        replay_counterexample(&harness, &parsed, &package).expect("at bounds"),
+    assert!(matches!(
+        replay_counterexample(&harness, &parsed, &package, &mut output_owner()).expect("at bounds"),
         ReplayVerdict::Reproduced
-    );
+    ));
     let mut separate = inputs(&source, Vec::new());
     separate.decode_limits = limits;
     separate.replay_limits = ReplayLimits::default().with_input_bytes(1);
@@ -1099,7 +1124,7 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         )
         .expect("the complete transcript parses under wider finite limits");
         let package = make_package(limits);
-        let verdict = replay_counterexample(&harness, &parsed, &package)
+        let verdict = replay_counterexample(&harness, &parsed, &package, &mut output_owner())
             .expect("over-bound evidence yields a verdict");
         assert!(
             matches!(
@@ -1122,10 +1147,10 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
             "{through:?}"
         );
         let wider = make_package(wider_limits);
-        let control = replay_counterexample(&harness, &parsed, &wider)
+        let control = replay_counterexample(&harness, &parsed, &wider, &mut output_owner())
             .expect("poisoned suffix produces a decode verdict");
         if code == "cg_witness_decode_bytes_limit" {
-            assert_eq!(control, ReplayVerdict::Reproduced);
+            assert!(matches!(control, ReplayVerdict::Reproduced));
         } else {
             assert!(
                 matches!(
@@ -1188,14 +1213,14 @@ fn tc_026_an_out_of_domain_counterexample_is_evidence_failure() {
         &harness,
         &typed_playback(&playback(&harness, 1, 5000)),
         &package,
+        &mut output_owner(),
     )
     .expect("the verdict is reached");
-    assert_eq!(
+    assert!(matches!(
         verdict,
-        ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Domain {
-            argument: "balance_pre".to_owned()
-        })
-    );
+        ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Domain { argument })
+            if argument == "balance_pre"
+    ));
 }
 
 /// The public replay entry point admits both endpoints of each argument's declared domain and
@@ -1226,17 +1251,17 @@ fn tc_035_public_function_domain_boundaries_stop_before_replay() {
                     wire,
                     &crate::empty_model_packages(),
                     ReplayLimits::default(),
+                    &mut output_owner(),
                 )
             },
         );
         if expected_domain_failure {
             assert_eq!(calls, 0, "{argument}={amount},{balance} reached replay");
-            assert_eq!(
+            assert!(matches!(
                 result.expect("domain failure is an evidence verdict"),
-                ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Domain {
-                    argument: argument.to_owned(),
-                })
-            );
+                ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Domain { argument: actual })
+                    if actual == argument
+            ));
         } else {
             assert_eq!(calls, 1, "{argument}={amount},{balance}: {result:?}");
             assert!(result.is_ok(), "{argument}={amount},{balance}: {result:?}");
@@ -1276,8 +1301,13 @@ fn tc_026_malformed_counterexamples_stop_at_output_or_decode() {
         (one_value, "kani_witness_arity_mismatch"),
         (short_value, "kani_witness_width_mismatch"),
     ] {
-        let verdict = replay_counterexample(&harness, &typed_playback(&transcript), &package)
-            .expect("the verdict is reached");
+        let verdict = replay_counterexample(
+            &harness,
+            &typed_playback(&transcript),
+            &package,
+            &mut output_owner(),
+        )
+        .expect("the verdict is reached");
         let ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Decode(failure)) = &verdict else {
             panic!("expected a decode failure for {transcript:?}: {verdict:?}");
         };
@@ -1293,8 +1323,13 @@ fn tc_026_a_counterexample_for_another_harness_is_never_replayed() {
     let harness = spine_identity();
     let package = compile_native_twin(&native_source(VIOLATING_TWIN), FUNCTION);
     let other = playback(&harness, 1, 5).replace(harness.harness_symbol.as_str(), "sibling");
-    let verdict = replay_counterexample(&harness, &typed_playback(&other), &package)
-        .expect("the verdict is reached");
+    let verdict = replay_counterexample(
+        &harness,
+        &typed_playback(&other),
+        &package,
+        &mut output_owner(),
+    )
+    .expect("the verdict is reached");
     assert!(
         matches!(
             &verdict,
@@ -1316,9 +1351,10 @@ fn tc_026_a_counterexample_the_twin_holds_is_evidence_failure() {
         &harness,
         &typed_playback(&playback(&harness, 1, 5)),
         &package,
+        &mut output_owner(),
     )
     .expect("the replay settles");
-    assert_eq!(verdict, not_reproduced());
+    assert_not_reproduced(verdict);
 }
 
 /// The replay verdict is a function of the exact witness values: the twin that is false only at
@@ -1334,15 +1370,15 @@ fn tc_026_the_replay_verdict_is_decided_by_the_exact_witness_values() {
             &harness,
             &typed_playback(&playback(&harness, amount, balance)),
             &package,
+            &mut output_owner(),
         )
         .expect("the replay settles")
     };
-    assert_eq!(replay(1, 5), ReplayVerdict::Reproduced);
+    assert!(matches!(replay(1, 5), ReplayVerdict::Reproduced));
     for (amount, balance) in [(0, 5), (2, 5), (1, 4), (1, 6), (5, 1)] {
-        assert_eq!(
+        assert_not_reproduced_with_context(
             replay(amount, balance),
-            not_reproduced(),
-            "({amount}, {balance}) is not the witness point"
+            &format!("({amount}, {balance}) is not the witness point"),
         );
     }
     // The independent reader agrees with the synthetic transcript's own values.
@@ -1354,15 +1390,22 @@ fn tc_026_the_replay_verdict_is_decided_by_the_exact_witness_values() {
 
 /// The verdict of a replay that ran and settled `inconclusive` because the twin holds the clause:
 /// the proving run's verdict was a violation and the replay's a success.
-fn not_reproduced() -> ReplayVerdict {
-    ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
-        settlement: WitnessSettlement::Inconclusive,
-        category: Category::Success,
-        disagreement: Some(DisagreementCause::Verdicts {
-            proved: violation(),
-            replayed: success(),
-        }),
-    })
+fn assert_not_reproduced(verdict: ReplayVerdict) {
+    assert_not_reproduced_with_context(verdict, "the violation was not reproduced");
+}
+
+fn assert_not_reproduced_with_context(verdict: ReplayVerdict, context: &str) {
+    assert!(
+        matches!(
+            &verdict,
+            ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
+                settlement: WitnessSettlement::Inconclusive,
+                category: Category::Success,
+                disagreement: Some(DisagreementCause::Verdicts { proved, replayed }),
+            }) if *proved == violation() && *replayed == success()
+        ),
+        "{context}: {verdict:?}"
+    );
 }
 
 /// The integers a Kani playback block prints, read twice and with no use of the decoder under

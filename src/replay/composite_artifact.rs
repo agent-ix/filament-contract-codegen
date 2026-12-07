@@ -11,6 +11,7 @@ use crate::core::{
     },
 };
 use filament_contract_model::{CheckedNodeId, CheckedOccurrence, CheckedPackageV2};
+use fsl_foundation::budget::OutputAdmission;
 use fsl_replay::{
     CompositeParityClaim, ParityPreimage, ReplayLimits, ReplayRequestWire, WitnessValue,
 };
@@ -213,9 +214,13 @@ impl AuthenticatedCompositeArtifact {
         &self,
         actual_wire: &ReplayRequestWire,
         actual_limits: ReplayLimits,
+        output_admission: &mut OutputAdmission,
     ) -> Result<(), CompositeBuildError> {
-        if actual_limits != self.replay_limits
-            || !super::scalar_builder::same_wire(actual_wire, self.request.wire())
+        if actual_limits != self.replay_limits {
+            return Err(CompositeBuildError::ContextMismatch);
+        }
+        if !super::scalar_builder::same_wire(actual_wire, self.request.wire(), output_admission)
+            .map_err(CompositeBuildError::ContextFunding)?
         {
             return Err(CompositeBuildError::ContextMismatch);
         }

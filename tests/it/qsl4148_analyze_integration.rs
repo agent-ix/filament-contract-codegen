@@ -5,7 +5,10 @@ use filament_contract_codegen as cg;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{analyze_items, value_item, DispositionKind, Engines, Settlement};
 use fsl_analyze::value_check::ValueRequest;
-use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
+use fsl_foundation::{
+    budget::{OutputAdmission, OutputAdmissionLimits},
+    BackendId, RequestIndex, SourceIdentity,
+};
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
 use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, Registry};
@@ -269,6 +272,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
             memory_bytes: None,
         },
         &CertificateCheckLimits::default(),
+        &mut OutputAdmission::new(OutputAdmissionLimits {
+            work_units: 1_000_000,
+            output_bytes: 1_000_000,
+        }),
         &Cancel::new(),
     )
     .expect("the Codegen run returns typed solver settlement");
@@ -276,8 +283,8 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         panic!("the unsatisfiable query settles through FSL: {settled:?}");
     };
     assert!(matches!(
-        settlement.terminal,
-        fsl_replay::TerminalValue::Proved { .. }
+        settlement.terminal(),
+        &fsl_replay::TerminalValue::Proved { .. }
     ));
     assert!(
         !settlement.queries.is_empty(),
@@ -313,9 +320,13 @@ impl fsl_analyze::provider::ExternalProvider for CountingValueProvider {
         &self,
         request: &fsl_analyze::provider::ProviderRequest<'_>,
         _cancel: &filament_exact::Cancel,
-    ) -> Vec<fsl_analyze::provider::ProviderAnswer> {
+        _output_admission: &mut fsl_foundation::budget::OutputAdmission,
+    ) -> Result<
+        Vec<fsl_analyze::provider::ProviderAnswer>,
+        fsl_foundation::budget::OutputAdmissionFailure,
+    > {
         self.0.fetch_add(1, Ordering::SeqCst);
-        request
+        Ok(request
             .targets()
             .iter()
             .enumerate()
@@ -326,7 +337,7 @@ impl fsl_analyze::provider::ExternalProvider for CountingValueProvider {
                 )
                 .expect("an ordinary verdict answer is well formed")
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -468,7 +479,9 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
         vec![item],
         &filament_exact::Cancel::new(),
         fsl_replay::CertificationPolicy::AdmitAny,
-    );
+        &mut crate::test_output_owner(),
+    )
+    .expect("FSL accepts the request-owned analyze budget");
     let Settlement::Disposed(settled) = &records[0].settlement else {
         panic!("requires-bound must stop before value evaluation");
     };
@@ -553,9 +566,13 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
         &self,
         request: &fsl_analyze::provider::ProviderRequest<'_>,
         cancel: &filament_exact::Cancel,
-    ) -> Vec<fsl_analyze::provider::ProviderAnswer> {
+        _output_admission: &mut fsl_foundation::budget::OutputAdmission,
+    ) -> Result<
+        Vec<fsl_analyze::provider::ProviderAnswer>,
+        fsl_foundation::budget::OutputAdmissionFailure,
+    > {
         self.0.fetch_add(1, Ordering::SeqCst);
-        request
+        Ok(request
             .targets()
             .iter()
             .enumerate()
@@ -586,7 +603,7 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
                 )
                 .expect("an ordinary verdict answer is well formed")
             })
-            .collect()
+            .collect())
     }
 }
 

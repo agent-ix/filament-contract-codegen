@@ -368,6 +368,13 @@ fn graph_inputs_for<'a>(
             decode_limits: UNBOUNDED,
             package_name: "graph".to_owned(),
             invocation: crate::test_invocation_ref(),
+            function_observation: Some(crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "test:pre-snapshot".to_owned(),
+                },
+            )),
             source: LockedSource {
                 authority: AUTHORITY.to_owned(),
                 identity: UNIT.to_owned(),
@@ -461,26 +468,21 @@ fn relationship(name: &str) -> String {
 
 pub(crate) fn settled(
     result: &fsl_replay::StateClauseReplayResult,
-) -> (WitnessSettlement, Category, Option<DisagreementCause>) {
+) -> (WitnessSettlement, Category, Option<&DisagreementCause>) {
     let ReplayResult::Witness(arm) = result.result() else {
         panic!("the invariant envelope is on the witness arm");
     };
-    (
-        arm.settlement(),
-        arm.category(),
-        arm.disagreement().cloned(),
-    )
+    (arm.settlement(), arm.category(), arm.disagreement())
 }
 
 pub(crate) fn assert_reproduced(result: &fsl_replay::StateClauseReplayResult) {
+    let (settlement, category, cause) = settled(result);
     assert_eq!(
-        settled(result),
-        (
-            WitnessSettlement::ReproducedWithEvaluatedWitness,
-            Category::Violation,
-            None
-        )
+        settlement,
+        WitnessSettlement::ReproducedWithEvaluatedWitness
     );
+    assert_eq!(category, Category::Violation);
+    assert!(cause.is_none());
 }
 
 /// The authored clause holds on the replayed graph: the harness and the clause disagree.
@@ -769,10 +771,14 @@ fn the_reverse_direction_and_a_non_unique_end_reach_the_snapshot() {
             instances[0]["target"]["key"],
             if forward { "n1" } else { "n0" }
         );
-        results.push(settled(&replay.replay().expect("FSL settles")));
+        let result = replay.replay().expect("FSL settles");
+        let (settlement, category, cause) = settled(&result);
+        assert!(cause.is_none());
+        results.push((settlement, category));
     }
     // A cycle reaches itself in either direction: the same violation.
-    assert_eq!(results[0], results[1]);
+    assert_eq!(results[0].0, results[1].0);
+    assert_eq!(results[0].1, results[1].1);
     assert_eq!(results[0].1, Category::Violation);
 
     let authored = self::authored("not reaches(self, self, litter)", 3);

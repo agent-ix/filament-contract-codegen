@@ -83,6 +83,13 @@ fn fixture_in(
             },
             package_name: "composite-agreement".to_owned(),
             invocation: crate::test_invocation_ref(),
+            function_observation: Some(crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "test:pre-snapshot".to_owned(),
+                },
+            )),
             source: source(),
             dependencies: vec![],
             accounting_limits: limits(work),
@@ -212,6 +219,7 @@ fn settle_with(
             refinement,
         },
         None,
+        &mut crate::test_output_owner(),
     )
 }
 
@@ -251,24 +259,24 @@ fn tc_048_a_verified_shadow_settles_through_fsl_by_refinement_and_coverage() {
     let fx = fixture_default();
     let verified = |checks, refinement| settle(&fx, KaniRunOutcome::Verified, checks, refinement);
     let covered = verified(5, EXHAUSTIVE);
-    assert_eq!(covered.terminal, proved(5));
+    crate::assert_terminal_value_eq!(covered.terminal, proved(5));
     assert_eq!(covered.route, ShadowRoute::Parity);
     assert!(matches!(covered.report, Some(ParityReport::Verified(_))));
-    assert_eq!(verified(5, SAMPLED).terminal, TerminalValue::Tested);
-    assert_eq!(verified(5, None).terminal, TerminalValue::Tested);
-    assert_eq!(
+    crate::assert_terminal_value_eq!(verified(5, SAMPLED).terminal, TerminalValue::Tested);
+    crate::assert_terminal_value_eq!(verified(5, None).terminal, TerminalValue::Tested);
+    crate::assert_terminal_value_eq!(
         verified(5, Some(RefinementSummary::ReachedCeiling)).terminal,
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
     for refinement in [EXHAUSTIVE, SAMPLED, None] {
-        assert_eq!(
+        crate::assert_terminal_value_eq!(
             verified(0, refinement).terminal,
             proved(0),
             "{refinement:?}: zero checks stay the vacuous record"
         );
     }
     // A ceiling wins over zero checks.
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         verified(0, Some(RefinementSummary::ReachedCeiling)).terminal,
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
@@ -297,7 +305,7 @@ fn tc_048_a_tightened_drawn_range_does_not_cover_the_declared_one() {
     );
     let settled =
         settle_with(&fx, &tight, KaniRunOutcome::Verified, 5, EXHAUSTIVE).expect("settles");
-    assert_eq!(settled.terminal, TerminalValue::Tested);
+    crate::assert_terminal_value_eq!(settled.terminal, TerminalValue::Tested);
 }
 
 /// FR-029-AC-24: a retained refinement disagreement is `Failed` for every backend outcome, zero
@@ -338,7 +346,7 @@ fn tc_048_a_retained_disagreement_fails_every_backend_outcome() {
     ];
     for (outcome, checks) in outcomes {
         let settled = settle(&fx, outcome.clone(), checks, disagreed);
-        assert_eq!(settled.terminal, TerminalValue::Failed, "{outcome:?}");
+        crate::assert_terminal_value_eq!(settled.terminal, TerminalValue::Failed, "{outcome:?}");
         assert_eq!(settled.route, ShadowRoute::Parity, "{outcome:?}");
     }
     // An operand outside its declared range (`b: 12`, declared `Int[0, 2]`) does not hide it.
@@ -349,13 +357,13 @@ fn tc_048_a_retained_disagreement_fails_every_backend_outcome() {
             &[low, flags(true, 1, 1, 0)].concat(),
         ),
     };
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         settle(&fx, falsified.clone(), 0, disagreed).terminal,
         TerminalValue::Failed
     );
     // Without the disagreement the same playback is a CG defect of the decode, also `Failed`.
     let defect = settle(&fx, falsified, 0, None);
-    assert_eq!(defect.terminal, TerminalValue::Failed);
+    crate::assert_terminal_value_eq!(defect.terminal, TerminalValue::Failed);
     assert_eq!(defect.route, ShadowRoute::DecodeDefect);
     assert!(defect.defect.is_some() && defect.report.is_none());
 }
@@ -412,7 +420,7 @@ fn tc_048_a_shadow_inconclusive_outcome_maps_through_the_ordinary_rows() {
     ] {
         for (outcome, expected) in &cases {
             let settled = settle(&fx, outcome.clone(), 3, refinement);
-            assert_eq!(settled.terminal, *expected, "{outcome:?} {refinement:?}");
+            crate::assert_terminal_value(&settled.terminal, expected);
             assert_eq!(settled.route, ShadowRoute::Ordinary);
             assert!(settled.report.is_none());
         }
@@ -432,15 +440,16 @@ fn tc_048_a_shadow_inconclusive_outcome_maps_through_the_ordinary_rows() {
             refinement: None,
         },
         None,
+        &mut crate::test_output_owner(),
     )
     .unwrap();
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         settled.terminal,
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
     // A verified shadow never reads as the ordinary production `Proved` (FR-028-AC-17): its value
     // is FSL's, so a sampled refinement over a verified run is `Tested`.
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         settle(&fx, KaniRunOutcome::Verified, 5, SAMPLED).terminal,
         TerminalValue::Tested
     );
@@ -494,7 +503,8 @@ fn tc_048_a_harness_of_another_claim_refuses_with_no_value() {
                 evidence: &evidence,
                 refinement: EXHAUSTIVE,
             },
-            None
+            None,
+            &mut crate::test_output_owner()
         ),
         Err(CompositeShadowError::Build(_))
     ));
@@ -607,6 +617,7 @@ fn falsify(
             refinement,
         },
         driver,
+        &mut crate::test_output_owner(),
     )
 }
 
@@ -655,7 +666,7 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
         Some(&driver(lying, completed(false, 0))),
     )
     .unwrap();
-    assert_eq!(probe.terminal, TerminalValue::Failed);
+    crate::assert_terminal_value_eq!(probe.terminal, TerminalValue::Failed);
     let CompositeParityResult::Diverged { exact, .. } = result_of(&probe) else {
         panic!("diverged, not {:?}", result_of(&probe));
     };
@@ -708,7 +719,7 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
             }),
         )
         .unwrap();
-        assert_eq!(settled.terminal, TerminalValue::Failed);
+        crate::assert_terminal_value_eq!(settled.terminal, TerminalValue::Failed);
         assert!(matches!(
             result_of(&settled),
             CompositeParityResult::GeneratedFault { .. }
@@ -723,7 +734,7 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
         Some(&driver(exact, completed(exact.equal, exact.pair_count))),
     )
     .unwrap();
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         ceiling.terminal,
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
@@ -736,11 +747,14 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
 
     // F-1: a retained disagreement settles first, with no driver evidence at all.
     let disagreed = falsify(&fx, &outcome, Some(RefinementSummary::Disagreed), None).unwrap();
-    assert_eq!(disagreed.terminal, TerminalValue::Failed);
+    crate::assert_terminal_value_eq!(disagreed.terminal, TerminalValue::Failed);
 
     // Nothing is a refutation.
     for settled in [&probe, &agreeing, &counted, &ceiling, &disagreed] {
-        assert_ne!(settled.terminal, TerminalValue::Refuted);
+        assert!(!matches!(
+            settled.terminal.native_value(),
+            TerminalValue::Refuted
+        ));
     }
 }
 
@@ -770,7 +784,7 @@ fn tc_048_the_original_accounting_limit_stops_the_settlement_at_its_stage() {
         }),
     )
     .unwrap();
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         settled.terminal,
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
@@ -843,7 +857,7 @@ fn tc_048_the_native_observation_is_tied_to_the_authenticated_artifact() {
     ));
     // The same checks do not run ahead of a retained disagreement.
     let disagreed = falsify(&fx, &outcome, Some(RefinementSummary::Disagreed), None).unwrap();
-    assert_eq!(disagreed.terminal, TerminalValue::Failed);
+    crate::assert_terminal_value_eq!(disagreed.terminal, TerminalValue::Failed);
     // The healthy driver evidence settles.
     assert!(falsify(&fx, &outcome, EXHAUSTIVE, Some(&with(&artifact, observed))).is_ok());
 }
@@ -892,9 +906,10 @@ fn tc_048_the_evidence_of_another_harness_refuses_with_no_value() {
                 refinement: EXHAUSTIVE,
             },
             None,
+            &mut crate::test_output_owner(),
         )
     };
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         run(&|_| {}).unwrap().terminal,
         proved(5),
         "the own run settles"
@@ -1107,7 +1122,7 @@ fn tc_048_a_cancelled_run_takes_the_ordinary_row_even_with_a_retained_disagreeme
     ] {
         for refinement in [None, EXHAUSTIVE, Some(RefinementSummary::Disagreed)] {
             let settled = settle(&fx, KaniRunOutcome::Cancelled { source }, 0, refinement);
-            assert_eq!(
+            crate::assert_terminal_value_eq!(
                 settled.terminal,
                 TerminalValue::Incomplete(IncompleteCause::Cancelled { source: cause }),
                 "{refinement:?}"

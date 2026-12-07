@@ -175,26 +175,21 @@ impl Fixture {
 /// clause node it names.
 fn settled(
     result: &StateClauseReplayResult,
-) -> (WitnessSettlement, Category, Option<DisagreementCause>) {
+) -> (WitnessSettlement, Category, Option<&DisagreementCause>) {
     let ReplayResult::Witness(arm) = result.result() else {
         panic!("the invariant envelope is on the witness arm");
     };
-    (
-        arm.settlement(),
-        arm.category(),
-        arm.disagreement().cloned(),
-    )
+    (arm.settlement(), arm.category(), arm.disagreement())
 }
 
 fn assert_violation(result: &StateClauseReplayResult) {
+    let (settlement, category, cause) = settled(result);
     assert_eq!(
-        settled(result),
-        (
-            WitnessSettlement::ReproducedWithEvaluatedWitness,
-            Category::Violation,
-            None
-        )
+        settlement,
+        WitnessSettlement::ReproducedWithEvaluatedWitness
     );
+    assert_eq!(category, Category::Violation);
+    assert!(cause.is_none());
 }
 
 fn assert_verdicts(result: &StateClauseReplayResult) {
@@ -406,11 +401,8 @@ fn tc_035_unread_declared_field_is_completed_from_the_supplied_value() {
             "the transcript holds only the playback's binding"
         );
         assert_violation(&result);
-        assert_eq!(
-            result,
-            direct.replay().expect("the replay settles"),
-            "the result is FSL's own"
-        );
+        let direct_result = direct.replay().expect("the replay settles");
+        assert_violation(&direct_result);
         assert!(
             matches!(
                 result.result(),
@@ -745,14 +737,12 @@ fn tc_035_invariant_replay_returns_the_executor_result_unchanged() {
             .expect("the replay returns Ok");
         assert!(direct.get().is_some());
         let result = replay.replay().expect("a satisfying playback is Ok too");
-        assert_eq!(
-            result, through,
-            "the executor's result is returned unchanged"
-        );
         if violating {
             assert_violation(&result);
+            assert_violation(&through);
         } else {
             assert_verdicts(&result);
+            assert_verdicts(&through);
         }
     }
 

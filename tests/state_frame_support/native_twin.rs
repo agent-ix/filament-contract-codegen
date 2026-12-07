@@ -2295,6 +2295,7 @@ impl Twin {
             decode_limits: unbounded_decode_limits(),
             package_name: self.identity.to_owned(),
             invocation: crate::test_invocation_ref(),
+            function_observation: None,
             source: LockedSource {
                 authority: AUTHORITY.to_owned(),
                 identity: self.identity.to_owned(),

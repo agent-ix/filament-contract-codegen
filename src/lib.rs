@@ -78,6 +78,47 @@ pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
     }
 }
 
+/// Builds the invocation and pre-snapshot inputs used by function replay unit fixtures.
+#[cfg(test)]
+pub(crate) fn function_source_observation(
+    invocation: &fsl_replay::InvocationDocumentRef,
+    identity: filament_semantic_value::value_path::ObservationIdentity,
+) -> FunctionSourceObservation {
+    let invocation_document = serde_json::json!({
+        "format": "filament.state.invocation/v1",
+        "identity": {
+            "authority": invocation.authority,
+            "identity": invocation.identity,
+            "revision_namespace": invocation.revision_namespace,
+            "revision": invocation.revision,
+        },
+        "context": "test:context",
+        "operation": "test:function",
+        "self": {"population": "test:population", "key": "test:self"},
+        "pre": {"identity": {"authority": identity.authority, "identity": identity.identity}},
+        "post": {"identity": {"authority": "agent-ix", "identity": "test:post-snapshot"}},
+        "parameters": {},
+        "result": null,
+        "created": [],
+        "deleted": [],
+    })
+    .to_string()
+    .into_bytes();
+    let pre_snapshot_document = serde_json::json!({
+        "format": "filament.state.snapshot/v1",
+        "identity": {"authority": identity.authority, "identity": identity.identity},
+        "observation": "pre",
+        "populations": [],
+    })
+    .to_string()
+    .into_bytes();
+    FunctionSourceObservation {
+        identity,
+        invocation_document,
+        pre_snapshot_document,
+    }
+}
+
 // The replay subsystem.
 mod replay;
 // The evidence subsystem.
@@ -396,8 +437,9 @@ pub use replay::composite::{
     CompositeReportError, VerifiedShadowSettlement,
 };
 pub use replay::composite_builder::{
-    CompositeBuildError, CompositePacketMember, OriginalCompositeEqContext,
-    OriginalCompositeEqReport, OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport,
+    CompositeBuildError, CompositePacketMember, ContextComparisonRefusal,
+    OriginalCompositeEqContext, OriginalCompositeEqReport, OriginalCompositeEqRequest,
+    OriginalCompositeFalsifiedReport,
 };
 pub use replay::composite_leaves::{
     decode_composite_falsification, rebuild_composite_operands, reconstruct_composite_operands,
@@ -415,9 +457,9 @@ pub use replay::frame::{
 pub use replay::function::{
     replay_counterexample, replay_counterexample_through, replay_enum_witness,
     replay_falsification, replay_float_witness, DependencyLock, DependencyLockError,
-    EvidenceFailureCause, FunctionPacketError, LockedSource, PacketClaimMember, ProvidedDocument,
-    ReplayClocks, ReplayInputs, ReplayPackage, ReplayPackageError, ReplayParameter, ReplayVerdict,
-    SpineReplayError,
+    EvidenceFailureCause, FunctionPacketError, FunctionSourceObservation, LockedSource,
+    PacketClaimMember, ProvidedDocument, ReplayClocks, ReplayInputs, ReplayPackage,
+    ReplayPackageError, ReplayParameter, ReplayVerdict, SpineReplayError,
 };
 pub use replay::obligation::ObligationIdentityError;
 pub use replay::scalar::{
