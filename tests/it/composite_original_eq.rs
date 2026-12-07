@@ -94,6 +94,7 @@ fn inputs(source: &str) -> ReplayInputs {
         decode_limits: crate::unbounded_decode_limits(),
         package_name: "original-eq".to_owned(),
         invocation: crate::test_invocation_ref(),
+        observation: Some(crate::test_observation_identity()),
         source: LockedSource {
             authority: "test".to_owned(),
             identity: "original-eq.native".to_owned(),
@@ -400,7 +401,9 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
         success_checks: 1,
         refinement: Refinement::NotExhausted,
     };
-    let report = request.settle_verified(verified).unwrap();
+    let report = request
+        .settle_verified(verified, &mut crate::fixture_output_admission())
+        .unwrap();
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.sent().harness_bounds, bounds);
     assert_eq!(report.sent().limits, limits());
@@ -484,10 +487,13 @@ fn original_literal_operands_retain_graph_children_and_empty_bounds() {
         }
         assert_eq!(measured_literals, literals);
         let report = baseline
-            .settle_verified(VerifiedShadow {
-                success_checks: 1,
-                refinement: Refinement::NotExhausted,
-            })
+            .settle_verified(
+                VerifiedShadow {
+                    success_checks: 1,
+                    refinement: Refinement::NotExhausted,
+                },
+                &mut crate::fixture_output_admission(),
+            )
             .unwrap();
         assert!(matches!(
             report.settlement().unwrap().result(),
@@ -532,10 +538,13 @@ fn original_ne_parameter_operands_keep_order_and_operator() {
     );
     let obligation = parity_obligation(request.preimage()).unwrap();
     let report = request
-        .settle_verified(VerifiedShadow {
-            success_checks: 1,
-            refinement: Refinement::NotExhausted,
-        })
+        .settle_verified(
+            VerifiedShadow {
+                success_checks: 1,
+                refinement: Refinement::NotExhausted,
+            },
+            &mut crate::fixture_output_admission(),
+        )
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     assert_eq!(report.sent().obligation, obligation);
@@ -572,10 +581,13 @@ fn original_ne_literal_operand_keeps_empty_bounds() {
     };
     assert!(entries.entries().is_empty());
     let report = request
-        .settle_verified(VerifiedShadow {
-            success_checks: 1,
-            refinement: Refinement::NotExhausted,
-        })
+        .settle_verified(
+            VerifiedShadow {
+                success_checks: 1,
+                refinement: Refinement::NotExhausted,
+            },
+            &mut crate::fixture_output_admission(),
+        )
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     assert_eq!(report.report().claim(), report.sent());
@@ -717,10 +729,13 @@ fn self_comparison_keeps_two_positional_arguments() {
         request.preimage().arguments[1].identity
     );
     let report = request
-        .settle_verified(VerifiedShadow {
-            success_checks: 1,
-            refinement: Refinement::NotExhausted,
-        })
+        .settle_verified(
+            VerifiedShadow {
+                success_checks: 1,
+                refinement: Refinement::NotExhausted,
+            },
+            &mut crate::fixture_output_admission(),
+        )
         .unwrap();
     assert!(matches!(
         report.settlement().unwrap().result(),
@@ -763,10 +778,13 @@ fn original_ne_literal_literal_keeps_two_empty_bounds_children() {
         request.preimage().arguments[1].identity
     );
     let report = request
-        .settle_verified(VerifiedShadow {
-            success_checks: 1,
-            refinement: Refinement::NotExhausted,
-        })
+        .settle_verified(
+            VerifiedShadow {
+                success_checks: 1,
+                refinement: Refinement::NotExhausted,
+            },
+            &mut crate::fixture_output_admission(),
+        )
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     assert_eq!(
@@ -854,10 +872,13 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
             .all(|entry| matches!(entry.domain(), DomainKey::Node { .. })));
     }
     let report = request
-        .settle_verified(VerifiedShadow {
-            success_checks: 1,
-            refinement: Refinement::NotExhausted,
-        })
+        .settle_verified(
+            VerifiedShadow {
+                success_checks: 1,
+                refinement: Refinement::NotExhausted,
+            },
+            &mut crate::fixture_output_admission(),
+        )
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     assert_eq!(
@@ -1404,10 +1425,13 @@ fn another_functions_node_reaches_binding_checked_fsl_refusal() {
         .unwrap();
     let obligation = parity_obligation(request.preimage()).unwrap();
     let report = request
-        .settle_verified(VerifiedShadow {
-            success_checks: 1,
-            refinement: Refinement::Disagreed,
-        })
+        .settle_verified(
+            VerifiedShadow {
+                success_checks: 1,
+                refinement: Refinement::Disagreed,
+            },
+            &mut crate::fixture_output_admission(),
+        )
         .unwrap();
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.report().claim(), report.sent());
@@ -1472,10 +1496,13 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
         .unwrap();
     let obligation = parity_obligation(request.preimage()).unwrap();
     let report = request
-        .settle_verified(VerifiedShadow {
-            success_checks: 1,
-            refinement: Refinement::Disagreed,
-        })
+        .settle_verified(
+            VerifiedShadow {
+                success_checks: 1,
+                refinement: Refinement::Disagreed,
+            },
+            &mut crate::fixture_output_admission(),
+        )
         .unwrap();
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.sent().harness_bounds, bounds);
@@ -1770,7 +1797,9 @@ fn retained_context_kr_families_preserve_complete_request_outputs_and_refused_si
             } else {
                 expected_across_request_counts = Some(expected_in_context);
             }
-            println!("retained composite baseline K={requests} R={unrelated} G={graph_nodes}: Eq/Ne outputs, original package identities and typed refused siblings preserved");
+            println!(
+                "retained composite baseline K={requests} R={unrelated} G={graph_nodes}: Eq/Ne outputs, original package identities and typed refused siblings preserved"
+            );
         }
     }
 }

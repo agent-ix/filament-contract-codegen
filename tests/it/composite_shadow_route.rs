@@ -10,11 +10,12 @@ use super::composite_shadow::{entry, item_of, parameter_nodes, FLAGS_EQUAL};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
     generate_composite_shadow, parse_assertion_playback, proof_strength,
-    reconstruct_composite_operands, refinement_state, settle_composite_shadow,
-    shadow_harness_bounds, CompositeDriverObservation, CompositeShadowError,
-    CompositeShadowSettlement, DriverFalsification, KaniInconclusiveReason, KaniRunOutcome,
-    KaniShadowHarness, LockedSource, ParityReport, ProofSubject, RefinementClass,
-    RefinementSummary, ReplayInputs, ShadowClaim, ShadowOperand, ShadowRoute, WitnessDecodeLimits,
+    reconstruct_composite_operands, refinement_state,
+    settle_composite_shadow as settle_composite_shadow_with_owner, shadow_harness_bounds,
+    CompositeDriverObservation, CompositeShadowError, CompositeShadowSettlement,
+    DriverFalsification, KaniInconclusiveReason, KaniRunOutcome, KaniShadowHarness, LockedSource,
+    ParityReport, ProofSubject, RefinementClass, RefinementSummary, ReplayInputs, ShadowClaim,
+    ShadowOperand, ShadowRoute, WitnessDecodeLimits,
 };
 use filament_contract_codegen::{KaniExecutionEvidence, SymbolicArgumentBounds, SymbolicBounds};
 use filament_contract_model::{CheckedNodeId, CheckedOccurrence, CheckedPackageReadLimits};
@@ -26,6 +27,14 @@ use fsl_replay::{
 };
 use ix_trace_rs::trace;
 use std::collections::BTreeMap;
+
+fn settle_composite_shadow(
+    claim: &ShadowClaim<'_>,
+    run: &filament_contract_codegen::ShadowRun<'_>,
+    driver: Option<&DriverFalsification<'_>>,
+) -> Result<CompositeShadowSettlement, CompositeShadowError> {
+    settle_composite_shadow_with_owner(claim, run, driver, &mut crate::fixture_output_admission())
+}
 
 pub(super) struct Fixture {
     pub(super) corpus: Corpus,
@@ -83,6 +92,7 @@ fn fixture_in(
             },
             package_name: "composite-agreement".to_owned(),
             invocation: crate::test_invocation_ref(),
+            observation: Some(crate::test_observation_identity()),
             source: source(),
             dependencies: vec![],
             accounting_limits: limits(work),

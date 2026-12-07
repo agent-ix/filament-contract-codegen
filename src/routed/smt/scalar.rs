@@ -12,13 +12,13 @@ use std::{
 };
 
 use filament_exact::Cancel;
-use fsl_foundation::RequestIndex;
 use fsl_foundation::budget::OutputAdmission;
+use fsl_foundation::RequestIndex;
 use ix_trace_rs::implements;
 
 use super::{
-    ProcessLimits, ProcessRun, SolverRunError, SolverStatus, captured_alethe_proof, next_attempt,
-    run_query_bytes,
+    captured_alethe_proof, next_attempt, run_query_bytes, ProcessLimits, ProcessRun,
+    SolverRunError, SolverStatus,
 };
 
 /// FSL's authenticated provider item/target selection and encoded query.
@@ -55,7 +55,6 @@ impl<'selection, 'request> ScalarInvocationSelection<'selection, 'request> {
 }
 
 /// Why Codegen could not prepare an FSL-authenticated scalar query.
-#[derive(Debug)]
 pub enum ScalarQueryPreparationError<'selection, 'request> {
     /// The provider request could not authenticate the selected item and target.
     Selection(fsl_analyze::provider::ScalarQuerySelectionRefusal),
@@ -66,6 +65,18 @@ pub enum ScalarQueryPreparationError<'selection, 'request> {
         /// FSL's exact typed refusal.
         refusal: fsl_analyze::provider::ScalarQueryEncodingRefusal,
     },
+}
+
+impl fmt::Debug for ScalarQueryPreparationError<'_, '_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Selection(refusal) => formatter.debug_tuple("Selection").field(refusal).finish(),
+            Self::Encoding { refusal, .. } => formatter
+                .debug_struct("Encoding")
+                .field("refusal", refusal)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl fmt::Display for ScalarQueryPreparationError<'_, '_> {

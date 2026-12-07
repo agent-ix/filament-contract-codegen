@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
@@ -105,6 +106,8 @@ pub enum CompositeBuildError {
     PacketMismatch(CompositePacketMember),
     /// A genuine FSL report did not bind to the request actually sent.
     Report(CompositeReportError),
+    /// Owner-funded comparison of actual facade context was refused.
+    ContextFunding(OutputAdmissionFailure),
 }
 
 /// The checked parity claim member that did not match an independently supplied packet.
@@ -196,6 +199,9 @@ impl fmt::Display for CompositeBuildError {
                 )
             }
             Self::Report(cause) => cause.fmt(f),
+            Self::ContextFunding(cause) => {
+                write!(f, "composite context comparison refused: {cause:?}")
+            }
         }
     }
 }
@@ -619,6 +625,7 @@ impl OriginalCompositeEqRequest {
     pub fn settle_verified(
         self,
         verified: VerifiedShadow,
+        output_admission: &mut OutputAdmission,
     ) -> Result<OriginalCompositeEqReport, CompositeBuildError> {
         let sent = CompositeIdentity::new(
             self.wire.obligation_identity.clone(),
@@ -634,6 +641,7 @@ impl OriginalCompositeEqRequest {
             self.claim,
             verified,
             self.replay_limits,
+            output_admission,
         );
         verified_shadow_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;
@@ -654,6 +662,7 @@ impl OriginalCompositeEqRequest {
     pub fn settle_falsified(
         self,
         falsified: FalsifiedParity,
+        output_admission: &mut OutputAdmission,
     ) -> Result<OriginalCompositeFalsifiedReport, CompositeBuildError> {
         let sent = CompositeIdentity::new(
             self.wire.obligation_identity.clone(),
@@ -669,6 +678,7 @@ impl OriginalCompositeEqRequest {
             self.claim,
             falsified,
             self.replay_limits,
+            output_admission,
         );
         composite_parity_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;
@@ -831,16 +841,16 @@ impl OriginalReplayContext {
             match CheckedPackageV2::read(compiled.package().bytes(), self.read_limits, &evidence) {
                 CheckedPackageV2ReadResult::Admitted(package) => package,
                 CheckedPackageV2ReadResult::CatalogUnavailable(cause) => {
-                    return Err(CompositeBuildError::CatalogUnavailable(cause))
+                    return Err(CompositeBuildError::CatalogUnavailable(cause));
                 }
                 CheckedPackageV2ReadResult::Refused(cause) => {
-                    return Err(CompositeBuildError::PackageRead(Box::new(cause)))
+                    return Err(CompositeBuildError::PackageRead(Box::new(cause)));
                 }
                 CheckedPackageV2ReadResult::Incomplete(cause) => {
-                    return Err(CompositeBuildError::PackageReadLimit(cause))
+                    return Err(CompositeBuildError::PackageReadLimit(cause));
                 }
                 CheckedPackageV2ReadResult::HostAllocationFailed(cause) => {
-                    return Err(CompositeBuildError::HostAllocationFailed(cause))
+                    return Err(CompositeBuildError::HostAllocationFailed(cause));
                 }
             };
         if self.original.as_ref() != recompiled.as_ref() {

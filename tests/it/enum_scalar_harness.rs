@@ -609,6 +609,7 @@ fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
             },
             package_name: "admitted-enums".to_owned(),
             invocation: crate::test_invocation_ref(),
+            observation: Some(crate::test_observation_identity()),
             source: filament_contract_codegen::LockedSource {
                 authority: "test".to_owned(),
                 identity: "admitted-enums.native".to_owned(),
@@ -662,6 +663,7 @@ fn owner_result(function: &str, draws: &[i64]) -> (filament_contract_codegen::En
         &owner_package(function),
         &owner_declaration(&corpus, &generated),
         &witness,
+        &mut crate::fixture_output_admission(),
     )
     .expect("the owner route evaluates the members");
     (witness, owner)
@@ -704,6 +706,7 @@ fn a_member_the_owner_does_not_declare_is_refused_by_the_owner_route() {
         &owner_package("lt"),
         &owner_declaration(&corpus, &generated),
         &witness,
+        &mut crate::fixture_output_admission(),
     );
     assert!(refusal.is_err(), "{refusal:?}");
 }
@@ -1080,6 +1083,7 @@ fn kani_a_falsifying_counterexample_replays_through_the_owner_route() {
         &owner_package("lt"),
         &owner_declaration(&corpus, &generated),
         &witness,
+        &mut crate::fixture_output_admission(),
     )
     .expect("the owner route evaluates the members");
     assert!(

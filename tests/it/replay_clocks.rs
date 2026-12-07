@@ -67,6 +67,7 @@ fn inputs(program: &str, with_library: bool, clocks: ReplayClocks) -> ReplayInpu
         },
         package_name: "clocks".to_owned(),
         invocation: crate::test_invocation_ref(),
+        observation: Some(crate::test_observation_identity()),
         source: locked(PROGRAM_ID, program),
         dependencies: if with_library {
             vec![DependencyLock {

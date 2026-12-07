@@ -497,6 +497,7 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
             refinement: None,
         },
         None,
+        &mut crate::fixture_output_admission(),
     )
     .unwrap();
     eprintln!("ROUTE verified -> {:?}", settled.terminal);
@@ -546,7 +547,13 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
             pair_count,
         })),
     };
-    let probe = settle_composite_shadow(&fx.claim(), &run, Some(&driver(0))).unwrap();
+    let probe = settle_composite_shadow(
+        &fx.claim(),
+        &run,
+        Some(&driver(0)),
+        &mut crate::fixture_output_admission(),
+    )
+    .unwrap();
     let CompositeParityResult::Diverged { exact, shadow, .. } = result_of(&probe) else {
         panic!("diverged, not {:?}", result_of(&probe));
     };
@@ -557,8 +564,13 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
     assert!(!exact.equal && shadow.equal);
     assert_eq!(probe.terminal, TerminalValue::Failed);
     let exact = *exact;
-    let counted =
-        settle_composite_shadow(&fx.claim(), &run, Some(&driver(exact.pair_count))).unwrap();
+    let counted = settle_composite_shadow(
+        &fx.claim(),
+        &run,
+        Some(&driver(exact.pair_count)),
+        &mut crate::fixture_output_admission(),
+    )
+    .unwrap();
     assert!(matches!(
         result_of(&counted),
         CompositeParityResult::Diverged { .. }

@@ -22,6 +22,7 @@ use filament_contract_model::{
     CheckedCompositeOperandDomain, CheckedNodeId, CheckedOccurrence, CheckedScalarOperandChild,
 };
 use filament_exact::Outcome;
+use fsl_foundation::budget::OutputAdmission;
 use fsl_replay::{
     CompositeEvidence, CompositeIdentity, DomainKey, DomainKind, EqualityOperator, EqualityOutcome,
     FalsifiedParity, FiniteBound, Integer, NativeParityObservation, ProofBound, Refinement,
@@ -407,6 +408,7 @@ pub fn settle_composite_shadow(
     claim: &ShadowClaim<'_>,
     run: &ShadowRun<'_>,
     driver: Option<&DriverFalsification<'_>>,
+    output_admission: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
     let context = claim.context;
     let original = context.original_context();
@@ -424,10 +426,10 @@ pub fn settle_composite_shadow(
     if refinement == Refinement::Disagreed
         && !matches!(evidence.outcome, KaniRunOutcome::Cancelled { .. })
     {
-        return verified_entry(request, evidence, refinement);
+        return verified_entry(request, evidence, refinement, output_admission);
     }
     match &evidence.outcome {
-        KaniRunOutcome::Verified => verified_entry(request, evidence, refinement),
+        KaniRunOutcome::Verified => verified_entry(request, evidence, refinement, output_admission),
         KaniRunOutcome::Falsified { counterexample } => {
             let limits = original.inputs.decode_limits;
             let operands = parse_assertion_playback(
@@ -459,7 +461,7 @@ pub fn settle_composite_shadow(
                 }
             };
             let driver = driver.ok_or(CompositeShadowError::MissingDriverEvidence)?;
-            falsified_entry(request, operands, refinement, driver)
+            falsified_entry(request, operands, refinement, driver, output_admission)
         }
         KaniRunOutcome::CoverUnsatisfied { .. }
         | KaniRunOutcome::Inconclusive { .. }
@@ -492,11 +494,15 @@ fn verified_entry(
     request: OriginalCompositeEqRequest,
     evidence: &KaniExecutionEvidence,
     refinement: Refinement,
+    output_admission: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
-    let report = request.settle_verified(VerifiedShadow {
-        success_checks: evidence.success_checks,
-        refinement,
-    })?;
+    let report = request.settle_verified(
+        VerifiedShadow {
+            success_checks: evidence.success_checks,
+            refinement,
+        },
+        output_admission,
+    )?;
     let terminal = report
         .settlement()
         .map_err(|cause| CompositeShadowError::from(CompositeBuildError::Report(cause)))?
@@ -514,6 +520,7 @@ fn falsified_entry(
     operands: [WitnessValue; 2],
     refinement: Refinement,
     driver: &DriverFalsification<'_>,
+    output_admission: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
     let artifact = driver.artifact;
     let (_, artifact_claim, _) = artifact.request();
@@ -527,14 +534,10 @@ fn falsified_entry(
             }),
         )
     };
-    if tie(&artifact_claim) != tie(request.claim())
-        || artifact.operands() != &operands
-        || artifact
-            .check_sent_context(request.wire(), request.replay_limits())
-            .is_err()
-    {
+    if tie(&artifact_claim) != tie(request.claim()) || artifact.operands() != &operands {
         return Err(CompositeShadowError::ArtifactMismatch);
     }
+    artifact.check_sent_context(request.wire(), request.replay_limits(), output_admission)?;
     let native = driver
         .native
         .clone()
@@ -542,12 +545,15 @@ fn falsified_entry(
     if !consistent(artifact.native_outcome(), &native) {
         return Err(CompositeShadowError::NativeContradictsArtifact);
     }
-    let report = request.settle_falsified(FalsifiedParity {
-        operands,
-        shadow: driver.shadow,
-        native,
-        refinement,
-    })?;
+    let report = request.settle_falsified(
+        FalsifiedParity {
+            operands,
+            shadow: driver.shadow,
+            native,
+            refinement,
+        },
+        output_admission,
+    )?;
     let terminal = report
         .settlement()
         .map_err(|cause| CompositeShadowError::from(CompositeBuildError::Report(cause)))?

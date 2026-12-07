@@ -251,6 +251,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
             },
             package_name: "scalar-playback".to_owned(),
             invocation: crate::test_invocation_ref(),
+            observation: Some(crate::test_observation_identity()),
             source: source.clone(),
             dependencies: vec![],
             accounting_limits: mutant.original_scalar_limits().unwrap(),
@@ -327,7 +328,9 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
         "the mutant diverges from exact addition: {:?}",
         report.result()
     );
-    let settlement = completed.settlement(&sent, Some(&report)).unwrap();
+    let settlement = completed
+        .settlement(&sent, Some(&report), &mut crate::fixture_output_admission())
+        .unwrap();
     assert!(matches!(
         &settlement,
         ScalarSettlement::Parity(result) if matches!(result, OperatorParityResult::Diverged { .. })

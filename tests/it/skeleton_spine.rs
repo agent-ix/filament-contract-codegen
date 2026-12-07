@@ -10,12 +10,13 @@ use ix_trace_rs::trace;
 use std::collections::BTreeMap;
 
 use filament_contract_codegen::{
-    parse_assertion_playback, replay_counterexample, replay_counterexample_through,
-    replay_falsification, DependencyLock, DependencyLockError, EvidenceFailureCause,
-    FunctionPacketError, HarnessSymbol, KaniBindingRole, KaniIntegerBounds, KaniObligationIdentity,
-    KaniPrimitiveType, KaniSolver, LockedSource, ModuleSymbol, ObligationBinding, ObligationKind,
-    Playback, ReplayInputs, ReplayPackage, ReplayPackageError, ReplayParameter, ReplayVerdict,
-    SpineReplayError, WitnessDecodeLimits,
+    parse_assertion_playback, replay_counterexample as replay_counterexample_with_owner,
+    replay_counterexample_through, replay_falsification as replay_falsification_with_owner,
+    DependencyLock, DependencyLockError, EvidenceFailureCause, FunctionPacketError, HarnessSymbol,
+    KaniBindingRole, KaniIntegerBounds, KaniObligationIdentity, KaniPrimitiveType, KaniSolver,
+    LockedSource, ModuleSymbol, ObligationBinding, ObligationKind, Playback, ReplayInputs,
+    ReplayPackage, ReplayPackageError, ReplayParameter, ReplayVerdict, SpineReplayError,
+    WitnessDecodeLimits,
 };
 use filament_contract_model::{
     ClauseId, ClauseRef, IntegerDomain, OverflowPolicy, RequirementRef, SourceSpan,
@@ -33,6 +34,38 @@ use serde_json::json;
 const PROFILE: &str = "profile v = \"filament.value.complete/v1\";\n";
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:skeleton-spine";
+
+fn replay_falsification(
+    harness: &str,
+    check_text: &str,
+    values: &[(String, WitnessValue)],
+    parameters: &[filament_contract_codegen::ReplayParameter<'_>],
+    request: impl FnOnce(ReplaySource) -> fsl_replay::ReplayRequestWire,
+    limits: ReplayLimits,
+) -> Result<fsl_replay::WitnessArmResult, SpineReplayError> {
+    replay_falsification_with_owner(
+        harness,
+        check_text,
+        values,
+        parameters,
+        request,
+        limits,
+        &mut crate::fixture_output_admission(),
+    )
+}
+
+fn replay_counterexample(
+    identity: &KaniObligationIdentity,
+    playback: &Playback<'_>,
+    package: &ReplayPackage,
+) -> Result<ReplayVerdict, SpineReplayError> {
+    replay_counterexample_with_owner(
+        identity,
+        playback,
+        package,
+        &mut crate::fixture_output_admission(),
+    )
+}
 const FUNCTION: &str = "balance_never_grows";
 
 /// The native twin of the clause over the subject: the FSL function the replay evaluates.
@@ -92,6 +125,7 @@ fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
         decode_limits: FUNCTION_PLAYBACK_LIMITS,
         package_name: "skeleton-spine".to_owned(),
         invocation: crate::test_invocation_ref(),
+        observation: Some(crate::test_observation_identity()),
         source: locked(IDENTITY, source.as_bytes()),
         dependencies,
         accounting_limits: UNLIMITED,
@@ -995,7 +1029,7 @@ fn tc_026_an_in_domain_counterexample_the_twin_falsifies_is_reproduced() {
         &package,
     )
     .expect("the replay settles");
-    assert_eq!(verdict, ReplayVerdict::Reproduced);
+    assert!(matches!(verdict, ReplayVerdict::Reproduced));
 }
 
 #[trace("TC-026", "FR-016-AC-6")]
@@ -1125,7 +1159,7 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         let control = replay_counterexample(&harness, &parsed, &wider)
             .expect("poisoned suffix produces a decode verdict");
         if code == "cg_witness_decode_bytes_limit" {
-            assert_eq!(control, ReplayVerdict::Reproduced);
+            assert!(matches!(control, ReplayVerdict::Reproduced));
         } else {
             assert!(
                 matches!(
@@ -1216,6 +1250,7 @@ fn tc_035_public_function_domain_boundaries_stop_before_replay() {
         ("balance_pre", 5, 1001, true),
     ] {
         let mut calls = 0;
+        let mut output_admission = crate::fixture_output_admission();
         let result = replay_counterexample_through(
             &harness,
             &typed_playback(&playback(&harness, amount, balance)),
@@ -1226,17 +1261,18 @@ fn tc_035_public_function_domain_boundaries_stop_before_replay() {
                     wire,
                     &crate::empty_model_packages(),
                     ReplayLimits::default(),
+                    &mut output_admission,
                 )
             },
         );
         if expected_domain_failure {
             assert_eq!(calls, 0, "{argument}={amount},{balance} reached replay");
-            assert_eq!(
+            assert!(matches!(
                 result.expect("domain failure is an evidence verdict"),
                 ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Domain {
-                    argument: argument.to_owned(),
-                })
-            );
+                    argument: actual_argument,
+                }) if actual_argument == argument
+            ));
         } else {
             assert_eq!(calls, 1, "{argument}={amount},{balance}: {result:?}");
             assert!(result.is_ok(), "{argument}={amount},{balance}: {result:?}");
@@ -1318,7 +1354,10 @@ fn tc_026_a_counterexample_the_twin_holds_is_evidence_failure() {
         &package,
     )
     .expect("the replay settles");
-    assert_eq!(verdict, not_reproduced());
+    assert!(
+        is_not_reproduced(&verdict),
+        "unexpected non-reproduction settlement: {verdict:?}"
+    );
 }
 
 /// The replay verdict is a function of the exact witness values: the twin that is false only at
@@ -1337,11 +1376,11 @@ fn tc_026_the_replay_verdict_is_decided_by_the_exact_witness_values() {
         )
         .expect("the replay settles")
     };
-    assert_eq!(replay(1, 5), ReplayVerdict::Reproduced);
+    assert!(matches!(replay(1, 5), ReplayVerdict::Reproduced));
     for (amount, balance) in [(0, 5), (2, 5), (1, 4), (1, 6), (5, 1)] {
-        assert_eq!(
-            replay(amount, balance),
-            not_reproduced(),
+        let verdict = replay(amount, balance);
+        assert!(
+            is_not_reproduced(&verdict),
             "({amount}, {balance}) is not the witness point"
         );
     }
@@ -1354,15 +1393,18 @@ fn tc_026_the_replay_verdict_is_decided_by_the_exact_witness_values() {
 
 /// The verdict of a replay that ran and settled `inconclusive` because the twin holds the clause:
 /// the proving run's verdict was a violation and the replay's a success.
-fn not_reproduced() -> ReplayVerdict {
-    ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
-        settlement: WitnessSettlement::Inconclusive,
-        category: Category::Success,
-        disagreement: Some(DisagreementCause::Verdicts {
-            proved: violation(),
-            replayed: success(),
-        }),
-    })
+fn is_not_reproduced(verdict: &ReplayVerdict) -> bool {
+    matches!(
+        verdict,
+        ReplayVerdict::EvidenceFailure(EvidenceFailureCause::Verdict {
+            settlement: WitnessSettlement::Inconclusive,
+            category: Category::Success,
+            disagreement: Some(DisagreementCause::Verdicts {
+                proved: Verdict::Violated(_),
+                replayed: Verdict::Holds,
+            }),
+        })
+    )
 }
 
 /// The integers a Kani playback block prints, read twice and with no use of the decoder under

@@ -368,6 +368,7 @@ fn graph_inputs_for<'a>(
             decode_limits: UNBOUNDED,
             package_name: "graph".to_owned(),
             invocation: crate::test_invocation_ref(),
+            observation: Some(crate::test_observation_identity()),
             source: LockedSource {
                 authority: AUTHORITY.to_owned(),
                 identity: UNIT.to_owned(),
@@ -817,7 +818,9 @@ fn real_kani_healthy_controls_verify_on_the_slice_b_fixture() {
 /// on every graph, whatever the edge draw, so `Verified` evidences the harness closure and the
 /// claim's lowering, not the `{0,3}` degree and target draws.
 pub(crate) fn transitivity(end: &str) -> String {
-    format!("forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(a, c, {end}))))")
+    format!(
+        "forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(a, c, {end}))))"
+    )
 }
 
 /// `reaches(a, c)`: the conclusion application, by argument path through the three binders.
@@ -825,7 +828,9 @@ pub(crate) const CONCLUSION: [usize; 4] = [1, 1, 1, 1];
 
 /// The conclusion reversed, `reaches(c, a)`: a claim mutant that a chain graph violates.
 pub(crate) fn reversed(end: &str) -> String {
-    format!("forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(c, a, {end}))))")
+    format!(
+        "forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(c, a, {end}))))"
+    )
 }
 
 pub(crate) const CLOSURE_STEP: &str =

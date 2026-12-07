@@ -78,6 +78,15 @@ pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
     }
 }
 
+/// Returns the explicit observation identity shared by replay test fixtures.
+#[cfg(test)]
+pub(crate) fn test_observation_identity() -> fsl_replay::ObservationIdentity {
+    fsl_replay::ObservationIdentity {
+        authority: "agent-ix".to_owned(),
+        identity: "test:function-observation".to_owned(),
+    }
+}
+
 // The replay subsystem.
 mod replay;
 // The evidence subsystem.

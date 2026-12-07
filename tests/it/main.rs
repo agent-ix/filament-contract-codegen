@@ -66,6 +66,20 @@ pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
     }
 }
 
+pub(crate) fn test_observation_identity() -> fsl_replay::ObservationIdentity {
+    fsl_replay::ObservationIdentity {
+        authority: "agent-ix".to_owned(),
+        identity: "test:function-observation".to_owned(),
+    }
+}
+
+pub(crate) fn fixture_output_admission() -> fsl_foundation::budget::OutputAdmission {
+    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
+        work_units: 1_000_000,
+        output_bytes: 1_000_000,
+    })
+}
+
 mod admitted_composite_equality;
 #[path = "../admitted_composite_support/fixture.rs"]
 mod admitted_composite_fixture;
@@ -141,11 +155,11 @@ mod requirement_records;
 mod routed_generation;
 mod scalar_literal_operands;
 mod scalar_playback;
-mod scalar_smt_provider;
 mod scalar_replay_acceptance;
 mod scalar_replay_binding;
 mod scalar_replay_residuals;
 mod scalar_settlement;
+mod scalar_smt_provider;
 pub(crate) mod scratch_crate;
 mod skeleton_spine;
 mod state_clause_derived_witness;

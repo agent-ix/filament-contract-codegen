@@ -4,7 +4,7 @@
 use filament_contract_codegen as cg;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    AnalyzeLimits, DeadlineSupply, DispositionKind, Engines, Settlement, analyze_items, value_item,
+    analyze_items, value_item, AnalyzeLimits, DeadlineSupply, DispositionKind, Engines, Settlement,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
@@ -14,8 +14,8 @@ use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, R
 use ix_trace_rs::trace;
 use serde_json::json;
 use std::sync::{
-    Arc,
     atomic::{AtomicUsize, Ordering},
+    Arc,
 };
 
 const BACKEND: &str = "qsl4148-kani";
@@ -168,7 +168,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use filament_exact::{Cancel, ScalarLimits};
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_analyze::analyze::{
-        ClaimItem, ItemForm, ItemOptions, TemporalItem, checked_model_subject,
+        checked_model_subject, ClaimItem, ItemForm, ItemOptions, TemporalItem,
     };
     use fsl_analyze::model_check::smt::BoundSmtProofRequest;
     use fsl_foundation::RequestIndex;
@@ -255,6 +255,12 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     };
     let bound = BoundSmtProofRequest::new(&routed_item, BackendId::new("qsl4148-smt"), request)
         .expect("the Codegen solver run binds to the exact FSL claim");
+    let mut output_admission = fsl_foundation::budget::OutputAdmission::new(
+        fsl_foundation::budget::OutputAdmissionLimits {
+            work_units: 1 << 20,
+            output_bytes: 1 << 20,
+        },
+    );
     let settled = cg::smt::temporal::run_and_settle_temporal_smt_proof(
         bound.certificate_request(),
         SmtProofBasis::BoundedComplete { depth: 0 },
@@ -271,6 +277,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
             memory_bytes: None,
         },
         &CertificateCheckLimits::default(),
+        &mut output_admission,
         &Cancel::new(),
     )
     .expect("the Codegen run returns typed solver settlement");
@@ -278,19 +285,17 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         panic!("the unsatisfiable query settles through FSL: {settled:?}");
     };
     assert!(matches!(
-        settlement.terminal,
+        settlement.terminal(),
         fsl_replay::TerminalValue::Proved { .. }
     ));
     assert!(
         !settlement.queries.is_empty(),
         "the solver settlement contains at least one query"
     );
-    assert!(
-        settlement
-            .queries
-            .iter()
-            .all(|query| query.process().started)
-    );
+    assert!(settlement
+        .queries
+        .iter()
+        .all(|query| query.process().started));
 }
 
 fn descriptor() -> BackendDescriptor {

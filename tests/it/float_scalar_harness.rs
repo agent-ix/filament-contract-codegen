@@ -641,6 +641,7 @@ fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
             },
             package_name: "float-row".to_owned(),
             invocation: crate::test_invocation_ref(),
+            observation: Some(crate::test_observation_identity()),
             source: filament_contract_codegen::LockedSource {
                 authority: "test".to_owned(),
                 identity: "float-row.native".to_owned(),
@@ -667,8 +668,12 @@ fn owner_result(function: &str, identity: &str, draws: &[i64]) -> bool {
     let corpus = corpus();
     let generated = corpus.harness(function, identity);
     let witness = decode(&generated, &transcript(&generated, draws)).expect("decodes");
-    filament_contract_codegen::replay_float_witness(&owner_package(function), &witness)
-        .expect("the owner route evaluates the bit patterns")
+    filament_contract_codegen::replay_float_witness(
+        &owner_package(function),
+        &witness,
+        &mut crate::fixture_output_admission(),
+    )
+    .expect("the owner route evaluates the bit patterns")
 }
 
 /// The owner route evaluates exact bit patterns, NaN payloads and signed zeros included, and its
@@ -915,7 +920,11 @@ fn an_unknown_witness_width_is_refused_not_replayed_as_binary64() {
         operands: vec![("a".to_owned(), 0), ("b".to_owned(), 0)],
     };
     assert!(matches!(
-        filament_contract_codegen::replay_float_witness(&owner_package("numeq64"), &witness),
+        filament_contract_codegen::replay_float_witness(
+            &owner_package("numeq64"),
+            &witness,
+            &mut crate::fixture_output_admission(),
+        ),
         Err(filament_contract_codegen::SpineReplayError::UnsupportedWitnessValue { .. })
     ));
 }
@@ -1687,9 +1696,7 @@ fn mutants() -> Vec<Mutant> {
             site: "let native = a == b;",
             with: "let native = (if a_nan { 0x7FF8_0000_0000_0000_u64 } else { a }) == (if b_nan { 0x7FF8_0000_0000_0000_u64 } else { b });",
             point: (QN1, QN2),
-            model: |a, b| {
-                (if nan64(a) { QN0 } else { a }) == (if nan64(b) { QN0 } else { b })
-            },
+            model: |a, b| (if nan64(a) { QN0 } else { a }) == (if nan64(b) { QN0 } else { b }),
         },
         Mutant {
             id: "f total_order as signed integer comparison of the raw bits",
@@ -2132,9 +2139,12 @@ fn kani_a_falsifying_counterexample_replays_through_the_owner_route() {
         panic!("the mutant must falsify: {evidence:?}");
     };
     let witness = decode(&generated, &counterexample).expect("the counterexample decodes");
-    let owner =
-        filament_contract_codegen::replay_float_witness(&owner_package("numeq64"), &witness)
-            .expect("the owner route evaluates the bit patterns");
+    let owner = filament_contract_codegen::replay_float_witness(
+        &owner_package("numeq64"),
+        &witness,
+        &mut crate::fixture_output_admission(),
+    )
+    .expect("the owner route evaluates the bit patterns");
     let (a, b) = (witness.operands[0].1, witness.operands[1].1);
     let nan = |bits: u64| (bits >> 52) & 0x7FF == 0x7FF && bits & 0xF_FFFF_FFFF_FFFF != 0;
     let expected = !nan(a) && !nan(b) && ((a | b) << 1 == 0 || a == b);

@@ -302,7 +302,13 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
         claim.clone(),
         limits,
     );
-    assert!(completed.settlement(&sent, Some(&genuine)).is_ok());
+    assert!(completed
+        .settlement(
+            &sent,
+            Some(&genuine),
+            &mut crate::fixture_output_admission()
+        )
+        .is_ok());
 
     let node = |package: &str| {
         NodeKey::new(
@@ -348,7 +354,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
         assert_ne!(report.claim(), genuine.claim(), "member {member} differs");
         assert!(
             matches!(
-                completed.settlement(&sent, Some(&report)),
+                completed.settlement(&sent, Some(&report), &mut crate::fixture_output_admission()),
                 Err(ScalarBuildError::Report)
             ),
             "member {member}"

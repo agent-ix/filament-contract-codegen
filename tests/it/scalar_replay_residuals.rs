@@ -106,7 +106,7 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             report.result()
         );
         assert!(matches!(
-            completed.settlement(&sent, Some(&report)).unwrap(),
+            completed.settlement(&sent, Some(&report), &mut crate::fixture_output_admission()).unwrap(),
             filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
         ));
     }

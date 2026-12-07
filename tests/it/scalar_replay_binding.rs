@@ -78,6 +78,7 @@ pub(super) fn context(fixture: &ReplayFixture) -> OriginalScalarContext {
             },
             package_name: "scalar-playback".to_owned(),
             invocation: crate::test_invocation_ref(),
+            observation: Some(crate::test_observation_identity()),
             source: source.clone(),
             dependencies: vec![],
             accounting_limits: fixture.harness.original_scalar_limits().unwrap(),
@@ -141,7 +142,11 @@ pub(super) fn observe(
         .map(|value| format!("&rt::Integer::from({value}_i64)"))
         .collect::<Vec<_>>()
         .join(", ");
-    let main = format!("#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nuse rt::ScalarLimits;\nfn main() {{ let mut meter = rt::Meter::new({:?});\n let outcome = generated::{}({arguments}, &mut meter).expect(\"actual generated oracle\");\n match outcome {{ rt::Outcome::Completed(value) => println!(\"completed:{{value}}\"), rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{..}}) => println!(\"out_of_range\"), rt::Outcome::Undefined(_) => println!(\"undefined\"), rt::Outcome::Incomplete(_) => println!(\"incomplete\"), other => panic!(\"unexpected native outcome: {{other:?}}\") }} }}", plan.scalar_limits(), fixture.harness.identity.oracle_symbol);
+    let main = format!(
+        "#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nuse rt::ScalarLimits;\nfn main() {{ let mut meter = rt::Meter::new({:?});\n let outcome = generated::{}({arguments}, &mut meter).expect(\"actual generated oracle\");\n match outcome {{ rt::Outcome::Completed(value) => println!(\"completed:{{value}}\"), rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{..}}) => println!(\"out_of_range\"), rt::Outcome::Undefined(_) => println!(\"undefined\"), rt::Outcome::Incomplete(_) => println!(\"incomplete\"), other => panic!(\"unexpected native outcome: {{other:?}}\") }} }}",
+        plan.scalar_limits(),
+        fixture.harness.identity.oracle_symbol
+    );
     fs::write(scratch.0.join("driver.rs"), main).unwrap();
     let binary = scratch.0.join("driver");
     let mut compiler = Command::new("rustc");
@@ -267,7 +272,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         report.result()
     );
     assert!(matches!(
-        completed.settlement(&sent, Some(&report)).unwrap(),
+        completed.settlement(&sent, Some(&report), &mut crate::fixture_output_admission()).unwrap(),
         filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
     ));
 
@@ -289,7 +294,11 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         OperatorParityResult::Agrees { .. }
     ));
     assert!(matches!(
-        completed.settlement(&sent, Some(&range_report)),
+        completed.settlement(
+            &sent,
+            Some(&range_report),
+            &mut crate::fixture_output_admission()
+        ),
         Err(ScalarBuildError::Report)
     ));
     let mut kind = claim.clone();
@@ -305,7 +314,11 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         OperatorParityResult::Agrees { .. }
     ));
     assert!(matches!(
-        completed.settlement(&sent, Some(&kind_report)),
+        completed.settlement(
+            &sent,
+            Some(&kind_report),
+            &mut crate::fixture_output_admission()
+        ),
         Err(ScalarBuildError::Report)
     ));
 
@@ -371,7 +384,9 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         replay_limits: limits,
     };
     assert!(
-        completed.settlement(&sent, None).is_err(),
+        completed
+            .settlement(&sent, None, &mut crate::fixture_output_admission())
+            .is_err(),
         "absent report supplies no settlement"
     );
     let mut other_wire = wire.clone();
@@ -391,9 +406,17 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         claim.clone(),
         limits,
     );
-    assert_eq!(other_report.claim(), report.claim(), "the actual equal-claim/different-function report exposes why claim equality is insufficient");
+    assert_eq!(
+        other_report.claim(),
+        report.claim(),
+        "the actual equal-claim/different-function report exposes why claim equality is insufficient"
+    );
     assert!(matches!(
-        completed.settlement(&other_sent, Some(&other_report)),
+        completed.settlement(
+            &other_sent,
+            Some(&other_report),
+            &mut crate::fixture_output_admission()
+        ),
         Err(ScalarBuildError::SentContext)
     ));
     let smaller_limits = limits.with_input_bytes(limits.input_bytes - 1);
@@ -410,7 +433,11 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     };
     assert_eq!(changed_budget_report.claim(), report.claim());
     assert!(matches!(
-        completed.settlement(&changed_budget, Some(&changed_budget_report)),
+        completed.settlement(
+            &changed_budget,
+            Some(&changed_budget_report),
+            &mut crate::fixture_output_admission()
+        ),
         Err(ScalarBuildError::SentContext)
     ));
     let mut changed_bytes = wire.clone();
@@ -429,7 +456,8 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
                 claim: claim.clone(),
                 replay_limits: limits
             },
-            Some(&changed_bytes_report)
+            Some(&changed_bytes_report),
+            &mut crate::fixture_output_admission()
         ),
         Err(ScalarBuildError::SentContext)
     ));
@@ -497,7 +525,11 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         }
         assert!(
             matches!(
-                completed.settlement(&actual, Some(&changed_report)),
+                completed.settlement(
+                    &actual,
+                    Some(&changed_report),
+                    &mut crate::fixture_output_admission()
+                ),
                 Err(ScalarBuildError::Report)
             ),
             "full actual-sent/report member {member}"
@@ -567,7 +599,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         Err(ScalarBuildError::Artifacts)
     ));
     assert!(matches!(
-        completed.settlement(&sent, Some(&report)).unwrap(),
+        completed.settlement(&sent, Some(&report), &mut crate::fixture_output_admission()).unwrap(),
         filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
     ));
 }
