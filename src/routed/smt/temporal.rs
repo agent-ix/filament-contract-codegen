@@ -10,7 +10,7 @@ use std::{
 };
 
 use filament_exact::Cancel;
-use fsl_foundation::budget::{OutputAdmission, OutputAdmissionLimits};
+use fsl_foundation::budget::OutputAdmission;
 use ix_trace_rs::implements;
 
 use crate::kani::run::process::ProcessError;
@@ -199,6 +199,7 @@ pub fn run_and_settle_temporal_smt_proof(
     z3_selection: Option<&super::z3::Z3SolverSelection>,
     process_limits: ProcessLimits,
     certificate_limits: &CertificateCheckLimits,
+    output_owner: &mut OutputAdmission,
     cancel: &Cancel,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
     run_and_settle_temporal_smt_proof_with(
@@ -209,6 +210,7 @@ pub fn run_and_settle_temporal_smt_proof(
         z3_selection,
         process_limits,
         certificate_limits,
+        output_owner,
         cancel,
         super::run_bounded_process,
     )
@@ -224,6 +226,7 @@ fn run_and_settle_temporal_smt_proof_with(
     z3_selection: Option<&super::z3::Z3SolverSelection>,
     process_limits: ProcessLimits,
     certificate_limits: &CertificateCheckLimits,
+    output_owner: &mut OutputAdmission,
     cancel: &Cancel,
     mut invoke: impl FnMut(ProcessRequest) -> Result<ProcessRun, ProcessError>,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
@@ -280,24 +283,15 @@ fn run_and_settle_temporal_smt_proof_with(
             cross_check,
         });
     };
-    let mut output_owner = OutputAdmission::new(OutputAdmissionLimits {
-        work_units: certificate_limits.max_check_work,
-        output_bytes: certificate_limits.max_certificate_bytes,
-    });
     let fsl_settlement = fsl_replay::settle_smt_proof_with_evidence(
         request,
         &outcome,
         Some(cross_check.run.clone()),
         certificate_limits,
-        &mut output_owner,
+        output_owner,
         cancel,
     );
-    project_fsl_settlement(
-        outcome,
-        queries,
-        cross_check,
-        fsl_settlement,
-    )
+    project_fsl_settlement(outcome, queries, cross_check, fsl_settlement)
 }
 
 #[implements("FR-290-AC-21", "FR-045-AC-3")]
@@ -305,10 +299,7 @@ fn project_fsl_settlement(
     outcome: SmtProofOutcome,
     queries: Vec<TemporalProofQuery>,
     cross_check: super::z3::Z3CrossCheckResult,
-    settlement: Result<
-        fsl_replay::SmtProofSettlement,
-        fsl_replay::ModelCheckSettlementError,
-    >,
+    settlement: Result<fsl_replay::SmtProofSettlement, fsl_replay::ModelCheckSettlementError>,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
     let fsl_settlement = match settlement {
         Ok(settlement) => settlement,
@@ -322,12 +313,14 @@ fn project_fsl_settlement(
         }
         Err(error) => return Err(TemporalSmtProofError::Settlement(error)),
     };
-    Ok(TemporalSmtProofResult::Settled(Box::new(TemporalSmtProofSettlement {
-        outcome,
-        queries,
-        cross_check,
-        fsl_settlement,
-    })))
+    Ok(TemporalSmtProofResult::Settled(Box::new(
+        TemporalSmtProofSettlement {
+            outcome,
+            queries,
+            cross_check,
+            fsl_settlement,
+        },
+    )))
 }
 
 impl TemporalProofQuery {
@@ -458,6 +451,7 @@ mod tests {
 
     use filament_exact::ScalarLimits;
     use fsl_eval::simulation::model::ExpansionLimits;
+    use fsl_foundation::budget::OutputAdmissionLimits;
     use fsl_model_intake::ModelPackageInput;
     use fsl_replay::spine::{self, DependencyInput, ParseRequest};
     use fsl_replay::{
@@ -470,10 +464,35 @@ mod tests {
 
     use super::{
         map_proof_outcome, project_fsl_settlement, run_and_settle_temporal_smt_proof,
-        TemporalProofQuery, TemporalSmtProofResult,
+        OutputAdmission, TemporalProofQuery, TemporalSmtProofResult,
     };
     use crate::kani::run::process::{ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun};
     use crate::routed::smt::SolverStatus;
+
+    fn output_owner() -> OutputAdmission {
+        OutputAdmission::new(OutputAdmissionLimits {
+            work_units: u64::MAX,
+            output_bytes: u64::MAX,
+        })
+    }
+
+    fn assert_uncertified_proof(actual: &TerminalValue, expected_basis: fsl_replay::ProofBasis) {
+        assert_eq!(
+            actual.category(),
+            filament_semantic_value::catalog::Category::Success
+        );
+        assert_eq!(actual.proof_basis(), Some(&expected_basis));
+        assert_eq!(
+            actual.certification(),
+            Some(fsl_replay::Certification::Uncertified)
+        );
+    }
+
+    fn assert_same_proof(actual: &TerminalValue, expected: &TerminalValue) {
+        assert_eq!(actual.category(), expected.category());
+        assert_eq!(actual.proof_basis(), expected.proof_basis());
+        assert_eq!(actual.certification(), expected.certification());
+    }
 
     fn query(kind: fsl_replay::SmtQueryKind, response: &[u8]) -> TemporalProofQuery {
         TemporalProofQuery::new(
@@ -526,7 +545,9 @@ mod tests {
             outcome.clone(),
             vec![query],
             cross_check,
-            Err(fsl_replay::ModelCheckSettlementError::NativeConstruction(stop)),
+            Err(fsl_replay::ModelCheckSettlementError::NativeConstruction(
+                stop,
+            )),
         )
         .expect("a native construction stop remains a typed result");
         let TemporalSmtProofResult::Stopped {
@@ -928,6 +949,7 @@ mod tests {
             None,
             process_limits(),
             &CertificateCheckLimits::default(),
+            &mut output_owner(),
             &fsl_replay::Cancel::new(),
         )
         .expect("the bounded solver invocation returns typed evidence");
@@ -953,12 +975,9 @@ mod tests {
             settlement.fsl_settlement.cross_check(),
             Some(fsl_replay::CrossCheckRun::Absent { tool }) if tool == "z3"
         ));
-        assert_eq!(
+        assert_uncertified_proof(
             settlement.terminal(),
-            &TerminalValue::Proved {
-                basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
-                certification: fsl_replay::Certification::Uncertified,
-            }
+            fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
         );
     }
 
@@ -984,6 +1003,7 @@ mod tests {
             None,
             limits,
             &CertificateCheckLimits::default(),
+            &mut output_owner(),
             &fsl_replay::Cancel::new(),
             |process_request| {
                 Ok(ProcessRun {
@@ -1040,6 +1060,7 @@ mod tests {
             Some(&z3_selection),
             limits,
             &CertificateCheckLimits::default(),
+            &mut output_owner(),
             &fsl_replay::Cancel::new(),
             |process_request| {
                 invocations.push((
@@ -1085,12 +1106,9 @@ mod tests {
             settlement.fsl_settlement.cross_check(),
             Some(&settlement.cross_check.run)
         );
-        assert_eq!(
+        assert_uncertified_proof(
             settlement.terminal(),
-            &TerminalValue::Proved {
-                basis: fsl_replay::ProofBasis::Inductive { depth: 1 },
-                certification: fsl_replay::Certification::Uncertified,
-            }
+            fsl_replay::ProofBasis::Inductive { depth: 1 },
         );
         assert_eq!(invocations.len(), 4);
         for (index, (cvc5, z3)) in settlement
@@ -1133,6 +1151,7 @@ mod tests {
                 Some(&z3_selection),
                 process_limits(),
                 &CertificateCheckLimits::default(),
+                &mut output_owner(),
                 &fsl_replay::Cancel::new(),
                 |request| {
                     let stdout =
@@ -1157,23 +1176,17 @@ mod tests {
                 settlement.fsl_settlement.cross_check(),
                 Some(&settlement.cross_check.run)
             );
-            assert_eq!(
-                settlement.terminal(),
-                settlement.fsl_settlement.value()
-            );
+            assert_same_proof(settlement.terminal(), settlement.fsl_settlement.value());
             let record = TerminalRecord::from_smt_settlement(
                 RequestIndex::new(0),
                 BackendId::new("cvc5"),
-                &settlement.fsl_settlement,
+                settlement.fsl_settlement,
             )
             .expect("FSL's FR-290 table settles the cross-check beside its proof");
             match expected_verdict {
-                fsl_replay::CrossCheckVerdict::Proved => assert_eq!(
+                fsl_replay::CrossCheckVerdict::Proved => assert_uncertified_proof(
                     record.value(),
-                    &TerminalValue::Proved {
-                        basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
-                        certification: fsl_replay::Certification::Uncertified,
-                    }
+                    fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
                 ),
                 fsl_replay::CrossCheckVerdict::Refuted => assert!(matches!(
                     record.value(),
@@ -1199,6 +1212,7 @@ mod tests {
             None,
             process_limits(),
             &CertificateCheckLimits::default(),
+            &mut output_owner(),
             &fsl_replay::Cancel::new(),
             |request| Ok(completed_process(request, b"unsat\n")),
         )
@@ -1219,21 +1233,16 @@ mod tests {
         let record = TerminalRecord::from_smt_settlement(
             RequestIndex::new(0),
             BackendId::new("cvc5"),
-            &settlement.fsl_settlement,
+            settlement.fsl_settlement,
         )
         .expect("FSL preserves the proof when its optional cross-check is absent");
-        assert_eq!(
+        assert!(matches!(
             record.cross_check_warning(),
-            Some(fsl_replay::RecordedWarning::CrossCheckAbsent {
-                tool: "z3".to_owned()
-            })
-        );
-        assert_eq!(
+            Some(fsl_replay::RecordedWarningView::CrossCheckAbsent { tool }) if tool == "z3"
+        ));
+        assert_uncertified_proof(
             record.value(),
-            &TerminalValue::Proved {
-                basis: fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
-                certification: fsl_replay::Certification::Uncertified,
-            }
+            fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
         );
     }
 
@@ -1257,6 +1266,7 @@ mod tests {
             Some(&z3_selection),
             process_limits(),
             &CertificateCheckLimits::default(),
+            &mut output_owner(),
             &fsl_replay::Cancel::new(),
             |request| {
                 let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
@@ -1311,6 +1321,7 @@ mod tests {
             Some(&z3_selection),
             process_limits(),
             &CertificateCheckLimits::default(),
+            &mut output_owner(),
             &fsl_replay::Cancel::new(),
             |request| {
                 let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
@@ -1360,6 +1371,7 @@ mod tests {
             None,
             process_limits(),
             &CertificateCheckLimits::default(),
+            &mut output_owner(),
             &fsl_replay::Cancel::new(),
         )
         .expect("the bounded solver invocation returns typed evidence");
@@ -1370,12 +1382,9 @@ mod tests {
         assert_eq!(settlement.queries[0].query_bytes(), expected_query);
         assert!(settlement.queries[0].process().started);
         assert!(settlement.outcome.certificate.is_none());
-        assert_eq!(
+        assert_uncertified_proof(
             settlement.terminal(),
-            &TerminalValue::Proved {
-                basis: fsl_replay::ProofBasis::Inductive { depth: 1 },
-                certification: fsl_replay::Certification::Uncertified,
-            }
+            fsl_replay::ProofBasis::Inductive { depth: 1 },
         );
     }
 
@@ -1392,6 +1401,7 @@ mod tests {
             None,
             process_limits(),
             &CertificateCheckLimits::default(),
+            &mut output_owner(),
             &fsl_replay::Cancel::new(),
         )
         .expect("the bounded solver invocation returns typed evidence");

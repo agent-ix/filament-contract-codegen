@@ -75,6 +75,7 @@ fn public_report(
         claim,
         evidence,
         replay_limits,
+        &mut crate::test_output_owner(),
     );
     (sent, report)
 }
@@ -220,6 +221,13 @@ fn public_composite_fixture() -> PublicCompositeFixture {
             .collect(),
     };
     let obligation = parity_obligation(&preimage).expect("the public preimage encodes");
+    let function_observation = crate::function_source_observation(
+        &crate::test_invocation_ref(),
+        filament_semantic_value::value_path::ObservationIdentity {
+            authority: "test".to_owned(),
+            identity: "ir666-pre-snapshot".to_owned(),
+        },
+    );
     let wire = ReplayRequestWire {
         invocation: Some(crate::test_invocation_ref()),
         source_invocation: Some(crate::test_invocation_ref()),
@@ -231,6 +239,7 @@ fn public_composite_fixture() -> PublicCompositeFixture {
             OccurrenceKey::new(preimage.node.clone(), preimage.occurrence.clone()),
         ),
         source: ReplaySource::Input(Vec::new()),
+        observation: Some(function_observation.identity.clone()),
         certificate: None,
         obligation_identity: obligation,
         backend: "test-backend".to_owned(),
@@ -241,7 +250,10 @@ fn public_composite_fixture() -> PublicCompositeFixture {
         object_environment: None,
         declared_domains: Vec::new(),
         byte_provision: vec![("test".to_owned(), "ir666".to_owned(), source.to_vec())],
-        documents: Vec::new(),
+        documents: vec![
+            function_observation.invocation_document,
+            function_observation.pre_snapshot_document,
+        ],
     };
     PublicCompositeFixture { wire, claim }
 }
@@ -272,7 +284,7 @@ fn tc_041_f1_and_f2_preserve_precedence_and_native_causes() {
     let (sent, report) = public_report(wire, claim, evidence, ReplayLimits::default());
     let bound = composite_parity_terminal_value(&sent, Some(&report)).unwrap();
     assert!(matches!(bound.result(), CompositeParityResult::Disagreed));
-    assert_eq!(bound.terminal_value(), TerminalValue::Failed);
+    crate::assert_terminal_value_eq!(bound.terminal_value(), TerminalValue::Failed);
 
     for native in [
         NativeParityObservation::Incomplete(fsl_replay::NativeCause::new(
@@ -296,7 +308,7 @@ fn tc_041_f1_and_f2_preserve_precedence_and_native_causes() {
             panic!("expected F-2, got {:?}", bound.result());
         };
         assert_eq!(actual, &native);
-        assert_eq!(bound.terminal_value(), TerminalValue::Failed);
+        crate::assert_terminal_value_eq!(bound.terminal_value(), TerminalValue::Failed);
     }
 }
 
@@ -320,7 +332,7 @@ fn tc_041_f3_to_f6_keep_operand_and_limit_stages_distinct() {
     };
     assert_eq!(refusal.index, 0);
     assert_eq!(refusal.code(), fsl_replay::Code::InvalidRuntimeInput);
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         bound.terminal_value(),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code()))
     );
@@ -351,7 +363,7 @@ fn tc_041_f3_to_f6_keep_operand_and_limit_stages_distinct() {
         )),
         Some((0, "value_occurrences", 0, 2))
     );
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         bound.terminal_value(),
         TerminalValue::Incomplete(fsl_replay::IncompleteCause::ResourceExhausted)
     );
@@ -375,7 +387,7 @@ fn tc_041_f3_to_f6_keep_operand_and_limit_stages_distinct() {
     assert_eq!(incomplete.limit_kind.as_str(), "value_occurrences");
     assert_eq!(incomplete.consumed, 0);
     assert_eq!(incomplete.next_charge, Integer::from(2_i64));
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         bound.terminal_value(),
         TerminalValue::Incomplete(fsl_replay::IncompleteCause::ResourceExhausted)
     );
@@ -393,7 +405,7 @@ fn tc_041_f3_to_f6_keep_operand_and_limit_stages_distinct() {
             stage: fsl_replay::IncompleteStage::RefinementCeiling
         }
     ));
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         bound.terminal_value(),
         TerminalValue::Incomplete(fsl_replay::IncompleteCause::ResourceExhausted)
     );
@@ -440,7 +452,7 @@ fn tc_041_f7_compares_verdict_and_pair_count_then_preserves_agreement() {
             }
         );
         assert_eq!(*kept, shadow);
-        assert_eq!(bound.terminal_value(), TerminalValue::Failed);
+        crate::assert_terminal_value_eq!(bound.terminal_value(), TerminalValue::Failed);
     }
     let (sent, report) = public_report(
         fixture.wire,
@@ -462,7 +474,7 @@ fn tc_041_f7_compares_verdict_and_pair_count_then_preserves_agreement() {
             pair_count: 2
         })
     );
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         bound.terminal_value(),
         TerminalValue::Inconclusive(InconclusiveCause::ScalarAgrees(agreement.clone()))
     );
@@ -527,6 +539,7 @@ fn tc_048_verified_public_rows_keep_their_fsl_terminal_values() {
             fixture.claim.clone(),
             verified,
             ReplayLimits::default(),
+            &mut crate::test_output_owner(),
         );
         let bound = verified_shadow_terminal_value(&sent, Some(&report)).unwrap();
         match verified.refinement {
@@ -550,7 +563,7 @@ fn tc_048_verified_public_rows_keep_their_fsl_terminal_values() {
                 assert!(matches!(bound.result(), VerifiedShadowResult::Tested))
             }
         }
-        assert_eq!(bound.terminal_value(), expected);
+        crate::assert_terminal_value_eq!(bound.terminal_value(), expected);
     }
 }
 
@@ -564,7 +577,7 @@ fn assert_input_bytes_bound(refusal: &ReplayRefusal, terminal: TerminalValue) {
     assert_eq!(exceeded.bound, 1);
     assert!(exceeded.actual > 1);
     assert_eq!(refusal.code().as_str(), "stage_limit_exceeded");
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         terminal,
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefusedAtBound {
             code: refusal.code(),
@@ -597,13 +610,14 @@ fn tc_041_bound_prepare_refusal_precedes_disagreed() {
         claim,
         evidence,
         ReplayLimits::default().with_input_bytes(1),
+        &mut crate::test_output_owner(),
     );
     let bound = composite_parity_terminal_value(&sent, Some(&report)).unwrap();
     let CompositeParityResult::Refused(refusal) = bound.result() else {
         panic!("FSL prepare should refuse before F-1: {:?}", bound.result());
     };
     assert_input_bytes_bound(refusal, bound.terminal_value());
-    assert_eq!(bound.terminal_value(), report.terminal_value());
+    crate::assert_terminal_value_eq!(bound.terminal_value(), report.terminal_value());
 }
 
 /// A changed claim body keeps its structural obligation but FSL refuses the wrong operation.
@@ -649,6 +663,7 @@ fn tc_048_falsified_report_requires_every_sent_identity_member() {
         claim,
         evidence,
         ReplayLimits::default(),
+        &mut crate::test_output_owner(),
     );
     let bound = composite_parity_terminal_value(&sent, Some(&report)).unwrap();
     assert!(matches!(
@@ -790,6 +805,7 @@ fn tc_048_changed_request_binds_to_its_actual_sent_identity() {
         claim,
         evidence,
         ReplayLimits::default(),
+        &mut crate::test_output_owner(),
     );
     let bound = composite_parity_terminal_value(&sent, Some(&report)).unwrap();
     assert!(matches!(
@@ -824,6 +840,7 @@ fn tc_048_native_cause_is_part_of_the_bound_observation() {
         claim,
         evidence,
         ReplayLimits::default(),
+        &mut crate::test_output_owner(),
     );
     let bound = composite_parity_terminal_value(&sent, Some(&report)).unwrap();
     let CompositeParityResult::GeneratedFault { native } = bound.result() else {
@@ -832,7 +849,7 @@ fn tc_048_native_cause_is_part_of_the_bound_observation() {
     assert!(
         matches!(native, NativeParityObservation::Incomplete(cause) if cause.as_str() == "actual native stop")
     );
-    assert_eq!(bound.terminal_value(), TerminalValue::Failed);
+    crate::assert_terminal_value_eq!(bound.terminal_value(), TerminalValue::Failed);
     let mut other = sent.clone();
     let CompositeEvidence::Falsified(ref mut other_evidence) = other.evidence else {
         panic!("fixture is falsified");
@@ -918,13 +935,14 @@ fn tc_048_verified_report_requires_success_count_and_refinement() {
         claim,
         verified,
         ReplayLimits::default(),
+        &mut crate::test_output_owner(),
     );
     let bound = verified_shadow_terminal_value(&sent, Some(&report)).unwrap();
     assert!(matches!(
         bound.result(),
         VerifiedShadowResult::Proved { success_checks: 3 }
     ));
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         bound.terminal_value(),
         TerminalValue::Proved {
             basis: ProofBasis::Checks { success_checks: 3 },
@@ -980,6 +998,7 @@ fn tc_048_verified_prepare_refusal_passes_through() {
         fixture.claim,
         verified,
         ReplayLimits::default().with_input_bytes(1),
+        &mut crate::test_output_owner(),
     );
     let bound = verified_shadow_terminal_value(&sent, Some(&report)).unwrap();
     let VerifiedShadowResult::Refused(refusal) = bound.result() else {
@@ -1171,7 +1190,7 @@ fn tc_048_each_strength_settles_to_the_terminal_value_fsl_reports() {
     };
     for strength in every_strength() {
         let Some(refinement) = strength.parity_refinement() else {
-            assert_eq!(expected(strength), None);
+            assert!(expected(strength).is_none());
             continue;
         };
         let verified = VerifiedShadow {
@@ -1189,14 +1208,15 @@ fn tc_048_each_strength_settles_to_the_terminal_value_fsl_reports() {
             fixture.claim.clone(),
             verified,
             ReplayLimits::default(),
+            &mut crate::test_output_owner(),
         );
         let bound = verified_shadow_terminal_value(&sent, Some(&report)).unwrap();
-        assert_eq!(
+        crate::assert_terminal_option_eq!(
             Some(bound.terminal_value()),
             expected(strength),
             "{strength:?}"
         );
-        assert_eq!(
+        crate::assert_terminal_value_eq!(
             bound.terminal_value(),
             report.terminal_value(),
             "{strength:?}"

@@ -33,12 +33,12 @@ use filament_contract_model::{CheckedModelFieldsError, CheckedNodeId, CheckedPac
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
     derive_state_clause_witness, replay_state_clause, CallSiteRefusal, ClauseName,
-    ClauseSelectionInput, DeclaredDomain, DerivationRefusal, DocumentRef, DomainKey, DomainKind,
-    EmptyQualifiedName, EnvelopeSource, FiniteBound, Integer, MalformedTranscript, OperationName,
-    ProofBound, ProofBoundRefusal, QualifiedName, ReplayRefusal, ReplayRequestWire, ReplayResult,
-    ReplaySource, ReplayTargetMembers, RequestTargetWire, SeparatingWitnessRecord,
-    StateClauseCounterexample, StateClauseReplayResult, WitnessEnvelope, WitnessPacket,
-    WitnessRefusal, WitnessSettlement, WitnessValue,
+    ClauseSelectionInput, DeclaredDomain, DerivationRefusal, DisagreementCause, DocumentRef,
+    DomainKey, DomainKind, EmptyQualifiedName, EnvelopeSource, FiniteBound, Integer,
+    MalformedTranscript, OperationName, ProofBound, ProofBoundRefusal, QualifiedName,
+    ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource, ReplayTargetMembers,
+    RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample, StateClauseReplayResult,
+    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement, WitnessValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -475,7 +475,27 @@ impl<'a> From<&'a StateClauseReplayResult> for ReplaySettlement<'a> {
                     (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation, _) => {
                         Self::Reproduced
                     }
-                    (WitnessSettlement::Inconclusive, _, Some(cause)) => Self::Disagreement(cause),
+                    (
+                        WitnessSettlement::Inconclusive,
+                        _,
+                        Some(DisagreementCause::Verdicts { proved, replayed }),
+                    ) => Self::Disagreement(DisagreementCause::Verdicts {
+                        proved: *proved,
+                        replayed: *replayed,
+                    }),
+                    (
+                        WitnessSettlement::Inconclusive,
+                        _,
+                        Some(DisagreementCause::NoValue { proved, replayed }),
+                    ) => Self::Disagreement(DisagreementCause::NoValue {
+                        proved: *proved,
+                        replayed: *replayed,
+                    }),
+                    (
+                        WitnessSettlement::Inconclusive,
+                        _,
+                        Some(DisagreementCause::Witness { .. } | DisagreementCause::HybridTrace(_)),
+                    ) => Self::CgDefect,
                     (WitnessSettlement::Inconclusive, _, None)
                     | (WitnessSettlement::ReproducedWithEvaluatedWitness, _, _) => Self::CgDefect,
                 }
@@ -1528,7 +1548,7 @@ mod tests {
         ] {
             let mut packet = packet();
             carry_derived_witness(&mut packet, derived).expect("the replay goes on");
-            assert_eq!(packet.family_payload.expect("payload").witness, None);
+            assert!(packet.family_payload.expect("payload").witness.is_none());
         }
     }
 

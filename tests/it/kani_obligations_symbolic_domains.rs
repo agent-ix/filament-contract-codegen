@@ -695,6 +695,13 @@ fn replay_collection_function(
     )
     .expect("FSL writes the environment through its authoritative builder");
 
+    let function_observation = crate::function_source_observation(
+        &crate::test_invocation_ref(),
+        filament_semantic_value::value_path::ObservationIdentity {
+            authority: "agent-ix".to_owned(),
+            identity: "ir268-symbolic.pre-snapshot".to_owned(),
+        },
+    );
     let request = ReplayRequestWire {
         invocation: Some(crate::test_invocation_ref()),
         source_invocation: Some(crate::test_invocation_ref()),
@@ -706,6 +713,7 @@ fn replay_collection_function(
             parameter: site.site.parameters[0].1.clone(),
             value: reference,
         }]),
+        observation: Some(function_observation.identity.clone()),
         certificate: None,
         obligation_identity: ObligationIdentity::new(site.site.function.clone(), None, 0),
         backend: "kani-backend-1".to_owned(),
@@ -723,10 +731,23 @@ fn replay_collection_function(
         documents: vec![
             fixture.model_bytes.clone(),
             environment.provision_document(),
+            function_observation.invocation_document,
+            function_observation.pre_snapshot_document,
         ],
     };
-    replay(request, &packages, ReplayLimits::default())
-        .expect("FSL admits and executes the native replay")
+    let mut output_owner = fsl_foundation::budget::OutputAdmission::new(
+        fsl_foundation::budget::OutputAdmissionLimits {
+            work_units: u64::MAX,
+            output_bytes: u64::MAX,
+        },
+    );
+    replay(
+        request,
+        &packages,
+        ReplayLimits::default(),
+        &mut output_owner,
+    )
+    .expect("FSL admits and executes the native replay")
 }
 
 fn assert_native_collection_result(
@@ -2809,7 +2830,7 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
         evidence.outcome = classified.outcome.clone();
         evidence.success_checks = classified.success_checks;
         evidence.checks = classified.checks.clone();
-        assert_eq!(
+        crate::assert_terminal_value_eq!(
             run_terminal_value(&evidence, Some(settlement)).expect("typed settlement maps"),
             fsl_replay::TerminalValue::Failed,
             "{variant}: a totality mutant is a CG defect, not a contract refutation"
@@ -2838,7 +2859,7 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
         )
         .unwrap_err();
         assert_eq!(decode_error.code, "cg_witness_assertion_mismatch");
-        assert_eq!(
+        crate::assert_terminal_value_eq!(
             run_terminal_value(&evidence, Some((&decode_error).into()))
                 .expect("a typed decode refusal settles the falsified run"),
             fsl_replay::TerminalValue::Failed

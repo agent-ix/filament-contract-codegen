@@ -78,6 +78,13 @@ pub(super) fn context(fixture: &ReplayFixture) -> OriginalScalarContext {
             },
             package_name: "scalar-playback".to_owned(),
             invocation: crate::test_invocation_ref(),
+            function_observation: Some(crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "test:pre-snapshot".to_owned(),
+                },
+            )),
             source: source.clone(),
             dependencies: vec![],
             accounting_limits: fixture.harness.original_scalar_limits().unwrap(),
@@ -260,6 +267,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::test_output_owner(),
     );
     assert!(
         matches!(report.result(), OperatorParityResult::Agrees { .. }),
@@ -283,6 +291,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         &crate::empty_model_packages(),
         range,
         limits,
+        &mut crate::test_output_owner(),
     );
     assert!(matches!(
         range_report.result(),
@@ -299,6 +308,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         &crate::empty_model_packages(),
         kind,
         limits,
+        &mut crate::test_output_owner(),
     );
     assert!(matches!(
         kind_report.result(),
@@ -360,6 +370,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::test_output_owner(),
     );
     assert!(matches!(
         report.result(),
@@ -390,6 +401,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::test_output_owner(),
     );
     assert_eq!(other_report.claim(), report.claim(), "the actual equal-claim/different-function report exposes why claim equality is insufficient");
     assert!(matches!(
@@ -402,6 +414,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim.clone(),
         smaller_limits,
+        &mut crate::test_output_owner(),
     );
     let changed_budget = ScalarSentRequest {
         wire: wire.clone(),
@@ -420,6 +433,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::test_output_owner(),
     );
     assert_eq!(changed_bytes_report.claim(), report.claim());
     assert!(matches!(
@@ -471,6 +485,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
             &crate::empty_model_packages(),
             changed,
             limits,
+            &mut crate::test_output_owner(),
         );
         match member {
             0 => assert!(matches!(

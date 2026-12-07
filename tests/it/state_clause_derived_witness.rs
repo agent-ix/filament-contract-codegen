@@ -46,8 +46,23 @@ fn replayed(
 #[test]
 fn tc_035_the_carried_witness_record_is_the_record_the_replay_result_holds() {
     let (carried, held) = replayed((5, 0), (4, 0));
+    let carried = carried.expect("the counterexample carries the decisive record");
     let held = held.expect("the replay holds the decisive record");
-    assert_eq!(carried.as_ref(), Some(&held));
+    assert_eq!(carried.quantifier, held.quantifier);
+    assert_eq!(carried.deciding_comparison, held.deciding_comparison);
+    assert_eq!(carried.decision_path, held.decision_path);
+    assert_eq!(carried.index, held.index);
+    assert_eq!(carried.trace_position, held.trace_position);
+    assert_eq!(carried.value_path.observation, held.value_path.observation);
+    assert_eq!(carried.value_path.subject, held.value_path.subject);
+    assert!(
+        fsl_foundation::runtime_value_path::runtime_value_path_equal_with_funding(
+            &carried.value_path,
+            &held.value_path,
+            &mut crate::test_output_owner(),
+        )
+        .expect("the test owner admits comparison of the two short witness paths")
+    );
 }
 
 /// A crediting run satisfies the clause, so FSL derives no record (`NotRefuted`): none is carried
@@ -56,6 +71,6 @@ fn tc_035_the_carried_witness_record_is_the_record_the_replay_result_holds() {
 #[test]
 fn tc_035_a_clause_that_holds_carries_no_witness_record() {
     let (carried, held) = replayed((5, 0), (6, 0));
-    assert_eq!(carried, None);
-    assert_eq!(held, None);
+    assert!(carried.is_none());
+    assert!(held.is_none());
 }

@@ -53,6 +53,13 @@ fn context(
             },
             package_name: "composite-agreement".to_owned(),
             invocation: crate::test_invocation_ref(),
+            function_observation: Some(crate::function_source_observation(
+                &crate::test_invocation_ref(),
+                filament_semantic_value::value_path::ObservationIdentity {
+                    authority: "agent-ix".to_owned(),
+                    identity: "test:pre-snapshot".to_owned(),
+                },
+            )),
             source: source(),
             dependencies: vec![],
             accounting_limits: limits(),
@@ -256,6 +263,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
             refinement: fsl_replay::Refinement::NotExhausted,
         },
         replay_limits,
+        &mut crate::test_output_owner(),
     );
     assert!(matches!(
         report.result(),

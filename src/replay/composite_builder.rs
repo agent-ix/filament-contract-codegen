@@ -20,6 +20,7 @@ use filament_contract_model::{
     CheckedPackageRefusal, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedScalarOperandChild,
     CheckedSourceRef, ContractSourceKeyV1,
 };
+use fsl_foundation::budget::OutputAdmission;
 use fsl_replay::{
     compile_admitted, parity_obligation, settle_verified_shadow, AdmittedCompilation,
     AdmittedContext, AdmittedRefusal, BoundEntries, CompileUnit, CompositeEvidence,
@@ -619,6 +620,7 @@ impl OriginalCompositeEqRequest {
     pub fn settle_verified(
         self,
         verified: VerifiedShadow,
+        output_owner: &mut OutputAdmission,
     ) -> Result<OriginalCompositeEqReport, CompositeBuildError> {
         let sent = CompositeIdentity::new(
             self.wire.obligation_identity.clone(),
@@ -634,6 +636,7 @@ impl OriginalCompositeEqRequest {
             self.claim,
             verified,
             self.replay_limits,
+            output_owner,
         );
         verified_shadow_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;
@@ -654,6 +657,7 @@ impl OriginalCompositeEqRequest {
     pub fn settle_falsified(
         self,
         falsified: FalsifiedParity,
+        output_owner: &mut OutputAdmission,
     ) -> Result<OriginalCompositeFalsifiedReport, CompositeBuildError> {
         let sent = CompositeIdentity::new(
             self.wire.obligation_identity.clone(),
@@ -669,6 +673,7 @@ impl OriginalCompositeEqRequest {
             self.claim,
             falsified,
             self.replay_limits,
+            output_owner,
         );
         composite_parity_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;

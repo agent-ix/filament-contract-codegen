@@ -1688,6 +1688,18 @@ mod report_fixture {
 }
 
 #[cfg(test)]
+fn assert_cancelled_terminal(
+    terminal: &fsl_replay::TerminalValue,
+    expected: filament_exact::CancelCause,
+) {
+    let Some(fsl_replay::IncompleteCause::Cancelled { source }) = terminal.incomplete_cause()
+    else {
+        panic!("terminal value retains the cancelled cause");
+    };
+    assert_eq!(*source, expected);
+}
+
+#[cfg(test)]
 mod tests {
     use ix_trace_rs::trace;
     use std::path::PathBuf;
@@ -3486,12 +3498,7 @@ exec sleep 45
                 assert!(stand_in.calls().is_empty());
                 let (ir, terminal) = evidence.cancellation_terminal_value().unwrap().unwrap();
                 assert_eq!(ir.kind(), KaniOutcomeKind::Cancelled { source });
-                assert_eq!(
-                    terminal,
-                    fsl_replay::TerminalValue::Incomplete(fsl_replay::IncompleteCause::Cancelled {
-                        source: cause
-                    })
-                );
+                assert_cancelled_terminal(&terminal, cause);
             }
         }
     }
@@ -3706,17 +3713,13 @@ exec sleep 45
             let (ir, terminal) = evidence.cancellation_terminal_value().unwrap().unwrap();
             assert_eq!(ir.kind(), KaniOutcomeKind::Cancelled { source: expected });
             assert_eq!(ir.boolean_claim(), None);
-            assert_eq!(
-                terminal,
-                fsl_replay::TerminalValue::Incomplete(fsl_replay::IncompleteCause::Cancelled {
-                    source: causes[0]
-                })
-            );
+            assert_cancelled_terminal(&terminal, causes[0]);
             caller.cancel(causes[1]);
-            assert_eq!(
-                evidence.cancellation_terminal_value().unwrap().unwrap(),
-                (ir, terminal)
-            );
+            let (retained_ir, retained_terminal) =
+                evidence.cancellation_terminal_value().unwrap().unwrap();
+            assert_eq!(retained_ir.kind(), ir.kind());
+            assert_eq!(retained_ir.boolean_claim(), ir.boolean_claim());
+            assert_cancelled_terminal(&retained_terminal, causes[0]);
         }
     }
 
@@ -3763,7 +3766,7 @@ exec sleep 45
             let evidence = groups[1].evidence.as_ref().unwrap();
             assert_eq!(evidence.len(), 1);
             assert_eq!(evidence[0].outcome, KaniRunOutcome::Verified);
-            assert_eq!(evidence[0].cancellation_terminal_value().unwrap(), None);
+            assert!(evidence[0].cancellation_terminal_value().unwrap().is_none());
             let calls = stand_in.calls();
             assert_eq!(calls.len(), 2);
             for member in ["a::check", "b::check"] {
@@ -3815,7 +3818,7 @@ exec sleep 45
             .cancel
             .cancel(filament_exact::CancelCause::Deadline);
         assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
-        assert_eq!(evidence.cancellation_terminal_value().unwrap(), None);
+        assert!(evidence.cancellation_terminal_value().unwrap().is_none());
         let mut timed_harness = harness.clone();
         timed_harness.identity.ceilings.wall_clock = Duration::ZERO;
         let timed = StandIn::running("cancel-after-ceiling", VERIFY_EVERY_HARNESS);
@@ -3829,7 +3832,7 @@ exec sleep 45
                 reason: KaniInconclusiveReason::TimedOut
             }
         );
-        assert_eq!(evidence.cancellation_terminal_value().unwrap(), None);
+        assert!(evidence.cancellation_terminal_value().unwrap().is_none());
         assert!(timed.calls().is_empty());
     }
 

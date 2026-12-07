@@ -264,7 +264,7 @@ fn every_refusal_on_an_unavailable_family_settles_nothing() {
                 .plan(harness, identity, body, artifacts, text)
                 .expect_err("no plan for a family without a parity route");
             assert!(refusal.setup_settlement().is_none(), "{label}: {refusal:?}");
-            assert_eq!(
+            crate::assert_terminal_result_eq!(
                 scalar_run_terminal_value(&falsified, refusal.setup_settlement()),
                 Err(TerminalPairError::MissingSettlement),
                 "{label}: {refusal:?}"
@@ -301,6 +301,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::test_output_owner(),
     );
     assert!(completed.settlement(&sent, Some(&genuine)).is_ok());
 
@@ -344,6 +345,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
             &crate::empty_model_packages(),
             changed,
             limits,
+            &mut crate::test_output_owner(),
         );
         assert_ne!(report.claim(), genuine.claim(), "member {member} differs");
         assert!(
@@ -370,6 +372,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::test_output_owner(),
     );
     assert!(matches!(
         control.result(),
@@ -399,6 +402,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
             &crate::empty_model_packages(),
             changed,
             limits,
+            &mut crate::test_output_owner(),
         );
         assert!(
             matches!(
@@ -408,7 +412,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
             "node member {member}: {:?}",
             report.result()
         );
-        assert_eq!(
+        crate::assert_terminal_value_eq!(
             report.terminal_value(),
             TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::StaleDependency)),
             "node member {member}"
@@ -421,13 +425,18 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         None,
         wire.obligation_identity.ordinal() + 1,
     );
-    let report =
-        fsl_replay::replay_operator_parity(stale, &crate::empty_model_packages(), claim, limits);
+    let report = fsl_replay::replay_operator_parity(
+        stale,
+        &crate::empty_model_packages(),
+        claim,
+        limits,
+        &mut crate::test_output_owner(),
+    );
     assert!(matches!(
         scalar_identity(&report),
         ScalarIdentityMismatch::Obligation { .. }
     ));
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         report.terminal_value(),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::StaleDependency))
     );
@@ -563,8 +572,14 @@ fn draw_order_is_kept_and_unrelated_enclosing_parameters_are_excluded() {
     };
     assert_eq!((left.value, right.value), (3, 15));
     assert!(matches!(
-        fsl_replay::replay_operator_parity(wire, &crate::empty_model_packages(), claim, limits)
-            .result(),
+        fsl_replay::replay_operator_parity(
+            wire,
+            &crate::empty_model_packages(),
+            claim,
+            limits,
+            &mut crate::test_output_owner()
+        )
+        .result(),
         OperatorParityResult::Agrees { .. }
     ));
 }
@@ -592,7 +607,8 @@ fn invented_membership_is_refused_before_identity_comparison() {
                 control_wire,
                 &crate::empty_model_packages(),
                 claim.clone(),
-                limits
+                limits,
+                &mut crate::test_output_owner()
             )
             .result(),
             OperatorParityResult::Agrees { .. }
@@ -643,6 +659,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
             &crate::empty_model_packages(),
             changed,
             limits,
+            &mut crate::test_output_owner(),
         );
         let mismatch = scalar_identity(&report);
         let expected = match member {

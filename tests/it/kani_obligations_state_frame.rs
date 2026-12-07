@@ -5190,13 +5190,12 @@ fn tc_025_frame_replay_settles_a_forbidden_and_a_granted_write() {
         panic!("a witness-sourced replay settles on the witness arm");
     };
     assert_eq!(arm.settlement(), WitnessSettlement::Inconclusive);
-    assert_eq!(
+    assert!(matches!(
         arm.disagreement(),
-        Some(&DisagreementCause::Verdicts {
-            proved: Verdict::from_category(Category::Violation),
-            replayed: Verdict::from_category(Category::Success),
-        })
-    );
+        Some(DisagreementCause::Verdicts { proved, replayed })
+            if *proved == Verdict::from_category(Category::Violation)
+                && *replayed == Verdict::from_category(Category::Success)
+    ));
     assert!(result.found().is_none());
 }
 
@@ -5924,7 +5923,7 @@ fn tc_035_a_field_with_no_declared_range_is_decoded_and_not_checked() {
         Some((&error).into()),
     )
     .expect("a falsified run has a settlement");
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         terminal,
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code()))
     );
@@ -6108,7 +6107,7 @@ fn tc_025_wide_model_override_preserves_unranged_context_without_a_replay_claim(
         Some((&error).into()),
     )
     .expect("a falsified run has a settlement");
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         terminal,
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code()))
     );
@@ -7086,13 +7085,12 @@ fn tc_025_real_kani_the_allowed_frame_effect_replays_as_a_respected_frame() {
         panic!("a witness-sourced replay settles on the witness arm");
     };
     assert_eq!(arm.settlement(), WitnessSettlement::Inconclusive);
-    assert_eq!(
+    assert!(matches!(
         arm.disagreement(),
-        Some(&DisagreementCause::Verdicts {
-            proved: Verdict::from_category(Category::Violation),
-            replayed: Verdict::from_category(Category::Success),
-        })
-    );
+        Some(DisagreementCause::Verdicts { proved, replayed })
+            if *proved == Verdict::from_category(Category::Violation)
+                && *replayed == Verdict::from_category(Category::Success)
+    ));
     assert!(result.found().is_none());
 }
 
