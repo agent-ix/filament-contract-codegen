@@ -98,6 +98,7 @@ fn reachable_reports(
             &crate::empty_model_packages(),
             sent.claim.clone(),
             sent.replay_limits,
+            &mut crate::fixture_output_admission(),
         );
         reports.push((label, completed, sent, report));
     }
@@ -152,6 +153,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         &crate::empty_model_packages(),
         out_of_range,
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(matches!(
         refused_input.result(),
@@ -169,6 +171,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         &crate::empty_model_packages(),
         exhausted,
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(matches!(
         incomplete.result(),
@@ -189,6 +192,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         &crate::empty_model_packages(),
         occurrence,
         limits,
+        &mut crate::fixture_output_admission(),
     );
     let OperatorParityResult::Refused(refusal) = refused.result() else {
         panic!("a changed occurrence is refused: {:?}", refused.result())
@@ -228,6 +232,7 @@ fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report(
         &crate::empty_model_packages(),
         sent.claim.clone(),
         sent.replay_limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(completed
         .settlement(&sent, Some(&report), &mut crate::fixture_output_admission())
@@ -245,6 +250,7 @@ fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report(
         &crate::empty_model_packages(),
         sent.claim.clone(),
         smaller,
+        &mut crate::fixture_output_admission(),
     );
     assert!(matches!(
         completed.settlement(
@@ -257,6 +263,95 @@ fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report(
     assert!(matches!(
         completed.settlement(&sent, None, &mut crate::fixture_output_admission()),
         Err(ScalarBuildError::Report)
+    ));
+}
+
+#[trace("FR-032-AC-20")]
+#[test]
+fn settlement_binds_actual_wire_and_preserves_context_comparison_refusals() {
+    let fixture = sum_fixture();
+    let (completed, sent) = completed_sum(&fixture);
+    let report = fsl_replay::replay_operator_parity(
+        sent.wire.clone(),
+        &crate::empty_model_packages(),
+        sent.claim.clone(),
+        sent.replay_limits,
+        &mut crate::fixture_output_admission(),
+    );
+
+    let mut changed_wire = sent.clone_for_test();
+    changed_wire.wire.certificate = Some(serde_json::json!({"sent": "different"}));
+    assert!(matches!(
+        completed.settlement(
+            &changed_wire,
+            Some(&report),
+            &mut crate::fixture_output_admission()
+        ),
+        Err(ScalarBuildError::SentContext)
+    ));
+
+    let mut unfunded = fsl_foundation::budget::OutputAdmission::new(
+        fsl_foundation::budget::OutputAdmissionLimits {
+            work_units: 0,
+            output_bytes: 0,
+        },
+    );
+    let error = completed
+        .settlement(&sent, Some(&report), &mut unfunded)
+        .expect_err("the caller's exhausted owner refuses context comparison");
+    let ScalarBuildError::ContextFunding(
+        filament_contract_codegen::ContextComparisonRefusal::Admission(
+            fsl_foundation::budget::OutputAdmissionFailure::Work {
+                limit,
+                consumed,
+                requested,
+            },
+        ),
+    ) = error
+    else {
+        panic!("the original typed owner refusal is preserved: {error:?}");
+    };
+    assert_eq!(limit, 0);
+    assert_eq!(consumed, 0);
+    assert_eq!(
+        requested,
+        u64::try_from(sent.wire.package.bytes().len()).unwrap()
+    );
+
+    let mut nested = serde_json::Value::Null;
+    for _ in 0..256 {
+        nested = serde_json::Value::Array(vec![nested]);
+    }
+    let mut deep_wire = sent.clone_for_test();
+    deep_wire.wire.certificate = Some(nested.clone());
+    assert!(matches!(
+        completed.settlement(
+            &deep_wire,
+            Some(&report),
+            &mut crate::fixture_output_admission()
+        ),
+        Err(ScalarBuildError::ContextFunding(
+            filament_contract_codegen::ContextComparisonRefusal::NestingLimit { maximum: 128 }
+        ))
+    ));
+
+    let mut mismatched_package = sent.clone_for_test();
+    mismatched_package.wire.package =
+        fsl_replay::ReplayPackage::read(b"{}", 2).expect("the short package document parses");
+    mismatched_package.wire.certificate = Some(nested);
+    let package_comparison_allowance = u64::try_from(sent.wire.package.bytes().len())
+        .unwrap()
+        .checked_add(2)
+        .unwrap();
+    let mut package_only_owner = fsl_foundation::budget::OutputAdmission::new(
+        fsl_foundation::budget::OutputAdmissionLimits {
+            work_units: package_comparison_allowance,
+            output_bytes: 0,
+        },
+    );
+    assert!(matches!(
+        completed.settlement(&mismatched_package, Some(&report), &mut package_only_owner),
+        Err(ScalarBuildError::SentContext)
     ));
 }
 
@@ -569,6 +664,7 @@ fn step_12_an_omitted_or_refused_settlement_leaves_no_terminal_value() {
         &crate::empty_model_packages(),
         other.claim.clone(),
         other.replay_limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(matches!(
         other_report.result(),
@@ -896,6 +992,7 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
         &crate::empty_model_packages(),
         sent.claim.clone(),
         smaller,
+        &mut crate::fixture_output_admission(),
     );
     let sent_context = completed
         .settlement(
@@ -913,6 +1010,7 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
         &crate::empty_model_packages(),
         other.claim.clone(),
         other.replay_limits,
+        &mut crate::fixture_output_admission(),
     );
     let report = completed
         .settlement(
@@ -1010,8 +1108,13 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
         claim: claim.clone(),
         replay_limits: limits,
     };
-    let report =
-        fsl_replay::replay_operator_parity(wire, &crate::empty_model_packages(), claim, limits);
+    let report = fsl_replay::replay_operator_parity(
+        wire,
+        &crate::empty_model_packages(),
+        claim,
+        limits,
+        &mut crate::fixture_output_admission(),
+    );
     let settlement = completed
         .settlement(&sent, Some(&report), &mut crate::fixture_output_admission())
         .unwrap();
@@ -1118,6 +1221,7 @@ fn increment_fixture_has_no_out_of_result_range_value_and_agrees_natively() {
         &crate::empty_model_packages(),
         sent.claim.clone(),
         sent.replay_limits,
+        &mut crate::fixture_output_admission(),
     );
     let settlement = completed
         .settlement(&sent, Some(&report), &mut crate::fixture_output_admission())

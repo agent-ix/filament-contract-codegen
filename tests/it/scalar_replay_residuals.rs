@@ -98,8 +98,13 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             claim: claim.clone(),
             replay_limits: limits,
         };
-        let report =
-            fsl_replay::replay_operator_parity(wire, &crate::empty_model_packages(), claim, limits);
+        let report = fsl_replay::replay_operator_parity(
+            wire,
+            &crate::empty_model_packages(),
+            claim,
+            limits,
+            &mut crate::fixture_output_admission(),
+        );
         assert!(
             matches!(report.result(), OperatorParityResult::Agrees { .. }),
             "genuine FSL route: {:?}",

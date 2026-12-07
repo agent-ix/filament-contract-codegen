@@ -355,7 +355,8 @@ fn tc_023_real_corpus_playback_replays_through_its_fsl_source() {
                 crate::test_invocation_ref(),
                 crate::test_observation_identity(),
                 &parsed,
-                limits
+                limits,
+                &mut crate::fixture_output_admission(),
             )
             .unwrap(),
         ReplayVerdict::Reproduced,
@@ -396,7 +397,8 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
             crate::test_invocation_ref(),
             crate::test_observation_identity(),
             &parsed,
-            limits
+            limits,
+            &mut crate::fixture_output_admission()
         )
         .unwrap(),
         ReplayVerdict::Reproduced,
@@ -426,6 +428,7 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
             crate::test_observation_identity(),
             &parsed,
             limits,
+            &mut crate::fixture_output_admission(),
         )
         .expect("over-bound evidence yields a verdict");
     assert!(matches!(
@@ -439,6 +442,7 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
             crate::test_observation_identity(),
             &parsed,
             wider_bytes,
+            &mut crate::fixture_output_admission(),
         )
         .expect("the complete source fits the byte bound");
     assert_eq!(control, ReplayVerdict::Reproduced);
@@ -475,6 +479,7 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
             crate::test_observation_identity(),
             &parsed,
             zero_values,
+            &mut crate::fixture_output_admission(),
         )
         .expect("over-bound value yields a verdict");
     assert!(matches!(
@@ -488,6 +493,7 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
             crate::test_observation_identity(),
             &parsed,
             one_value,
+            &mut crate::fixture_output_admission(),
         )
         .expect("extra value yields a decode verdict");
     assert!(matches!(

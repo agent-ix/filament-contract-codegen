@@ -178,7 +178,9 @@ impl fmt::Display for TemporalSmtProofError {
             Self::Solver { kind, error } => {
                 write!(formatter, "{} query solver run: {error}", kind.name())
             }
-            Self::Settlement { error } => write!(formatter, "FSL proof settlement failed: {error}"),
+            Self::Settlement { error, .. } => {
+                write!(formatter, "FSL proof settlement failed: {error}")
+            }
         }
     }
 }
@@ -188,7 +190,7 @@ impl std::error::Error for TemporalSmtProofError {
         match self {
             Self::Encoding { refusal, .. } => Some(refusal),
             Self::Solver { error, .. } => Some(error),
-            Self::Settlement { error } => Some(error),
+            Self::Settlement { error, .. } => Some(error),
         }
     }
 }

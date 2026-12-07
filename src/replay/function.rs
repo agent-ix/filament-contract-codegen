@@ -39,6 +39,14 @@ use crate::{
 #[cfg(test)]
 use crate::replay::witness::unbounded_decode_limits;
 
+#[cfg(test)]
+fn test_output_admission() -> OutputAdmission {
+    OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
+        work_units: 1_000_000,
+        output_bytes: 1_000_000,
+    })
+}
+
 /// The Kani identity of a harness whose claim is a selected FSL function's Boolean result.
 ///
 /// Unlike [`KaniObligationIdentity`], this carries no clause or source-span fields: FSL's
@@ -1969,13 +1977,6 @@ mod tests {
         ReplayTargetMembers, WitnessPacket,
     };
     use ix_trace_rs::trace;
-
-    fn test_output_admission() -> OutputAdmission {
-        OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-            work_units: 1_000_000,
-            output_bytes: 1_000_000,
-        })
-    }
 
     const UNIT: &str = "language \"ix:native\" edition \"1-draft\";\n\
         profile v = \"filament.value.complete/v1\";\n\

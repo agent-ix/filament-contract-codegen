@@ -301,6 +301,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(completed
         .settlement(
@@ -350,6 +351,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
             &crate::empty_model_packages(),
             changed,
             limits,
+            &mut crate::fixture_output_admission(),
         );
         assert_ne!(report.claim(), genuine.claim(), "member {member} differs");
         assert!(
@@ -376,6 +378,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(matches!(
         control.result(),
@@ -405,6 +408,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
             &crate::empty_model_packages(),
             changed,
             limits,
+            &mut crate::fixture_output_admission(),
         );
         assert!(
             matches!(
@@ -427,8 +431,13 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         None,
         wire.obligation_identity.ordinal() + 1,
     );
-    let report =
-        fsl_replay::replay_operator_parity(stale, &crate::empty_model_packages(), claim, limits);
+    let report = fsl_replay::replay_operator_parity(
+        stale,
+        &crate::empty_model_packages(),
+        claim,
+        limits,
+        &mut crate::fixture_output_admission(),
+    );
     assert!(matches!(
         scalar_identity(&report),
         ScalarIdentityMismatch::Obligation { .. }
@@ -569,8 +578,14 @@ fn draw_order_is_kept_and_unrelated_enclosing_parameters_are_excluded() {
     };
     assert_eq!((left.value, right.value), (3, 15));
     assert!(matches!(
-        fsl_replay::replay_operator_parity(wire, &crate::empty_model_packages(), claim, limits)
-            .result(),
+        fsl_replay::replay_operator_parity(
+            wire,
+            &crate::empty_model_packages(),
+            claim,
+            limits,
+            &mut crate::fixture_output_admission(),
+        )
+        .result(),
         OperatorParityResult::Agrees { .. }
     ));
 }
@@ -598,7 +613,8 @@ fn invented_membership_is_refused_before_identity_comparison() {
                 control_wire,
                 &crate::empty_model_packages(),
                 claim.clone(),
-                limits
+                limits,
+                &mut crate::fixture_output_admission(),
             )
             .result(),
             OperatorParityResult::Agrees { .. }
@@ -649,6 +665,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
             &crate::empty_model_packages(),
             changed,
             limits,
+            &mut crate::fixture_output_admission(),
         );
         let mismatch = scalar_identity(&report);
         let expected = match member {

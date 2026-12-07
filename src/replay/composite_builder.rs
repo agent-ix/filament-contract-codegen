@@ -43,6 +43,21 @@ use super::{
 
 const PARITY_PRODUCER: &str = "filament-contract-codegen";
 
+/// A context comparison refused either by its charged owner or by the bounded nesting guard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextComparisonRefusal {
+    /// The caller-owned output admission refused comparison work.
+    Admission(OutputAdmissionFailure),
+    /// A caller-owned nested value exceeded the non-recursive visitor's maximum depth.
+    NestingLimit { maximum: usize },
+}
+
+impl From<OutputAdmissionFailure> for ContextComparisonRefusal {
+    fn from(cause: OutputAdmissionFailure) -> Self {
+        Self::Admission(cause)
+    }
+}
+
 /// A pre-invocation construction refusal. No FSL report or terminal value exists on this path.
 #[derive(Debug)]
 pub enum CompositeBuildError {
@@ -107,7 +122,7 @@ pub enum CompositeBuildError {
     /// A genuine FSL report did not bind to the request actually sent.
     Report(CompositeReportError),
     /// Owner-funded comparison of actual facade context was refused.
-    ContextFunding(OutputAdmissionFailure),
+    ContextFunding(ContextComparisonRefusal),
 }
 
 /// The checked parity claim member that did not match an independently supplied packet.

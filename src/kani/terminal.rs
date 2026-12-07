@@ -367,7 +367,7 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
     match settlement {
         ReplaySettlement::Reproduced => TerminalValue::Refuted,
         ReplaySettlement::Disagreement(cause) => {
-            TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause.clone()))
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause))
         }
         ReplaySettlement::Refused(refusal) => TerminalValue::from_replay_refusal(refusal),
         ReplaySettlement::SetupRefused(code) => {

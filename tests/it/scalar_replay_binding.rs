@@ -265,6 +265,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(
         matches!(report.result(), OperatorParityResult::Agrees { .. }),
@@ -288,6 +289,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         &crate::empty_model_packages(),
         range,
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(matches!(
         range_report.result(),
@@ -308,6 +310,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         &crate::empty_model_packages(),
         kind,
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(matches!(
         kind_report.result(),
@@ -373,6 +376,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert!(matches!(
         report.result(),
@@ -405,6 +409,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert_eq!(
         other_report.claim(),
@@ -425,6 +430,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim.clone(),
         smaller_limits,
+        &mut crate::fixture_output_admission(),
     );
     let changed_budget = ScalarSentRequest {
         wire: wire.clone(),
@@ -447,6 +453,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim.clone(),
         limits,
+        &mut crate::fixture_output_admission(),
     );
     assert_eq!(changed_bytes_report.claim(), report.claim());
     assert!(matches!(
@@ -499,6 +506,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
             &crate::empty_model_packages(),
             changed,
             limits,
+            &mut crate::fixture_output_admission(),
         );
         match member {
             0 => assert!(matches!(

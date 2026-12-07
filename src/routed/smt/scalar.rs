@@ -524,7 +524,7 @@ mod tests {
             .collect()
     }
 
-    #[trace("FR-058-AC-4")]
+    #[trace("FR-058-AC-7")]
     #[test]
     fn malformed_selected_proof_is_not_flattened_to_absent_proof() {
         let arguments = proof_arguments();
@@ -545,7 +545,7 @@ mod tests {
     }
 }
 
-#[implements("FR-058-AC-4")]
+#[implements("FR-058-AC-7")]
 fn captured_proof_range(
     status: SolverStatus,
     arguments: &[OsString],

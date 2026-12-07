@@ -23,7 +23,7 @@ fn checked_division_source(
     body: &str,
 ) -> (
     CheckedPackage,
-    fsl_semantic_value::provenance::OccurrenceKey,
+    filament_semantic_value::provenance::OccurrenceKey,
 ) {
     let text = format!(
         "language \"ix:native\" edition \"1-draft\";\n\
@@ -73,7 +73,7 @@ fn checked_division_source(
 
 fn selected_target<'a>(
     package: &'a CheckedPackage,
-    occurrence: &fsl_semantic_value::provenance::OccurrenceKey,
+    occurrence: &filament_semantic_value::provenance::OccurrenceKey,
 ) -> ValueTarget<'a> {
     ValueTarget::select(package, "quotient", occurrence)
         .expect("the exact source occurrence selects its value target")
@@ -107,7 +107,7 @@ fn scalar_provider_descriptor() -> BackendDescriptor {
 
 fn negotiate_scalar_disposition(
     package: &CheckedPackage,
-    occurrence: &fsl_semantic_value::provenance::OccurrenceKey,
+    occurrence: &filament_semantic_value::provenance::OccurrenceKey,
 ) -> Disposition {
     let requirement = package
         .graph()

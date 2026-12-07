@@ -405,8 +405,9 @@ pub use replay::composite::{
     CompositeReportError, VerifiedShadowSettlement,
 };
 pub use replay::composite_builder::{
-    CompositeBuildError, CompositePacketMember, OriginalCompositeEqContext,
-    OriginalCompositeEqReport, OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport,
+    CompositeBuildError, CompositePacketMember, ContextComparisonRefusal,
+    OriginalCompositeEqContext, OriginalCompositeEqReport, OriginalCompositeEqRequest,
+    OriginalCompositeFalsifiedReport,
 };
 pub use replay::composite_leaves::{
     decode_composite_falsification, rebuild_composite_operands, reconstruct_composite_operands,
