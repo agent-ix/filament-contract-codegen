@@ -809,14 +809,35 @@ mod tests {
     use process_wrap::std::ChildWrapper;
     use rustix::event::poll;
     use std::os::unix::process::CommandExt;
-    use std::{fs, io::Write};
+    use std::{
+        fs,
+        io::Write,
+        ops::Deref,
+        path::{Path, PathBuf},
+    };
 
     use super::super::owners::LaunchTeardown;
     use super::{super::owners::SystemTeardown, *};
-    fn discover_scratch(name: &str) -> std::path::PathBuf {
+    struct ScratchDirectory(PathBuf);
+
+    impl Deref for ScratchDirectory {
+        type Target = Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for ScratchDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn discover_scratch(name: &str) -> ScratchDirectory {
         let directory = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         fs::create_dir_all(&directory).expect("create process-runner scratch directory");
-        directory
+        ScratchDirectory(directory)
     }
 
     #[trace("FR-028-AC-2")]
@@ -876,7 +897,6 @@ mod tests {
             !marker.exists(),
             "expired preparation allowance must not spawn a helper"
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     /// The launcher's descendants are killed when the budget elapses, not only the immediate
@@ -935,7 +955,6 @@ mod tests {
             } else {
                 last_surviving_grandchild = None;
             }
-            let _ = fs::remove_dir_all(directory);
 
             if killed {
                 return;
@@ -1033,7 +1052,6 @@ mod tests {
             let outcome = run_launcher_with_timeout(command, budget).unwrap();
             let elapsed = started.elapsed();
             let orphan_started = kill_recorded_process(&pidfile);
-            let _ = fs::remove_dir_all(directory);
 
             if !orphan_started {
                 // The budget ended before the orphan was out of the group: it proves nothing.
@@ -1382,7 +1400,6 @@ mod tests {
             process_gone_within(grandchild),
             "the over-limit launcher's grandchild {grandchild} is still running"
         );
-        let _ = fs::remove_dir_all(directory);
     }
 
     /// A reader that panics when it is read, over a pipe with bytes waiting so that its poll says
@@ -1546,7 +1563,6 @@ mod tests {
             process_gone_within(grandchild),
             "the grandchild {grandchild} outlived the run that left it in the launcher's group"
         );
-        let _ = fs::remove_dir_all(directory);
     }
 
     /// A timeout too large to add to the current instant means no deadline, not a panic.
@@ -1672,7 +1688,6 @@ mod tests {
             later, at_return,
             "both heartbeats stopped with the group kill"
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     /// Control for the heartbeat reading: killing only the launcher's own process id leaves the
@@ -1700,7 +1715,6 @@ mod tests {
                 .all(|(now, before)| *now > before),
             "the descendants outlive a launcher-only kill: {after_kill:?} then {later:?}"
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     /// A descendant in the group that holds the output pipe open for five seconds does not hold
@@ -1736,7 +1750,6 @@ mod tests {
         let outcome = run_launcher_with_timeout(command, Duration::from_secs(1)).unwrap();
         assert!(matches!(outcome, LaunchOutcome::TimedOut), "{outcome:?}");
         assert_eq!(size(&beat), 3);
-        fs::remove_dir_all(directory).unwrap();
     }
 
     /// Records the order of the group signal and the reap around the real operations. At the

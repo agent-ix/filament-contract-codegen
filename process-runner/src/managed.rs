@@ -44,6 +44,12 @@ mod tests {
 
         assert!(tree.terminate_tree(child.as_mut()));
         assert!(child.try_wait().expect("read child exit state").is_some());
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            process_group_is_stopped(child.id()),
+            Some(true),
+            "all descendants in the owned process group must have exited"
+        );
     }
 
     #[cfg(target_os = "linux")]

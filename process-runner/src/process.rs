@@ -273,14 +273,9 @@ fn run_bounded_process_with_owners(
             (LaunchOutcome::OutputUnread { stream, detail }, _) => {
                 (ProcessOutcome::OutputUnread { stream, detail }, None)
             }
-            (LaunchOutcome::Cancelled { source }, _) => (
-                ProcessOutcome::Cancelled {
-                    source: match source {
-                        source => source,
-                    },
-                },
-                None,
-            ),
+            (LaunchOutcome::Cancelled { source }, _) => {
+                (ProcessOutcome::Cancelled { source }, None)
+            }
             (LaunchOutcome::TimedOut, Some(detail)) => {
                 (ProcessOutcome::InputUnread { detail }, None)
             }
