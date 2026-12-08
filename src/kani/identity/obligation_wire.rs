@@ -25,6 +25,24 @@ use serde::{
 /// `StateFrameRefusal::RecordSerialization` and the reader refuses it too (FR-015-AC-138).
 const MAX_NODE_DEPTH: usize = 32;
 
+/// Stable category for a rejected obligation wire node.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NodeWireErrorCode {
+    /// The nested node exceeded the supported bound.
+    NestingLimit,
+    /// A node key failed its owning constructor's shape validation.
+    InvalidNode,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{code:?}: {detail}")]
+struct NodeWireError {
+    code: NodeWireErrorCode,
+    detail: String,
+    #[source]
+    source: Option<filament_exact::InvalidNodeKey>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ObligationWire {
@@ -55,9 +73,13 @@ enum SegmentWire {
     Node(NodeWire),
 }
 
-fn node_from_wire(wire: NodeWire, depth: usize) -> Result<NodeKey, String> {
+fn node_from_wire(wire: NodeWire, depth: usize) -> Result<NodeKey, NodeWireError> {
     if depth > MAX_NODE_DEPTH {
-        return Err("the obligation node nests past the supported depth".to_owned());
+        return Err(NodeWireError {
+            code: NodeWireErrorCode::NestingLimit,
+            detail: "the obligation node nests past the supported depth".to_owned(),
+            source: None,
+        });
     }
     let path = wire
         .path
@@ -67,7 +89,11 @@ fn node_from_wire(wire: NodeWire, depth: usize) -> Result<NodeKey, String> {
             SegmentWire::Node(node) => node_from_wire(node, depth + 1).map(PathSegment::Node),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    NodeKey::new(wire.package, path, wire.ordinal).map_err(|error| error.to_string())
+    NodeKey::new(wire.package, path, wire.ordinal).map_err(|source| NodeWireError {
+        code: NodeWireErrorCode::InvalidNode,
+        detail: "the obligation node key is invalid".to_owned(),
+        source: Some(source),
+    })
 }
 
 /// Reads the wire form back through [`ObligationIdentity::new`].

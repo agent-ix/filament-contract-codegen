@@ -238,6 +238,101 @@ pub use evidence::llvm::{
     V2_COVERAGE_SCHEMA,
 };
 
+#[cfg(test)]
+mod source_guards {
+    use std::{fs, path::Path};
+
+    use syn::{visit::Visit, GenericArgument, ReturnType, Type};
+
+    #[derive(Default)]
+    struct StringResultReturns(Vec<String>);
+
+    impl<'ast> Visit<'ast> for StringResultReturns {
+        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            if function
+                .attrs
+                .iter()
+                .any(|attribute| attribute.path().is_ident("test"))
+            {
+                return;
+            }
+            syn::visit::visit_item_fn(self, function);
+        }
+
+        fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+            if let ReturnType::Type(_, ty) = &signature.output {
+                let Type::Path(result) = &**ty else {
+                    syn::visit::visit_signature(self, signature);
+                    return;
+                };
+                if result
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.ident == "Result")
+                {
+                    let Some(syn::PathArguments::AngleBracketed(arguments)) = result
+                        .path
+                        .segments
+                        .last()
+                        .map(|segment| &segment.arguments)
+                    else {
+                        syn::visit::visit_signature(self, signature);
+                        return;
+                    };
+                    if arguments
+                        .args
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            GenericArgument::Type(ty) => Some(ty),
+                            _ => None,
+                        })
+                        .nth(1)
+                        .is_some_and(
+                            |ty| matches!(ty, Type::Path(path) if path.path.is_ident("String")),
+                        )
+                    {
+                        self.0.push(signature.ident.to_string());
+                    }
+                }
+            }
+            syn::visit::visit_signature(self, signature);
+        }
+    }
+
+    fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(directory).expect("read source directory") {
+            let path = entry.expect("source entry").path();
+            if path.is_dir() {
+                rust_files(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn source_apis_do_not_return_string_errors() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&root, &mut files);
+        let mut violations = Vec::new();
+        for path in files {
+            let source = fs::read_to_string(&path).expect("read Rust source");
+            let syntax = syn::parse_file(&source).expect("source parses");
+            let mut visitor = StringResultReturns::default();
+            visitor.visit_file(&syntax);
+            if !visitor.0.is_empty() {
+                violations.push(format!("{}: {:?}", path.display(), visitor.0));
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "untyped String errors: {violations:#?}"
+        );
+    }
+}
+
 pub use crate::core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol, SymbolError};
 pub use crate::core::profile::{
     EVAL_DEPENDENCY_SOURCE, EXACT_DEPENDENCY_SOURCE, FSL_PACKAGE_DEPENDENCY_SOURCE,

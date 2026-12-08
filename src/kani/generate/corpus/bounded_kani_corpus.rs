@@ -132,6 +132,21 @@ pub struct CorpusProofDependencyGraph {
 
 impl crate::core::canonical::ArtifactJsonRecord for CorpusProofDependencyGraph {}
 
+/// Stable reason a bounded corpus artifact could not be rendered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CorpusRenderErrorCode {
+    /// The proof dependency graph could not be projected or encoded.
+    ProofGraphSerialization,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("bounded corpus artifact rendering failed ({code:?}): {source}")]
+struct CorpusRenderError {
+    code: CorpusRenderErrorCode,
+    #[source]
+    source: crate::core::canonical::ArtifactJsonError,
+}
+
 /// Registry of the corpus case identities emitted into one output tree.
 ///
 /// A case's identity is the SHA-256 of its canonical request content: the
@@ -486,7 +501,7 @@ pub fn generate_bounded_kani_corpus_case(
             revision.clone(),
         )
     })?;
-    let Ok(artifacts) = render_artifacts(
+    let artifacts = render_artifacts(
         ceilings,
         family,
         &name,
@@ -494,14 +509,15 @@ pub fn generate_bounded_kani_corpus_case(
         &oracle_body,
         &fsl_body,
         &normalized_dependencies,
-    ) else {
+    )
+    .map_err(|_error| {
         // The caller's input is not at fault, so this is `Refused` and not `InvalidInput`.
-        return Err(KaniOutcome::refused(
+        KaniOutcome::refused(
             std001_code!("kani_corpus_serialization_failed"),
-            request_source_id,
-            revision,
-        ));
-    };
+            request_source_id.clone(),
+            revision.clone(),
+        )
+    })?;
     if !emitted.claim(&identity) {
         return Err(KaniOutcome::invalid_input(
             std001_code!("kani_corpus_identity_collision"),
@@ -627,7 +643,7 @@ fn render_artifacts(
     oracle_body: &str,
     fsl_body: &str,
     dependencies: &[ProofDependencyEdge],
-) -> Result<BoundedCorpusArtifacts, String> {
+) -> Result<BoundedCorpusArtifacts, CorpusRenderError> {
     let label = family.label();
     let value_literal = if value { "true" } else { "false" };
     let mut oracle = String::new();
@@ -664,7 +680,10 @@ fn render_artifacts(
         dependencies: dependencies.to_vec(),
     };
     let proof_graph_contents =
-        artifact_json(&proof_graph_value).map_err(|error| error.to_string())?;
+        artifact_json(&proof_graph_value).map_err(|source| CorpusRenderError {
+            code: CorpusRenderErrorCode::ProofGraphSerialization,
+            source,
+        })?;
     let fsl_source = String::from(
         "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
@@ -944,7 +963,7 @@ pub(crate) mod tests {
         );
         let refusal =
             rendering.expect_err("real artifact rendering retains its serialization refusal");
-        assert!(refusal.contains("exceeds the artifact ceiling"));
+        assert!(refusal.to_string().contains("exceeds the artifact ceiling"));
     }
 
     #[trace("FR-028-AC-1")]

@@ -613,12 +613,29 @@ fn render_driver(item: &ShadowItem, shadow_module: &str, abstraction_module: &st
         .replace("@RIGHT@", &item.leaves[1].name)
 }
 
+/// Stable failure category for the independent helper source check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HelperCheckErrorCode {
+    /// The helper was not declared by the production side.
+    MissingDeclaration,
+    /// The rendered helper differs from its declared value.
+    ValueMismatch,
+}
+
+/// Why an independently checked rendered helper was refused.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("helper `{helper}` failed independent validation: {code:?}")]
+pub struct HelperCheckError {
+    /// Stable failure category.
+    pub code: HelperCheckErrorCode,
+    /// The helper whose value failed validation.
+    pub helper: String,
+}
 /// The family's independent check of its value-bearing helpers (FR-028-AC-18): each helper's
 /// returned constant in `source` against the value the production declaration states, read
 /// independently of the generator. `declared` pairs a helper name with that value.
 ///
 /// An `order_only` helper is not checked. The composite closure's own check is FR-018-AC-23.
-///
 /// # Errors
 ///
 /// The name of the first value-bearing helper whose rendered value differs from, or is missing
@@ -626,7 +643,7 @@ fn render_driver(item: &ShadowItem, shadow_module: &str, abstraction_module: &st
 pub fn independent_helper_check(
     harness: &KaniShadowHarness,
     declared: &[(&str, u64)],
-) -> Result<(), String> {
+) -> Result<(), HelperCheckError> {
     for helper in &harness.identity.shared_helpers {
         if helper.mark != HelperMark::ValueBearing {
             continue;
@@ -635,10 +652,16 @@ pub fn independent_helper_check(
             .iter()
             .find(|(name, _)| *name == helper.name)
             .map(|(_, value)| *value)
-            .ok_or_else(|| helper.name.clone())?;
+            .ok_or_else(|| HelperCheckError {
+                code: HelperCheckErrorCode::MissingDeclaration,
+                helper: helper.name.clone(),
+            })?;
         let rendered = helper_constant(&harness.rust.contents, &helper.name);
         if rendered != Some(expected) {
-            return Err(helper.name.clone());
+            return Err(HelperCheckError {
+                code: HelperCheckErrorCode::ValueMismatch,
+                helper: helper.name.clone(),
+            });
         }
     }
     Ok(())

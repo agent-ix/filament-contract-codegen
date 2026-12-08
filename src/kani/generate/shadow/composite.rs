@@ -1098,8 +1098,11 @@ pub(crate) fn generate_composite_with(
         .map_err(|violation| CompositeShadowRefusal::SourceCheck {
             violation: format!("{violation:?}"),
         })?;
-    source_check::check_straight_line(&rust.contents)
-        .map_err(|violation| CompositeShadowRefusal::SourceCheck { violation })?;
+    source_check::check_straight_line(&rust.contents).map_err(|violation| {
+        CompositeShadowRefusal::SourceCheck {
+            violation: violation.to_string(),
+        }
+    })?;
     let declared: Vec<(String, i128, i128)> = drawn
         .iter()
         .filter(|(_, leaf)| !leaf.is_bool())
