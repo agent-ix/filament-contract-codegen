@@ -47,13 +47,16 @@ pub enum StraightLineErrorCode {
 }
 
 /// A typed straight-line source check failure with its original diagnostic.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[error("{detail}")]
 pub struct StraightLineError {
     /// Stable failure category.
     pub code: StraightLineErrorCode,
     /// The parser or checker diagnostic.
     pub detail: String,
+    /// The parser's structured diagnostic when the source failed to parse.
+    #[source]
+    source: Option<syn::Error>,
 }
 
 impl StraightLineError {
@@ -61,6 +64,7 @@ impl StraightLineError {
         Self {
             code: StraightLineErrorCode::UnsupportedConstruct,
             detail,
+            source: None,
         }
     }
 }
@@ -581,9 +585,10 @@ pub fn check_straight_line(source: &str) -> Result<(), StraightLineError> {
             visit::visit_macro(self, mac);
         }
     }
-    let file = syn::parse_file(source).map_err(|error| StraightLineError {
+    let file = syn::parse_file(source).map_err(|source| StraightLineError {
         code: StraightLineErrorCode::Parse,
-        detail: error.to_string(),
+        detail: source.to_string(),
+        source: Some(source),
     })?;
     let mut scan = Scan {
         problem: None,
@@ -696,6 +701,7 @@ mod straight_line_error_tests {
         let parse = check_straight_line("fn invalid(").expect_err("malformed Rust is refused");
         assert_eq!(parse.code, StraightLineErrorCode::Parse);
         assert!(!parse.detail.is_empty());
+        assert!(std::error::Error::source(&parse).is_some());
 
         let looped = check_straight_line("fn recursive() { loop {} }")
             .expect_err("loop constructs are refused");
