@@ -11,9 +11,9 @@ use filament_contract_model::{
 use serde::Serialize;
 
 use crate::core::artifact::{Artifact, ArtifactBundle, MAX_GENERATED_SOURCE_BYTES};
-use crate::strategy::bound::census::BoundaryCensus;
-use crate::strategy::bound::population::Population;
-use crate::strategy::campaign::StrategyErrorCode;
+use crate::strategy::census::BoundaryCensus;
+use crate::strategy::diagnostic::StrategyErrorCode;
+use crate::strategy::population::Population;
 
 use super::v2_comparison::{
     admit_v2_integer_comparison, V2ComparisonDiagnostic, V2ComparisonRefusal,
@@ -224,8 +224,6 @@ fn map_population(
         | StrategyErrorCode::CorrelationOverflow
         | StrategyErrorCode::InvalidStrategyIdentity
         | StrategyErrorCode::InvalidEnumIdentity
-        | StrategyErrorCode::UnknownClause
-        | StrategyErrorCode::UnsupportedClause
         | StrategyErrorCode::UnsupportedClauseKind
         | StrategyErrorCode::UnsupportedRelation => V2NumericErrorCode::PopulationRefused,
     };
@@ -756,7 +754,7 @@ mod tests {
         generate_with_control, native_twin, RenderControl, V2NumericErrorCode, V2NumericPolicy,
         V2NumericRequest, V2SelectedClaimKey,
     };
-    use crate::strategy::bound::population::Population;
+    use crate::strategy::population::Population;
 
     fn fixture() -> (CheckedPackageV2, filament_contract_model::CheckedNodeId) {
         let (package, clauses) =

@@ -710,7 +710,7 @@ fn read_state_postcondition(
     for input in &condition.inputs {
         record_state_input(&mut fields, &parameters, input).ok_or_else(refusal)?;
     }
-    let siblings = super::super::negotiate::same_anchor_preconditions(view.package(), clause);
+    let siblings = super::negotiate::same_anchor_preconditions(view.package(), clause);
     for precondition in &siblings {
         let not_rendered = || UnsupportedObligation::V2ClauseSiblingRequiresNotRendered {
             node_id: clause.clone(),

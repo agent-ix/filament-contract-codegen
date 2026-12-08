@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::core::source_map::SourceProbe;
@@ -222,27 +221,12 @@ pub fn parse_llvm_coverage(
     bytes: &[u8],
     source_root: &str,
 ) -> Result<LlvmCoverage, CoverageDiagnostic> {
-    parse_llvm_coverage_inner(bytes, source_root, true, false)
-}
-
-/// Parse exact LLVM export bytes captured by the private live campaign runner.
-///
-/// LLVM's own export has no `cargo_llvm_cov.manifest_path` wrapper member. In this route the
-/// manifest is associated through the runner-owned executable, profile and package directory;
-/// a wrapper member, if present, must still agree with that directory.
-#[implements("FR-004-AC-10")]
-pub(crate) fn parse_live_llvm_coverage(
-    bytes: &[u8],
-    source_root: &str,
-) -> Result<LlvmCoverage, CoverageDiagnostic> {
-    parse_llvm_coverage_inner(bytes, source_root, false, true)
+    parse_llvm_coverage_inner(bytes, source_root)
 }
 
 fn parse_llvm_coverage_inner(
     bytes: &[u8],
     source_root: &str,
-    require_cargo_manifest: bool,
-    live_producer: bool,
 ) -> Result<LlvmCoverage, CoverageDiagnostic> {
     if bytes.len() > MAX_COVERAGE_BYTES {
         return Err(diagnostic(
@@ -277,7 +261,7 @@ fn parse_llvm_coverage_inner(
                 "producer manifest does not match source root",
             ));
         }
-        None if require_cargo_manifest => {
+        None => {
             return Err(diagnostic(
                 CoverageErrorCode::MalformedExport,
                 "cargo-llvm-cov export is missing producer manifest metadata",
@@ -307,16 +291,6 @@ fn parse_llvm_coverage_inner(
             validate_segments(&file.segments)?;
             let normalized = match normalize_path(&file.filename) {
                 Ok(normalized) => normalized,
-                Err(error)
-                    if live_producer
-                        && error.code == CoverageErrorCode::InvalidPath
-                        && file.filename.split('/').any(|part| part == "..") =>
-                {
-                    // LLVM includes external runtime/dependency sources with parent-relative
-                    // paths. They cannot identify a generated artifact, so omit them. A generated
-                    // source with such a spelling consequently remains unobserved.
-                    continue;
-                }
                 Err(error) => return Err(error),
             };
             let relative = if normalized.starts_with('/') {

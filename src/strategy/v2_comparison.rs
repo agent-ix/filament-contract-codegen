@@ -9,7 +9,7 @@ use filament_contract_model::{
     CheckedOccurrence, CheckedPackageV2,
 };
 
-use super::bound::relation::{ComparisonOperator, Domain, OperandPosition, Partner, Relation};
+use super::relation::{ComparisonOperator, Domain, OperandPosition, Partner, Relation};
 use super::v2_selected_claim::V2SelectedClaimKey;
 
 /// A direct comparison and its exact checked source context, ready for population generation.

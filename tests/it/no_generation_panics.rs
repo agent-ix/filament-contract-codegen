@@ -1,6 +1,6 @@
 //! NFR-005 / TC-042: no panic token on a generation or analysis path.
 //!
-//! The scan (AC-1), the public-surface seam (AC-3) and the body scan of the five IR-577
+//! The scan (AC-1), the public-surface seam (AC-3) and the body scan of the selected
 //! functions (AC-8) live here. The seams that are private to the crate (AC-2, AC-4 to AC-7) are
 //! `#[cfg(test)]` tests beside the code they reach, named `tc_042_*`.
 
@@ -22,16 +22,15 @@ use crate::kani_obligations::{admitted_scalar_claims, scalar_package};
 /// The corpus file formerly holding the dated exception (NFR-005 Scope, IR-746).
 const CORPUS: &str = "src/kani/generate/corpus/bounded_kani_corpus.rs";
 
-/// The seven files that hold a measured site, plus the files FR-014-AC-39, FR-018-AC-19 and
-/// FR-021-AC-21 name, deduplicated (`src/oracle/function/mod.rs` is in both): twelve distinct files.
+/// Files holding measured sites and source locations named by the applicable criteria.
 const MUST_SCAN: [&str; 12] = [
     "src/oracle/function/mod.rs",
     "src/kani/generate/scalar.rs",
     CORPUS,
     "src/routed/capability.rs",
     "src/routed/generate.rs",
-    "src/evidence/bound_coverage.rs",
-    "src/oracle/boolean_v1.rs",
+    "src/evidence/v2_llvm.rs",
+    "src/evidence/live_coverage.rs",
     "src/oracle/scalar/mod.rs",
     "src/oracle/scalar/derive.rs",
     "src/oracle/scalar/lower.rs",
@@ -220,7 +219,7 @@ fn function_body(code: &str, name: &str) -> Option<std::ops::Range<usize>> {
     None
 }
 
-/// The five functions NFR-005-AC-8 scans: the file its body lives in, its name, and an identifier
+/// The selected functions NFR-005-AC-8 scans: the file its body lives in, its name, and an identifier
 /// that only that function's own body holds, so a locator that returned an empty or wrong range
 /// would fail the scan instead of passing it vacuously.
 const INDEX_FREE_BODIES: [(&str, &str, &str); 5] = [
@@ -232,14 +231,14 @@ const INDEX_FREE_BODIES: [(&str, &str, &str); 5] = [
         "KaniDuplicatePositionOutOfRange",
     ),
     (
-        "src/evidence/bound_coverage.rs",
-        "observe_clause",
-        "consequent_regions",
+        "src/evidence/v2_llvm.rs",
+        "analyze_v2_llvm_coverage",
+        "check_output_size(",
     ),
     (
-        "src/oracle/boolean_v1.rs",
-        "generate_boolean_oracle_inner",
-        "probe_at(",
+        "src/evidence/live_coverage.rs",
+        "run_live_v2_numeric_coverage",
+        "validate_v2_run_identity(",
     ),
 ];
 
@@ -414,12 +413,10 @@ fn tc_023_canonical_encoding_has_one_source_boundary() {
     assert!(core_seen, "the canonical boundary was not scanned");
 }
 
-/// The bodies of `generate_kani`, `route_records`, `rewrite_duplicate_position`,
-/// `observe_clause` and `generate_boolean_oracle_inner`, located in the literal-free non-test code
-/// of their files, hold no index token and no subtraction token.
+/// The bodies of the routing and V2 coverage entry points hold no index token or subtraction token.
 #[trace("NFR-005-AC-8", "NFR-005-M-3", "TC-042")]
 #[test]
-fn tc_042_ac8_the_ir_577_bodies_hold_no_index_or_subtraction() {
+fn tc_042_ac8_routing_and_v2_coverage_bodies_hold_no_index_or_subtraction() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut offences = Vec::new();
     for (file, name, marker) in INDEX_FREE_BODIES {

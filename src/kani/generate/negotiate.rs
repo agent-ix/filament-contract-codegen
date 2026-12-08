@@ -96,7 +96,7 @@ use crate::{
         normalize_dependencies, ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest,
         ProofDependencyState,
     },
-    kani::generate::clause::v2::{
+    kani::generate::clause::{
         lower as lower_v2_clause, render_clause as render_v2_clause, LoweredV2Clause,
     },
     kani::generate::collection::{

@@ -126,21 +126,16 @@ mod evidence;
 // The strategy subsystem.
 mod strategy;
 
-pub use strategy::bound::census::{
+pub use strategy::census::{
     compute_census, render_boundary_constants, render_edge_constants, BoundaryCensus, CensusCase,
     CensusEdge, CensusNames, CensusRead, CensusTag, EdgeDirection, OutOfDomainCase,
     UnrepresentableEdge,
 };
-pub use strategy::bound::generation::{
-    generate_bound_strategy, BoundStrategyPopulation, BoundStrategyRequest,
-};
-pub use strategy::bound::population::{
+pub use strategy::population::{
     render_population, side_values, Interval, PartnerRule, Population, PopulationRequest,
     PopulationSide, RenderedPopulation, SideValues, ValueSet, EXPECTATION_FIELD,
 };
-pub use strategy::bound::relation::{
-    ComparisonOperator, Domain, OperandPosition, Partner, Relation,
-};
+pub use strategy::relation::{ComparisonOperator, Domain, OperandPosition, Partner, Relation};
 pub use strategy::v2_comparison::{
     admit_v2_integer_comparison, V2ComparisonAdmission, V2ComparisonDiagnostic,
     V2ComparisonRefusal, V2IntegerOracle,
@@ -227,14 +222,10 @@ pub use oracle::function::schedule::{
     ValueKind as FunctionScheduleValueKind, DEFAULT_GENERATION_WORK_LIMIT,
 };
 
-pub use evidence::bound_coverage::{
-    analyze_bound_coverage, ArtifactBytes, BoundAnalysisState, BoundCoverageAnalysis,
-    BoundCoverageInputs, BOUND_COVERAGE_FORMAT, BOUND_COVERAGE_SCHEMA, MAX_ANALYSIS_BYTES,
-};
-
-pub use evidence::live_bound_coverage::{
-    run_live_bound_coverage, run_live_v2_numeric_coverage, LiveBoundCoverageError,
-    LiveBoundCoverageLimits, LiveBoundCoverageRun, LiveFslOutcomeKind, LiveV2NumericCoverageRun,
+pub use evidence::common::BoundAnalysisState;
+pub use evidence::live_coverage::{
+    run_live_v2_numeric_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits,
+    LiveV2NumericCoverageRun,
 };
 
 pub use evidence::vacuity::{
@@ -245,11 +236,6 @@ pub use evidence::vacuity::{
 pub use evidence::v2_llvm::{
     analyze_v2_llvm_coverage, V2ClauseCoverageInput, V2CoverageAnalysis, V2_COVERAGE_FORMAT,
     V2_COVERAGE_SCHEMA,
-};
-
-pub use oracle::bound_v1::{
-    generate_bound_oracles, BoundGenerationError, BoundOracleClause, BoundOracleGeneration,
-    GeneratedBoundOracles, NoExecutableOracles,
 };
 
 pub use crate::core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol, SymbolError};
@@ -367,9 +353,6 @@ pub use routed::vocabulary::{
     KaniFormFamily, KaniFormIdentity, KaniFormName, KaniObligationRole, KaniStateFrameRole, Mode,
     ObligationForm, ProviderOrigin, Reduction, RequestedEvidence, Requirement, StateGraphForm,
 };
-pub use strategy::harness::{
-    generate_tristate_harness, HarnessDiagnostic, HarnessErrorCode, HarnessRequest,
-};
 
 pub use crate::core::artifact::{
     Artifact, ArtifactBundle, PublicationDestinationState, PublicationDiagnostic,
@@ -477,14 +460,7 @@ pub use replay::witness::{
     decode_falsification, decode_v2_clause_falsification,
     settle_v2_collection_precondition_falsification, DecodeFailure,
 };
-pub use strategy::campaign::{
-    generate_enum_strategy, generate_i64_strategy, EnumStrategyCampaign, EnumStrategyRequest,
-    StrategyCampaign, StrategyConstraint, StrategyDiagnostic, StrategyErrorCode, StrategyRequest,
-};
-
-pub use oracle::boolean_v1::{
-    generate_boolean_oracle, GeneratedArtifactBundle, OracleArtifactBundle, OracleRequest,
-};
+pub use strategy::diagnostic::{StrategyDiagnostic, StrategyErrorCode};
 
 /// Resource ceilings bound into each generated proof identity.
 pub use kani::identity::{ProofCeilings, SymbolicArgumentBounds, SymbolicBounds};

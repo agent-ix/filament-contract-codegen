@@ -5,13 +5,9 @@
 
 use filament_contract_model::{CheckedNodeId, CheckedOccurrence};
 
-use super::bound::census::{
-    compute_census, render_v2_census_constants, BoundaryCensus, CensusNames,
-};
-use super::bound::population::{
-    render_v2_population, Population, PopulationRequest, RenderedPopulation,
-};
-use super::campaign::{StrategyDiagnostic, StrategyErrorCode};
+use super::census::{compute_census, render_v2_census_constants, BoundaryCensus, CensusNames};
+use super::diagnostic::{StrategyDiagnostic, StrategyErrorCode};
+use super::population::{render_v2_population, Population, PopulationRequest, RenderedPopulation};
 use super::v2_comparison::V2ComparisonAdmission;
 
 /// Constructed source and exact domain-edge census for a selected V2 claim.

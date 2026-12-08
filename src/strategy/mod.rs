@@ -1,17 +1,16 @@
 //! The strategy subsystem: generated proptest strategies and tri-state harnesses (AD-004, FR-002,
 //! FR-008 to FR-013).
 //!
-//! The tri-state harness generator, the enum and `i64` strategy campaigns, and the bound numeric
+//! Typed comparison admission, constructive populations, deterministic census and numeric
 //! strategy generation live here.
 
-// The bound numeric strategy generation; V1 input, retired with V1.
-pub(crate) mod bound;
-// Enum and `i64` strategy campaigns; no V1 input.
-// Implements: FR-002
-pub(crate) mod campaign;
-// Tri-state harness generation; V1 input.
-// Implements: FR-002
-pub(crate) mod harness;
+// Shared structured strategy diagnostics.
+pub(crate) mod diagnostic;
+// Shared relation model for V2 checked-clause consumers.
+pub(crate) mod relation;
+// Shared bounded relation census and constructive populations.
+pub(crate) mod census;
+pub(crate) mod population;
 // Typed V2 direct-comparison admission; independent of V1 bound projections.
 pub(crate) mod v2_comparison;
 // V2 constructive population and complete deterministic census.
