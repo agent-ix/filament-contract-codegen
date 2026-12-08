@@ -14,12 +14,12 @@ use std::{
 use filament_exact::Cancel;
 use ix_trace_rs::implements;
 
-use crate::kani::run::process::{
+use filament_process_runner::process::{
     run_bounded_process, ProcessError, ProcessOutcome, ProcessRequest, ProcessRun,
 };
 
-pub use crate::kani::run::process::ProcessLimits;
 pub use crate::replay::SolverStatus;
+pub use filament_process_runner::process::ProcessLimits;
 
 pub mod scalar;
 pub mod temporal;

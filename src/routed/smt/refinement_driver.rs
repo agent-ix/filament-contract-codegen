@@ -17,7 +17,7 @@ use super::{
     },
     run_solver_query, QuerySelection, SolverRunError,
 };
-use crate::kani::run::process::ProcessLimits;
+use filament_process_runner::process::ProcessLimits;
 
 /// Association with the same immutable request and its ordered retained subjects.
 ///

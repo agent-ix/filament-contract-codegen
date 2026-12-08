@@ -4,7 +4,7 @@
 use std::{
     fmt::Debug,
     io,
-    process::{Child, ExitStatus},
+    process::ExitStatus,
     sync::{Arc, OnceLock},
     thread,
     time::{Duration, Instant},
@@ -13,16 +13,17 @@ use std::{
 use rustix::{
     event::{poll, PollFd},
     io::Errno,
-    process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions},
+    process::{waitid, Pid, WaitId, WaitIdOptions},
     time::Timespec,
 };
 
 use super::memory::{
     NoPeakMemory, PeakMemorySource, ProcessGroupMemorySource, SystemProcessGroupMemory,
 };
+use process_wrap::std::ChildWrapper;
 
 /// Poll a real capture pipe; the caller retains the descriptor and lifecycle.
-pub(super) trait PollOperation: Debug + Send + Sync {
+pub trait PollOperation: Debug + Send + Sync {
     fn poll(&self, fds: &mut [PollFd<'_>], timeout: Option<&Timespec>) -> Result<usize, Errno>;
 }
 
@@ -46,25 +47,22 @@ const REAP_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// launcher still reserves the group id.
 pub(super) trait LaunchTeardown: Debug + Send + Sync {
     /// Kill the launcher's whole process group.
-    fn signal_group(&self, child: &mut Child);
+    fn signal_group(&self, child: &mut dyn ChildWrapper);
 
     /// Reap the stopped launcher, bounded.
-    fn reap(&self, child: &mut Child) -> io::Result<ExitStatus>;
+    fn reap(&self, child: &mut dyn ChildWrapper) -> io::Result<ExitStatus>;
 }
 
 #[derive(Debug)]
 pub(super) struct SystemTeardown;
 
 impl LaunchTeardown for SystemTeardown {
-    fn signal_group(&self, child: &mut Child) {
-        if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
-        let _ = child.kill();
+    fn signal_group(&self, child: &mut dyn ChildWrapper) {
+        let _ = child.start_kill();
     }
 
     /// Reap only after observing exit; never turn an unconfirmed exit into an unbounded wait.
-    fn reap(&self, child: &mut Child) -> io::Result<ExitStatus> {
+    fn reap(&self, child: &mut dyn ChildWrapper) -> io::Result<ExitStatus> {
         let pid = i32::try_from(child.id())
             .ok()
             .and_then(Pid::from_raw)
@@ -89,7 +87,7 @@ impl LaunchTeardown for SystemTeardown {
 
 /// Construction-time composition; clones retain the same dependencies and grouping identity.
 #[derive(Debug)]
-pub(super) struct LaunchOwners {
+pub struct LaunchOwners {
     pub(super) stdout: Arc<dyn PollOperation>,
     pub(super) stderr: Arc<dyn PollOperation>,
     pub(super) teardown: Arc<dyn LaunchTeardown>,
@@ -99,7 +97,7 @@ pub(super) struct LaunchOwners {
 
 impl LaunchOwners {
     /// All ordinary installations share the real composition, preserving their process grouping.
-    pub(super) fn real() -> Arc<Self> {
+    pub fn real() -> Arc<Self> {
         static REAL: OnceLock<Arc<LaunchOwners>> = OnceLock::new();
         Arc::clone(REAL.get_or_init(|| {
             Arc::new(Self {
@@ -113,12 +111,24 @@ impl LaunchOwners {
     }
 
     /// The same composition reporting its peak through `peak`.
-    pub(super) fn with_peak(&self, peak: Arc<dyn PeakMemorySource>) -> Arc<Self> {
+    pub fn with_peak(&self, peak: Arc<dyn PeakMemorySource>) -> Arc<Self> {
         Arc::new(Self {
             stdout: Arc::clone(&self.stdout),
             stderr: Arc::clone(&self.stderr),
             teardown: Arc::clone(&self.teardown),
             peak,
+            process_group_memory: Arc::clone(&self.process_group_memory),
+        })
+    }
+
+    /// Return the same launch owners with a custom stdout poll operation.
+    #[must_use]
+    pub fn with_stdout_poll(&self, stdout: Arc<dyn PollOperation>) -> Arc<Self> {
+        Arc::new(Self {
+            stdout,
+            stderr: Arc::clone(&self.stderr),
+            teardown: Arc::clone(&self.teardown),
+            peak: Arc::clone(&self.peak),
             process_group_memory: Arc::clone(&self.process_group_memory),
         })
     }

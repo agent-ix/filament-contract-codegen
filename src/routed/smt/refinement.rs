@@ -9,7 +9,7 @@ use std::{
 };
 
 use super::{captured_alethe_proof, SolverExecution, SolverStatus};
-use crate::kani::run::process::{ProcessOutcome, ProcessRun};
+use filament_process_runner::process::{ProcessOutcome, ProcessRun};
 
 /// A query's position in the recompiled refinement's declaration-order steps array.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -333,10 +333,8 @@ mod tests {
         refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole,
         RefinementRun,
     };
-    use crate::{
-        kani::run::process::{ProcessLimits, ProcessOutcome},
-        routed::smt::{run_solver_query, QuerySelection, SolverStatus},
-    };
+    use crate::routed::smt::{run_solver_query, QuerySelection, SolverStatus};
+    use filament_process_runner::process::{ProcessLimits, ProcessOutcome};
 
     type Run = RefinementRun<&'static str, [&'static str; 2]>;
     type Expected = RefinementExpected<&'static str, [&'static str; 2]>;

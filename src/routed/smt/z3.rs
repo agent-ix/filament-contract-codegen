@@ -4,9 +4,9 @@
 
 use std::{ffi::OsString, path::PathBuf};
 
-use crate::kani::run::process::{ProcessError, ProcessFailurePhase};
 use crate::replay::{CrossCheck, CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
 use filament_exact::Cancel;
+use filament_process_runner::process::{ProcessError, ProcessFailurePhase};
 use ix_trace_rs::implements;
 
 use super::{
@@ -217,11 +217,11 @@ mod tests {
     use super::{
         run_encoded_queries, run_z3_cross_check, status_for_process, Z3Invocation, Z3QueryResult,
     };
-    use crate::kani::run::process::{
+    use crate::routed::smt::{ProcessLimits, SolverStatus};
+    use filament_process_runner::process::{
         run_bounded_process, ProcessError, ProcessFailurePhase, ProcessOutcome, ProcessRequest,
         ProcessRun,
     };
-    use crate::routed::smt::{ProcessLimits, SolverStatus};
 
     /// Rust test-double for a Z3 process: records exact stdin and returns queued statuses.
     struct Z3Double {

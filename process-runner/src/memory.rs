@@ -1,21 +1,17 @@
-//! Kani peak-memory evidence and the separate SMT invocation memory sampler.
-//!
-//! Kani execution reports a peak only when its caller's environment provides one; this module's
-//! [`PeakMemorySource`] does not measure or enforce a Kani cap. The bounded SMT process runner may
-//! independently sample its owned process group when the caller supplies a memory ceiling.
+//! Memory observations and process-group memory sampling for bounded child execution.
 
 use std::{fmt::Debug, io, process::Command};
 
 use ix_trace_rs::implements;
 use serde::Serialize;
 
-/// Samples the resident bytes of one owned process group for a caller-selected SMT ceiling.
+/// Samples the resident bytes of one owned process group for a caller-selected ceiling.
 pub(super) trait ProcessGroupMemorySource: Debug + Send + Sync {
     /// Sum the resident set of all processes in `process_group`.
     fn resident_bytes(&self, process_group: u32) -> io::Result<u64>;
 }
 
-/// Cross-platform resident-set sampler used only when an SMT caller selects a memory ceiling.
+/// Resident-set sampler used when a caller selects a memory ceiling.
 #[derive(Debug)]
 pub(super) struct SystemProcessGroupMemory;
 

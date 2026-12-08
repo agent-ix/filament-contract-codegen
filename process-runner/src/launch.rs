@@ -1,16 +1,13 @@
-//! Launching the Kani launcher process: spawn as the leader of its own process group, bounded
-//! capture, the wall-clock budget and the group kill (FR-017, FR-028; ADR-007).
+//! Spawn one selected process group, capture bounded output, enforce wall-clock and memory limits,
+//! and terminate the group on refusal.
 
 use std::{
     fmt, io,
     io::{Read, Write},
     num::NonZeroUsize,
-    os::{
-        fd::AsFd,
-        unix::process::{CommandExt, ExitStatusExt},
-    },
+    os::{fd::AsFd, unix::process::ExitStatusExt},
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -23,10 +20,11 @@ use super::{
     memory::{MemoryObservation, ProcessGroupMemorySource},
     owners::{LaunchOwners, PollOperation},
 };
+use crate::managed::spawn_process_group;
 
-use filament_contract_ir::kani::KaniCancellationSource;
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
+use process_wrap::std::ChildWrapper;
 
 use rustix::{
     event::{PollFd, PollFlags},
@@ -38,17 +36,17 @@ use rustix::{
 
 /// The launcher's two output streams, each whole, as the process wrote them.
 #[derive(Debug, Default)]
-pub(crate) struct CapturedStreams {
+pub struct CapturedStreams {
     /// Everything the process wrote to stdout.
-    pub(crate) stdout: Vec<u8>,
+    pub stdout: Vec<u8>,
     /// Everything the process wrote to stderr.
-    pub(crate) stderr: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 impl CapturedStreams {
     /// Stdout and stderr, each decoded lossily and joined by one line feed: the console text
-    /// `classify_kani_run` reads.
-    pub(super) fn merged_text(&self) -> String {
+    /// the caller can classify.
+    pub fn merged_text(&self) -> String {
         format!(
             "{}\n{}",
             String::from_utf8_lossy(&self.stdout),
@@ -61,8 +59,7 @@ impl CapturedStreams {
 /// (the wall-clock ceiling of its identity for a bounded backend launch)
 /// concluded.
 #[derive(Debug)]
-#[non_exhaustive]
-pub(crate) enum LaunchOutcome {
+pub enum LaunchOutcome {
     /// The process exited on its own within the budget.
     Completed {
         /// `ExitStatus::success()`.
@@ -79,7 +76,7 @@ pub(crate) enum LaunchOutcome {
     /// killed and the launcher reaped.
     TimedOut,
     /// The caller-owned handle stopped the run with this retained source.
-    Cancelled { source: KaniCancellationSource },
+    Cancelled { source: CancelCause },
     /// A stream carried more than `limit` bytes. The run was stopped and the launcher's whole
     /// process group killed; no text is retained, because a truncated stream is evidence nobody
     /// can vouch for (FR-017-AC-14).
@@ -123,7 +120,7 @@ impl fmt::Display for CaptureStream {
 /// Why a capture thread did not return its stream.
 #[derive(Debug, Eq, PartialEq)]
 enum CaptureFailure {
-    /// More than the limit was read; only the bounded prefix is retained for non-Kani callers.
+    /// More than the limit was read; only the bounded prefix is retained.
     OverLimit { prefix: Vec<u8> },
     /// The pipe could not be polled or read, or its thread panicked.
     Unread { detail: String },
@@ -137,11 +134,8 @@ type Captured = Result<Vec<u8>, CaptureFailure>;
 /// timeout in a test is still observed promptly, long enough not to spin.
 const LAUNCHER_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// Most bytes each of the launcher's stdout and stderr may carry, per harness the process runs. A
-/// stream over it is refused, never truncated: the verdict is in the exported report, but the
-/// playback a falsified harness is attributed from is printed in the stream, and a cut stream
-/// cannot say which blocks it lost.
-pub(super) const CAPTURE_LIMIT: usize = 8 * 1024 * 1024;
+/// Default maximum bytes each of a child process's stdout and stderr may carry.
+pub const CAPTURE_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Longest a capture thread keeps reading after it is told to stop. Whatever the launcher wrote
 /// before it ended is already in the pipe and is read in microseconds; the limit only bounds a
@@ -200,16 +194,21 @@ pub(super) fn run_launcher(
 }
 
 /// A bounded launch together with the peak memory the environment provided for it.
-pub(super) struct BoundedLaunch {
-    pub(super) outcome: LaunchOutcome,
-    pub(super) memory: MemoryObservation,
+pub struct BoundedLaunch {
+    /// The bounded process outcome.
+    pub outcome: LaunchOutcome,
+    /// Peak memory supplied by the launch environment.
+    pub memory: MemoryObservation,
 }
 
 /// The operation that failed before a complete child outcome was available.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LaunchFailurePhase {
+pub enum LaunchFailurePhase {
+    /// The operating system refused to start the child.
     Spawn,
+    /// Required child output pipes were unavailable.
     CaptureSetup,
+    /// Waiting for or reaping the child failed.
     Wait,
 }
 
@@ -240,7 +239,7 @@ fn staged_error(phase: LaunchFailurePhase, source: io::Error, shared_process: bo
 }
 
 /// Inspect the typed phase without interpreting an error message.
-pub(crate) fn failure_phase(error: &io::Error) -> Option<LaunchFailurePhase> {
+pub fn failure_phase(error: &io::Error) -> Option<LaunchFailurePhase> {
     error
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<StagedLaunchError>())
@@ -256,7 +255,7 @@ pub(crate) struct SharedLaunch {
     pub(crate) input_failure: Option<String>,
     pub(crate) partial_stdout: Option<Vec<u8>>,
     pub(crate) partial_stderr: Option<Vec<u8>>,
-    /// An SMT-only memory stop, kept out of Kani's launch outcome path.
+    /// The memory enforcement result, separate from wall-clock outcomes.
     pub(crate) memory_stop: Option<MemoryStop>,
 }
 
@@ -280,7 +279,7 @@ impl SharedLaunch {
     }
 }
 
-/// Run a direct selected executable through the same group-owned launcher as Kani.
+/// Run a direct selected executable through the bounded group-owned runner.
 #[allow(clippy::too_many_arguments)] // Existing launch owners and resource boundaries stay explicit.
 #[implements("FR-045-AC-3")]
 pub(super) fn run_bounded_process_internal(
@@ -310,7 +309,7 @@ pub(super) fn run_bounded_process_internal(
 }
 
 /// Run a backend within `wall_clock`, retaining the peak memory the environment provides.
-pub(super) fn run_bounded_launcher(
+pub fn run_bounded_launcher(
     command: Command,
     wall_clock: Duration,
     harnesses: NonZeroUsize,
@@ -376,11 +375,8 @@ fn run_monitored_with(
     memory_limit_bytes: Option<u64>,
 ) -> io::Result<SharedLaunch> {
     let shared_process = input.is_some();
-    // The launcher leads a new process group: one group signal reaches every descendant.
-    command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+    // The child leads a new process group: one group signal reaches every descendant.
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -393,14 +389,12 @@ fn run_monitored_with(
             source,
         }));
     }
-    let mut child = command
-        .spawn()
+    let mut child = spawn_process_group(command)
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
-    drop(command);
-    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        owners.teardown.signal_group(&mut child);
-        let _ = owners.teardown.reap(&mut child);
+    let (Some(stdout), Some(stderr)) = (child.stdout().take(), child.stderr().take()) else {
+        owners.teardown.signal_group(child.as_mut());
+        let _ = owners.teardown.reap(child.as_mut());
         return Err(staged_error(
             LaunchFailurePhase::CaptureSetup,
             io::Error::other("a piped standard stream was not captured"),
@@ -415,7 +409,7 @@ fn run_monitored_with(
     let stderr_reader = spawn_capture(stderr, &flags, limit, Arc::clone(&owners.stderr));
     let input_stop = Arc::new(AtomicBool::new(false));
     let (input_writer, mut input_failure) = match input {
-        Some(bytes) => match child.stdin.take() {
+        Some(bytes) => match child.stdin().take() {
             Some(pipe) => match spawn_input(
                 pipe,
                 bytes,
@@ -437,7 +431,7 @@ fn run_monitored_with(
     };
 
     let exited = wait_until(
-        &child,
+        child.as_ref(),
         deadline,
         &flags.failed,
         cancel,
@@ -447,8 +441,8 @@ fn run_monitored_with(
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
     // reserves the group id (FR-017-AC-68).
-    owners.teardown.signal_group(&mut child);
-    let reaped = owners.teardown.reap(&mut child);
+    owners.teardown.signal_group(child.as_mut());
+    let reaped = owners.teardown.reap(child.as_mut());
     flags.stop.store(true, Ordering::Release);
     let stdout_bytes = finish_capture(stdout_reader);
     let stderr_bytes = finish_capture(stderr_reader);
@@ -581,7 +575,7 @@ struct CaptureFlags {
 enum WaitConclusion {
     Completed,
     TimedOut,
-    Cancelled { source: KaniCancellationSource },
+    Cancelled { source: CancelCause },
     MemoryLimitExceeded,
     MemoryObservationFailed { detail: String },
 }
@@ -592,7 +586,7 @@ enum WaitConclusion {
 /// unrelated group.
 #[implements("FR-045-AC-3")]
 fn wait_until(
-    child: &Child,
+    child: &dyn ChildWrapper,
     deadline: Option<Instant>,
     failed: &AtomicBool,
     cancel: &Cancel,
@@ -744,8 +738,7 @@ fn finish_capture(reader: thread::JoinHandle<Captured>) -> Captured {
 /// is already in the pipe when the flag is seen, so the drain after it loses none of it.
 ///
 /// More than `limit` bytes is [`CaptureFailure::OverLimit`] with only the bounded prefix, and
-/// exactly `limit` is returned whole. A failed poll or read is [`CaptureFailure::Unread`]. Kani
-/// never treats an over-limit prefix as complete output or proof evidence.
+/// exactly `limit` bytes are returned whole. A failed poll or read is [`CaptureFailure::Unread`].
 fn capture<R: Read + AsFd>(
     mut pipe: R,
     stop: &AtomicBool,
@@ -806,22 +799,46 @@ fn capture<R: Read + AsFd>(
 }
 
 /// Observe the caller's retained first event, not a clock or a meter charge.
-fn observed_cancellation(cancel: &Cancel) -> Option<KaniCancellationSource> {
-    cancel.cause().map(|cause| match cause {
-        CancelCause::Requested => KaniCancellationSource::Requested,
-        CancelCause::Deadline => KaniCancellationSource::Deadline,
-    })
+fn observed_cancellation(cancel: &Cancel) -> Option<CancelCause> {
+    cancel.cause()
 }
 
 #[cfg(test)]
 mod tests {
     use ix_trace_rs::trace;
+    use process_wrap::std::ChildWrapper;
     use rustix::event::poll;
-    use std::{fs, io::Write};
+    use std::os::unix::process::CommandExt;
+    use std::{
+        fs,
+        io::Write,
+        ops::Deref,
+        path::{Path, PathBuf},
+    };
 
     use super::super::owners::LaunchTeardown;
     use super::{super::owners::SystemTeardown, *};
-    use crate::core::test_support::discover_scratch;
+    struct ScratchDirectory(PathBuf);
+
+    impl Deref for ScratchDirectory {
+        type Target = Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for ScratchDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn discover_scratch(name: &str) -> ScratchDirectory {
+        let directory = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("create process-runner scratch directory");
+        ScratchDirectory(directory)
+    }
 
     #[trace("FR-028-AC-2")]
     #[test]
@@ -880,7 +897,6 @@ mod tests {
             !marker.exists(),
             "expired preparation allowance must not spawn a helper"
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     /// The launcher's descendants are killed when the budget elapses, not only the immediate
@@ -939,7 +955,6 @@ mod tests {
             } else {
                 last_surviving_grandchild = None;
             }
-            let _ = fs::remove_dir_all(directory);
 
             if killed {
                 return;
@@ -1037,7 +1052,6 @@ mod tests {
             let outcome = run_launcher_with_timeout(command, budget).unwrap();
             let elapsed = started.elapsed();
             let orphan_started = kill_recorded_process(&pidfile);
-            let _ = fs::remove_dir_all(directory);
 
             if !orphan_started {
                 // The budget ended before the orphan was out of the group: it proves nothing.
@@ -1085,9 +1099,8 @@ mod tests {
     /// Regression coverage for the polling/draining plumbing `run_launcher_with_timeout` added:
     /// a process that exits within its budget still reports its real exit status and combined
     /// output, unchanged from what `Command::output()` used to hand back directly. No criterion
-    /// traces this specifically — the Kani lane's real `cargo-kani` runs
-    /// (`tests/kani_obligations.rs`) already exercise this completed path end to end; this is
-    /// only faster, hermetic coverage of the same plumbing.
+    /// uses the shared runner on a completed child process; this test adds faster, hermetic
+    /// coverage of the same plumbing.
     #[test]
     fn a_run_finishing_within_its_budget_reports_its_own_exit_status_and_output() {
         let mut command = Command::new("sh");
@@ -1387,7 +1400,6 @@ mod tests {
             process_gone_within(grandchild),
             "the over-limit launcher's grandchild {grandchild} is still running"
         );
-        let _ = fs::remove_dir_all(directory);
     }
 
     /// A reader that panics when it is read, over a pipe with bytes waiting so that its poll says
@@ -1551,7 +1563,6 @@ mod tests {
             process_gone_within(grandchild),
             "the grandchild {grandchild} outlived the run that left it in the launcher's group"
         );
-        let _ = fs::remove_dir_all(directory);
     }
 
     /// A timeout too large to add to the current instant means no deadline, not a panic.
@@ -1677,7 +1688,6 @@ mod tests {
             later, at_return,
             "both heartbeats stopped with the group kill"
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     /// Control for the heartbeat reading: killing only the launcher's own process id leaves the
@@ -1705,7 +1715,6 @@ mod tests {
                 .all(|(now, before)| *now > before),
             "the descendants outlive a launcher-only kill: {after_kill:?} then {later:?}"
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     /// A descendant in the group that holds the output pipe open for five seconds does not hold
@@ -1741,7 +1750,6 @@ mod tests {
         let outcome = run_launcher_with_timeout(command, Duration::from_secs(1)).unwrap();
         assert!(matches!(outcome, LaunchOutcome::TimedOut), "{outcome:?}");
         assert_eq!(size(&beat), 3);
-        fs::remove_dir_all(directory).unwrap();
     }
 
     /// Records the order of the group signal and the reap around the real operations. At the
@@ -1753,7 +1761,7 @@ mod tests {
     }
 
     impl LaunchTeardown for RecordingTeardown {
-        fn signal_group(&self, child: &mut Child) {
+        fn signal_group(&self, child: &mut dyn ChildWrapper) {
             let pid = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
             let reserved = rustix::process::test_kill_process(pid).is_ok();
             self.events.lock().unwrap().push(if reserved {
@@ -1764,7 +1772,7 @@ mod tests {
             SystemTeardown.signal_group(child);
         }
 
-        fn reap(&self, child: &mut Child) -> io::Result<std::process::ExitStatus> {
+        fn reap(&self, child: &mut dyn ChildWrapper) -> io::Result<std::process::ExitStatus> {
             self.events.lock().unwrap().push("reap");
             SystemTeardown.reap(child)
         }
