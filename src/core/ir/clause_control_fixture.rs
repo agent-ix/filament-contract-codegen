@@ -18,17 +18,17 @@ const SOURCE: &str = concat!(
 );
 
 pub(crate) fn package() -> CheckedPackageV2 {
-    let compiled = fsl_replay::compile_admitted(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "controls.native"),
+    let compiled = crate::replay::compile_admitted(
+        crate::replay::CompileUnit {
+            source: fsl_foundation::SourceIdentity::new("test", "controls.native"),
             package_name: "controls".to_owned(),
             path: "controls.native",
             bytes: SOURCE.as_bytes(),
         },
         &fsl_model_intake::ModelPackageInput::new(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
+        &crate::replay::DependencyInput::default(),
+        crate::replay::StageLimits::default(),
+        crate::replay::ReplayLimits::default(),
     )
     .expect("the control functions compile");
     let mut evidence = CheckedPackageEvidence::new();

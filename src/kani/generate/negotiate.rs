@@ -145,7 +145,7 @@ impl<'a> ContractLookup<'a> {
         for entry in source.source_map() {
             sources.entry(&entry.node_id).or_default().push(entry);
         }
-        let source_frame = fsl_replay::WireGraph::new(
+        let source_frame = fsl_semantics::check::wire_id::WireGraph::new(
             source
                 .resolved_graph()
                 .nodes
@@ -1052,7 +1052,7 @@ fn classify_v2_clause<'a>(
             Some(_)
                 if package
                     .structural_key(clause)
-                    .and_then(|id| fsl_replay::structural_key(id).ok())
+                    .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
                     .as_ref()
                     != Some(claim.obligation.node()) =>
             {
@@ -2228,21 +2228,21 @@ mod tests {
                 assert!(source.contains(&original));
                 source = source.replace(&original, &distinct);
             }
-            let located = fsl_replay::call_site(
+            let located = crate::replay::call_site(
                 &fsl_cst::ParserContext::new(),
-                fsl_replay::SourceIdentity::new("agent-ix", "test:state-frame-twin"),
-                fsl_replay::CallSiteUnit::new(
+                fsl_foundation::SourceIdentity::new("agent-ix", "test:state-frame-twin"),
+                crate::replay::CallSiteUnit::new(
                     "state-frame-twin".to_owned(),
                     "test:state-frame-twin",
                     source.as_bytes(),
                 ),
                 &fsl_model_intake::package_input([twin.domain.as_slice()])
                     .expect("twin domain package is valid"),
-                &fsl_replay::DependencyInput::default(),
+                &crate::replay::DependencyInput::default(),
                 &crate::replay::function::ReplayClocks::default()
                     .request(("agent-ix".to_owned(), "test:state-frame-twin".to_owned()))
                     .expect("empty clock rows are well formed"),
-                &fsl_replay::ClauseName(fsl_replay::Identifier::new(&names[0]).unwrap()),
+                &crate::replay::ClauseName(crate::replay::Identifier::new(&names[0]).unwrap()),
             )
             .expect("distinct authored FSL clauses compile through the owner");
             let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
@@ -2372,20 +2372,22 @@ mod tests {
          predicate inspect using v (input: Bank::Account): Boolean {{ {body} }}\n"
         );
         let selection =
-            fsl_replay::QualifiedName::new(vec![fsl_replay::Identifier::new("inspect").unwrap()])
-                .unwrap();
+            crate::replay::QualifiedName::new(vec![
+                crate::replay::Identifier::new("inspect").unwrap()
+            ])
+            .unwrap();
         let package_name = format!("ir276-collection-request-{quantifiers}");
-        let located = fsl_replay::call_site(
+        let located = crate::replay::call_site(
             &fsl_cst::ParserContext::new(),
-            fsl_replay::SourceIdentity::new("agent-ix", package_name.as_str()),
-            fsl_replay::CallSiteUnit::new(
+            fsl_foundation::SourceIdentity::new("agent-ix", package_name.as_str()),
+            crate::replay::CallSiteUnit::new(
                 package_name.clone(),
                 package_name.as_str(),
                 source.as_bytes(),
             ),
             &fsl_model_intake::package_input([domain.as_slice()])
                 .expect("the authored domain package is valid"),
-            &fsl_replay::DependencyInput::default(),
+            &crate::replay::DependencyInput::default(),
             &crate::replay::function::ReplayClocks::default()
                 .request(("agent-ix".to_owned(), package_name.clone()))
                 .expect("empty clock rows are well formed"),
@@ -2414,7 +2416,9 @@ mod tests {
             .nodes
             .iter()
             .find(|node| {
-                fsl_replay::structural_key(&node.node_id).ok().as_ref()
+                fsl_semantics::check::wire_id::structural_key(&node.node_id)
+                    .ok()
+                    .as_ref()
                     == Some(&located.site.function)
             })
             .unwrap()

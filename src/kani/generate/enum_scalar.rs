@@ -8,12 +8,12 @@
 //! proof an operand is `from_index(tag, ordered, index, count)` over one symbolic `i64`
 //! constrained to `0..count`; the proof holds no variant list and no heap value.
 
+use crate::replay::AdmittedContext;
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
 use filament_exact::{
     compare_native_enum, ComparisonOperator, EnumMember, EnumShape, IllTypedCause, Meter,
     NativeEnum, NativeEnumRefusal, Outcome,
 };
-use fsl_replay::AdmittedContext;
 
 use super::{
     outcome::UnsupportedObligation,
@@ -597,13 +597,13 @@ fn render_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::replay::{
+        compile_admitted, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+    };
     use filament_contract_model::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
     };
     use filament_exact::VariantId;
-    use fsl_replay::{
-        compile_admitted, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
-    };
     use ix_trace_rs::trace;
 
     const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
@@ -761,11 +761,11 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     }
 
     /// The compiled corpus: its checked package and the admitted compilation.
-    fn corpus() -> (CheckedPackageV2, fsl_replay::AdmittedCompilation) {
+    fn corpus() -> (CheckedPackageV2, crate::replay::AdmittedCompilation) {
         compile(SOURCE, "enum-scalar")
     }
 
-    fn compile(source: &str, name: &str) -> (CheckedPackageV2, fsl_replay::AdmittedCompilation) {
+    fn compile(source: &str, name: &str) -> (CheckedPackageV2, crate::replay::AdmittedCompilation) {
         let compiled = compile_admitted(
             CompileUnit {
                 source: SourceIdentity::new("test", "enum-scalar.native"),

@@ -93,7 +93,7 @@ pub struct BoundedCorpusArtifacts {
     /// Kani harness artifact with no input-erasing assumptions.
     pub kani_harness: Artifact,
     /// Real FSL source for this exact finite case; replay compiles these bytes through
-    /// `fsl_replay::call_site` rather than supplying a copied package.
+    /// `crate::replay::call_site` rather than supplying a copied package.
     pub fsl_source: Artifact,
     /// The locked FSL library source imported by `fsl_source` for this case.
     pub fsl_dependency: Artifact,

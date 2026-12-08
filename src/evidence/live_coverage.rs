@@ -13,10 +13,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use filament_contract_model::CheckedPackageV2;
-use fsl_replay::spine::{
+use crate::replay::{
     read_native_run_result_bounded, NativeRunLimits, NativeRunReadError, NativeRunResult,
 };
+use filament_contract_model::CheckedPackageV2;
 use ix_trace_rs::implements;
 use serde_json::Value;
 
@@ -214,7 +214,7 @@ fn validate_v2_run_identity(
         .ok_or(LiveBoundCoverageError::V2IdentityMismatch(
             "clause run has no driven claim",
         ))?;
-    let graph = fsl_replay::WireGraph::new(
+    let graph = fsl_semantics::check::wire_id::WireGraph::new(
         package
             .resolved_graph()
             .nodes

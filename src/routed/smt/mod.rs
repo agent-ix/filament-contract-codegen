@@ -19,7 +19,7 @@ use crate::kani::run::process::{
 };
 
 pub use crate::kani::run::process::ProcessLimits;
-pub use fsl_replay::SolverStatus;
+pub use crate::replay::SolverStatus;
 
 pub mod scalar;
 pub mod temporal;

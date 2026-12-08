@@ -3822,12 +3822,12 @@ mod tests {
     #[trace("FR-021-AC-41", "TC-031")]
     #[test]
     fn selected_imported_call_is_ineligible_for_temporal_body_guard() -> Result<(), String> {
-        use filament_contract_model::{
-            CheckedPackageEvidence, CheckedPackageV2ReadResult, ContractDependencyInput,
-        };
-        use fsl_replay::{
+        use crate::replay::{
             compile_package, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
             StageLimits, SuppliedLibrary,
+        };
+        use filament_contract_model::{
+            CheckedPackageEvidence, CheckedPackageV2ReadResult, ContractDependencyInput,
         };
 
         let library_source = "language \"ix:native\" edition \"1-draft\";\n\

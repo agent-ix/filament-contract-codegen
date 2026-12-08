@@ -37,7 +37,7 @@ pub(super) fn node_label(node: &CheckedNodeId) -> impl std::fmt::Display + '_ {
 
     impl std::fmt::Display for Label<'_> {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            if let Ok(key) = fsl_replay::structural_key(self.0) {
+            if let Ok(key) = fsl_semantics::check::wire_id::structural_key(self.0) {
                 write!(formatter, "{key}")
             } else {
                 write!(

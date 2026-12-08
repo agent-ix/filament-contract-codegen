@@ -1689,10 +1689,10 @@ mod report_fixture {
 
 #[cfg(test)]
 fn assert_cancelled_terminal(
-    terminal: &fsl_replay::TerminalValue,
+    terminal: &crate::replay::TerminalValue,
     expected: filament_exact::CancelCause,
 ) {
-    let Some(fsl_replay::IncompleteCause::Cancelled { source }) = terminal.incomplete_cause()
+    let Some(crate::replay::IncompleteCause::Cancelled { source }) = terminal.incomplete_cause()
     else {
         panic!("terminal value retains the cancelled cause");
     };

@@ -5,8 +5,8 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use crate::kani::run::process::{ProcessError, ProcessFailurePhase};
+use crate::replay::{CrossCheck, CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
 use filament_exact::Cancel;
-use fsl_replay::{CrossCheck, CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
 use ix_trace_rs::implements;
 
 use super::{
@@ -211,7 +211,7 @@ fn ran_result(queries: Vec<Z3QueryResult>, verdict: CrossCheckVerdict) -> Z3Cros
 mod tests {
     use std::{cell::RefCell, num::NonZeroUsize, time::Duration};
 
-    use fsl_replay::{CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
+    use crate::replay::{CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
     use ix_trace_rs::trace;
 
     use super::{

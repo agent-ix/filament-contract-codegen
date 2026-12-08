@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use fsl_replay::ProofBound;
+use fsl_foundation::bound::ProofBound;
 
 use crate::routed::vocabulary::{
     BackendDescriptor, CapabilityKind, Cause, Disposition, Dynamics, ExtentClassification,

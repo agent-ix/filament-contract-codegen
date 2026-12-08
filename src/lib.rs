@@ -58,19 +58,19 @@ mod routed;
 // CG-owned solver run evidence, implemented in the routed subsystem.
 pub use routed::smt;
 // One caller-owned default parser context for this process entry point.
-static CALL_SITE_CONTEXT: std::sync::OnceLock<fsl_replay::CallSiteContext> =
+static CALL_SITE_CONTEXT: std::sync::OnceLock<crate::replay::CallSiteContext> =
     std::sync::OnceLock::new();
 
 /// Returns the replay parser context reused by this process entry point.
 #[implements("NFR-141-AC-10")]
-pub(crate) fn call_site_context() -> &'static fsl_replay::CallSiteContext {
-    CALL_SITE_CONTEXT.get_or_init(fsl_replay::CallSiteContext::new)
+pub(crate) fn call_site_context() -> &'static crate::replay::CallSiteContext {
+    CALL_SITE_CONTEXT.get_or_init(crate::replay::CallSiteContext::new)
 }
 
 /// Returns the explicit four-label invocation reference shared by test fixtures.
 #[cfg(test)]
-pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
-    fsl_replay::InvocationDocumentRef {
+pub(crate) fn test_invocation_ref() -> crate::replay::InvocationDocumentRef {
+    crate::replay::InvocationDocumentRef {
         authority: "agent-ix".to_owned(),
         identity: "test:invocation-document".to_owned(),
         revision_namespace: "test".to_owned(),
@@ -81,7 +81,7 @@ pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
 /// Builds the invocation and pre-snapshot inputs used by function replay unit fixtures.
 #[cfg(test)]
 pub(crate) fn function_source_observation(
-    invocation: &fsl_replay::InvocationDocumentRef,
+    invocation: &crate::replay::InvocationDocumentRef,
     identity: filament_semantic_value::value_path::ObservationIdentity,
 ) -> FunctionSourceObservation {
     let invocation_document = serde_json::json!({

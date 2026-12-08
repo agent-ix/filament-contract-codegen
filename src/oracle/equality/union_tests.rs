@@ -7,7 +7,7 @@ use filament_contract_model::{
 };
 use ix_trace_rs::trace;
 
-fn compilation() -> (CheckedPackageV2, fsl_replay::AdmittedContext) {
+fn compilation() -> (CheckedPackageV2, crate::replay::AdmittedContext) {
     let compiled = fixture::compile(fixture::UNION_SOURCE, &Default::default());
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -23,9 +23,9 @@ fn compilation() -> (CheckedPackageV2, fsl_replay::AdmittedContext) {
 }
 
 fn declaration<'a>(
-    context: &'a fsl_replay::AdmittedContext,
+    context: &'a crate::replay::AdmittedContext,
     name: &str,
-) -> &'a fsl_replay::AdmittedComposite {
+) -> &'a crate::replay::AdmittedComposite {
     context
         .composites()
         .find(|item| {
@@ -37,14 +37,19 @@ fn declaration<'a>(
         .expect("original declaration")
 }
 
-fn closure(package: &CheckedPackageV2, context: &fsl_replay::AdmittedContext) -> TypeClosure {
+fn closure(package: &CheckedPackageV2, context: &crate::replay::AdmittedContext) -> TypeClosure {
     let graph = Graph::from_checked(package);
     let root = declaration(context, "Wrap");
     let id = package
         .resolved_graph()
         .nodes
         .iter()
-        .find(|node| fsl_replay::structural_key(&node.node_id).ok().as_ref() == Some(root.node()))
+        .find(|node| {
+            fsl_semantics::check::wire_id::structural_key(&node.node_id)
+                .ok()
+                .as_ref()
+                == Some(root.node())
+        })
         .expect("original Union node")
         .node_id
         .clone();
@@ -214,7 +219,7 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     );
 }
 
-fn lookup_closure(context: &fsl_replay::AdmittedContext, node: &CheckedNodeId) -> TypeClosure {
+fn lookup_closure(context: &crate::replay::AdmittedContext, node: &CheckedNodeId) -> TypeClosure {
     TypeClosure {
         node_keys: std::sync::Arc::new(
             context
@@ -239,7 +244,12 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .resolved_graph()
         .nodes
         .iter()
-        .find(|node| fsl_replay::structural_key(&node.node_id).ok().as_ref() == Some(shape.node()))
+        .find(|node| {
+            fsl_semantics::check::wire_id::structural_key(&node.node_id)
+                .ok()
+                .as_ref()
+                == Some(shape.node())
+        })
         .unwrap();
     let unchanged = environment(&healthy).union_key(shape.key().clone());
     for form in ["record", "tuple"] {
@@ -273,7 +283,8 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .push(filament_contract_model::CheckedNodePathSegment::Name(
             "unknown".into(),
         ));
-    let unknown_key = fsl_replay::structural_key(&unknown.node_id).expect("structural unknown key");
+    let unknown_key = fsl_semantics::check::wire_id::structural_key(&unknown.node_id)
+        .expect("structural unknown key");
     assert_eq!(
         admitted::resolve_composite(
             &context,
@@ -290,7 +301,12 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .resolved_graph()
         .nodes
         .iter()
-        .find(|node| fsl_replay::structural_key(&node.node_id).ok().as_ref() == Some(marker.key()))
+        .find(|node| {
+            fsl_semantics::check::wire_id::structural_key(&node.node_id)
+                .ok()
+                .as_ref()
+                == Some(marker.key())
+        })
         .expect("genuine enum key")
         .node_id
         .clone();
@@ -304,16 +320,16 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
             declaration: marker.key().to_string()
         })
     );
-    let library = fsl_replay::SuppliedLibrary {
+    let library = crate::replay::SuppliedLibrary {
         identity: "admitted-composites".to_owned(),
-        source: fsl_replay::SourceIdentity::new("test", "admitted-composites.native"),
+        source: fsl_foundation::SourceIdentity::new("test", "admitted-composites.native"),
         path: "admitted-composites.native".to_owned(),
         bytes: fixture::UNION_SOURCE.as_bytes().to_vec(),
     };
-    let dependencies = fsl_replay::DependencyInput::new([library]).unwrap();
-    let importer = fsl_replay::compile_admitted(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "union-importer.native"),
+    let dependencies = crate::replay::DependencyInput::new([library]).unwrap();
+    let importer = crate::replay::compile_admitted(
+        crate::replay::CompileUnit {
+            source: fsl_foundation::SourceIdentity::new("test", "union-importer.native"),
             package_name: "union-importer".to_owned(),
             path: "union-importer.native",
             bytes:

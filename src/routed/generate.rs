@@ -732,7 +732,7 @@ pub fn generate_routed_admitted(
     positions: &[ContractRequestPosition],
     routed: &[RoutedGenerationItem],
     contexts: &GenerationContexts<'_>,
-    admitted: &fsl_replay::AdmittedContext,
+    admitted: &crate::replay::AdmittedContext,
     native: bool,
 ) -> Result<RoutedGeneration, RoutedGenerationError> {
     generate_routed_with_integer_policy(
@@ -767,7 +767,7 @@ fn generate_routed_with_integer_policy(
     routed: &[RoutedGenerationItem],
     contexts: &GenerationContexts<'_>,
     native: bool,
-    admitted_context: Option<&fsl_replay::AdmittedContext>,
+    admitted_context: Option<&crate::replay::AdmittedContext>,
 ) -> Result<RoutedGeneration, RoutedGenerationError> {
     let mut ordered = routed.iter().collect::<Vec<_>>();
     ordered.sort_by(|a, b| {
@@ -1128,7 +1128,7 @@ fn generate_kani(
     group: &[&RoutedGenerationItem],
     contexts: &GenerationContexts<'_>,
     native: bool,
-    admitted_context: Option<&fsl_replay::AdmittedContext>,
+    admitted_context: Option<&crate::replay::AdmittedContext>,
 ) -> Result<(ArmOutput, ClaimMap<ExactScalarClaim>, Vec<Artifact>), RoutedGenerationError> {
     let Some(context) = contexts.kani else {
         return Err(RoutedGenerationError::MissingKindContext {
@@ -1332,7 +1332,7 @@ fn settle_float_items(
 /// any other disposition or family is left exactly as negotiation produced it.
 fn settle_enum_items(
     source: &filament_contract_model::CheckedPackageV2,
-    admitted: &fsl_replay::AdmittedContext,
+    admitted: &crate::replay::AdmittedContext,
     context: KaniGenerationContext<'_>,
     group: &[&RoutedGenerationItem],
     records: &mut [ObligationRecord],

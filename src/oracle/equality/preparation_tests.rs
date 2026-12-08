@@ -15,17 +15,17 @@ const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \
 #[trace("TC-029", "FR-018-AC-48", "FR-018-AC-49")]
 #[test]
 fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
-    let compiled = fsl_replay::compile_package(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "equality-preparation.native"),
+    let compiled = crate::replay::compile_package(
+        crate::replay::CompileUnit {
+            source: fsl_foundation::SourceIdentity::new("test", "equality-preparation.native"),
             package_name: "equality-native-preparation".to_owned(),
             path: "equality-preparation.native",
             bytes: SOURCE.as_bytes(),
         },
         &fsl_model_intake::ModelPackageInput::new(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
+        &crate::replay::DependencyInput::default(),
+        crate::replay::StageLimits::default(),
+        crate::replay::ReplayLimits::default(),
     )
     .expect("the public producer issues real component identities");
     let packet: serde_json::Value = serde_json::from_slice(compiled.bytes()).unwrap();
@@ -164,11 +164,11 @@ const LIMITS: exact::ScalarLimits = exact::ScalarLimits {
 };
 #[test]
 fn preparation_preserves_owner_errors_and_semantics() {
-    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileUnit {
-        source: fsl_replay::SourceIdentity::new("test", "equality-preparation.native"),
+    let compiled = crate::replay::compile_admitted(crate::replay::CompileUnit {
+        source: fsl_foundation::SourceIdentity::new("test", "equality-preparation.native"),
         package_name: "equality-native-preparation".to_owned(), path: "equality-preparation.native",
         bytes: include_bytes!("../source.native"),
-    }, [], &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default()).unwrap();
+    }, [], &crate::replay::DependencyInput::default(), crate::replay::StageLimits::default(), crate::replay::ReplayLimits::default()).unwrap();
     let context = compiled.context();
     let direct_environment = sv::TypeEnvironment::default();
     fsv_failing_allocator::arm(0);

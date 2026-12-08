@@ -106,7 +106,7 @@ fn opaque_operation_member_does_not_add_a_consumer_to_true_narrowing() {
     let original = read(&original_bytes, &evidence, "ORIGINAL");
     // Extend a detached inspection draft, then explicitly author its new local
     // operand rows at encode_draft. Unchanged published bytes were admitted above.
-    let frame = fsl_replay::WireGraph::of_package_value(&wire).unwrap();
+    let frame = fsl_semantics::check::wire_id::WireGraph::of_package_value(&wire).unwrap();
     for (holder, node) in wire["semantic_graph"]["nodes"]
         .as_array_mut()
         .unwrap()

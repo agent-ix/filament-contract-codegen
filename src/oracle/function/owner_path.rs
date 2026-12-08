@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! FR-021: apply a generated body through FSL's retained checked closure.
 
+use fsl_semantics::library::LibraryName;
 use ix_trace_rs::implements;
 
+use crate::replay::{
+    acquire_checked_closure, AdmittedRefusal, ApplicationBeginRefusal, ApplicationEnvironment,
+    CallableLookupRefusal, CallableSelection, CheckedClosureCompilation, ClosureOwnerRefusal,
+    CompileUnit, DependencyInput, NestedCallOccurrence, NestedCallSite, NestedCallSiteRefusal,
+    NominalDeclaration, NominalDeclarationMember, NominalDeclarationRefusal, ReplayLimits,
+    SelectionRefusal, SourceIdentity, StageLimits,
+};
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageV2, ContractSourceKeyV1,
 };
 use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation};
 use filament_exact::{Meter, NodeKey, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
-use fsl_replay::{
-    acquire_checked_closure, AdmittedRefusal, ApplicationBeginRefusal, ApplicationEnvironment,
-    CallableLookupRefusal, CallableSelection, CheckedClosureCompilation, ClosureOwnerRefusal,
-    CompileUnit, DependencyInput, LibraryName, NestedCallOccurrence, NestedCallSite,
-    NestedCallSiteRefusal, NominalDeclaration, NominalDeclarationMember, NominalDeclarationRefusal,
-    ReplayLimits, SelectionRefusal, SourceIdentity, StageLimits,
-};
 
 use super::ExactFunctionRefusal;
 
@@ -271,7 +272,7 @@ pub fn checked_function_key(
 ) -> Result<NodeKey, CheckedFunctionError> {
     let key = ContractSourceKeyV1::from_v2_request(package, node)
         .ok_or(CheckedFunctionError::InvalidIdentity)?;
-    fsl_replay::structural_key(key.structural_key())
+    fsl_semantics::check::wire_id::structural_key(key.structural_key())
         .map_err(|_| CheckedFunctionError::InvalidIdentity)
 }
 
@@ -523,10 +524,10 @@ pub(crate) fn acquire_checked_source(
 pub fn checked_composite_declarations(
     owner: &[NominalDeclaration],
 ) -> Result<Vec<filament_semantic_value::declaration::CompositeDeclaration>, CheckedFunctionError> {
+    use crate::replay::NominalDeclarationForm as Form;
     use filament_semantic_value::declaration::{
         CompositeDeclaration, CompositeShape, FieldDeclaration, UnionMemberDeclaration,
     };
-    use fsl_replay::NominalDeclarationForm as Form;
     let mut declarations = Vec::with_capacity(owner.len());
     for view in owner {
         let shape = match view.form() {
@@ -644,17 +645,17 @@ mod tests {
     /// too (QSL-2940: it once dropped them, so every such package was refused OwnerIdentityMismatch).
     #[test]
     fn package_bytes_carry_requirement_items_and_equal_the_fsl_closure_bytes() {
-        let compiled = fsl_replay::compile_admitted(
-            fsl_replay::CompileUnit {
-                source: fsl_replay::SourceIdentity::new("test", "bytes.native"),
+        let compiled = crate::replay::compile_admitted(
+            crate::replay::CompileUnit {
+                source: fsl_foundation::SourceIdentity::new("test", "bytes.native"),
                 package_name: "bytes".to_owned(),
                 path: "bytes.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction t using v(x: Int[0, 9]): Int[0, 10] pure { x + 1 }\n",
             },
             &fsl_model_intake::ModelPackageInput::new(),
-            &fsl_replay::DependencyInput::default(),
-            fsl_replay::StageLimits::default(),
-            fsl_replay::ReplayLimits::default(),
+            &crate::replay::DependencyInput::default(),
+            crate::replay::StageLimits::default(),
+            crate::replay::ReplayLimits::default(),
         )
         .expect("the one-operation package compiles");
         let mut evidence = CheckedPackageEvidence::new();
@@ -820,7 +821,7 @@ mod tests {
             "import \"test/function-library\" as lib;\n",
             "function caller using v(x: Integer): Integer pure { lib::imported(x) }\n",
         );
-        let dependencies = DependencyInput::new([fsl_replay::SuppliedLibrary {
+        let dependencies = DependencyInput::new([crate::replay::SuppliedLibrary {
             identity: "test/function-library".to_owned(),
             source: library_source,
             path: "function-library.native".to_owned(),

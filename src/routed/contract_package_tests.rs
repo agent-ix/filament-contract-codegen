@@ -17,6 +17,10 @@ mod tests {
     use crate::core::requirement::{
         RequirementOccurrence, RequirementRecordInput, RequirementRecords, RoutedRequirement,
     };
+    use crate::replay::{
+        compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+        SuppliedLibrary,
+    };
     use crate::routed::capability::{
         negotiate_backend_provider, negotiate_contract_package, BackendProviderEnvelope,
         Candidates, ContractItemSettlement, EnvelopeRefusal, KaniForm, RequestItem, RequestedKind,
@@ -37,10 +41,6 @@ mod tests {
         CompleteLoweringProfileV2, ContractDependencies, ContractDependencyInput,
         ContractFeatureRecordV1, ContractOccurrenceKeyV1, ContractPackageReadResult,
         ContractPackageWireV1, ContractRootViewV1, LoweringProfileRef,
-    };
-    use fsl_replay::{
-        compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
-        SuppliedLibrary,
     };
     use ix_trace_rs::trace;
 
@@ -291,7 +291,7 @@ mod tests {
             function add using v(a: Integer): Integer pure { a + a }\n";
         let library_source_id = SourceIdentity::new("test", "reader-library");
         let library_compiled = compile_package(
-            fsl_replay::CompileUnit {
+            crate::replay::CompileUnit {
                 source: library_source_id.clone(),
                 package_name: "test/reader-library".to_owned(),
                 path: "reader-library.native",
@@ -326,7 +326,7 @@ mod tests {
         }])
         .expect("one imported library");
         let program = compile_package(
-            fsl_replay::CompileUnit {
+            crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", "reader-program"),
                 package_name: "reader-program".to_owned(),
                 path: "reader-program.native",
@@ -556,7 +556,7 @@ mod tests {
     fn admitted_source_with_identity(name: &str, identity: &str, source: &str) -> CheckedPackageV2 {
         let path = format!("{name}.native");
         let compiled = compile_package(
-            fsl_replay::CompileUnit {
+            crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", identity),
                 package_name: name.to_owned(),
                 path: &path,
@@ -3224,8 +3224,8 @@ mod tests {
             function same using v(a: Integer): Boolean pure { a = a }\n\
             function mixed using v(a: Int[0, 9], p: Integer): Integer pure { a + p }\n";
         let checked = admitted_source(source);
-        let genuine = fsl_replay::compile_admitted(
-            fsl_replay::CompileUnit {
+        let genuine = crate::replay::compile_admitted(
+            crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", "package-items.native"),
                 package_name: "package-items".to_owned(),
                 path: "package-items.native",
@@ -3488,7 +3488,7 @@ mod tests {
             SOURCE.replace("a = a", "a < 5")
         );
         let library_compiled = compile_package(
-            fsl_replay::CompileUnit {
+            crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", "geometry"),
                 package_name: "test/geometry".to_owned(),
                 path: "geometry.native",
@@ -3552,7 +3552,7 @@ mod tests {
         }])
         .expect("one supplied library");
         let compiled = compile_package(
-            fsl_replay::CompileUnit {
+            crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", "program"),
                 package_name: "program".to_owned(),
                 path: "program.native",

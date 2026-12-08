@@ -309,7 +309,7 @@ impl<'a> PackageItems<'a> {
                 ContractRequestPosition::ContextRoot { .. } => {}
             }
         }
-        let output_frame = fsl_replay::WireGraph::new(
+        let output_frame = fsl_semantics::check::wire_id::WireGraph::new(
             package
                 .wire()
                 .semantic_graph
@@ -318,7 +318,7 @@ impl<'a> PackageItems<'a> {
                 .map(|node| &node.node_id),
         )
         .ok();
-        let source_frame = fsl_replay::WireGraph::new(
+        let source_frame = fsl_semantics::check::wire_id::WireGraph::new(
             source
                 .resolved_graph()
                 .nodes
