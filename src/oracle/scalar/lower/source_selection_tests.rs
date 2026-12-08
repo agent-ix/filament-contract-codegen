@@ -11,15 +11,14 @@ use crate::core::contract_package::{
     PackageItems,
 };
 use crate::oracle::claim::ClaimDisposition;
-use crate::replay::{
-    compile_package, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
-};
+use crate::replay::{compile_package, CompileUnit, DependencyInput, ReplayLimits, StageLimits};
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSemanticNodeV2,
     CheckedTerm, ContractDependencies, ContractOccurrenceKeyV1, ContractPackageReadResult,
     ContractPackageV1, ContractPackageWireV1,
 };
+use fsl_foundation::SourceIdentity;
 use ix_trace_rs::trace;
 
 fn application_identity(node: &CheckedSemanticNodeV2) -> Option<&str> {

@@ -2842,12 +2842,11 @@ mod tests {
 
     /// Compile the recursive FSpec forms through FSL's public facade and read its package.
     fn fsl_recursive_admission() -> (CheckedPackageV2, crate::replay::AdmittedContext) {
-        use crate::replay::{
-            compile_admitted, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
-        };
+        use crate::replay::{compile_admitted, DependencyInput, ReplayLimits, StageLimits};
         use filament_contract_model::{
             CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
         };
+        use fsl_foundation::SourceIdentity;
 
         let source = concat!(
             include_str!("../../../tests/composite_equality_support/recursive.native"),
@@ -3289,12 +3288,11 @@ mod tests {
         Vec<CheckedNodeId>,
         CheckedNodeId,
     ) {
-        use crate::replay::{
-            compile_admitted, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
-        };
+        use crate::replay::{compile_admitted, DependencyInput, ReplayLimits, StageLimits};
         use filament_contract_model::{
             CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
         };
+        use fsl_foundation::SourceIdentity;
         let mut source = String::from(
             "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n",
         );

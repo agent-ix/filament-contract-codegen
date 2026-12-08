@@ -9,7 +9,7 @@ use crate::replay::{
     CallableLookupRefusal, CallableSelection, CheckedClosureCompilation, ClosureOwnerRefusal,
     CompileUnit, DependencyInput, NestedCallOccurrence, NestedCallSite, NestedCallSiteRefusal,
     NominalDeclaration, NominalDeclarationMember, NominalDeclarationRefusal, ReplayLimits,
-    SelectionRefusal, SourceIdentity, StageLimits,
+    SelectionRefusal, StageLimits,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageV2, ContractSourceKeyV1,
@@ -17,6 +17,7 @@ use filament_contract_model::{
 use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation};
 use filament_exact::{Meter, NodeKey, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
+use fsl_foundation::SourceIdentity;
 
 use super::ExactFunctionRefusal;
 

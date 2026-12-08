@@ -18,8 +18,7 @@ mod tests {
         RequirementOccurrence, RequirementRecordInput, RequirementRecords, RoutedRequirement,
     };
     use crate::replay::{
-        compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
-        SuppliedLibrary,
+        compile_package, DependencyInput, ReplayLimits, StageLimits, SuppliedLibrary,
     };
     use crate::routed::capability::{
         negotiate_backend_provider, negotiate_contract_package, BackendProviderEnvelope,
@@ -42,6 +41,7 @@ mod tests {
         ContractFeatureRecordV1, ContractOccurrenceKeyV1, ContractPackageReadResult,
         ContractPackageWireV1, ContractRootViewV1, LoweringProfileRef,
     };
+    use fsl_foundation::SourceIdentity;
     use ix_trace_rs::trace;
 
     use super::exact_function_fixture;

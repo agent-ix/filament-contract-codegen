@@ -5,9 +5,9 @@
 use std::{collections::TryReserveError, ffi::OsString, num::NonZeroU64, path::Path};
 
 use crate::replay::{
-    encode_refinement_query, NodeKey, RefinementQueryKind, RefinementQueryRequest,
-    SmtEncodingRefusal,
+    encode_refinement_query, RefinementQueryKind, RefinementQueryRequest, SmtEncodingRefusal,
 };
+use filament_exact::NodeKey;
 use filament_exact::{Cancel, CancelCause};
 
 use super::{

@@ -21,19 +21,22 @@
 use filament_contract_model::{
     CheckedCompositeOperandDomain, CheckedNodeId, CheckedOccurrence, CheckedScalarOperandChild,
 };
+use filament_exact::Integer;
 use filament_exact::Outcome;
+use filament_semantic_value::bound::DomainKey;
+use filament_semantic_value::declaration::EqualityOperator;
+use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound};
 use fsl_foundation::budget::OutputAdmission;
 use fsl_replay::{
-    CompositeEvidence, CompositeIdentity, DomainKey, DomainKind, EqualityOperator, EqualityOutcome,
-    FalsifiedParity, FiniteBound, Integer, NativeParityObservation, ProofBound, Refinement,
-    TerminalValue, VerifiedShadow, WitnessValue,
+    CompositeEvidence, CompositeIdentity, EqualityOutcome, FalsifiedParity,
+    NativeParityObservation, Refinement, TerminalValue, VerifiedShadow, WitnessValue,
 };
 
 use super::{
     composite_artifact::AuthenticatedCompositeArtifact,
     composite_builder::{
-        CompositeBuildError, OriginalCompositeEqContext, OriginalCompositeEqReport,
-        OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport, wire_node,
+        wire_node, CompositeBuildError, OriginalCompositeEqContext, OriginalCompositeEqReport,
+        OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport,
     },
     composite_leaves::reconstruct_composite_operands,
     witness::DecodeFailure,
@@ -43,14 +46,14 @@ use crate::{
     kani::{
         classify::KaniRunOutcome,
         identity::{
-            SymbolicArgumentBounds, SymbolicBounds,
-            leaf_binding::{LeafBindingRefusal, integer_positions},
+            leaf_binding::{integer_positions, LeafBindingRefusal},
             refinement::{ProofSubject, RefinementClass, RefinementSummary},
             shadow::{KaniShadowHarness, OperandSource, ShadowIdentity},
+            SymbolicArgumentBounds, SymbolicBounds,
         },
         output::playback::parse_assertion_playback,
         run::execute::KaniExecutionEvidence,
-        terminal::{ReplaySettlement, TerminalPairError, run_terminal_value},
+        terminal::{run_terminal_value, ReplaySettlement, TerminalPairError},
     },
 };
 

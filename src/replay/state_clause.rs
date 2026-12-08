@@ -30,16 +30,19 @@ use ix_trace_rs::implements;
 
 use filament_canonical::{Encode, FixedShape, ReadError};
 use filament_contract_model::{CheckedModelFieldsError, CheckedNodeId, CheckedPackageV2};
+use filament_exact::Integer;
+use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::catalog::{Category, InternalFault};
+use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
 use fsl_replay::{
-    derive_state_clause_witness, replay_state_clause, CallSiteRefusal, ClauseName,
-    ClauseSelectionInput, DeclaredDomain, DerivationRefusal, DisagreementCause, DocumentRef,
-    DomainKey, DomainKind, EmptyQualifiedName, EnvelopeSource, FiniteBound, Integer,
-    MalformedTranscript, OperationName, ProofBound, ProofBoundRefusal, QualifiedName,
-    ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource, ReplayTargetMembers,
-    RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample, StateClauseReplayResult,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement, WitnessValue,
+    derive_state_clause_witness, replay_state_clause, CallSiteRefusal, ClauseName, DeclaredDomain,
+    DerivationRefusal, DisagreementCause, EmptyQualifiedName, EnvelopeSource, MalformedTranscript,
+    OperationName, QualifiedName, ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource,
+    ReplayTargetMembers, RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample,
+    StateClauseReplayResult, WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement,
+    WitnessValue,
 };
+use fsl_semantics::model::observation::{ClauseSelectionInput, DocumentRef};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -709,7 +712,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(|id| fsl_replay::structural_key(id).ok())
+            .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {
@@ -1288,7 +1291,7 @@ fn declared_domains(
     };
     let parameter = package
         .structural_key(self_parameter)
-        .and_then(|id| fsl_replay::structural_key(id).ok())
+        .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
         .ok_or_else(|| unreadable(self_parameter))?;
     let mut domains = Vec::new();
     for (position, field) in fields.iter().enumerate() {

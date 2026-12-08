@@ -334,7 +334,7 @@ pub(crate) fn clause_obligation(
 
 /// A producer identity for fixtures that do not exercise FR-015-AC-48.
 pub(crate) fn fixture_obligation() -> fsl_package::ObligationIdentity {
-    let node = crate::replay::NodeKey::new(
+    let node = filament_exact::NodeKey::new(
         "fixture",
         vec![filament_exact::PathSegment::Text("clause".to_owned())],
         0,

@@ -22,12 +22,12 @@ use serde_json::Value;
 
 use crate::{
     strategy::{
-        population::Population,
-        v2_numeric::{
+        numeric::{
             generate_v2_numeric_strategy, V2NumericBundle, V2NumericIdentity, V2NumericPolicy,
             V2NumericRequest,
         },
-        v2_selected_claim::V2SelectedClaimKey,
+        population::Population,
+        selected_claim::V2SelectedClaimKey,
     },
     write_bundle_atomic,
 };
@@ -499,7 +499,7 @@ fn run_v2_producer_chain(
 #[implements("FR-004-AC-10")]
 fn make_v2_campaign_harness() -> Result<String, LiveBoundCoverageError> {
     let harness = r#"
-#[path = "../src/generated/v2_numeric.rs"]
+#[path = "../src/generated/numeric.rs"]
 mod generated;
 
 #[test]

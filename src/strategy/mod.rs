@@ -12,10 +12,10 @@ pub(crate) mod relation;
 pub(crate) mod census;
 pub(crate) mod population;
 // Typed V2 direct-comparison admission; independent of V1 bound projections.
-pub(crate) mod v2_comparison;
+pub(crate) mod comparison;
 // V2 constructive population and complete deterministic census.
-pub(crate) mod v2_population;
+pub(crate) mod numeric_population;
 // Atomic V2 numeric strategy generation and campaign runner source.
-pub(crate) mod v2_numeric;
+pub(crate) mod numeric;
 // Implements: FR-011-AC-13
-pub(crate) mod v2_selected_claim;
+pub(crate) mod selected_claim;

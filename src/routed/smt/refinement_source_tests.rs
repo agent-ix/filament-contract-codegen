@@ -10,11 +10,14 @@ use std::{
 };
 
 use crate::replay::{
-    acquire_checked_closure, encode_refinement_query, CompileUnit, DependencyInput, DocumentRef,
-    NodeKey, RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject,
-    RefinementUniverse, ReplayLimits, SourceIdentity, StageLimits,
+    acquire_checked_closure, encode_refinement_query, CompileUnit, DependencyInput,
+    RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject, RefinementUniverse,
+    ReplayLimits, StageLimits,
 };
+use filament_exact::NodeKey;
 use filament_exact::{Cancel, ScalarLimits};
+use fsl_foundation::SourceIdentity;
+use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 

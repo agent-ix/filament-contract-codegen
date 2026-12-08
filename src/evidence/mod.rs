@@ -9,4 +9,4 @@ pub(crate) mod live_coverage;
 pub(crate) mod vacuity;
 // Checked-package clause population and LLVM observations; no campaign qualification.
 // Implements: FR-004-AC-16 through FR-004-AC-24.
-pub(crate) mod v2_llvm;
+pub(crate) mod llvm;

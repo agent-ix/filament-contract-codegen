@@ -598,12 +598,13 @@ fn render_text(
 mod tests {
     use super::*;
     use crate::replay::{
-        compile_admitted, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+        compile_admitted, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
     };
     use filament_contract_model::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
     };
     use filament_exact::VariantId;
+    use fsl_foundation::SourceIdentity;
     use ix_trace_rs::trace;
 
     const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\

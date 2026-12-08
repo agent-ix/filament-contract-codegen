@@ -20,10 +20,11 @@ pub(super) fn attach_owner_units(
 mod tests {
     use super::attach_owner_units;
     use crate::replay::{
-        compile_admitted, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+        compile_admitted, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
     };
     use filament_exact::{Integer, Quantity, Rational, ValueType};
     use filament_semantic_value::declaration::TypeEnvironment;
+    use fsl_foundation::SourceIdentity;
     use ix_trace_rs::trace;
 
     #[trace("TC-029", "FR-018-AC-45")]

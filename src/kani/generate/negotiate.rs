@@ -2242,7 +2242,7 @@ mod tests {
                 &crate::replay::function::ReplayClocks::default()
                     .request(("agent-ix".to_owned(), "test:state-frame-twin".to_owned()))
                     .expect("empty clock rows are well formed"),
-                &crate::replay::ClauseName(crate::replay::Identifier::new(&names[0]).unwrap()),
+                &crate::replay::ClauseName(filament_exact::Identifier::new(&names[0]).unwrap()),
             )
             .expect("distinct authored FSL clauses compile through the owner");
             let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
@@ -2373,7 +2373,7 @@ mod tests {
         );
         let selection =
             crate::replay::QualifiedName::new(vec![
-                crate::replay::Identifier::new("inspect").unwrap()
+                filament_exact::Identifier::new("inspect").unwrap()
             ])
             .unwrap();
         let package_name = format!("ir276-collection-request-{quantifiers}");

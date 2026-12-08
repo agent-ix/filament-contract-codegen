@@ -131,23 +131,23 @@ pub use strategy::census::{
     CensusEdge, CensusNames, CensusRead, CensusTag, EdgeDirection, OutOfDomainCase,
     UnrepresentableEdge,
 };
+pub use strategy::comparison::{
+    admit_v2_integer_comparison, V2ComparisonAdmission, V2ComparisonDiagnostic,
+    V2ComparisonRefusal, V2IntegerOracle,
+};
+pub use strategy::numeric::{
+    generate_v2_numeric_strategy, V2NumericBundle, V2NumericDiagnostic, V2NumericErrorCode,
+    V2NumericIdentity, V2NumericPolicy, V2NumericRequest,
+};
+pub use strategy::numeric_population::{
+    prepare_v2_numeric_population, V2NumericPopulation, V2PopulationDiagnostic,
+};
 pub use strategy::population::{
     render_population, side_values, Interval, PartnerRule, Population, PopulationRequest,
     PopulationSide, RenderedPopulation, SideValues, ValueSet, EXPECTATION_FIELD,
 };
 pub use strategy::relation::{ComparisonOperator, Domain, OperandPosition, Partner, Relation};
-pub use strategy::v2_comparison::{
-    admit_v2_integer_comparison, V2ComparisonAdmission, V2ComparisonDiagnostic,
-    V2ComparisonRefusal, V2IntegerOracle,
-};
-pub use strategy::v2_numeric::{
-    generate_v2_numeric_strategy, V2NumericBundle, V2NumericDiagnostic, V2NumericErrorCode,
-    V2NumericIdentity, V2NumericPolicy, V2NumericRequest,
-};
-pub use strategy::v2_population::{
-    prepare_v2_numeric_population, V2NumericPopulation, V2PopulationDiagnostic,
-};
-pub use strategy::v2_selected_claim::{
+pub use strategy::selected_claim::{
     select_v2_claim_execution_point, V2SelectedClaimDiagnostic, V2SelectedClaimKey,
     V2SelectedClaimRequest,
 };
@@ -233,7 +233,7 @@ pub use evidence::vacuity::{
     LlvmCoverage, ProbeObservation, MAX_COVERAGE_BYTES,
 };
 
-pub use evidence::v2_llvm::{
+pub use evidence::llvm::{
     analyze_v2_llvm_coverage, V2ClauseCoverageInput, V2CoverageAnalysis, V2_COVERAGE_FORMAT,
     V2_COVERAGE_SCHEMA,
 };
