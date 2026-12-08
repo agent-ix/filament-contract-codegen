@@ -163,7 +163,7 @@ impl CorpusRenderError {
 pub struct CorpusGenerationError {
     outcome: KaniOutcome,
     #[source]
-    source: Option<CorpusRenderError>,
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
 impl CorpusGenerationError {
@@ -171,6 +171,16 @@ impl CorpusGenerationError {
     #[must_use]
     pub const fn outcome(&self) -> &KaniOutcome {
         &self.outcome
+    }
+
+    fn with_source<E>(outcome: KaniOutcome, source: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self {
+            outcome,
+            source: Some(Box::new(source)),
+        }
     }
 }
 
@@ -195,7 +205,7 @@ fn corpus_render_refusal(
             request_source_id,
             revision,
         ),
-        source: Some(source),
+        source: Some(Box::new(source)),
     }
 }
 
@@ -502,11 +512,14 @@ pub fn generate_bounded_kani_corpus_case(
     }
     let normalized_dependencies = normalize_dependencies(dependencies);
     // Computed before lowering consumes the request; recorded only after lowering succeeds.
-    let input_identity = normalized_input_value(input.input()).map_err(|_| {
-        KaniOutcome::invalid_input(
-            std001_code!("kani_corpus_identity_unencodable"),
-            request_source_id.clone(),
-            revision.clone(),
+    let input_identity = normalized_input_value(input.input()).map_err(|source| {
+        CorpusGenerationError::with_source(
+            KaniOutcome::invalid_input(
+                std001_code!("kani_corpus_identity_unencodable"),
+                request_source_id.clone(),
+                revision.clone(),
+            ),
+            source,
         )
     })?;
     let identity = CaseIdentity {
@@ -518,11 +531,14 @@ pub fn generate_bounded_kani_corpus_case(
         dependencies: &normalized_dependencies,
     }
     .digest()
-    .map_err(|_| {
-        KaniOutcome::invalid_input(
-            std001_code!("kani_corpus_identity_unencodable"),
-            request_source_id.clone(),
-            revision.clone(),
+    .map_err(|source| {
+        CorpusGenerationError::with_source(
+            KaniOutcome::invalid_input(
+                std001_code!("kani_corpus_identity_unencodable"),
+                request_source_id.clone(),
+                revision.clone(),
+            ),
+            source,
         )
     })?;
     let (value, oracle_body, fsl_body) = match request {
@@ -549,11 +565,14 @@ pub fn generate_bounded_kani_corpus_case(
     };
     // Rendered before the identity is claimed, so a refused rendering records nothing.
     let name = format!("{}_{identity}", family.label());
-    let harness_symbol = HarnessSymbol::try_from(format!("corpus_case_{name}")).map_err(|_| {
-        KaniOutcome::refused(
-            std001_code!("kani_corpus_serialization_failed"),
-            request_source_id.clone(),
-            revision.clone(),
+    let harness_symbol = HarnessSymbol::try_from(format!("corpus_case_{name}")).map_err(|source| {
+        CorpusGenerationError::with_source(
+            KaniOutcome::refused(
+                std001_code!("kani_corpus_serialization_failed"),
+                request_source_id.clone(),
+                revision.clone(),
+            ),
+            source,
         )
     })?;
     let artifacts = render_artifacts(
@@ -1456,6 +1475,7 @@ pub(crate) mod tests {
             refusal.outcome().code(),
             std001_code!("kani_corpus_identity_unencodable")
         );
+        assert!(std::error::Error::source(&refusal).is_some());
         assert!(emitted.0.is_empty());
         emit(
             &fixture,
