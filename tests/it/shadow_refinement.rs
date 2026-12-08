@@ -13,12 +13,12 @@ use std::{
 
 use filament_contract_codegen::{
     execute_kani_refinement, generate_shadow, independent_helper_check, plan_refinement,
-    proof_strength, AbstractionClaim, AbstractionEvidence, CaseCount, DomainBound, HelperMark,
-    KaniInstallation, KaniRefinementRefusal, KaniRefinementRequest, KaniRunOutcome,
-    KaniShadowHarness, MemoryUnit, PeakMemorySource, PeakReading, ProductionRead, ProofCeilings,
-    ProofStrength, ProofSubject, RefinementBudget, RefinementClass, RefinementEvidence,
-    RefinementOutcome, RefinementPlanError, RefinementSummary, RefinementVersions, ShadowItem,
-    ShadowLeaf, ShadowShape, SharedHelperClaim, MAX_PLANNED_CASES,
+    proof_strength, AbstractionClaim, AbstractionEvidence, CaseCount, DomainBound,
+    HelperCheckErrorCode, HelperMark, KaniInstallation, KaniRefinementRefusal,
+    KaniRefinementRequest, KaniRunOutcome, KaniShadowHarness, MemoryUnit, PeakMemorySource,
+    PeakReading, ProductionRead, ProofCeilings, ProofStrength, ProofSubject, RefinementBudget,
+    RefinementClass, RefinementEvidence, RefinementOutcome, RefinementPlanError, RefinementSummary,
+    RefinementVersions, ShadowItem, ShadowLeaf, ShadowShape, SharedHelperClaim, MAX_PLANNED_CASES,
 };
 use filament_exact::Cancel;
 use ix_trace_rs::trace;
@@ -562,10 +562,10 @@ fn tc_039_a_value_bearing_helper_mutant_fails_a_check_and_an_order_only_permutat
     with_pair_count(&mut harness, 2);
     let evidence = refine("helper-same", &harness, &same, budget(1000)).unwrap();
     assert_eq!(evidence.outcome, RefinementOutcome::Agreed);
-    assert_eq!(
-        independent_helper_check(&harness, &[("pair_count", 1)]),
-        Err("pair_count".to_owned())
-    );
+    let error = independent_helper_check(&harness, &[("pair_count", 1)])
+        .expect_err("the mutated helper differs from the independent declaration");
+    assert_eq!(error.code, HelperCheckErrorCode::ValueMismatch);
+    assert_eq!(error.helper, "pair_count");
     // The unmutated helper passes the independent check.
     let healthy = generate_shadow(&shared_item).unwrap();
     assert_eq!(

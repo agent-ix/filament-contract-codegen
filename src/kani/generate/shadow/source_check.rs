@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ix_trace_rs::implements;
 use syn::{
     punctuated::Punctuated,
     visit::{self, Visit},
@@ -35,6 +36,52 @@ pub struct DrawnBound {
     pub minimum: i128,
     /// Inclusive maximum.
     pub maximum: i128,
+}
+
+/// Stable category for a straight-line source check failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StraightLineErrorCode {
+    /// The Rust source did not parse.
+    Parse,
+    /// The parsed source contains a construct the shadow checker cannot admit.
+    UnsupportedConstruct,
+}
+
+/// A typed straight-line source check failure with its original diagnostic.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{detail}")]
+pub struct StraightLineError {
+    /// Stable failure category.
+    pub code: StraightLineErrorCode,
+    /// The parser or checker diagnostic.
+    pub detail: String,
+    /// The parser's structured diagnostic when the source failed to parse.
+    #[source]
+    source: Option<syn::Error>,
+}
+
+impl StraightLineError {
+    pub(super) fn unsupported(detail: String) -> Self {
+        Self {
+            code: StraightLineErrorCode::UnsupportedConstruct,
+            detail,
+            source: None,
+        }
+    }
+}
+
+impl PartialEq for StraightLineError {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code && self.detail == other.detail
+    }
+}
+
+impl Eq for StraightLineError {}
+
+impl serde::Serialize for StraightLineError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.detail)
+    }
 }
 
 const ALLOWED_CRATES: [&str; 4] = ["core", "alloc", "std", "kani"];
@@ -484,7 +531,8 @@ pub fn contains_loop(source: &str) -> bool {
 ///
 /// The first loop, recursive call, heap type or integer type wider than `i64` that `source`,
 /// parsed, holds; or that it does not parse.
-pub fn check_straight_line(source: &str) -> Result<(), String> {
+#[implements("FR-015-AC-72")]
+pub fn check_straight_line(source: &str) -> Result<(), StraightLineError> {
     const HEAP: [&str; 12] = [
         "Box",
         "Vec",
@@ -553,7 +601,11 @@ pub fn check_straight_line(source: &str) -> Result<(), String> {
             visit::visit_macro(self, mac);
         }
     }
-    let file = syn::parse_file(source).map_err(|error| error.to_string())?;
+    let file = syn::parse_file(source).map_err(|source| StraightLineError {
+        code: StraightLineErrorCode::Parse,
+        detail: source.to_string(),
+        source: Some(source),
+    })?;
     let mut scan = Scan {
         problem: None,
         calls: BTreeMap::new(),
@@ -561,7 +613,7 @@ pub fn check_straight_line(source: &str) -> Result<(), String> {
     };
     scan.visit_file(&file);
     if let Some(problem) = scan.problem {
-        return Err(problem);
+        return Err(StraightLineError::unsupported(problem));
     }
     // A function that reaches itself through the free functions it calls is recursive.
     for start in scan.calls.keys() {
@@ -573,7 +625,9 @@ pub fn check_straight_line(source: &str) -> Result<(), String> {
             .unwrap_or_default();
         while let Some(name) = stack.pop() {
             if name == start {
-                return Err(format!("the recursive function `{start}`"));
+                return Err(StraightLineError::unsupported(format!(
+                    "the recursive function `{start}`"
+                )));
             }
             if seen.insert(name) {
                 if let Some(callees) = scan.calls.get(name) {
@@ -649,4 +703,25 @@ pub fn drawn_order(source: &str, function: &str) -> Option<Vec<(String, String)>
     };
     finder.visit_file(&file);
     finder.found
+}
+
+#[cfg(test)]
+mod straight_line_error_tests {
+    use ix_trace_rs::trace;
+
+    use super::{check_straight_line, StraightLineErrorCode};
+
+    #[trace("FR-015-AC-72")]
+    #[test]
+    fn straight_line_failures_keep_parse_and_construct_causes() {
+        let parse = check_straight_line("fn invalid(").expect_err("malformed Rust is refused");
+        assert_eq!(parse.code, StraightLineErrorCode::Parse);
+        assert!(!parse.detail.is_empty());
+        assert!(std::error::Error::source(&parse).is_some());
+
+        let looped = check_straight_line("fn recursive() { loop {} }")
+            .expect_err("loop constructs are refused");
+        assert_eq!(looped.code, StraightLineErrorCode::UnsupportedConstruct);
+        assert!(looped.detail.contains("loop"));
+    }
 }

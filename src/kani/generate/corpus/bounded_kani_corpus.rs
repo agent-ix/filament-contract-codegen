@@ -14,6 +14,7 @@ use filament_contract_ir::kani::{
     ProfileSelection, ValidatedFiniteInput,
 };
 use filament_contract_model::std001_code;
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -131,6 +132,82 @@ pub struct CorpusProofDependencyGraph {
 }
 
 impl crate::core::canonical::ArtifactJsonRecord for CorpusProofDependencyGraph {}
+
+/// Stable reason a bounded corpus artifact could not be rendered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CorpusRenderErrorCode {
+    /// The proof dependency graph could not be projected or encoded.
+    ProofGraphSerialization,
+}
+
+/// A typed failure while rendering corpus artifacts.
+#[derive(Debug, thiserror::Error)]
+#[error("bounded corpus artifact rendering failed ({code:?}): {source}")]
+pub struct CorpusRenderError {
+    code: CorpusRenderErrorCode,
+    #[source]
+    source: crate::core::canonical::ArtifactJsonError,
+}
+
+impl CorpusRenderError {
+    /// Stable category for this rendering failure.
+    #[must_use]
+    pub const fn code(&self) -> CorpusRenderErrorCode {
+        self.code
+    }
+}
+
+/// A corpus generation refusal and the typed cause when rendering itself failed.
+#[derive(Debug, thiserror::Error)]
+#[error("bounded corpus generation refused: {outcome:?}")]
+pub struct CorpusGenerationError {
+    outcome: KaniOutcome,
+    #[source]
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl CorpusGenerationError {
+    /// The unchanged machine-readable refusal outcome.
+    #[must_use]
+    pub const fn outcome(&self) -> &KaniOutcome {
+        &self.outcome
+    }
+
+    fn with_source<E>(outcome: KaniOutcome, source: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self {
+            outcome,
+            source: Some(Box::new(source)),
+        }
+    }
+}
+
+impl From<KaniOutcome> for CorpusGenerationError {
+    fn from(outcome: KaniOutcome) -> Self {
+        Self {
+            outcome,
+            source: None,
+        }
+    }
+}
+
+#[implements("FR-015-AC-124")]
+fn corpus_render_refusal(
+    source: CorpusRenderError,
+    request_source_id: &str,
+    revision: &str,
+) -> CorpusGenerationError {
+    CorpusGenerationError {
+        outcome: KaniOutcome::refused(
+            std001_code!("kani_corpus_serialization_failed"),
+            request_source_id,
+            revision,
+        ),
+        source: Some(Box::new(source)),
+    }
+}
 
 /// Registry of the corpus case identities emitted into one output tree.
 ///
@@ -371,6 +448,7 @@ pub struct BoundedCorpusCase {
 /// already holds returns `InvalidInput` `kani_corpus_identity_collision` and emits nothing. A failure
 /// to serialize the case's proof-dependency graph returns `Refused`
 /// `kani_corpus_serialization_failed`, emits nothing and records no identity.
+#[implements("FR-015-AC-124")]
 pub fn generate_bounded_kani_corpus_case(
     ceilings: crate::kani::identity::ProofCeilings,
     profile: &KaniProfile,
@@ -379,13 +457,14 @@ pub fn generate_bounded_kani_corpus_case(
     request: BoundedCorpusRequest,
     dependencies: &[ProofDependencyRequest<'_>],
     emitted: &mut EmittedCorpusIdentities,
-) -> Result<BoundedCorpusCase, KaniOutcome> {
+) -> Result<BoundedCorpusCase, CorpusGenerationError> {
     if profile.selection() != &input.input().profile {
         return Err(KaniOutcome::invalid_input(
             std001_code!("kani_profile_input_mismatch"),
             request.source_id(),
             profile.selection().revision.clone(),
-        ));
+        )
+        .into());
     }
     let family = request.family();
     let request_source_id = request.source_id().to_owned();
@@ -428,15 +507,19 @@ pub fn generate_bounded_kani_corpus_case(
             std001_code!("kani_corpus_dependency_invalid"),
             request_source_id,
             revision,
-        ));
+        )
+        .into());
     }
     let normalized_dependencies = normalize_dependencies(dependencies);
     // Computed before lowering consumes the request; recorded only after lowering succeeds.
-    let input_identity = normalized_input_value(input.input()).map_err(|_| {
-        KaniOutcome::invalid_input(
-            std001_code!("kani_corpus_identity_unencodable"),
-            request_source_id.clone(),
-            revision.clone(),
+    let input_identity = normalized_input_value(input.input()).map_err(|source| {
+        CorpusGenerationError::with_source(
+            KaniOutcome::invalid_input(
+                std001_code!("kani_corpus_identity_unencodable"),
+                request_source_id.clone(),
+                revision.clone(),
+            ),
+            source,
         )
     })?;
     let identity = CaseIdentity {
@@ -448,11 +531,14 @@ pub fn generate_bounded_kani_corpus_case(
         dependencies: &normalized_dependencies,
     }
     .digest()
-    .map_err(|_| {
-        KaniOutcome::invalid_input(
-            std001_code!("kani_corpus_identity_unencodable"),
-            request_source_id.clone(),
-            revision.clone(),
+    .map_err(|source| {
+        CorpusGenerationError::with_source(
+            KaniOutcome::invalid_input(
+                std001_code!("kani_corpus_identity_unencodable"),
+                request_source_id.clone(),
+                revision.clone(),
+            ),
+            source,
         )
     })?;
     let (value, oracle_body, fsl_body) = match request {
@@ -479,14 +565,17 @@ pub fn generate_bounded_kani_corpus_case(
     };
     // Rendered before the identity is claimed, so a refused rendering records nothing.
     let name = format!("{}_{identity}", family.label());
-    let harness_symbol = HarnessSymbol::try_from(format!("corpus_case_{name}")).map_err(|_| {
-        KaniOutcome::refused(
-            std001_code!("kani_corpus_serialization_failed"),
-            request_source_id.clone(),
-            revision.clone(),
+    let harness_symbol = HarnessSymbol::try_from(format!("corpus_case_{name}")).map_err(|source| {
+        CorpusGenerationError::with_source(
+            KaniOutcome::refused(
+                std001_code!("kani_corpus_serialization_failed"),
+                request_source_id.clone(),
+                revision.clone(),
+            ),
+            source,
         )
     })?;
-    let Ok(artifacts) = render_artifacts(
+    let artifacts = render_artifacts(
         ceilings,
         family,
         &name,
@@ -494,20 +583,15 @@ pub fn generate_bounded_kani_corpus_case(
         &oracle_body,
         &fsl_body,
         &normalized_dependencies,
-    ) else {
-        // The caller's input is not at fault, so this is `Refused` and not `InvalidInput`.
-        return Err(KaniOutcome::refused(
-            std001_code!("kani_corpus_serialization_failed"),
-            request_source_id,
-            revision,
-        ));
-    };
+    )
+    .map_err(|source| corpus_render_refusal(source, &request_source_id, &revision))?;
     if !emitted.claim(&identity) {
         return Err(KaniOutcome::invalid_input(
             std001_code!("kani_corpus_identity_collision"),
             request_source_id,
             revision,
-        ));
+        )
+        .into());
     }
     Ok(BoundedCorpusCase {
         family,
@@ -627,7 +711,7 @@ fn render_artifacts(
     oracle_body: &str,
     fsl_body: &str,
     dependencies: &[ProofDependencyEdge],
-) -> Result<BoundedCorpusArtifacts, String> {
+) -> Result<BoundedCorpusArtifacts, CorpusRenderError> {
     let label = family.label();
     let value_literal = if value { "true" } else { "false" };
     let mut oracle = String::new();
@@ -664,7 +748,10 @@ fn render_artifacts(
         dependencies: dependencies.to_vec(),
     };
     let proof_graph_contents =
-        artifact_json(&proof_graph_value).map_err(|error| error.to_string())?;
+        artifact_json(&proof_graph_value).map_err(|source| CorpusRenderError {
+            code: CorpusRenderErrorCode::ProofGraphSerialization,
+            source,
+        })?;
     let fsl_source = String::from(
         "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
@@ -700,7 +787,7 @@ fn render_artifacts(
 pub(crate) mod tests {
     use filament_contract_ir::kani::{
         CapabilityDisposition, CapabilityEntry, DispatchIndex, FiniteInput, FiniteObject,
-        FiniteReference, KaniOutcome, KaniOutcomeKind, KaniProfile, ModuleDescriptor,
+        FiniteReference, KaniOutcomeKind, KaniProfile, ModuleDescriptor,
         PopulationCompleteness, ProfileSelection, ResourceBounds, SemanticFamily,
     };
     use filament_contract_model::std001_code;
@@ -944,7 +1031,22 @@ pub(crate) mod tests {
         );
         let refusal =
             rendering.expect_err("real artifact rendering retains its serialization refusal");
-        assert!(refusal.contains("exceeds the artifact ceiling"));
+        assert!(refusal.to_string().contains("exceeds the artifact ceiling"));
+        let generation = super::corpus_render_refusal(refusal, "corpus_proof", "r1");
+        assert_eq!(
+            generation.outcome().code(),
+            std001_code!("kani_corpus_serialization_failed")
+        );
+        let source = std::error::Error::source(&generation)
+            .expect("generation refusal retains its typed render cause");
+        let render = source
+            .downcast_ref::<super::CorpusRenderError>()
+            .expect("generation source is the typed render failure");
+        assert_eq!(
+            render.code(),
+            super::CorpusRenderErrorCode::ProofGraphSerialization
+        );
+        assert!(std::error::Error::source(render).is_some());
     }
 
     #[trace("FR-028-AC-1")]
@@ -1198,8 +1300,11 @@ pub(crate) mod tests {
             &mut emitted,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), KaniOutcomeKind::InvalidInput);
-        assert_eq!(error.code(), std001_code!("kani_corpus_dependency_invalid"));
+        assert_eq!(error.outcome().kind(), KaniOutcomeKind::InvalidInput);
+        assert_eq!(
+            error.outcome().code(),
+            std001_code!("kani_corpus_dependency_invalid")
+        );
         assert!(emitted.0.is_empty());
         let retry = generate_bounded_kani_corpus_case(
             crate::kani::test_support::proof_ceilings::proof_ceilings(),
@@ -1237,10 +1342,13 @@ pub(crate) mod tests {
             &mut emitted,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), KaniOutcomeKind::InvalidInput);
-        assert_eq!(error.code(), std001_code!("kani_profile_input_mismatch"));
-        assert_eq!(error.source_id(), "mismatched-profile");
-        assert_eq!(error.context(), "r1");
+        assert_eq!(error.outcome().kind(), KaniOutcomeKind::InvalidInput);
+        assert_eq!(
+            error.outcome().code(),
+            std001_code!("kani_profile_input_mismatch")
+        );
+        assert_eq!(error.outcome().source_id(), "mismatched-profile");
+        assert_eq!(error.outcome().context(), "r1");
         assert!(
             emitted.0.is_empty(),
             "the refused case must claim no identity in the registry"
@@ -1272,8 +1380,11 @@ pub(crate) mod tests {
             &mut emitted,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), KaniOutcomeKind::InvalidInput);
-        assert_eq!(error.code(), std001_code!("kani_corpus_dependency_invalid"));
+        assert_eq!(error.outcome().kind(), KaniOutcomeKind::InvalidInput);
+        assert_eq!(
+            error.outcome().code(),
+            std001_code!("kani_corpus_dependency_invalid")
+        );
         assert!(emitted.0.is_empty());
         let retry = generate_bounded_kani_corpus_case(
             crate::kani::test_support::proof_ceilings::proof_ceilings(),
@@ -1331,7 +1442,7 @@ pub(crate) mod tests {
         request: BoundedCorpusRequest,
         dependencies: &[ProofDependencyRequest<'_>],
         emitted: &mut EmittedCorpusIdentities,
-    ) -> Result<super::BoundedCorpusCase, KaniOutcome> {
+    ) -> Result<super::BoundedCorpusCase, super::CorpusGenerationError> {
         let (profile, dispatch, input) = fixture;
         generate_bounded_kani_corpus_case(
             crate::kani::test_support::proof_ceilings::proof_ceilings(),
@@ -1359,11 +1470,12 @@ pub(crate) mod tests {
             &mut emitted,
         )
         .expect_err("oversized preimage must refuse");
-        assert_eq!(refusal.kind(), KaniOutcomeKind::InvalidInput);
+        assert_eq!(refusal.outcome().kind(), KaniOutcomeKind::InvalidInput);
         assert_eq!(
-            refusal.code(),
+            refusal.outcome().code(),
             std001_code!("kani_corpus_identity_unencodable")
         );
+        assert!(std::error::Error::source(&refusal).is_some());
         assert!(emitted.0.is_empty());
         emit(
             &fixture,
@@ -1473,12 +1585,12 @@ pub(crate) mod tests {
                 &mut emitted,
             )
             .unwrap_err();
-            assert_eq!(refusal.kind(), KaniOutcomeKind::InvalidInput);
+            assert_eq!(refusal.outcome().kind(), KaniOutcomeKind::InvalidInput);
             assert_eq!(
-                refusal.code(),
+                refusal.outcome().code(),
                 std001_code!("kani_corpus_identity_collision")
             );
-            assert_eq!(refusal.context(), "r1");
+            assert_eq!(refusal.outcome().context(), "r1");
         }
         let again = emit(
             &fixture,
@@ -1683,7 +1795,7 @@ pub(crate) mod tests {
         emit(&forward, request(), &[], &mut emitted).unwrap();
         let refusal = emit(&permuted, request(), &[], &mut emitted).unwrap_err();
         assert_eq!(
-            refusal.code(),
+            refusal.outcome().code(),
             std001_code!("kani_corpus_identity_collision")
         );
     }

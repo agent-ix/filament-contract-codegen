@@ -9,7 +9,8 @@ use crate::scratch_crate::TemporaryDirectory;
 use filament_contract_codegen::{
     classify_kani_run, generate_bounded_kani_corpus_case, parse_assertion_playback,
     prepare_finite_graph_reaches, select_counterexample, BoundedCorpusCase, BoundedCorpusRequest,
-    CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering, GraphRequest,
+    CorpusGenerationError, CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering,
+    GraphRequest,
     KaniInconclusiveReason, KaniRunOutcome, Playback, ProofDependencyKind, ProofDependencyRequest,
     ProofDependencyState, ProofReadiness, ReplayVerdict, WitnessDecodeLimits,
     CORPUS_PROOF_GRAPH_SCHEMA,
@@ -203,7 +204,10 @@ fn tc_023_branching_graph_oracle_preserves_native_expansion_budget() {
         &mut EmittedCorpusIdentities::new(),
     )
     .expect_err("the third expansion enters the other branch");
-    assert_eq!(exhausted.code().as_str(), "kani_graph_expansion_exhausted");
+    assert_eq!(
+        exhausted.outcome().code().as_str(),
+        "kani_graph_expansion_exhausted"
+    );
 }
 
 /// Raw identity ordering must survive Rust literal escaping in the generated graph oracle.
@@ -858,7 +862,7 @@ fn public_family_and_corpus_results_have_direct_ir_errors_and_unchanged_successe
     assert!(graph.reachable);
     assert_eq!(graph.expanded, ["a"]);
     let mut emitted = EmittedCorpusIdentities::new();
-    let corpus: Result<BoundedCorpusCase, KaniOutcome> = generate_bounded_kani_corpus_case(
+    let corpus: Result<BoundedCorpusCase, CorpusGenerationError> = generate_bounded_kani_corpus_case(
         crate::common::proof_ceilings::proof_ceilings(),
         &profile,
         &dispatch,
@@ -894,7 +898,7 @@ fn public_family_and_corpus_results_have_direct_ir_errors_and_unchanged_successe
     assert!(corpus.artifacts.kani_harness.contents.contains(
         "kani::cover!(true, \"the harness runs to its end past the oracle assertion\");"
     ));
-    let duplicate: Result<BoundedCorpusCase, KaniOutcome> = generate_bounded_kani_corpus_case(
+    let duplicate: Result<BoundedCorpusCase, CorpusGenerationError> = generate_bounded_kani_corpus_case(
         crate::common::proof_ceilings::proof_ceilings(),
         &profile,
         &dispatch,
@@ -904,7 +908,7 @@ fn public_family_and_corpus_results_have_direct_ir_errors_and_unchanged_successe
         &mut emitted,
     );
     assert_direct_refusal(
-        &duplicate.unwrap_err(),
+        duplicate.unwrap_err().outcome(),
         KaniOutcomeKind::InvalidInput,
         std001_code!("kani_corpus_identity_collision"),
         "source:direct",
@@ -1015,7 +1019,7 @@ fn direct_corpus_refusals_preserve_earliest_failure_and_identity_transactions() 
     };
     let empty = DispatchIndex::new(vec![]).unwrap();
     let mut emitted = EmittedCorpusIdentities::new();
-    let bad: Result<BoundedCorpusCase, KaniOutcome> = generate_bounded_kani_corpus_case(
+    let bad: Result<BoundedCorpusCase, CorpusGenerationError> = generate_bounded_kani_corpus_case(
         crate::common::proof_ceilings::proof_ceilings(),
         &profile,
         &empty,
@@ -1025,7 +1029,7 @@ fn direct_corpus_refusals_preserve_earliest_failure_and_identity_transactions() 
         &mut emitted,
     );
     assert_direct_refusal(
-        &bad.unwrap_err(),
+        bad.unwrap_err().outcome(),
         KaniOutcomeKind::InvalidInput,
         std001_code!("kani_corpus_dependency_invalid"),
         "source:direct",
@@ -1048,14 +1052,14 @@ fn direct_corpus_refusals_preserve_earliest_failure_and_identity_transactions() 
         &mut emitted,
     )
     .unwrap_err();
-    assert_eq!(mismatch_error.kind(), KaniOutcomeKind::InvalidInput);
+    assert_eq!(mismatch_error.outcome().kind(), KaniOutcomeKind::InvalidInput);
     assert_eq!(
-        mismatch_error.code(),
+        mismatch_error.outcome().code(),
         std001_code!("kani_profile_input_mismatch")
     );
-    assert_eq!(mismatch_error.source_id(), "source:direct");
-    assert_eq!(mismatch_error.context(), "r2");
-    assert_eq!(mismatch_error.boolean_claim(), None);
+    assert_eq!(mismatch_error.outcome().source_id(), "source:direct");
+    assert_eq!(mismatch_error.outcome().context(), "r2");
+    assert_eq!(mismatch_error.outcome().boolean_claim(), None);
     let oversized_source = "x".repeat(1 << 20);
     let oversized = generate_bounded_kani_corpus_case(
         crate::common::proof_ceilings::proof_ceilings(),
@@ -1074,7 +1078,7 @@ fn direct_corpus_refusals_preserve_earliest_failure_and_identity_transactions() 
     )
     .unwrap_err();
     assert_direct_refusal(
-        &oversized,
+        oversized.outcome(),
         KaniOutcomeKind::InvalidInput,
         std001_code!("kani_corpus_identity_unencodable"),
         &oversized_source,
@@ -1094,7 +1098,7 @@ fn direct_corpus_refusals_preserve_earliest_failure_and_identity_transactions() 
     )
     .unwrap_err();
     assert_direct_refusal(
-        &bound,
+        bound.outcome(),
         KaniOutcomeKind::ResourceExhausted,
         std001_code!("kani_graph_expansion_exhausted"),
         "source:direct",
@@ -1112,7 +1116,7 @@ fn direct_corpus_refusals_preserve_earliest_failure_and_identity_transactions() 
     )
     .unwrap_err();
     assert_direct_refusal(
-        &unowned,
+        unowned.outcome(),
         KaniOutcomeKind::Refused,
         std001_code!("kani_dispatch_unowned"),
         "source:direct",

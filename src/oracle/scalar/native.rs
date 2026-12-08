@@ -61,19 +61,11 @@ pub(crate) fn select(
     Some((render(symbol, operator, &selection)?, selection))
 }
 
-fn literal(endpoint: i128) -> String {
-    if endpoint == i128::MIN {
-        "i128::MIN".to_owned()
-    } else {
-        format!("{endpoint}_i128")
-    }
-}
-
 fn interval_source(interval: NativeIntegerInterval) -> String {
     format!(
         "nx::NativeIntegerInterval::new({}, {}).map_err(OracleStop::NativeAdmission)?",
-        literal(interval.lower()),
-        literal(interval.upper())
+        crate::core::rust_literal::i128_literal(interval.lower()),
+        crate::core::rust_literal::i128_literal(interval.upper())
     )
 }
 

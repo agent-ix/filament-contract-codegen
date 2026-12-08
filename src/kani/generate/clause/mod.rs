@@ -1825,14 +1825,6 @@ fn native_expected_expression(text: &str) -> Result<String, UnsupportedObligatio
     Ok(expected.into_token_stream().to_string())
 }
 
-fn i128_literal(value: i128) -> String {
-    if value == i128::MIN {
-        "i128::MIN".to_owned()
-    } else {
-        format!("{value}_i128")
-    }
-}
-
 fn render_result_postcondition(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
@@ -2374,8 +2366,8 @@ fn append_arithmetic_probes(
             |(lower, upper)| {
                 format!(
                     "({expected} >= {} && {expected} <= {})",
-                    i128_literal(lower),
-                    i128_literal(upper)
+                    crate::core::rust_literal::i128_literal(lower),
+                    crate::core::rust_literal::i128_literal(upper)
                 )
             },
         );
@@ -2400,8 +2392,8 @@ fn append_arithmetic_probes(
                 Init::NativeAdmission {
                     checked: expression(format!(
                         "nx::NativeIntegerInterval::new({}, {})",
-                        i128_literal(*lower),
-                        i128_literal(*upper)
+                        crate::core::rust_literal::i128_literal(*lower),
+                        crate::core::rust_literal::i128_literal(*upper)
                     ))?,
                     stage: NativeAdmissionStage::OperandInterval,
                 },
@@ -2436,8 +2428,8 @@ fn append_arithmetic_probes(
             |(lower, upper)| {
                 format!(
                     "Some(nx::NativeIntegerInterval::new({}, {}).expect(\"selected semantic domain\"))",
-                    i128_literal(lower),
-                    i128_literal(upper)
+                    crate::core::rust_literal::i128_literal(lower),
+                    crate::core::rust_literal::i128_literal(upper)
                 )
             },
         );
@@ -2867,7 +2859,7 @@ fn native_term(
         ClauseTerm::Integer(value) => {
             let parsed = value.parse::<i128>().ok()?;
             Some(NativeTerm::Integer {
-                expression: i128_literal(parsed),
+                expression: crate::core::rust_literal::i128_literal(parsed),
                 lower: parsed,
                 upper: parsed,
                 small_expression: i64::try_from(parsed)

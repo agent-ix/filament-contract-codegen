@@ -32,6 +32,7 @@ use crate::{
     },
 };
 use filament_contract_model::CheckedNodeId;
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::{
@@ -161,7 +162,7 @@ pub enum CompositeShadowRefusal {
     /// The rendered source fails a parsed-source check.
     SourceCheck {
         /// The violation.
-        violation: String,
+        violation: source_check::StraightLineError,
     },
 }
 
@@ -848,6 +849,7 @@ pub fn generate_composite_shadow_with_budget(
     generate_composite_with(item, &Hooks::default(), budget)
 }
 
+#[implements("FR-015-AC-72")]
 pub(crate) fn generate_composite_with(
     item: &CompositeShadowItem<'_>,
     hooks: &Hooks,
@@ -1096,10 +1098,11 @@ pub(crate) fn generate_composite_with(
     // Parsed-source checks (FR-028-AC-13, FR-015-AC-72).
     let assumed = source_check::check_shadow_source(&rust.contents, Some(ABSTRACTION_MODULE))
         .map_err(|violation| CompositeShadowRefusal::SourceCheck {
-            violation: format!("{violation:?}"),
+            violation: source_check::StraightLineError::unsupported(format!("{violation:?}")),
         })?;
-    source_check::check_straight_line(&rust.contents)
-        .map_err(|violation| CompositeShadowRefusal::SourceCheck { violation })?;
+    source_check::check_straight_line(&rust.contents).map_err(|violation| {
+        CompositeShadowRefusal::SourceCheck { violation }
+    })?;
     let declared: Vec<(String, i128, i128)> = drawn
         .iter()
         .filter(|(_, leaf)| !leaf.is_bool())
@@ -1117,7 +1120,9 @@ pub(crate) fn generate_composite_with(
         .collect();
     if declared != in_source {
         return Err(CompositeShadowRefusal::SourceCheck {
-            violation: "the harness draws from a domain other than the identity's".to_owned(),
+            violation: source_check::StraightLineError::unsupported(
+                "the harness draws from a domain other than the identity's".to_owned(),
+            ),
         });
     }
 
@@ -1333,5 +1338,31 @@ pub fn check_leaf_call_order(
         Ok(())
     } else {
         Err(LeafBindingRefusal::CallOrder { recorded, drawn })
+    }
+}
+
+#[cfg(test)]
+mod source_error_tests {
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    use super::{source_check, CompositeShadowRefusal};
+
+    #[trace("FR-015-AC-72")]
+    #[test]
+    fn composite_source_refusal_retains_typed_error_without_changing_wire_text() {
+        let error = source_check::check_straight_line("fn invalid(")
+            .expect_err("malformed source is refused");
+        let refusal = CompositeShadowRefusal::SourceCheck { violation: error };
+        let CompositeShadowRefusal::SourceCheck { violation } = &refusal else {
+            unreachable!();
+        };
+        let detail = violation.detail.clone();
+        assert_eq!(violation.code, source_check::StraightLineErrorCode::Parse);
+        assert!(std::error::Error::source(violation).is_some());
+        assert_eq!(
+            serde_json::to_value(refusal).expect("refusal serializes"),
+            json!({"reason": "source_check", "violation": detail})
+        );
     }
 }

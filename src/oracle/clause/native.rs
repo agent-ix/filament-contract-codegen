@@ -4,8 +4,8 @@
 use filament_exact::{NativeIntegerInterval, NativeIntegerOperation, NativeIntegerPlan};
 
 use super::{
-    native_literal, EqualityOperandKind, ExactScalarOperation, NativeClauseCapabilityReason, Step,
-    StepTerm, V2ClauseRefusal,
+    EqualityOperandKind, ExactScalarOperation, NativeClauseCapabilityReason, Step, StepTerm,
+    V2ClauseRefusal,
 };
 use crate::core::native_integer::{NativeIntegerOperationDecision, NativeIntegerSelection};
 use crate::oracle::operator_catalog::IntegerOperator;
@@ -33,8 +33,8 @@ fn refusal(
 fn interval_source(interval: NativeIntegerInterval) -> String {
     format!(
         "nx::NativeIntegerInterval::new({}, {}).map_err(OracleStop::NativeAdmission)?",
-        native_literal(interval.lower()),
-        native_literal(interval.upper())
+        crate::core::rust_literal::i128_literal(interval.lower()),
+        crate::core::rust_literal::i128_literal(interval.upper())
     )
 }
 

@@ -155,7 +155,8 @@ pub use strategy::selected_claim::{
 pub use kani::generate::corpus::bounded_kani_corpus::{
     generate_bounded_kani_corpus_case, BoundedCorpusArtifacts, BoundedCorpusCase,
     BoundedCorpusExpectation, BoundedCorpusFamily, BoundedCorpusRequest,
-    CorpusProofDependencyGraph, EmittedCorpusIdentities, CORPUS_PROOF_GRAPH_SCHEMA,
+    CorpusGenerationError, CorpusProofDependencyGraph, CorpusRenderError,
+    CorpusRenderErrorCode, EmittedCorpusIdentities, CORPUS_PROOF_GRAPH_SCHEMA,
 };
 pub use kani::generate::lower::bounded_kani_profile::{
     classify_bounded_kani_profile, BoundedKaniProfile,
@@ -238,6 +239,130 @@ pub use evidence::llvm::{
     V2_COVERAGE_SCHEMA,
 };
 
+#[cfg(test)]
+mod source_guards {
+    use std::{fs, path::Path};
+
+    use syn::{visit::Visit, GenericArgument, ReturnType, Type};
+
+    #[derive(Default)]
+    struct StringResultReturns(Vec<String>);
+
+    impl<'ast> Visit<'ast> for StringResultReturns {
+        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            if function
+                .attrs
+                .iter()
+                .any(|attribute| attribute.path().is_ident("test"))
+            {
+                return;
+            }
+            syn::visit::visit_item_fn(self, function);
+        }
+
+        fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+            if let ReturnType::Type(_, ty) = &signature.output {
+                let Type::Path(result) = &**ty else {
+                    syn::visit::visit_signature(self, signature);
+                    return;
+                };
+                if result
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.ident == "Result")
+                {
+                    let Some(syn::PathArguments::AngleBracketed(arguments)) = result
+                        .path
+                        .segments
+                        .last()
+                        .map(|segment| &segment.arguments)
+                    else {
+                        syn::visit::visit_signature(self, signature);
+                        return;
+                    };
+                    if arguments
+                        .args
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            GenericArgument::Type(ty) => Some(ty),
+                            _ => None,
+                        })
+                        .nth(1)
+                        .is_some_and(is_string_type)
+                    {
+                        self.0.push(signature.ident.to_string());
+                    }
+                }
+            }
+            syn::visit::visit_signature(self, signature);
+        }
+    }
+
+    fn is_string_type(ty: &syn::Type) -> bool {
+        let syn::Type::Path(path) = ty else {
+            return false;
+        };
+        let segments: Vec<_> = path
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        segments.as_slice() == ["String"]
+            || matches!(segments.as_slice(), [root, module, name]
+                if matches!(root.as_str(), "std" | "alloc" | "core")
+                    && module == "string"
+                    && name == "String")
+    }
+
+    fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(directory).expect("read source directory") {
+            let path = entry.expect("source entry").path();
+            if path.is_dir() {
+                rust_files(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn source_apis_do_not_return_string_errors() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&root, &mut files);
+        let mut violations = Vec::new();
+        for path in files {
+            let source = fs::read_to_string(&path).expect("read Rust source");
+            let syntax = syn::parse_file(&source).expect("source parses");
+            let mut visitor = StringResultReturns::default();
+            visitor.visit_file(&syntax);
+            if !visitor.0.is_empty() {
+                violations.push(format!("{}: {:?}", path.display(), visitor.0));
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "untyped String errors: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn string_result_guard_recognizes_qualified_string_paths() {
+        for source in [
+            "fn plain() -> Result<(), String> { Ok(()) }",
+            "fn standard() -> Result<(), std::string::String> { Ok(()) }",
+            "fn alloc() -> Result<(), alloc::string::String> { Ok(()) }",
+        ] {
+            let syntax = syn::parse_file(source).expect("test source parses");
+            let mut visitor = StringResultReturns::default();
+            visitor.visit_file(&syntax);
+            assert_eq!(visitor.0.len(), 1, "must reject {source}");
+        }
+    }
+}
+
 pub use crate::core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol, SymbolError};
 pub use crate::core::profile::{
     EVAL_DEPENDENCY_SOURCE, EXACT_DEPENDENCY_SOURCE, FSL_PACKAGE_DEPENDENCY_SOURCE,
@@ -281,7 +406,8 @@ pub use kani::generate::shadow::source_check::{
 };
 pub use kani::generate::shadow::{
     generate_shadow, generate_shadows, independent_helper_check, AbstractionClaim,
-    ShadowDisposition, ShadowItem, ShadowLeaf, ShadowRefusal, ShadowShape, SHADOW_PAIR_NODE_BUDGET,
+    HelperCheckError, HelperCheckErrorCode, ShadowDisposition, ShadowItem, ShadowLeaf,
+    ShadowRefusal, ShadowShape, SHADOW_PAIR_NODE_BUDGET,
 };
 pub use kani::identity::leaf_binding::{check_leaf_bindings, ConflictMember, LeafBindingRefusal};
 pub use kani::identity::refinement::{
