@@ -1,0 +1,22 @@
+[package]
+name = "filament-process-runner"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98.1"
+description = "Bounded, process-group-owned external process execution."
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/agent-ix/filament-contract-codegen"
+publish = false
+
+[dependencies]
+filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
+ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
+rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "process", "time", "pipe", "fs"] }
+process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "process-group", "job-object"] }
+serde = { version = "1.0.228", features = ["derive"] }
+
+[lints]
+workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "=0.31.3", features = ["feature"] }

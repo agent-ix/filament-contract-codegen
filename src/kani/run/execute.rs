@@ -26,6 +26,7 @@ use std::{
 
 use filament_contract_ir::kani::KaniCancellationSource;
 use filament_exact::Cancel;
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 use crate::kani::{
@@ -1514,6 +1515,7 @@ enum Concluded {
 
 /// The launch as a conclusion, or the refusal of a launch whose output cannot be vouched for: a
 /// stream over its limit, or one that was not read.
+#[implements("FR-040-AC-6")]
 fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
     match launch {
         LaunchOutcome::Completed {
@@ -1527,7 +1529,12 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
             streams,
         }),
         LaunchOutcome::TimedOut => Ok(Concluded::TimedOut),
-        LaunchOutcome::Cancelled { source } => Ok(Concluded::Cancelled { source }),
+        LaunchOutcome::Cancelled { source } => Ok(Concluded::Cancelled {
+            source: match source {
+                filament_exact::CancelCause::Requested => KaniCancellationSource::Requested,
+                filament_exact::CancelCause::Deadline => KaniCancellationSource::Deadline,
+            },
+        }),
         LaunchOutcome::OutputOverLimit {
             stream,
             limit,
@@ -3631,26 +3638,19 @@ exec sleep 45
     #[trace("FR-040-AC-4")]
     #[test]
     fn unread_capture_competing_with_cancellation_refuses_public_evidence() {
-        use super::super::owners::{LaunchOwners, SystemPoll};
+        use super::super::owners::LaunchOwners;
         for cancel_before_unread in [false, true] {
             let harness = member("failed_capture", "check", 4);
             let mut stand_in = StandIn::running("cancel-unread-capture", CANCELLATION_BARRIER);
             stand_in.containing(&[&harness]);
             let (capture, pipe) = OwnerGate::new();
             let real = LaunchOwners::real();
-            stand_in.installation = KaniInstallation::with_owners(
-                stand_in.installation.launcher.clone(),
-                std::sync::Arc::new(LaunchOwners {
-                    stdout: std::sync::Arc::new(ControlledPoll {
-                        ready: stand_in.directory.join("calls.ready"),
-                        gate: capture.clone(),
-                    }),
-                    stderr: std::sync::Arc::new(SystemPoll),
-                    teardown: std::sync::Arc::clone(&real.teardown),
-                    peak: std::sync::Arc::clone(&real.peak),
-                    process_group_memory: std::sync::Arc::clone(&real.process_group_memory),
-                }),
-            );
+            let owners = real.with_stdout_poll(std::sync::Arc::new(ControlledPoll {
+                ready: stand_in.directory.join("calls.ready"),
+                gate: capture.clone(),
+            }));
+            stand_in.installation =
+                KaniInstallation::with_owners(stand_in.installation.launcher.clone(), owners);
             std::thread::scope(|scope| {
                 let worker =
                     scope.spawn(|| execute_kani_obligation(&stand_in.request(&harness, T)));

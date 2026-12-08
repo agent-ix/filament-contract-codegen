@@ -12,7 +12,7 @@ use super::{
     classify_pair, run_solver_query, PairEvidence, QueryAssociation, QuerySelection,
     SolverExecution, SolverStatus,
 };
-use crate::kani::run::process::{ProcessLimits, ProcessOutcome};
+use filament_process_runner::process::{ProcessLimits, ProcessOutcome};
 
 type Selection = QuerySelection<&'static str, &'static str, &'static str, &'static str>;
 type Association = QueryAssociation<&'static str, &'static str, &'static str, &'static str>;

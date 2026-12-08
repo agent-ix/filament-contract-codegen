@@ -13,11 +13,11 @@ use filament_exact::Cancel;
 use fsl_foundation::budget::OutputAdmission;
 use ix_trace_rs::implements;
 
-use crate::kani::run::process::ProcessError;
 use crate::replay::{
     CertificateCheckLimits, CertificateRequest, ProofFormat, RefutedQuery, SmtProofBasis,
     SmtProofCertificate, SmtProofOutcome, SmtQueryKind, TerminalValue,
 };
+use filament_process_runner::process::ProcessError;
 
 use super::{
     captured_alethe_proof, next_attempt, parse_solver_status, ProcessLimits, ProcessOutcome,

@@ -24,10 +24,8 @@ use serde_json::{json, Value};
 use super::{
     refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole, RefinementRun,
 };
-use crate::{
-    kani::run::process::ProcessLimits,
-    routed::smt::{run_solver_query, QuerySelection},
-};
+use crate::routed::smt::{run_solver_query, QuerySelection};
+use filament_process_runner::process::ProcessLimits;
 
 const ABSTRACT: &str = "ir1120.test/abstract";
 const CONCRETE: &str = "ir1120.test/concrete";
@@ -765,13 +763,11 @@ fn production_refinement_executes_one_nonzero_step() {
 #[trace("TC-059", "FR-045-AC-7")]
 #[test]
 fn production_refinement_retains_completed_records_after_a_later_mechanism_error() {
-    use crate::{
-        kani::run::process::{ProcessError, ProcessFailurePhase},
-        routed::smt::{
-            refinement_driver::{prepare_refinement, RefinementExecutionError},
-            SolverRunError,
-        },
+    use crate::routed::smt::{
+        refinement_driver::{prepare_refinement, RefinementExecutionError},
+        SolverRunError,
     };
+    use filament_process_runner::process::{ProcessError, ProcessFailurePhase};
     use std::os::unix::fs::PermissionsExt;
     let directory = std::env::temp_dir().join(format!(
         "cg-refinement-selected-executable-{}",
@@ -841,7 +837,7 @@ fn production_refinement_retains_completed_records_after_a_later_mechanism_error
         assert!(record.process().started);
         assert!(matches!(
             record.process().outcome,
-            crate::kani::run::process::ProcessOutcome::Completed { success: true, .. }
+            filament_process_runner::process::ProcessOutcome::Completed { success: true, .. }
         ));
         assert_eq!(record.status(), crate::routed::smt::SolverStatus::Unsat);
         assert_eq!(expected.item, *request.refinement_key());

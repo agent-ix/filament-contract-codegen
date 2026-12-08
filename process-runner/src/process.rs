@@ -8,11 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::kani::run::launch::{
+use crate::launch::{
     failure_phase, run_bounded_process_internal, CaptureStream, LaunchFailurePhase, LaunchOutcome,
     MemoryStop,
 };
-use filament_contract_ir::kani::KaniCancellationSource;
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
 
@@ -161,12 +160,12 @@ impl std::error::Error for ProcessError {
 /// Execute one bounded child with exact stdin and separate output streams.
 #[implements("FR-045-AC-3")]
 pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, ProcessError> {
-    run_bounded_process_with_owners(request, crate::kani::run::owners::LaunchOwners::real())
+    run_bounded_process_with_owners(request, crate::owners::LaunchOwners::real())
 }
 
 fn run_bounded_process_with_owners(
     request: ProcessRequest,
-    owners: std::sync::Arc<crate::kani::run::owners::LaunchOwners>,
+    owners: std::sync::Arc<crate::owners::LaunchOwners>,
 ) -> Result<ProcessRun, ProcessError> {
     let ProcessRequest {
         executable,
@@ -277,8 +276,7 @@ fn run_bounded_process_with_owners(
             (LaunchOutcome::Cancelled { source }, _) => (
                 ProcessOutcome::Cancelled {
                     source: match source {
-                        KaniCancellationSource::Requested => CancelCause::Requested,
-                        KaniCancellationSource::Deadline => CancelCause::Deadline,
+                        source => source,
                     },
                 },
                 None,
@@ -304,7 +302,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::kani::run::{memory::ProcessGroupMemorySource, owners::LaunchOwners};
+    use crate::{memory::ProcessGroupMemorySource, owners::LaunchOwners};
     use ix_trace_rs::trace;
 
     fn limits(input_bytes: usize, output_bytes: usize) -> ProcessLimits {
