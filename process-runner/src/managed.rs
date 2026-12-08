@@ -15,7 +15,7 @@ use process_wrap::std::CommandWrap;
 pub const CLEANUP_LIMIT: Duration = Duration::from_secs(1);
 
 /// Spawn a command as the leader of an owned process group or job object.
-#[implements("FR-045-AC-3", "FR-013-AC-9")]
+#[implements("FR-045-AC-3", "FR-013-AC-1")]
 pub fn spawn_process_group(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
     let mut command = CommandWrap::from(command);
     #[cfg(unix)]
@@ -34,7 +34,7 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
-    #[trace("FR-045-AC-3", "FR-013-AC-9")]
+    #[trace("FR-045-AC-3", "FR-013-AC-5")]
     #[test]
     fn cleanup_terminates_and_reaps_the_owned_process_group() {
         let mut command = Command::new("sh");
@@ -47,7 +47,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[trace("FR-013-AC-9", "TC-026")]
+    #[trace("FR-013-AC-5", "TC-026")]
     #[test]
     fn process_table_scan_skips_only_disappeared_entries() {
         assert!(proc_entry_vanished(&io::Error::from(
@@ -80,7 +80,7 @@ impl ProcessTree {
     }
 
     /// Kill the owned process tree and confirm its leader exited within `limit`.
-    #[implements("FR-045-AC-3", "FR-013-AC-9", "FR-013-AC-10")]
+    #[implements("FR-045-AC-3", "FR-013-AC-5")]
     pub fn terminate_tree(&mut self, child: &mut dyn ChildWrapper) -> bool {
         let Some(until) = Instant::now().checked_add(CLEANUP_LIMIT) else {
             return false;
@@ -122,7 +122,7 @@ impl ProcessTree {
 }
 
 #[cfg(target_os = "linux")]
-#[implements("FR-013-AC-9", "FR-013-AC-10")]
+#[implements("FR-013-AC-5")]
 fn process_group_is_stopped(group_id: u32) -> Option<bool> {
     for entry in std::fs::read_dir("/proc").ok()? {
         let entry = entry.ok()?;
@@ -149,13 +149,13 @@ fn process_group_is_stopped(group_id: u32) -> Option<bool> {
 }
 
 #[cfg(target_os = "linux")]
-#[implements("FR-013-AC-9")]
+#[implements("FR-013-AC-5")]
 fn proc_entry_vanished(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
         || error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32)
 }
 
-#[implements("FR-013-AC-9")]
+#[implements("FR-013-AC-5")]
 fn process_group_is_gone(error: &io::Error) -> bool {
     #[cfg(unix)]
     {
