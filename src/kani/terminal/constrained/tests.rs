@@ -92,7 +92,7 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     let bindings = support::bindings(&f);
     let request = support::request(&f, &initial, &bindings);
     let method = support::emit_method(&request).unwrap();
-    let healthy = fsl_replay::ClauseEvaluation::Completed(true);
+    let healthy = crate::replay::ClauseEvaluation::Completed(true);
     let observation = ConstrainedOwnerObservation {
         method: method.identity(),
         safety: Ok(&healthy),
@@ -184,7 +184,7 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     let incomplete = support::owner_evaluation(&f, "Safe", 0, false, 0, zero);
     assert!(matches!(
         incomplete,
-        fsl_replay::ClauseEvaluation::Incomplete(_)
+        crate::replay::ClauseEvaluation::Incomplete(_)
     ));
     // FSL refuses a divisor it cannot prove nonzero when it compiles the source, so a zero
     // divisor is the owner's typed compile refusal and never a runtime `Undefined` evaluation.
@@ -197,21 +197,23 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     assert!(
         matches!(
             &*compile,
-            fsl_replay::CallSiteRefusal::Compile { code, message, .. }
-                if *code == fsl_replay::Code::UndefinedExpression
+            crate::replay::CallSiteRefusal::Compile { code, message, .. }
+                if *code == fsl_foundation::Code::UndefinedExpression
                     && message.contains("unproved-nonzero")
         ),
         "{compile:?}"
     );
     // The conversion rule for an `Undefined` evaluation is checked on a directly constructed
     // value, since no FSL-compiled clause here can produce one.
-    let undefined = fsl_replay::ClauseEvaluation::Undefined {
+    let undefined = crate::replay::ClauseEvaluation::Undefined {
         reason: "division-by-zero",
     };
     let refusal = support::owner_evaluation(&f, "Missing", 0, false, 0, request.evaluator_limits);
     assert!(matches!(
         refusal,
-        fsl_replay::ClauseEvaluation::Refused(fsl_replay::ClauseRefusal::MissingClause { .. })
+        crate::replay::ClauseEvaluation::Refused(
+            crate::replay::ClauseRefusal::MissingClause { .. }
+        )
     ));
     backend.backend.outcome = KaniRunOutcome::Falsified {
         counterexample: "unit conversion report".into(),
@@ -251,10 +253,11 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     for boundary_status in [KaniCheckStatus::Satisfied, KaniCheckStatus::Unsatisfiable] {
         let mut complete = evidence(method.identity());
         complete.backend.checks[2].status = boundary_status;
-        let owner_fault = fsl_replay::ClauseEvaluation::Refused(fsl_replay::ClauseRefusal::Fault {
-            stage: "original-stage",
-            invariant: "original-invariant",
-        });
+        let owner_fault =
+            crate::replay::ClauseEvaluation::Refused(crate::replay::ClauseRefusal::Fault {
+                stage: "original-stage",
+                invariant: "original-invariant",
+            });
         for owner in [
             ConstrainedOwnerObservation {
                 safety: Err(&fault),

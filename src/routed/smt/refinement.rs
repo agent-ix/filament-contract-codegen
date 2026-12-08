@@ -325,8 +325,8 @@ mod tests {
         time::Duration,
     };
 
+    use crate::replay::{ProofFormat, RefinementSmtCertificate, RefutedQuery};
     use filament_exact::Cancel;
-    use fsl_replay::{ProofFormat, RefinementSmtCertificate, RefutedQuery};
     use ix_trace_rs::trace;
 
     use super::{

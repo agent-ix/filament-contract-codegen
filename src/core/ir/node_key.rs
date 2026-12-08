@@ -6,7 +6,7 @@
 use filament_contract_model::{CheckedNodeId, CheckedOperandEntry};
 
 /// Resolve identities in the node table of an already checked producer document.
-pub(crate) fn producer_node_keys(bytes: &[u8]) -> Option<fsl_replay::WireGraph> {
+pub(crate) fn producer_node_keys(bytes: &[u8]) -> Option<fsl_semantics::check::wire_id::WireGraph> {
     let document: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let ids = document
         .get("semantic_graph")?
@@ -18,7 +18,7 @@ pub(crate) fn producer_node_keys(bytes: &[u8]) -> Option<fsl_replay::WireGraph> 
     let rows: Vec<Vec<CheckedOperandEntry>> =
         serde_json::from_value(document.get("semantic_graph")?.get("operand_rows")?.clone())
             .ok()?;
-    fsl_replay::WireGraph::with_operand_rows(&ids, &rows).ok()
+    fsl_semantics::check::wire_id::WireGraph::with_operand_rows(&ids, &rows).ok()
 }
 
 /// Emit a typed IR identity without recursion or a digest adaptation.

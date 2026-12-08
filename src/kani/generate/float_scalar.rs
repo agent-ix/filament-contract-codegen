@@ -587,7 +587,7 @@ fn render_harness(
     let spec = HarnessSpec::new(
         format!(
             "float-scalar {} `{operation_identity}`",
-            super::clause::v2::message_safe_node_label(request.node_id)
+            super::clause::message_safe_node_label(request.node_id)
         ),
         harness_path(&module_symbol, &harness_symbol)?,
         oracle_source,

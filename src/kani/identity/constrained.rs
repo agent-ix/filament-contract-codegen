@@ -3,7 +3,7 @@
 use super::{ProofCeilings, SymbolicBounds};
 use crate::core::artifact::Artifact;
 use filament_contract_model::{CheckedNodeId, ContractSourceV1};
-use fsl_replay::SnapshotValue;
+use fsl_semantics::model::observation::SnapshotValue;
 use serde::{Serialize, Serializer};
 /// The semantic obligation identity, deliberately excluding the selected method.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

@@ -327,14 +327,14 @@ pub(crate) fn clause_obligation(
 ) -> fsl_package::ObligationIdentity {
     let node = package
         .structural_key(clause)
-        .and_then(|id| fsl_replay::structural_key(id).ok())
+        .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
         .expect("admitted clause node has a structural key");
     fsl_package::ObligationIdentity::new(node, None, 0)
 }
 
 /// A producer identity for fixtures that do not exercise FR-015-AC-48.
 pub(crate) fn fixture_obligation() -> fsl_package::ObligationIdentity {
-    let node = fsl_replay::NodeKey::new(
+    let node = filament_exact::NodeKey::new(
         "fixture",
         vec![filament_exact::PathSegment::Text("clause".to_owned())],
         0,

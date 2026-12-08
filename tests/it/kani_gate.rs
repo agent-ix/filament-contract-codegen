@@ -231,7 +231,6 @@ fn scope_classifies_changed_paths_and_both_rename_directions() {
     let sandbox = Sandbox::new();
     let required = [
         "src/kani/generate/negotiate.rs",
-        "src/oracle/boolean_v1.rs",
         "src/routed/generate.rs",
         "src/replay/witness.rs",
         "src/core/identity.rs",

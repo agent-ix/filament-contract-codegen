@@ -15,9 +15,11 @@ use filament_canonical::FixedShape;
 use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
-    AnchorKind, ClauseName, ClauseSelectionInput, EnvelopeSource, QualifiedName, ReplayPackage,
-    ReplaySource, ReplayTargetMembers, RequestTargetWire, SelectedAnchor, SelectedObject,
-    StateClauseCounterexample, WitnessPacket, WitnessValue,
+    ClauseName, EnvelopeSource, QualifiedName, ReplayPackage, ReplaySource, ReplayTargetMembers,
+    RequestTargetWire, StateClauseCounterexample, WitnessPacket, WitnessValue,
+};
+use fsl_semantics::model::observation::{
+    AnchorKind, ClauseSelectionInput, SelectedAnchor, SelectedObject,
 };
 use serde::Serialize;
 
@@ -383,7 +385,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(|id| fsl_replay::structural_key(id).ok())
+            .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {

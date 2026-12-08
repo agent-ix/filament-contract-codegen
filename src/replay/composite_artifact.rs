@@ -41,8 +41,8 @@ impl OriginalCompositeEqContext {
         generated: &impl CompositeReplayAuthority,
         node: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        operator: fsl_replay::EqualityOperator,
-        harness_bounds: &[fsl_replay::ProofBound],
+        operator: filament_semantic_value::declaration::EqualityOperator,
+        harness_bounds: &[fsl_foundation::bound::ProofBound],
         operands: [WitnessValue; 2],
         work_limit: u64,
     ) -> Result<OriginalCompositeArtifactBinding, CompositeBuildError> {
@@ -69,7 +69,8 @@ impl OriginalCompositeEqContext {
         };
         let mut candidates = origin.entries.iter().filter(|entry| {
             &entry.node == node
-                && entry.equal == (operator == fsl_replay::EqualityOperator::Equal)
+                && entry.equal
+                    == (operator == filament_semantic_value::declaration::EqualityOperator::Equal)
                 && entry.left == left.semantic_type
                 && entry.right == right.semantic_type
         });

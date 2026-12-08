@@ -5,8 +5,10 @@
 
 use std::fmt;
 
+use filament_exact::{Identifier, NodeKey};
+use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_package::ObligationIdentity;
-use fsl_replay::{Identifier, NodeKey, OccurrenceKey, OperationSite};
+use fsl_replay::OperationSite;
 
 use crate::kani::{
     abi::KaniPrimitiveType,
@@ -202,7 +204,7 @@ pub(crate) fn frame_identity(
 mod tests {
     use super::*;
     use filament_exact::PathSegment;
-    use fsl_replay::{Origin, Role};
+    use filament_exact::{Origin, Role};
     use ix_trace_rs::trace;
 
     fn node(name: &str) -> NodeKey {

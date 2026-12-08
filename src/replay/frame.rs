@@ -20,14 +20,16 @@ use std::{collections::BTreeMap, fmt};
 
 use filament_contract_model::{CheckedPackageLockV2, CheckedPackageV2, ContractSourceV1};
 use filament_exact::NodeKey;
+use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
-    replay_frame, CallSiteRefusal, ClaimedChange, DocumentRef, EmptyQualifiedName, EnvelopeSource,
-    FrameCounterexample, FrameOperation, FrameReplayResult, MalformedTranscript, OccurrenceKey,
-    OperationName, OperationSite, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayRequestWire,
-    ReplaySource, ReplayTargetMembers, RequestTargetWire, WitnessEnvelope, WitnessPacket,
-    WitnessRefusal, WitnessValue,
+    replay_frame, CallSiteRefusal, ClaimedChange, EmptyQualifiedName, EnvelopeSource,
+    FrameCounterexample, FrameOperation, FrameReplayResult, MalformedTranscript, OperationName,
+    OperationSite, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayRequestWire, ReplaySource,
+    ReplayTargetMembers, RequestTargetWire, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+    WitnessValue,
 };
+use fsl_semantics::model::observation::DocumentRef;
 use serde::Deserialize;
 
 use crate::{
@@ -706,7 +708,7 @@ fn tie_pre_state(
 fn same_node(
     member: ScopeMember,
     harness: &filament_contract_model::CheckedNodeId,
-    keys: Option<&fsl_replay::WireGraph>,
+    keys: Option<&fsl_semantics::check::wire_id::WireGraph>,
     named: &filament_exact::NodeKey,
 ) -> Result<(), FrameReplayError> {
     if keys.and_then(|keys| keys.key(harness).ok()).as_ref() == Some(named) {

@@ -6,7 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fsl_replay::{DomainKey, DomainKind, ProofBound};
+use filament_semantic_value::bound::DomainKey;
+use fsl_foundation::bound::{DomainKind, ProofBound};
 use serde::Serialize;
 
 fn serialize_domain_kind<S: serde::Serializer>(

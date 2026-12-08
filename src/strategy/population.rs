@@ -1,8 +1,7 @@
-//! Constructive `Satisfying`, `Violating`, and `Broad` populations for one bound comparison.
+//! Constructive `Satisfying`, `Violating`, and `Broad` populations for one admitted comparison.
 //!
-//! This consumes the IR-independent [`Relation`] and [`Domain`] of [`super::relation`]: the shape
-//! FR-008 admission hands to FR-009. The public [`super::generation::generate_bound_strategy`]
-//! operation owns that IR extraction and supplies this module only the admitted relation model.
+//! This consumes the IR-independent [`Relation`] and [`Domain`] of [`super::relation`]. The V2
+//! admission path supplies this module only the admitted relation model.
 //!
 //! Every value set is computed directly as intervals or as "domain minus one point", so generated
 //! populations construct each case on its side instead of drawing and filtering. Edge values are
@@ -15,7 +14,7 @@ use super::relation::{ComparisonOperator, Domain, OperandPosition, Partner, Rela
 use crate::{
     core::artifact::MAX_GENERATED_SOURCE_BYTES,
     core::diagnostic::GenerationErrorCode,
-    strategy::campaign::{StrategyDiagnostic, StrategyErrorCode},
+    strategy::diagnostic::{StrategyDiagnostic, StrategyErrorCode},
 };
 
 /// Field name of the expectation tag in every generated case type.

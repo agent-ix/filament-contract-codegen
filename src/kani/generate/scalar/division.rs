@@ -209,7 +209,7 @@ pub(super) fn render(
     let spec = HarnessSpec::new(
         format!(
             "exact-scalar {} `{}`",
-            super::super::clause::v2::message_safe_node_label(&lowered.node_id),
+            super::super::clause::message_safe_node_label(&lowered.node_id),
             lowered.operation_identity
         ),
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,

@@ -15,7 +15,7 @@ use ix_trace_rs::implements;
 
 use super::{
     composite_builder::{
-        CompositeBuildError, ContextComparisonRefusal, OriginalReplayContext, origin, wire_node,
+        origin, wire_node, CompositeBuildError, ContextComparisonRefusal, OriginalReplayContext,
     },
     function::{LockedSource, ReplayInputs},
     scalar::decode_scalar_falsification,
@@ -235,7 +235,10 @@ impl OriginalScalarContext {
             self.context.raw_package.clone(),
             RequestTargetWire::function(
                 self.context.selection.clone(),
-                fsl_replay::OccurrenceKey::new(node.clone(), occurrence.clone()),
+                filament_semantic_value::provenance::OccurrenceKey::new(
+                    node.clone(),
+                    occurrence.clone(),
+                ),
             ),
             ReplaySource::Input(Vec::new()),
             obligation,
@@ -304,7 +307,7 @@ pub struct ScalarDriverObservation {
 pub struct ScalarReplayPlan {
     wire: ReplayRequestWire,
     node: filament_exact::NodeKey,
-    occurrence: fsl_replay::Origin,
+    occurrence: filament_exact::Origin,
     kind: String,
     operation: ScalarOperation,
     result_range: IntegerInterval,
@@ -701,15 +704,15 @@ fn charge_obligation(
 
 #[implements("FR-032-AC-20")]
 fn charge_domain_key(
-    key: &fsl_replay::DomainKey,
+    key: &filament_semantic_value::bound::DomainKey,
     owner: &mut OutputAdmission,
 ) -> Result<(), ContextComparisonRefusal> {
     match key {
-        fsl_replay::DomainKey::Node { node, path } => {
+        filament_semantic_value::bound::DomainKey::Node { node, path } => {
             charge_node_key(node, owner)?;
             charge(owner, path.len())
         }
-        fsl_replay::DomainKey::Population { member_type, .. } => {
+        filament_semantic_value::bound::DomainKey::Population { member_type, .. } => {
             charge_node_key(member_type, owner)
         }
     }
@@ -717,10 +720,10 @@ fn charge_domain_key(
 
 #[implements("FR-032-AC-20")]
 fn charge_finite_bound(
-    bound: &fsl_replay::FiniteBound,
+    bound: &fsl_foundation::bound::FiniteBound,
     owner: &mut OutputAdmission,
 ) -> Result<(), ContextComparisonRefusal> {
-    use fsl_replay::FiniteBound;
+    use fsl_foundation::bound::FiniteBound;
     charge(owner, std::mem::size_of_val(bound))?;
     match bound {
         FiniteBound::Variants { members } => {
@@ -1028,8 +1031,8 @@ fn same_source(left: &ReplaySource, right: &ReplaySource) -> bool {
 #[cfg(test)]
 mod context_comparison_tests {
     use super::{
-        ContextComparisonRefusal, MAX_CONTEXT_COMPARISON_NESTING, charge_node_key,
-        charge_witness_value,
+        charge_node_key, charge_witness_value, ContextComparisonRefusal,
+        MAX_CONTEXT_COMPARISON_NESTING,
     };
     use filament_exact::{NodeKey, PathSegment};
     use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure, OutputAdmissionLimits};

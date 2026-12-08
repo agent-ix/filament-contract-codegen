@@ -58,19 +58,19 @@ mod routed;
 // CG-owned solver run evidence, implemented in the routed subsystem.
 pub use routed::smt;
 // One caller-owned default parser context for this process entry point.
-static CALL_SITE_CONTEXT: std::sync::OnceLock<fsl_replay::CallSiteContext> =
+static CALL_SITE_CONTEXT: std::sync::OnceLock<crate::replay::CallSiteContext> =
     std::sync::OnceLock::new();
 
 /// Returns the replay parser context reused by this process entry point.
 #[implements("NFR-141-AC-10")]
-pub(crate) fn call_site_context() -> &'static fsl_replay::CallSiteContext {
-    CALL_SITE_CONTEXT.get_or_init(fsl_replay::CallSiteContext::new)
+pub(crate) fn call_site_context() -> &'static crate::replay::CallSiteContext {
+    CALL_SITE_CONTEXT.get_or_init(crate::replay::CallSiteContext::new)
 }
 
 /// Returns the explicit four-label invocation reference shared by test fixtures.
 #[cfg(test)]
-pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
-    fsl_replay::InvocationDocumentRef {
+pub(crate) fn test_invocation_ref() -> crate::replay::InvocationDocumentRef {
+    crate::replay::InvocationDocumentRef {
         authority: "agent-ix".to_owned(),
         identity: "test:invocation-document".to_owned(),
         revision_namespace: "test".to_owned(),
@@ -81,7 +81,7 @@ pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
 /// Builds the invocation and pre-snapshot inputs used by function replay unit fixtures.
 #[cfg(test)]
 pub(crate) fn function_source_observation(
-    invocation: &fsl_replay::InvocationDocumentRef,
+    invocation: &crate::replay::InvocationDocumentRef,
     identity: filament_semantic_value::value_path::ObservationIdentity,
 ) -> FunctionSourceObservation {
     let invocation_document = serde_json::json!({
@@ -126,33 +126,28 @@ mod evidence;
 // The strategy subsystem.
 mod strategy;
 
-pub use strategy::bound::census::{
+pub use strategy::census::{
     compute_census, render_boundary_constants, render_edge_constants, BoundaryCensus, CensusCase,
     CensusEdge, CensusNames, CensusRead, CensusTag, EdgeDirection, OutOfDomainCase,
     UnrepresentableEdge,
 };
-pub use strategy::bound::generation::{
-    generate_bound_strategy, BoundStrategyPopulation, BoundStrategyRequest,
-};
-pub use strategy::bound::population::{
-    render_population, side_values, Interval, PartnerRule, Population, PopulationRequest,
-    PopulationSide, RenderedPopulation, SideValues, ValueSet, EXPECTATION_FIELD,
-};
-pub use strategy::bound::relation::{
-    ComparisonOperator, Domain, OperandPosition, Partner, Relation,
-};
-pub use strategy::v2_comparison::{
+pub use strategy::comparison::{
     admit_v2_integer_comparison, V2ComparisonAdmission, V2ComparisonDiagnostic,
     V2ComparisonRefusal, V2IntegerOracle,
 };
-pub use strategy::v2_numeric::{
+pub use strategy::numeric::{
     generate_v2_numeric_strategy, V2NumericBundle, V2NumericDiagnostic, V2NumericErrorCode,
     V2NumericIdentity, V2NumericPolicy, V2NumericRequest,
 };
-pub use strategy::v2_population::{
+pub use strategy::numeric_population::{
     prepare_v2_numeric_population, V2NumericPopulation, V2PopulationDiagnostic,
 };
-pub use strategy::v2_selected_claim::{
+pub use strategy::population::{
+    render_population, side_values, Interval, PartnerRule, Population, PopulationRequest,
+    PopulationSide, RenderedPopulation, SideValues, ValueSet, EXPECTATION_FIELD,
+};
+pub use strategy::relation::{ComparisonOperator, Domain, OperandPosition, Partner, Relation};
+pub use strategy::selected_claim::{
     select_v2_claim_execution_point, V2SelectedClaimDiagnostic, V2SelectedClaimKey,
     V2SelectedClaimRequest,
 };
@@ -227,14 +222,10 @@ pub use oracle::function::schedule::{
     ValueKind as FunctionScheduleValueKind, DEFAULT_GENERATION_WORK_LIMIT,
 };
 
-pub use evidence::bound_coverage::{
-    analyze_bound_coverage, ArtifactBytes, BoundAnalysisState, BoundCoverageAnalysis,
-    BoundCoverageInputs, BOUND_COVERAGE_FORMAT, BOUND_COVERAGE_SCHEMA, MAX_ANALYSIS_BYTES,
-};
-
-pub use evidence::live_bound_coverage::{
-    run_live_bound_coverage, run_live_v2_numeric_coverage, LiveBoundCoverageError,
-    LiveBoundCoverageLimits, LiveBoundCoverageRun, LiveFslOutcomeKind, LiveV2NumericCoverageRun,
+pub use evidence::common::BoundAnalysisState;
+pub use evidence::live_coverage::{
+    run_live_v2_numeric_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits,
+    LiveV2NumericCoverageRun,
 };
 
 pub use evidence::vacuity::{
@@ -242,14 +233,9 @@ pub use evidence::vacuity::{
     LlvmCoverage, ProbeObservation, MAX_COVERAGE_BYTES,
 };
 
-pub use evidence::v2_llvm::{
+pub use evidence::llvm::{
     analyze_v2_llvm_coverage, V2ClauseCoverageInput, V2CoverageAnalysis, V2_COVERAGE_FORMAT,
     V2_COVERAGE_SCHEMA,
-};
-
-pub use oracle::bound_v1::{
-    generate_bound_oracles, BoundGenerationError, BoundOracleClause, BoundOracleGeneration,
-    GeneratedBoundOracles, NoExecutableOracles,
 };
 
 pub use crate::core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol, SymbolError};
@@ -367,9 +353,6 @@ pub use routed::vocabulary::{
     KaniFormFamily, KaniFormIdentity, KaniFormName, KaniObligationRole, KaniStateFrameRole, Mode,
     ObligationForm, ProviderOrigin, Reduction, RequestedEvidence, Requirement, StateGraphForm,
 };
-pub use strategy::harness::{
-    generate_tristate_harness, HarnessDiagnostic, HarnessErrorCode, HarnessRequest,
-};
 
 pub use crate::core::artifact::{
     Artifact, ArtifactBundle, PublicationDestinationState, PublicationDiagnostic,
@@ -477,14 +460,7 @@ pub use replay::witness::{
     decode_falsification, decode_v2_clause_falsification,
     settle_v2_collection_precondition_falsification, DecodeFailure,
 };
-pub use strategy::campaign::{
-    generate_enum_strategy, generate_i64_strategy, EnumStrategyCampaign, EnumStrategyRequest,
-    StrategyCampaign, StrategyConstraint, StrategyDiagnostic, StrategyErrorCode, StrategyRequest,
-};
-
-pub use oracle::boolean_v1::{
-    generate_boolean_oracle, GeneratedArtifactBundle, OracleArtifactBundle, OracleRequest,
-};
+pub use strategy::diagnostic::{StrategyDiagnostic, StrategyErrorCode};
 
 /// Resource ceilings bound into each generated proof identity.
 pub use kani::identity::{ProofCeilings, SymbolicArgumentBounds, SymbolicBounds};

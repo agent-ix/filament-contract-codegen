@@ -20,23 +20,27 @@ use filament_contract_model::{
     CheckedPackageRefusal, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedScalarOperandChild,
     CheckedSourceRef, ContractSourceKeyV1,
 };
+use filament_exact::{Identifier, Origin, Role};
+use filament_semantic_value::bound::DomainKey;
+use filament_semantic_value::declaration::EqualityOperator;
+use filament_semantic_value::provenance::OccurrenceKey;
+use fsl_foundation::bound::ProofBound;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use fsl_replay::{
-    AdmittedCompilation, AdmittedContext, AdmittedRefusal, BoundEntries, CompileUnit,
-    CompositeEvidence, CompositeIdentity, CompositeParityClaim, DependencyInput, Domain, DomainKey,
-    EnvelopeSource, EqualityOperator, FalsifiedParity, Identifier, IdentityEncodeError, NoPayload,
-    OccurrenceKey, OperandIdentity, Origin, ParityArgument, ParityPreimage, ProofBound,
-    QualifiedName, ReplayRequest, ReplayRequestRefusal, ReplayRequestWire, ReplayTarget,
-    ReplayTargetMembers, RequestTargetWire, Role, VerifiedShadow, VerifiedShadowReport,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal, compile_admitted, parity_obligation,
-    settle_verified_shadow,
+    compile_admitted, parity_obligation, settle_verified_shadow, AdmittedCompilation,
+    AdmittedContext, AdmittedRefusal, BoundEntries, CompileUnit, CompositeEvidence,
+    CompositeIdentity, CompositeParityClaim, DependencyInput, Domain, EnvelopeSource,
+    FalsifiedParity, IdentityEncodeError, NoPayload, OperandIdentity, ParityArgument,
+    ParityPreimage, QualifiedName, ReplayRequest, ReplayRequestRefusal, ReplayRequestWire,
+    ReplayTarget, ReplayTargetMembers, RequestTargetWire, VerifiedShadow, VerifiedShadowReport,
+    WitnessEnvelope, WitnessPacket, WitnessRefusal,
 };
-use fsl_replay::{CompositeParityReport, replay_composite_parity};
+use fsl_replay::{replay_composite_parity, CompositeParityReport};
 
 use super::{
     composite::{
-        CompositeParitySettlement, CompositeReportError, VerifiedShadowSettlement,
-        composite_parity_terminal_value, verified_shadow_terminal_value,
+        composite_parity_terminal_value, verified_shadow_terminal_value, CompositeParitySettlement,
+        CompositeReportError, VerifiedShadowSettlement,
     },
     function::{DependencyLockError, LockedSource, ReplayInputs},
 };
@@ -512,7 +516,8 @@ pub(crate) fn wire_node(
 ) -> Result<filament_exact::NodeKey, CompositeBuildError> {
     let key = ContractSourceKeyV1::from_v2_request(source, node)
         .ok_or(CompositeBuildError::NodeIdentity)?;
-    fsl_replay::structural_key(key.structural_key()).map_err(|_| CompositeBuildError::NodeIdentity)
+    fsl_semantics::check::wire_id::structural_key(key.structural_key())
+        .map_err(|_| CompositeBuildError::NodeIdentity)
 }
 
 pub(crate) fn origin(occurrence: &CheckedOccurrence) -> Origin {
@@ -541,7 +546,7 @@ mod admitted_failure_tests {
     fn boundary_mapping_retains_a_genuine_malformed_source_package_refusal() {
         let cause = compile_admitted(
             CompileUnit {
-                source: fsl_replay::SourceIdentity::new("test", "invalid.native"),
+                source: fsl_foundation::SourceIdentity::new("test", "invalid.native"),
                 package_name: "invalid".to_owned(),
                 path: "invalid.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\"; record { ",

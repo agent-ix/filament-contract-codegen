@@ -4,11 +4,11 @@
 
 use std::{collections::TryReserveError, ffi::OsString, num::NonZeroU64, path::Path};
 
-use filament_exact::{Cancel, CancelCause};
-use fsl_replay::{
-    encode_refinement_query, NodeKey, RefinementQueryKind, RefinementQueryRequest,
-    SmtEncodingRefusal,
+use crate::replay::{
+    encode_refinement_query, RefinementQueryKind, RefinementQueryRequest, SmtEncodingRefusal,
 };
+use filament_exact::NodeKey;
+use filament_exact::{Cancel, CancelCause};
 
 use super::{
     refinement::{

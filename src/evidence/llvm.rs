@@ -12,7 +12,7 @@ use crate::{
     core::artifact::{MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES},
     core::ir::clause::ClauseGraphView,
     evidence::{
-        bound_coverage::{
+        common::{
             check_output_size, BoundAnalysisState, MAX_ANALYSIS_BYTES, MAX_SOURCE_ROOT_BYTES,
         },
         vacuity::{

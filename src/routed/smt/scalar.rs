@@ -26,13 +26,13 @@ use super::{
 #[derive(Clone)]
 pub struct ScalarInvocationSelection<'selection, 'request> {
     provider_selection: fsl_analyze::provider::ScalarQuerySelection<'selection, 'request>,
-    query: fsl_replay::ScalarSmtQuery,
+    query: crate::replay::ScalarSmtQuery,
 }
 
 impl<'selection, 'request> ScalarInvocationSelection<'selection, 'request> {
     fn from_fsl(
         provider_selection: fsl_analyze::provider::ScalarQuerySelection<'selection, 'request>,
-        query: fsl_replay::ScalarSmtQuery,
+        query: crate::replay::ScalarSmtQuery,
     ) -> Self {
         Self {
             provider_selection,
@@ -50,7 +50,7 @@ impl<'selection, 'request> ScalarInvocationSelection<'selection, 'request> {
 
     /// Return FSL's opaque query binding and immutable canonical bytes.
     #[must_use]
-    pub fn fsl_query(&self) -> &fsl_replay::ScalarSmtQuery {
+    pub fn fsl_query(&self) -> &crate::replay::ScalarSmtQuery {
         &self.query
     }
 }
@@ -108,7 +108,7 @@ impl std::error::Error for ScalarQueryPreparationError<'_, '_> {
 pub fn prepare_scalar_query<'selection, 'request>(
     request: &'selection fsl_analyze::provider::ProviderRequest<'request>,
     request_index: RequestIndex,
-    limits: &fsl_replay::SmtEncodingLimits,
+    limits: &crate::replay::SmtEncodingLimits,
     output_admission: &mut OutputAdmission,
     cancel: &Cancel,
 ) -> Result<
@@ -149,7 +149,7 @@ pub struct ScalarSmtProvider {
     primary: ScalarSmtSolverSelection,
     z3: Option<ScalarSmtSolverSelection>,
     process_limits: ProcessLimits,
-    encoding_limits: fsl_replay::SmtEncodingLimits,
+    encoding_limits: crate::replay::SmtEncodingLimits,
 }
 
 impl ScalarSmtProvider {
@@ -158,7 +158,7 @@ impl ScalarSmtProvider {
         primary: ScalarSmtSolverSelection,
         z3: Option<ScalarSmtSolverSelection>,
         process_limits: ProcessLimits,
-        encoding_limits: fsl_replay::SmtEncodingLimits,
+        encoding_limits: crate::replay::SmtEncodingLimits,
     ) -> Self {
         Self {
             primary,
@@ -398,7 +398,7 @@ impl fsl_analyze::provider::ScalarSmtInvocationEvidence for ScalarSmtExecution<'
     }
 
     #[implements("FR-058-AC-3", "FR-058-AC-5")]
-    fn status(&self) -> fsl_replay::SolverStatus {
+    fn status(&self) -> crate::replay::SolverStatus {
         self.status
     }
 

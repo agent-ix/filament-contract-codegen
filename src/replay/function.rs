@@ -10,20 +10,23 @@
 
 use std::{collections::BTreeMap, fmt};
 
+use filament_exact::{Identifier, NodeKey, ScalarLimits};
+use filament_semantic_value::provenance::OccurrenceKey;
+use filament_semantic_value::value_path::InvocationDocumentRef;
 use filament_semantic_value::{
     catalog::Category, supplied_stop::SuppliedLimits, value_path::ObservationIdentity,
 };
 use fsl_foundation::budget::OutputAdmission;
+use fsl_foundation::node_wire::NodeWireError;
+use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
-    replay, witness_entry_name, BackendId, CallSite, CallSiteRefusal, CanonicalAssignment,
-    DeclaredDomain, DependencyEntryWire, DependencyInput, DependencyInputRefusal,
-    DisagreementCause, EnvelopeSource, FunctionSite, Identifier, InvocationDocumentRef,
-    MalformedTranscript, NoPayload, NodeKey, NodeWireError, OccurrenceKey, QualifiedName,
-    ReplayLimits, ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource, ReplayTarget,
-    RequestTargetWire, ScalarLimits, SourceIdentity, StateEnvironment, SuppliedLibrary,
-    ValueParitySite, Witness, WitnessArmResult, WitnessEnvelope, WitnessPacket, WitnessRefusal,
-    WitnessSettlement, WitnessValue,
+    replay, witness_entry_name, CallSite, CallSiteRefusal, CanonicalAssignment, DeclaredDomain,
+    DependencyEntryWire, DependencyInput, DependencyInputRefusal, DisagreementCause,
+    EnvelopeSource, FunctionSite, MalformedTranscript, NoPayload, QualifiedName, ReplayLimits,
+    ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource, ReplayTarget, RequestTargetWire,
+    StateEnvironment, SuppliedLibrary, ValueParitySite, Witness, WitnessArmResult, WitnessEnvelope,
+    WitnessPacket, WitnessRefusal, WitnessSettlement, WitnessValue,
 };
 use ix_trace_rs::implements;
 
@@ -1526,7 +1529,8 @@ fn compile_corpus_fsl_package(
     invocation: InvocationDocumentRef,
     function_observation: FunctionSourceObservation,
 ) -> Result<ReplayPackage, ReplayPackageError> {
-    use fsl_replay::{ReplayLimits, ScalarLimits};
+    use filament_exact::ScalarLimits;
+    use fsl_replay::ReplayLimits;
     use std::collections::BTreeMap;
 
     // The producer imports the dependency under this library name in its FSL source.
@@ -1994,10 +1998,11 @@ mod tests {
         identity::ObligationBinding,
     };
     use filament_contract_model::{IntegerDomain, OverflowPolicy};
+    use filament_exact::NodeKey;
     use filament_exact::PathSegment;
+    use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_replay::{
-        NoPayload, NodeKey, OccurrenceKey, ReplayRequest, ReplayRequestRefusal,
-        ReplayTargetMembers, WitnessPacket,
+        NoPayload, ReplayRequest, ReplayRequestRefusal, ReplayTargetMembers, WitnessPacket,
     };
     use ix_trace_rs::trace;
 
@@ -2308,7 +2313,7 @@ mod tests {
         let mut wrong_occurrence = producer_packet(&package, obligation.clone());
         wrong_occurrence.occurrence_key = Some(OccurrenceKey::new(
             package.site.site.function.clone(),
-            fsl_replay::Origin::new(fsl_replay::Role::new("declaration"), 1),
+            filament_exact::Origin::new(filament_exact::Role::new("declaration"), 1),
         ));
         assert!(matches!(
             package.request_from_packet(wrong_occurrence, obligation.clone()),
@@ -2380,7 +2385,9 @@ mod tests {
     /// A proving-run domain for the function's parameter, which a value-parity request must not
     /// carry.
     fn proving_run_domain(package: &ReplayPackage) -> DeclaredDomain {
-        use fsl_replay::{DomainKey, DomainKind, FiniteBound, Integer, ProofBound};
+        use filament_exact::Integer;
+        use filament_semantic_value::bound::DomainKey;
+        use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound};
         let bound = FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64))
             .expect("a valid range");
         let key = DomainKey::Node {
@@ -2408,9 +2415,8 @@ mod tests {
     #[trace("FR-024-AC-44", "FR-024-AC-46", "TC-035")]
     #[test]
     fn tc_035_value_parity_request_binds_the_original_checked_claim() {
-        use fsl_replay::{
-            replay_value_parity, Integer, ScalarOutcome, Value, ValueClaim, ValueParityResult,
-        };
+        use filament_exact::{Integer, Value};
+        use fsl_replay::{replay_value_parity, ScalarOutcome, ValueClaim, ValueParityResult};
 
         let mut package = package_from_source(VALUE_UNIT, "f");
         package.inputs.declared_domains = vec![proving_run_domain(&package)];
@@ -2530,7 +2536,7 @@ mod tests {
         let mut alternate = packet.clone();
         alternate.occurrence_key = Some(OccurrenceKey::new(
             package.site.site.function.clone(),
-            fsl_replay::Origin::new(fsl_replay::Role::new("declaration"), 1),
+            filament_exact::Origin::new(filament_exact::Role::new("declaration"), 1),
         ));
         assert!(matches!(
             refused(alternate),
@@ -2542,7 +2548,7 @@ mod tests {
         let mut wrong_role = packet.clone();
         wrong_role.occurrence_key = Some(OccurrenceKey::new(
             package.site.site.function.clone(),
-            fsl_replay::Origin::new(fsl_replay::Role::new("expression"), 0),
+            filament_exact::Origin::new(filament_exact::Role::new("expression"), 0),
         ));
         assert!(matches!(
             refused(wrong_role),
@@ -2554,7 +2560,7 @@ mod tests {
         let mut wrong_node = packet.clone();
         wrong_node.occurrence_key = Some(OccurrenceKey::new(
             fixture_node("other-node"),
-            fsl_replay::Origin::new(fsl_replay::Role::new("declaration"), 0),
+            filament_exact::Origin::new(filament_exact::Role::new("declaration"), 0),
         ));
         assert!(matches!(
             refused(wrong_node),
@@ -2701,7 +2707,7 @@ mod tests {
                 &refusal,
                 ReplayRequestRefusal::MissingOccurrenceKey
             ));
-            assert_eq!(refusal.code(), fsl_replay::Code::InvalidRuntimeInput);
+            assert_eq!(refusal.code(), fsl_foundation::Code::InvalidRuntimeInput);
             assert_eq!(refusal.cause(), Some("missing-member"));
             assert_eq!(refusal.pointer(), Some("/replay/occurrence_key"));
         }

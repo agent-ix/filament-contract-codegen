@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The constrained method request and refusal vocabulary imports no family implementation.
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
-use fsl_replay::SnapshotValue;
+use fsl_semantics::model::observation::SnapshotValue;
 use serde::Serialize;
 use std::collections::BTreeMap;
 /// An exact clause selection in its admitted package, without a display-name lookup.

@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 
 use ix_trace_rs::implements;
 
+use crate::replay::{WitnessField, WitnessSlot, WitnessValue};
 use filament_exact::Integer;
-use fsl_replay::{WitnessField, WitnessSlot, WitnessValue};
 
 use serde::Serialize;
 
@@ -624,7 +624,7 @@ impl Builder<'_> {
                     .iter()
                     .find(|declaration| &declaration.key == key)
                     .ok_or_else(|| self.fail("cg_composite_declaration_unknown", key))?;
-                let node = fsl_replay::structural_key(&declaration.node_id)
+                let node = fsl_semantics::check::wire_id::structural_key(&declaration.node_id)
                     .map_err(|_| self.fail("cg_composite_declaration_key", key))?;
                 let mut slots = Vec::new();
                 let mut live = true;

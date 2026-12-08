@@ -9,12 +9,15 @@ use std::{
     time::Duration,
 };
 
-use filament_exact::Cancel;
-use fsl_replay::{
-    acquire_checked_closure, encode_refinement_query, CompileUnit, DependencyInput, DocumentRef,
-    NodeKey, RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject,
-    RefinementUniverse, ReplayLimits, ScalarLimits, SourceIdentity, StageLimits,
+use crate::replay::{
+    acquire_checked_closure, encode_refinement_query, CompileUnit, DependencyInput,
+    RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject, RefinementUniverse,
+    ReplayLimits, StageLimits,
 };
+use filament_exact::NodeKey;
+use filament_exact::{Cancel, ScalarLimits};
+use fsl_foundation::SourceIdentity;
+use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -244,7 +247,7 @@ fn with_source_request<T>(
                 result_units: 1 << 30,
                 projection_bytes: u64::MAX,
             },
-            fsl_replay::CallerLimits::default()
+            crate::replay::CallerLimits::default()
                 .spine
                 .package
                 .with_output_bytes(16 * 1024 * 1024)
@@ -433,8 +436,8 @@ fn production_refinement_preserves_encoding_refusal_and_cancellation() {
                 refusal,
                 Err(RefinementPreparationError::Encoding {
                     role: Some(RefinementRole::Step { row: 0 }),
-                    refusal: fsl_replay::SmtEncodingRefusal::Refused(
-                        fsl_replay::Refusal::RefinementAnyRow { row: 0 }
+                    refusal: crate::replay::SmtEncodingRefusal::Refused(
+                        crate::replay::Refusal::RefinementAnyRow { row: 0 }
                     ),
                 })
             ),
@@ -537,7 +540,7 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
             .handoff()
             .expect("complete authenticated collection");
         assert_eq!(execution.handoff().expect("repeat"), handoff);
-        let limits = fsl_replay::CertificateCheckLimits::default();
+        let limits = crate::replay::CertificateCheckLimits::default();
         let certificate = request
             .assemble_smt_certificate(&handoff, &limits, &cancel)
             .expect("public FSL assembly");
@@ -556,9 +559,9 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
         assert!(
             matches!(
                 checked,
-                fsl_replay::SmtProofCheck::Verified
-                    | fsl_replay::SmtProofCheck::Unverifiable {
-                        part: fsl_replay::QueryPart::Step { row: Some(0) },
+                crate::replay::SmtProofCheck::Verified
+                    | crate::replay::SmtProofCheck::Unverifiable {
+                        part: crate::replay::QueryPart::Step { row: Some(0) },
                         step: 2,
                     }
             ),

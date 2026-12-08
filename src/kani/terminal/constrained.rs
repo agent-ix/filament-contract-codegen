@@ -25,10 +25,10 @@ pub struct ConstrainedOwnerObservation<'a> {
     /// Method whose admitted clauses and snapshot were evaluated.
     pub method: &'a ConstrainedMethodIdentity,
     /// Original FSL/kernel safety evaluation or original call failure.
-    pub safety: Result<&'a fsl_replay::ClauseEvaluation, &'a filament_eval::CallFailure>,
+    pub safety: Result<&'a crate::replay::ClauseEvaluation, &'a filament_eval::CallFailure>,
     /// Original FSL/kernel constraint evaluation or original call failure.
     pub constraint:
-        Option<Result<&'a fsl_replay::ClauseEvaluation, &'a filament_eval::CallFailure>>,
+        Option<Result<&'a crate::replay::ClauseEvaluation, &'a filament_eval::CallFailure>>,
     /// Exact backend playback when evaluating a counterexample; absent on a nonfalsified run.
     pub playback: Option<&'a str>,
 }
@@ -134,7 +134,7 @@ pub fn classify_constrained_method<'a>(
     evidence: &'a ConstrainedBackendEvidence,
     owner: &'a ConstrainedOwnerObservation<'a>,
 ) -> Result<ConstrainedMethodResult<'a>, ConstrainedBindingRefusal> {
-    use fsl_replay::ClauseEvaluation as O;
+    use crate::replay::ClauseEvaluation as O;
     use ConstrainedMethodStatus as S;
     if &evidence.method != owner.method {
         return Err(ConstrainedBindingRefusal::Method);
@@ -191,13 +191,14 @@ pub fn classify_constrained_method<'a>(
             }
         }
     });
-    let is_fault = |value: Result<&fsl_replay::ClauseEvaluation, &filament_eval::CallFailure>| {
-        value.is_err()
-            || matches!(
-                value,
-                Ok(O::Refused(fsl_replay::ClauseRefusal::Fault { .. }))
-            )
-    };
+    let is_fault =
+        |value: Result<&crate::replay::ClauseEvaluation, &filament_eval::CallFailure>| {
+            value.is_err()
+                || matches!(
+                    value,
+                    Ok(O::Refused(crate::replay::ClauseRefusal::Fault { .. }))
+                )
+        };
     let status = if is_fault(owner.safety) || owner.constraint.is_some_and(is_fault) {
         boundary = evidence
             .method
@@ -287,7 +288,7 @@ pub struct ConstrainedReplaySettlement<'a> {
 pub fn constrained_terminal_value(
     result: &ConstrainedMethodResult<'_>,
     replay: Option<ConstrainedReplaySettlement<'_>>,
-) -> Result<fsl_replay::TerminalValue, ConstrainedBindingRefusal> {
+) -> Result<crate::replay::TerminalValue, ConstrainedBindingRefusal> {
     let needs_replay = matches!(
         result.status,
         ConstrainedMethodStatus::Falsified | ConstrainedMethodStatus::EvaluationViolation
