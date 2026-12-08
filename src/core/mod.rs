@@ -28,6 +28,8 @@ pub(crate) mod native_integer;
 pub(crate) mod profile;
 // Header identity for each generated Rust artifact.
 pub(crate) mod provenance;
+// One spelling for generated signed i128 literals.
+pub(crate) mod rust_literal;
 // Source-map records tracing generated source to a clause.
 pub(crate) mod source_map;
 // The driver's typed per-occurrence requirement-record input.

@@ -376,7 +376,8 @@ pub use kani::generate::shadow::source_check::{
 };
 pub use kani::generate::shadow::{
     generate_shadow, generate_shadows, independent_helper_check, AbstractionClaim,
-    ShadowDisposition, ShadowItem, ShadowLeaf, ShadowRefusal, ShadowShape, SHADOW_PAIR_NODE_BUDGET,
+    HelperCheckError, HelperCheckErrorCode, ShadowDisposition, ShadowItem, ShadowLeaf,
+    ShadowRefusal, ShadowShape, SHADOW_PAIR_NODE_BUDGET,
 };
 pub use kani::identity::leaf_binding::{check_leaf_bindings, ConflictMember, LeafBindingRefusal};
 pub use kani::identity::refinement::{

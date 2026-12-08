@@ -1135,7 +1135,7 @@ fn render_step(
             let value = value.parse::<i128>().map_err(|_| V2ClauseRefusal::Render)?;
             source.push_str(&format!(
                 "    Ok(nx::NativeInteger::new({}))\n",
-                native_literal(value)
+                crate::core::rust_literal::i128_literal(value)
             ));
         }
         StepTerm::Integer(value) => {
@@ -1288,14 +1288,6 @@ fn render_step(
     }
     source.push_str("}\n");
     Ok(())
-}
-
-fn native_literal(value: i128) -> String {
-    if value == i128::MIN {
-        "i128::MIN".to_owned()
-    } else {
-        format!("{value}_i128")
-    }
 }
 
 #[cfg(test)]
