@@ -155,7 +155,8 @@ pub use strategy::selected_claim::{
 pub use kani::generate::corpus::bounded_kani_corpus::{
     generate_bounded_kani_corpus_case, BoundedCorpusArtifacts, BoundedCorpusCase,
     BoundedCorpusExpectation, BoundedCorpusFamily, BoundedCorpusRequest,
-    CorpusProofDependencyGraph, EmittedCorpusIdentities, CORPUS_PROOF_GRAPH_SCHEMA,
+    CorpusGenerationError, CorpusProofDependencyGraph, CorpusRenderError,
+    CorpusRenderErrorCode, EmittedCorpusIdentities, CORPUS_PROOF_GRAPH_SCHEMA,
 };
 pub use kani::generate::lower::bounded_kani_profile::{
     classify_bounded_kani_profile, BoundedKaniProfile,
@@ -288,9 +289,7 @@ mod source_guards {
                             _ => None,
                         })
                         .nth(1)
-                        .is_some_and(
-                            |ty| matches!(ty, Type::Path(path) if path.path.is_ident("String")),
-                        )
+                        .is_some_and(is_string_type)
                     {
                         self.0.push(signature.ident.to_string());
                     }
@@ -298,6 +297,23 @@ mod source_guards {
             }
             syn::visit::visit_signature(self, signature);
         }
+    }
+
+    fn is_string_type(ty: &syn::Type) -> bool {
+        let syn::Type::Path(path) = ty else {
+            return false;
+        };
+        let segments: Vec<_> = path
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        segments.as_slice() == ["String"]
+            || matches!(segments.as_slice(), [root, module, name]
+                if matches!(root.as_str(), "std" | "alloc" | "core")
+                    && module == "string"
+                    && name == "String")
     }
 
     fn rust_files(directory: &Path, files: &mut Vec<std::path::PathBuf>) {
@@ -330,6 +346,20 @@ mod source_guards {
             violations.is_empty(),
             "untyped String errors: {violations:#?}"
         );
+    }
+
+    #[test]
+    fn string_result_guard_recognizes_qualified_string_paths() {
+        for source in [
+            "fn plain() -> Result<(), String> { Ok(()) }",
+            "fn standard() -> Result<(), std::string::String> { Ok(()) }",
+            "fn alloc() -> Result<(), alloc::string::String> { Ok(()) }",
+        ] {
+            let syntax = syn::parse_file(source).expect("test source parses");
+            let mut visitor = StringResultReturns::default();
+            visitor.visit_file(&syntax);
+            assert_eq!(visitor.0.len(), 1, "must reject {source}");
+        }
     }
 }
 

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ix_trace_rs::implements;
 use syn::{
     punctuated::Punctuated,
     visit::{self, Visit},
@@ -47,7 +48,7 @@ pub enum StraightLineErrorCode {
 }
 
 /// A typed straight-line source check failure with its original diagnostic.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[error("{detail}")]
 pub struct StraightLineError {
     /// Stable failure category.
@@ -60,12 +61,26 @@ pub struct StraightLineError {
 }
 
 impl StraightLineError {
-    fn unsupported(detail: String) -> Self {
+    pub(super) fn unsupported(detail: String) -> Self {
         Self {
             code: StraightLineErrorCode::UnsupportedConstruct,
             detail,
             source: None,
         }
+    }
+}
+
+impl PartialEq for StraightLineError {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code && self.detail == other.detail
+    }
+}
+
+impl Eq for StraightLineError {}
+
+impl serde::Serialize for StraightLineError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.detail)
     }
 }
 
@@ -516,6 +531,7 @@ pub fn contains_loop(source: &str) -> bool {
 ///
 /// The first loop, recursive call, heap type or integer type wider than `i64` that `source`,
 /// parsed, holds; or that it does not parse.
+#[implements("FR-015-AC-72")]
 pub fn check_straight_line(source: &str) -> Result<(), StraightLineError> {
     const HEAP: [&str; 12] = [
         "Box",
