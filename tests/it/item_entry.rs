@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 
 use filament_contract_codegen::{
-    negotiate_item, BackendDescriptor, BackendProfile, Candidate, Candidates, CapabilityKind,
-    Cause, Disposition, Dynamics, EvidenceKind, ExtentClassification, ExtentDomain, FairnessKind,
-    ItemRequirements, Mode, ObligationForm, ProviderOrigin, Reduction, RequestItem,
-    RequestedEvidence, RequestedKind, Requirement, StateGraphForm,
+    negotiate_item, BackendProfile, Candidate, Candidates, CapabilityKind, Cause, Dynamics,
+    EvidenceKind, ExtentClassification, ExtentDomain, FairnessKind, ItemRequirements, Mode,
+    NegotiationDescriptor, ObligationForm, ProviderOrigin, Reduction, RequestItem,
+    RequestedEvidence, RequestedKind, Requirement, SettlementDisposition, StateGraphForm,
 };
 use filament_exact::PathSegment;
 use fsl_replay::{DomainKey, DomainKind, NodeKey};
@@ -23,15 +23,29 @@ fn engine(
     origin: ProviderOrigin,
     modes: &[Mode],
     domains: &[DomainKind],
-) -> BackendDescriptor {
-    BackendDescriptor {
-        identity: identity.to_owned(),
-        advertised: modes.iter().map(|mode| (KIND, *mode)).collect(),
+) -> NegotiationDescriptor {
+    let domains = if domains.is_empty() {
+        modes
+            .contains(&Mode::Bounded)
+            .then(|| BTreeSet::from([DomainKind::Integer]))
+    } else {
+        Some(domains.iter().copied().collect::<BTreeSet<_>>())
+    };
+    let backend = fsl_route::BackendDescriptor::new(
+        fsl_route::Candidate::new(fsl_foundation::BackendId::new(identity)),
         origin,
-        domains: Some(domains.iter().copied().collect::<BTreeSet<_>>()),
-        bounds: None,
-        profile: BackendProfile::default(),
-    }
+        modes.iter().map(|mode| {
+            (
+                fsl_semantics::check::Capability::from_wire(KIND.label())
+                    .expect("Codegen capability is in FSL's vocabulary"),
+                *mode,
+            )
+        }),
+        domains,
+        None,
+    )
+    .expect("the fixture registration is valid");
+    backend.into()
 }
 
 fn extent(
@@ -52,15 +66,15 @@ fn item_for(backend: &str, extent: ExtentClassification) -> RequestItem {
         kind: RequestedKind::Known(KIND),
         extent: Some(extent),
         named_backend: None,
-        candidates: Candidates::Set(vec![Candidate {
-            identity: backend.to_owned(),
-        }]),
+        candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+            backend,
+        ))]),
         kani_form: None,
         requirements: ItemRequirements::default(),
     }
 }
 
-fn settle(manifest: &[BackendDescriptor], item: &RequestItem) -> Disposition {
+fn settle(manifest: &[NegotiationDescriptor], item: &RequestItem) -> SettlementDisposition {
     negotiate_item(manifest, item).expect("an item over a well-formed manifest is not refused")
 }
 
@@ -75,15 +89,32 @@ fn domain(kind: DomainKind) -> ExtentDomain {
     }
 }
 
-fn supported(backend: &str) -> Disposition {
-    Disposition::Supported {
+fn supported(backend: &str) -> SettlementDisposition {
+    SettlementDisposition::Supported {
         backend: backend.to_owned(),
     }
 }
 
-fn with_profile(mut backend: BackendDescriptor, profile: BackendProfile) -> BackendDescriptor {
-    backend.profile = profile;
-    backend
+fn with_profile(backend: NegotiationDescriptor, profile: BackendProfile) -> NegotiationDescriptor {
+    let advertised = backend
+        .backend
+        .advertises()
+        .map(|(kind, mode)| {
+            (
+                CapabilityKind::from_label(kind.to_wire())
+                    .expect("the fixture capability is in Codegen's vocabulary"),
+                mode,
+            )
+        })
+        .collect::<Vec<_>>();
+    negotiation_descriptor! {
+        identity: backend.identity().to_owned(),
+        advertised: advertised,
+        origin: backend.origin(),
+        profile: profile,
+        domains: backend.domains().cloned(),
+        bounds: backend.bounds.clone(),
+    }
 }
 
 /// A linked engine advertising both modes settles bounded and unbounded items, never `unknown-backend`.
@@ -106,7 +137,7 @@ fn linked_engine_with_both_modes_settles_bounded_and_unbounded_items() {
 #[trace("FR-711-AC-2", "TC-1741")]
 #[test]
 fn every_advertised_mode_row_settles_alike_for_linked_and_process_candidates() {
-    let rows: [(Mode, bool, &[Mode], Disposition); 6] = [
+    let rows: [(Mode, bool, &[Mode], SettlementDisposition); 6] = [
         (Mode::Bounded, false, &[Mode::Bounded], supported("en-1")),
         (
             Mode::Bounded,
@@ -124,7 +155,7 @@ fn every_advertised_mode_row_settles_alike_for_linked_and_process_candidates() {
             Mode::Unbounded,
             true,
             &[Mode::Bounded],
-            Disposition::RequiresBound {
+            SettlementDisposition::RequiresBound {
                 backend: "en-1".to_owned(),
             },
         ),
@@ -132,7 +163,7 @@ fn every_advertised_mode_row_settles_alike_for_linked_and_process_candidates() {
             Mode::Unbounded,
             false,
             &[Mode::Bounded],
-            Disposition::Unsupported {
+            SettlementDisposition::Unsupported {
                 cause: Cause::UnboundedExtent {
                     kind: KIND,
                     backend: "en-1".to_owned(),
@@ -159,8 +190,8 @@ fn every_advertised_mode_row_settles_alike_for_linked_and_process_candidates() {
     }
 }
 
-fn unsupported_capability() -> Disposition {
-    Disposition::Unsupported {
+fn unsupported_capability() -> SettlementDisposition {
+    SettlementDisposition::Unsupported {
         cause: Cause::UnsupportedRequestedCapability {
             kind: KIND,
             backend: Some("en-1".to_owned()),
@@ -185,7 +216,7 @@ fn domain_kind_check_precedes_the_mode_table_for_linked_and_process_candidates()
         )];
         assert_eq!(
             settle(&manifest, &item),
-            Disposition::Unsupported {
+            SettlementDisposition::Unsupported {
                 cause: Cause::UnsupportedDomain {
                     kind: KIND,
                     domain: DomainKind::Population,
@@ -220,15 +251,13 @@ fn item_without_a_form_settles_except_on_a_kani_candidate() {
     let settled = settle(&kani, &item("kani"));
     assert_eq!(
         settled,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::InconsistentCandidates {
-                candidates: vec![Candidate {
-                    identity: "kani".to_owned()
-                }]
+                candidates: vec![Candidate::new(fsl_foundation::BackendId::new("kani"))]
             }
         }
     );
-    let Disposition::InvalidRequest { cause } = settled else {
+    let SettlementDisposition::InvalidRequest { cause } = settled else {
         unreachable!("asserted above");
     };
     assert_eq!(cause.code(), "invalid_capability");
@@ -247,7 +276,7 @@ fn generic_arm_settles_before_the_backend_specific_arm() {
     let item = item_for("kani", extent(Mode::Bounded, false, Vec::new()));
     assert_eq!(
         settle(&kani, &item),
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability {
                 kind: KIND,
                 backend: Some("kani".to_owned())
@@ -274,7 +303,7 @@ fn state_graph_form_is_settled_against_the_candidates_declared_forms() {
 
     item.requirements.state_graph_form = Some(StateGraphForm::AlwaysPossible);
     let settled = settle(&manifest, &item);
-    let Disposition::Unsupported { cause } = &settled else {
+    let SettlementDisposition::Unsupported { cause } = &settled else {
         panic!("expected unsupported, got {settled:?}");
     };
     assert_eq!(
@@ -294,7 +323,7 @@ fn state_graph_form_is_settled_against_the_candidates_declared_forms() {
     item.candidates = Candidates::Set(Vec::new());
     assert_eq!(
         settle(&manifest, &item),
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability {
                 kind: KIND,
                 backend: None
@@ -317,7 +346,7 @@ fn fairness_reduction_and_obligation_rules_name_the_first_missing_requirement() 
         engine("en-1", ProviderOrigin::Linked, &[Mode::Unbounded], &[]),
         profile,
     )];
-    let missing = |requirement| Disposition::Unsupported {
+    let missing = |requirement| SettlementDisposition::Unsupported {
         cause: Cause::UnsupportedRequirement {
             kind: KIND,
             requirement,
@@ -364,13 +393,26 @@ fn probabilistic_items_name_one_advertised_evidence_kind() {
         evidence_kinds: BTreeSet::from([EvidenceKind::Exact]),
         ..BackendProfile::default()
     };
-    let mut backend = engine("en-1", ProviderOrigin::Linked, &[Mode::Unbounded], &[]);
-    backend.advertised = vec![(CapabilityKind::ProbabilisticSatisfaction, Mode::Unbounded)];
-    let manifest = [with_profile(backend, profile)];
+    let backend = fsl_route::descriptor_from_manifest(
+        fsl_route::Candidate::new(fsl_foundation::BackendId::new("en-1")),
+        ProviderOrigin::Linked,
+        [(Some("probabilistic-satisfaction"), Some("unbounded"))],
+        fsl_route::ManifestMembers {
+            domains: None,
+            fairness_kinds: None,
+            evidence_kinds: Some(&["exact"]),
+            memory_models: None,
+            reductions: None,
+        },
+    )
+    .expect("the probabilistic provider descriptor is valid");
+    let mut backend: NegotiationDescriptor = backend.into();
+    backend.profile = profile;
+    let manifest = [backend];
     let mut item = item_for("en-1", extent(Mode::Unbounded, false, Vec::new()));
     item.kind = RequestedKind::Known(CapabilityKind::ProbabilisticSatisfaction);
 
-    let invalid = |cause| Disposition::InvalidRequest { cause };
+    let invalid = |cause| SettlementDisposition::InvalidRequest { cause };
     assert_eq!(settle(&manifest, &item), invalid(Cause::AbsentEvidenceKind));
     item.requirements.evidence = Some(RequestedEvidence::Unknown("sampled".to_owned()));
     assert_eq!(
@@ -383,9 +425,7 @@ fn probabilistic_items_name_one_advertised_evidence_kind() {
     assert_eq!(
         settle(&manifest, &item),
         invalid(Cause::InconsistentCandidates {
-            candidates: vec![Candidate {
-                identity: "en-1".to_owned()
-            }]
+            candidates: vec![Candidate::new(fsl_foundation::BackendId::new("en-1"))]
         })
     );
     item.requirements.evidence = Some(RequestedEvidence::Known(EvidenceKind::Exact));
@@ -396,11 +436,9 @@ fn probabilistic_items_name_one_advertised_evidence_kind() {
 #[trace("FR-711-AC-2", "TC-1741")]
 #[test]
 fn hybrid_dynamics_requirement_routes_by_the_candidates_dynamics() {
-    let inconsistent = Disposition::InvalidRequest {
+    let inconsistent = SettlementDisposition::InvalidRequest {
         cause: Cause::InconsistentCandidates {
-            candidates: vec![Candidate {
-                identity: "en-1".to_owned(),
-            }],
+            candidates: vec![Candidate::new(fsl_foundation::BackendId::new("en-1"))],
         },
     };
     let discrete_only = engine("en-1", ProviderOrigin::Linked, &[Mode::Unbounded], &[]);

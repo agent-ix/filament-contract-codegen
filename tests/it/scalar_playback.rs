@@ -6,7 +6,7 @@
 use crate::common::proof_ceilings::proof_ceilings;
 use filament_contract_codegen::{
     decode_scalar_falsification, generate_routed, parse_assertion_playback,
-    routed_contract_lowering_profile, BackendDescriptor, Candidate, ContractDriverResultSelection,
+    routed_contract_lowering_profile, Candidate, ContractDriverResultSelection,
     ContractRequestPosition, DecodeFailure, GenerationContexts, KaniGenerationContext,
     KaniScalarObligationHarness, KindOutput, ProviderOrigin, RoutedGenerationItem, ScalarLimits,
     ScalarObligationIdentity, ScalarOriginalLimitsError, SCALAR_PLAYBACK_BYTES,
@@ -209,10 +209,8 @@ pub(super) fn replay_fixture_guarded(
     let route = RoutedGenerationItem::from_descriptor(
         0,
         node_id,
-        Candidate {
-            identity: "kani".to_owned(),
-        },
-        &BackendDescriptor {
+        Candidate::new(fsl_foundation::BackendId::new("kani")),
+        &negotiation_descriptor! {
             identity: "kani".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Linked,
@@ -335,10 +333,8 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
     let route = RoutedGenerationItem::from_descriptor(
         0,
         node_id,
-        Candidate {
-            identity: "kani".to_owned(),
-        },
-        &BackendDescriptor {
+        Candidate::new(fsl_foundation::BackendId::new("kani")),
+        &negotiation_descriptor! {
             identity: "kani".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Linked,

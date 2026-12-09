@@ -23,10 +23,10 @@ use fsl_replay::{
     DependencyInput, DependencyInputRefusal, DisagreementCause, FieldName, FrameCounterexample,
     Identifier, ImportedFunctionName, IncompleteCause, InconclusiveCause, LibraryName,
     MalformedTranscript, OperationName, PopulationName, ProofBasis, ProofRefusalCause,
-    QualifiedName, ReplayLimits, ReplayRefusal, ReplayTargetMembers, ReportedInconclusiveCause,
-    ScalarLimits, SourceIdentity, StateClauseCounterexample, Std001Code, SuppliedLibrary,
-    TerminalValue, UnavailabilityCause, Verdict, Witness, WitnessEnvelope, WitnessFailure,
-    WitnessPacket,
+    QualifiedName, ReplayLimits, ReplayRefusal, ReplayResultVerdict as Verdict,
+    ReplayTargetMembers, ReportedInconclusiveCause, ScalarLimits, SourceIdentity,
+    StateClauseCounterexample, Std001Code, SuppliedLibrary, TerminalValue, UnavailabilityCause,
+    Witness, WitnessEnvelope, WitnessFailure, WitnessPacket,
 };
 use ix_trace_rs::trace;
 

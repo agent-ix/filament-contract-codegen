@@ -47,7 +47,7 @@ use crate::{
     },
     routed::{
         capability::BackendKind,
-        vocabulary::{BackendDescriptor, Candidate},
+        vocabulary::{Candidate, NegotiationDescriptor},
     },
 };
 
@@ -94,12 +94,12 @@ impl RoutedGenerationItem {
         request_index: usize,
         node_id: CheckedNodeId,
         backend: Candidate,
-        descriptor: &BackendDescriptor,
+        descriptor: &NegotiationDescriptor,
     ) -> Result<Self, RoutedItemConstructionError> {
-        if backend.identity != descriptor.identity {
+        if backend.id().as_str() != descriptor.identity() {
             return Err(RoutedItemConstructionError::DescriptorBackendMismatch {
                 backend,
-                descriptor: descriptor.identity.clone(),
+                descriptor: descriptor.identity().to_owned(),
             });
         }
         let kind = BackendKind::from_descriptor(descriptor).ok_or_else(|| {
@@ -1090,9 +1090,9 @@ fn refuse_inconsistent_routing(
 ) -> Result<(), RoutedGenerationError> {
     for item in ordered {
         let converted = match &item.kind {
-            BackendKind::Kani => BackendKind::from_identity(&item.backend.identity),
+            BackendKind::Kani => BackendKind::from_identity(item.backend.id().as_str()),
             BackendKind::Process(_) => Some(BackendKind::Process(
-                crate::routed::capability::BackendId(item.backend.identity.clone()),
+                crate::routed::capability::BackendId(item.backend.id().as_str().to_owned()),
             )),
         };
         if converted.as_ref() != Some(&item.kind) {
@@ -1500,9 +1500,7 @@ mod tests {
         RoutedGenerationItem {
             request_index,
             node_id: node_id(),
-            backend: Candidate {
-                identity: "kani".to_owned(),
-            },
+            backend: Candidate::new(fsl_foundation::BackendId::new("kani")),
             kind: BackendKind::Kani,
             scalar_selection: None,
             requirement: None,
@@ -1513,7 +1511,7 @@ mod tests {
     #[test]
     fn mismatched_private_kinds_refuse_before_generation() {
         let mut kani = item(1);
-        kani.backend.identity = "unregistered".to_owned();
+        kani.backend = Candidate::new(fsl_foundation::BackendId::new("unregistered"));
         assert_eq!(
             super::refuse_inconsistent_routing(&[&kani], &super::GenerationContexts::default()),
             Err(RoutedGenerationError::BackendKindDisagrees {
@@ -1524,7 +1522,7 @@ mod tests {
             })
         );
         let mut process = item(2);
-        process.backend.identity = "first".to_owned();
+        process.backend = Candidate::new(fsl_foundation::BackendId::new("first"));
         process.kind =
             BackendKind::Process(crate::routed::capability::BackendId("second".to_owned()));
         assert_eq!(

@@ -3,7 +3,9 @@
 
 use filament_contract_codegen as cg;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
-use fsl_analyze::analyze::{analyze_items, value_item, DispositionKind, Engines, Settlement};
+use fsl_analyze::analyze::{
+    analyze_items, value_item, AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines,
+};
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{
     budget::{OutputAdmission, OutputAdmissionLimits},
@@ -360,29 +362,8 @@ fn external_provider_descriptor() -> BackendDescriptor {
     .expect("the native value provider descriptor is valid")
 }
 
-fn codegen_descriptor(descriptor: &BackendDescriptor) -> cg::BackendDescriptor {
-    cg::BackendDescriptor {
-        identity: descriptor.id().as_str().to_owned(),
-        advertised: descriptor
-            .advertises()
-            .map(|(kind, mode)| {
-                assert_eq!(kind, fsl_semantics::check::Capability::ValueValidity);
-                (
-                    cg::CapabilityKind::ValueValidity,
-                    match mode {
-                        fsl_route::Mode::Bounded => cg::Mode::Bounded,
-                        fsl_route::Mode::Unbounded => cg::Mode::Unbounded,
-                    },
-                )
-            })
-            .collect(),
-        origin: cg::ProviderOrigin::Linked,
-        domains: descriptor.domains().cloned(),
-        bounds: descriptor
-            .max_cases()
-            .map(|bound| std::collections::BTreeMap::from([("max_cases".to_owned(), bound.get())])),
-        profile: cg::BackendProfile::default(),
-    }
+fn codegen_descriptor(descriptor: &BackendDescriptor) -> cg::NegotiationDescriptor {
+    descriptor.clone().into()
 }
 
 #[trace("TC-1284", "FR-495-AC-7", "FSpec-TC-192")]
@@ -425,25 +406,29 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
             bounds: Vec::new(),
         }),
         named_backend: None,
-        candidates: cg::Candidates::Set(vec![cg::Candidate {
-            identity: candidate.id().as_str().to_owned(),
-        }]),
+        candidates: cg::Candidates::Set(vec![cg::Candidate::new(candidate.id().clone())]),
         kani_form: None,
         requirements: cg::ItemRequirements::default(),
     };
     let disposition = cg::negotiate_item(&[codegen_descriptor(&descriptor)], &request)
         .expect("the actual Codegen negotiator accepts the request");
     let fsl_disposition = match disposition {
-        cg::Disposition::Supported { backend } => {
-            fsl_route::routing::Disposition::Supported(Candidate::new(BackendId::new(backend)))
+        cg::SettlementDisposition::Supported { backend } => {
+            fsl_route::routing::RouteDisposition::Supported(Candidate::new(BackendId::new(backend)))
         }
-        cg::Disposition::RequiresBound { .. } => fsl_route::routing::Disposition::RequiresBound,
-        cg::Disposition::Unsupported { .. } => fsl_route::routing::Disposition::Unsupported,
-        cg::Disposition::InvalidRequest { .. } => fsl_route::routing::Disposition::InvalidRequest,
+        cg::SettlementDisposition::RequiresBound { .. } => {
+            fsl_route::routing::RouteDisposition::RequiresBound
+        }
+        cg::SettlementDisposition::Unsupported { .. } => {
+            fsl_route::routing::RouteDisposition::Unsupported
+        }
+        cg::SettlementDisposition::InvalidRequest { .. } => {
+            fsl_route::routing::RouteDisposition::InvalidRequest
+        }
     };
     assert_eq!(
         fsl_disposition,
-        fsl_route::routing::Disposition::RequiresBound,
+        fsl_route::routing::RouteDisposition::RequiresBound,
         "the actual Codegen disposition must be the FSL settlement input"
     );
 
@@ -482,7 +467,7 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
         &mut crate::test_output_owner(),
     )
     .expect("FSL accepts the request-owned analyze budget");
-    let Settlement::Disposed(settled) = &records[0].settlement else {
+    let AnalysisSettlement::Disposed(settled) = &records[0].settlement else {
         panic!("requires-bound must stop before value evaluation");
     };
     assert_eq!(settled.kind, DispositionKind::RequiresBound);
@@ -529,15 +514,16 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
                 bounds: Vec::new(),
             }),
             named_backend: None,
-            candidates: cg::Candidates::Set(vec![cg::Candidate {
-                identity: candidate.id().as_str().to_owned(),
-            }]),
+            candidates: cg::Candidates::Set(vec![cg::Candidate::new(candidate.id().clone())]),
             kani_form: None,
             requirements: cg::ItemRequirements::default(),
         },
     )
     .expect("Codegen accepts the routed request");
-    assert!(matches!(disposition, cg::Disposition::Supported { .. }));
+    assert!(matches!(
+        disposition,
+        cg::SettlementDisposition::Supported { .. }
+    ));
 
     let occurrence = request.occurrence().clone();
     let target = ValueTarget::select(&package, "IsAtLeastOne", &occurrence)
@@ -609,7 +595,7 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
 
 #[derive(Debug)]
 struct CodegenNegotiator {
-    descriptor: cg::BackendDescriptor,
+    descriptor: cg::NegotiationDescriptor,
     calls: AtomicUsize,
 }
 
@@ -619,17 +605,15 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
         item: &fsl_analyze::analyze::ClaimItem,
         candidates: &fsl_route::CandidateOutcome,
     ) -> (
-        fsl_route::routing::Disposition,
-        Option<fsl_analyze::analyze::Diagnostic>,
+        fsl_route::routing::RouteDisposition,
+        Option<DispositionDiagnostic>,
     ) {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let candidates = match candidates {
             fsl_route::CandidateOutcome::Candidates(set) => cg::Candidates::Set(
                 set.candidates()
                     .iter()
-                    .map(|candidate| cg::Candidate {
-                        identity: candidate.id().as_str().to_owned(),
-                    })
+                    .map(|candidate| cg::Candidate::new(candidate.id().clone()))
                     .collect(),
             ),
             fsl_route::CandidateOutcome::UnknownBackend(backend) => {
@@ -665,13 +649,19 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
         let disposition = cg::negotiate_item(std::slice::from_ref(&self.descriptor), &request)
             .expect("the public Codegen negotiation API returns a disposition");
         let disposition = match disposition {
-            cg::Disposition::Supported { backend } => fsl_route::routing::Disposition::Supported(
-                fsl_route::Candidate::new(fsl_foundation::BackendId::new(backend)),
-            ),
-            cg::Disposition::RequiresBound { .. } => fsl_route::routing::Disposition::RequiresBound,
-            cg::Disposition::Unsupported { .. } => fsl_route::routing::Disposition::Unsupported,
-            cg::Disposition::InvalidRequest { .. } => {
-                fsl_route::routing::Disposition::InvalidRequest
+            cg::SettlementDisposition::Supported { backend } => {
+                fsl_route::routing::RouteDisposition::Supported(fsl_route::Candidate::new(
+                    fsl_foundation::BackendId::new(backend),
+                ))
+            }
+            cg::SettlementDisposition::RequiresBound { .. } => {
+                fsl_route::routing::RouteDisposition::RequiresBound
+            }
+            cg::SettlementDisposition::Unsupported { .. } => {
+                fsl_route::routing::RouteDisposition::Unsupported
+            }
+            cg::SettlementDisposition::InvalidRequest { .. } => {
+                fsl_route::routing::RouteDisposition::InvalidRequest
             }
         };
         (disposition, None)

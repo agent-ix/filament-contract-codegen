@@ -7,13 +7,13 @@ use std::sync::OnceLock;
 
 use filament_contract_codegen::{
     generate_exact_scalar_oracles, generate_routed as generate_routed_impl,
-    negotiate_kani_obligations, routed_contract_lowering_profile, BackendDescriptor, BackendKind,
-    Candidate, ClaimDerivationRefusal, ClaimDisposition, ContractDriverResultSelection,
+    negotiate_kani_obligations, routed_contract_lowering_profile, BackendKind, Candidate,
+    ClaimDerivationRefusal, ClaimDisposition, ContractDriverResultSelection,
     ContractRequestPosition, ContractScalarError, ExactScalarRefusal, GenerationContexts,
     InvalidObligationItem, KaniGenerationContext, KaniObligationError, KaniObligationOutcome,
-    KaniObligationRequest, KaniScalarObligationHarness, KindOutput, ObligationDisposition,
-    ObligationItem, ObligationRecord, OracleGenerationError, ProviderOrigin, RoutedGeneration,
-    RoutedGenerationError, RoutedGenerationItem, UnsupportedObligation,
+    KaniObligationRequest, KaniScalarObligationHarness, KindOutput, NegotiationDescriptor,
+    ObligationDisposition, ObligationItem, ObligationRecord, OracleGenerationError, ProviderOrigin,
+    RoutedGeneration, RoutedGenerationError, RoutedGenerationItem, UnsupportedObligation,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -398,9 +398,7 @@ fn routed_two_parameter_package() -> (CheckedPackageV2, package::FixtureIds) {
 }
 
 fn kani_backend() -> Candidate {
-    Candidate {
-        identity: "kani".to_owned(),
-    }
+    Candidate::new(fsl_foundation::BackendId::new("kani"))
 }
 
 pub(crate) fn route(request_index: usize, node_id: &CheckedNodeId) -> RoutedGenerationItem {
@@ -408,7 +406,7 @@ pub(crate) fn route(request_index: usize, node_id: &CheckedNodeId) -> RoutedGene
         request_index,
         node_id.clone(),
         kani_backend(),
-        &BackendDescriptor {
+        &negotiation_descriptor! {
             identity: "kani".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Linked,
@@ -425,7 +423,7 @@ fn process_route(
     node_id: &CheckedNodeId,
     identity: &str,
 ) -> RoutedGenerationItem {
-    let descriptor = BackendDescriptor {
+    let descriptor = negotiation_descriptor! {
         identity: identity.to_owned(),
         advertised: Vec::new(),
         origin: ProviderOrigin::Process,
@@ -436,9 +434,7 @@ fn process_route(
     RoutedGenerationItem::from_descriptor(
         request_index,
         node_id.clone(),
-        Candidate {
-            identity: identity.to_owned(),
-        },
+        Candidate::new(fsl_foundation::BackendId::new(identity)),
         &descriptor,
     )
     .expect("matching process descriptor")
@@ -448,7 +444,7 @@ fn process_route(
 #[test]
 fn routed_process_construction_preserves_optional_manifest_bounds() {
     let fixture = fixture();
-    let absent = BackendDescriptor {
+    let absent = negotiation_descriptor! {
         identity: "solver".to_owned(),
         advertised: Vec::new(),
         origin: ProviderOrigin::Process,
@@ -456,18 +452,14 @@ fn routed_process_construction_preserves_optional_manifest_bounds() {
         domains: None,
         bounds: None,
     };
-    let present_empty = BackendDescriptor {
-        bounds: Some(Default::default()),
-        ..absent.clone()
-    };
+    let mut present_empty = absent.clone();
+    present_empty.bounds = Some(Default::default());
     assert_ne!(absent, present_empty);
-    let construct = |descriptor: &BackendDescriptor| {
+    let construct = |descriptor: &NegotiationDescriptor| {
         RoutedGenerationItem::from_descriptor(
             0,
             fixture.rendered[0].clone(),
-            Candidate {
-                identity: "solver".to_owned(),
-            },
+            Candidate::new(fsl_foundation::BackendId::new("solver")),
             descriptor,
         )
         .expect("matching process descriptor")
@@ -516,7 +508,7 @@ fn process_items_generate_empty_outputs_in_request_order() {
         [1, 3, 8]
     );
     assert_eq!(output.items[0].output, KindOutput::Process);
-    assert_eq!(output.items[0].backend.identity, "kani");
+    assert_eq!(output.items[0].backend.id().as_str(), "kani");
     assert_eq!(output.items[2].output, KindOutput::Process);
     let mut reversed = routed;
     reversed.reverse();
@@ -537,7 +529,7 @@ fn process_items_generate_empty_outputs_in_request_order() {
 #[test]
 fn routed_item_constructor_refuses_mismatched_and_unknown_linked_descriptors() {
     let fixture = fixture();
-    let descriptor = BackendDescriptor {
+    let descriptor = negotiation_descriptor! {
         identity: "solver".to_owned(),
         advertised: Vec::new(),
         origin: ProviderOrigin::Process,
@@ -563,22 +555,21 @@ fn routed_item_constructor_refuses_mismatched_and_unknown_linked_descriptors() {
     let unknown = RoutedGenerationItem::from_descriptor(
         0,
         fixture.rendered[0].clone(),
-        Candidate {
+        Candidate::new(fsl_foundation::BackendId::new("solver")),
+        &negotiation_descriptor! {
             identity: "solver".to_owned(),
-        },
-        &BackendDescriptor {
+            advertised: Vec::new(),
             origin: ProviderOrigin::Linked,
             profile: Default::default(),
-            ..descriptor
+            domains: None,
+            bounds: None,
         },
     );
     assert_eq!(
         unknown,
         Err(
             filament_contract_codegen::RoutedItemConstructionError::UnknownLinkedBackend {
-                backend: Candidate {
-                    identity: "solver".to_owned()
-                },
+                backend: Candidate::new(fsl_foundation::BackendId::new("solver")),
             }
         )
     );
@@ -3231,7 +3222,8 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
     );
     let mut changed_public_backend = generated.clone();
-    changed_public_backend.items[0].backend.identity = "different-backend".to_owned();
+    changed_public_backend.items[0].backend =
+        Candidate::new(fsl_foundation::BackendId::new("different-backend"));
     assert_eq!(
         changed_public_backend.to_persisted_json(),
         Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)

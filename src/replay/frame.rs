@@ -23,8 +23,8 @@ use filament_exact::NodeKey;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
-    replay_frame, CallSiteRefusal, ClaimedChange, EmptyQualifiedName, EnvelopeSource,
-    FrameCounterexample, FrameOperation, FrameReplayResult, MalformedTranscript, OperationName,
+    replay_frame, CallSiteRefusal, ClaimedChange, EnvelopeSource, FrameCounterexample,
+    FrameOperation, FrameReplayResult, InvalidQualifiedName, MalformedTranscript, OperationName,
     OperationSite, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayRequestWire, ReplaySource,
     ReplayTargetMembers, RequestTargetWire, WitnessEnvelope, WitnessPacket, WitnessRefusal,
     WitnessValue,
@@ -319,7 +319,7 @@ pub enum FrameReplayError {
     /// FCD package documents were refused before locating or replaying the frame.
     ModelIntake(Box<fsl_model_intake::ModelRefusal>),
     /// A qualified name built from the operation's identifiers is not admitted.
-    Name(EmptyQualifiedName),
+    Name(InvalidQualifiedName),
     /// The harness text would change the witness transcript's field boundaries.
     Transcript(MalformedTranscript),
     /// The envelope this adapter built is not one FSL admits.

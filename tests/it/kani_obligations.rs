@@ -18,10 +18,9 @@ mod scalar_native_fixture;
 use crate::common::proof_ceilings::proof_ceilings_with_wall_clock;
 use filament_contract_codegen as scalar_fixture_types;
 use filament_contract_codegen::{
-    generate_routed, Artifact, BackendDescriptor, Candidate, ContractDriverResultSelection,
-    ContractRequestPosition, GenerationContexts, KaniGenerationContext, KindOutput, ProviderOrigin,
-    RequirementOccurrence, RequirementRecordInput, RequirementRecords, RoutedGenerationItem,
-    RoutedRequirement,
+    generate_routed, Artifact, Candidate, ContractDriverResultSelection, ContractRequestPosition,
+    GenerationContexts, KaniGenerationContext, KindOutput, ProviderOrigin, RequirementOccurrence,
+    RequirementRecordInput, RequirementRecords, RoutedGenerationItem, RoutedRequirement,
 };
 use scalar_native_fixture::{routed_native_scalar_with_artifacts, routed_scalar_with_artifacts};
 

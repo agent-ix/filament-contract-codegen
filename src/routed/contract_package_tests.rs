@@ -9,6 +9,11 @@
 mod exact_function_fixture;
 
 #[cfg(test)]
+#[macro_use]
+#[path = "../../tests/common/negotiation_descriptor.rs"]
+mod negotiation_descriptor_support;
+
+#[cfg(test)]
 mod tests {
     use crate::core::contract_package::{
         routed_contract_lowering_profile, ContractDriverResultSelection, ContractRequestPosition,
@@ -30,8 +35,8 @@ mod tests {
         KindOutput, RoutedGeneration, RoutedGenerationError, RoutedGenerationItem,
     };
     use crate::routed::vocabulary::{
-        BackendDescriptor, Candidate, CapabilityKind, Cause, Disposition, ExtentClassification,
-        Mode, ProviderOrigin,
+        Candidate, CapabilityKind, Cause, ExtentClassification, Mode, ProviderOrigin,
+        SettlementDisposition,
     };
     use filament_contract_model::{
         CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedOccurrenceRole,
@@ -183,9 +188,9 @@ mod tests {
                 bounds: Vec::new(),
             }),
             named_backend: None,
-            candidates: Candidates::Set(vec![Candidate {
-                identity: "kani".to_owned(),
-            }]),
+            candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                "kani",
+            ))]),
             kani_form: Some(KaniForm::V2FunctionApplication {
                 package: std::sync::Arc::new(package),
                 function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
@@ -212,9 +217,9 @@ mod tests {
                 bounds: Vec::new(),
             }),
             named_backend: None,
-            candidates: Candidates::Set(vec![Candidate {
-                identity: "kani".to_owned(),
-            }]),
+            candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                "kani",
+            ))]),
             kani_form: Some(KaniForm::V2FunctionApplication {
                 package: checked.into(),
                 function_node_id: ids[0].clone(),
@@ -225,11 +230,11 @@ mod tests {
         };
         let incomplete_item = oversized_function_item();
         let mut valid = refused_item.clone();
-        valid.candidates = Candidates::Set(vec![Candidate {
-            identity: "process".to_owned(),
-        }]);
+        valid.candidates = Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+            "process",
+        ))]);
         let manifest = vec![
-            BackendDescriptor {
+            crate::negotiation_descriptor! {
                 identity: "kani".to_owned(),
                 advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
                 origin: ProviderOrigin::Linked,
@@ -237,7 +242,7 @@ mod tests {
                 domains: None,
                 bounds: None,
             },
-            BackendDescriptor {
+            crate::negotiation_descriptor! {
                 identity: "process".to_owned(),
                 advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
                 origin: ProviderOrigin::Process,
@@ -256,7 +261,7 @@ mod tests {
             .expect("process item settles");
         assert!(matches!(
             valid_result[0].disposition,
-            crate::routed::vocabulary::Disposition::Supported { .. }
+            crate::routed::vocabulary::SettlementDisposition::Supported { .. }
         ));
         let refused = negotiate_backend_provider(&envelope(vec![refused_item.clone()]))
             .expect_err("imported package read must refuse");
@@ -445,9 +450,9 @@ mod tests {
                 bounds: Vec::new(),
             }),
             named_backend: None,
-            candidates: Candidates::Set(vec![Candidate {
-                identity: "kani".to_owned(),
-            }]),
+            candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                "kani",
+            ))]),
             kani_form: Some(KaniForm::V2FunctionApplication {
                 package: checked.into(),
                 function_node_id: ids[0].clone(),
@@ -459,7 +464,7 @@ mod tests {
         let result = negotiate_backend_provider(&BackendProviderEnvelope {
             contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
             capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
-            manifest: vec![BackendDescriptor {
+            manifest: vec![crate::negotiation_descriptor! {
                 identity: "kani".to_owned(),
                 advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
                 origin: ProviderOrigin::Linked,
@@ -1055,7 +1060,7 @@ mod tests {
             },
         ];
         let mut envelope = empty_backend_request(2, &checked, &body);
-        envelope.manifest.push(BackendDescriptor {
+        envelope.manifest.push(crate::negotiation_descriptor! {
             identity: "kani".to_owned(),
             advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
             origin: ProviderOrigin::Linked,
@@ -1072,9 +1077,9 @@ mod tests {
                 bounds: Vec::new(),
             }),
             named_backend: None,
-            candidates: Candidates::Set(vec![Candidate {
-                identity: "kani".to_owned(),
-            }]),
+            candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                "kani",
+            ))]),
             kani_form: Some(KaniForm::V2FunctionApplication {
                 package: std::sync::Arc::new(checked),
                 function_node_id: function.clone(),
@@ -1102,7 +1107,7 @@ mod tests {
         assert_eq!(backend.request_index, 2);
         assert!(matches!(
             backend.disposition,
-            crate::routed::vocabulary::Disposition::Supported { .. }
+            crate::routed::vocabulary::SettlementDisposition::Supported { .. }
         ));
         assert!(settled.iter().all(|item| item.node_id != function));
         assert_eq!(
@@ -1120,7 +1125,7 @@ mod tests {
     #[test]
     fn routed_excluded_driver_index_is_refused_before_generation() {
         let (source, admitted, positions, function, excluded) = excluded_fixture();
-        let process = BackendDescriptor {
+        let process = crate::negotiation_descriptor! {
             identity: "process".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Process,
@@ -1132,9 +1137,9 @@ mod tests {
             RoutedGenerationItem::from_descriptor(
                 request_index,
                 node_id,
-                Candidate {
-                    identity: process.identity.clone(),
-                },
+                Candidate::new(fsl_foundation::BackendId::new(
+                    process.identity().to_owned(),
+                )),
                 &process,
             )
             .expect("process route")
@@ -1233,9 +1238,9 @@ mod tests {
                 bounds: Vec::new(),
             }),
             named_backend: None,
-            candidates: Candidates::Set(vec![Candidate {
-                identity: "kani".to_owned(),
-            }]),
+            candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                "kani",
+            ))]),
             kani_form: Some(KaniForm::V2FunctionApplication {
                 package: std::sync::Arc::new(checked),
                 function_node_id: function.clone(),
@@ -1255,7 +1260,7 @@ mod tests {
             },
             &body,
         );
-        envelope.manifest.push(BackendDescriptor {
+        envelope.manifest.push(crate::negotiation_descriptor! {
             identity: "kani".to_owned(),
             advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
             origin: ProviderOrigin::Linked,
@@ -1278,7 +1283,7 @@ mod tests {
         let result = negotiate_contract_package(checked, &admitted, &positions, &envelope)
             .expect("admitted package settles");
         assert!(
-            matches!(result[1].backend.as_ref().map(|item| &item.disposition), Some(crate::routed::vocabulary::Disposition::Supported { backend }) if backend == "kani")
+            matches!(result[1].backend.as_ref().map(|item| &item.disposition), Some(crate::routed::vocabulary::SettlementDisposition::Supported { backend }) if backend == "kani")
         );
         assert_eq!(
             crate::oracle::function::take_function_preflight_reads(),
@@ -1342,9 +1347,9 @@ mod tests {
                 bounds: Vec::new(),
             }),
             named_backend: None,
-            candidates: Candidates::Set(vec![Candidate {
-                identity: "kani".to_owned(),
-            }]),
+            candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                "kani",
+            ))]),
             kani_form: Some(KaniForm::V2FunctionApplication {
                 package: std::sync::Arc::new(shared),
                 function_node_id: shared_ids.resolve(&code_id(SOURCE_FUNCTION)),
@@ -1381,7 +1386,7 @@ mod tests {
         let envelope = BackendProviderEnvelope {
             contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
             capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
-            manifest: vec![BackendDescriptor {
+            manifest: vec![crate::negotiation_descriptor! {
                 identity: "kani".to_owned(),
                 advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
                 origin: ProviderOrigin::Linked,
@@ -1399,11 +1404,14 @@ mod tests {
         let settled = negotiate_backend_provider(&envelope).expect("valid function envelope");
         assert_eq!(settled.len(), 4);
         for item in &settled[..3] {
-            assert!(matches!(item.disposition, Disposition::Supported { .. }));
+            assert!(matches!(
+                item.disposition,
+                SettlementDisposition::Supported { .. }
+            ));
         }
         assert!(matches!(
             settled[3].disposition,
-            Disposition::InvalidRequest { .. }
+            SettlementDisposition::InvalidRequest { .. }
         ));
         assert_eq!(
             crate::oracle::function::take_function_preflight_graph_visits(),
@@ -1457,9 +1465,9 @@ mod tests {
                     bounds: Vec::new(),
                 }),
                 named_backend: None,
-                candidates: Candidates::Set(vec![Candidate {
-                    identity: "kani".to_owned(),
-                }]),
+                candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                    "kani",
+                ))]),
                 kani_form: Some(KaniForm::OutsideSet {
                     package: std::sync::Arc::clone(package),
                     node_id,
@@ -1469,7 +1477,7 @@ mod tests {
         let envelope = BackendProviderEnvelope {
             contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
             capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
-            manifest: vec![BackendDescriptor {
+            manifest: vec![crate::negotiation_descriptor! {
                 identity: "kani".to_owned(),
                 advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
                 origin: ProviderOrigin::Linked,
@@ -1492,7 +1500,7 @@ mod tests {
         let refused_forms = settled
             .iter()
             .map(|item| match &item.disposition {
-                Disposition::Unsupported {
+                SettlementDisposition::Unsupported {
                     cause: Cause::UnsupportedKaniForm { form, backend },
                 } if backend == "kani" && form.family == KaniFormFamily::OutsideSet => {
                     form.operation_identity.as_deref()
@@ -1698,9 +1706,10 @@ mod tests {
                 matches!(
                     backend,
                     Some(crate::routed::capability::ItemSettlement {
-                        disposition: crate::routed::vocabulary::Disposition::InvalidRequest {
-                            cause: crate::routed::vocabulary::Cause::AbsentKind,
-                        },
+                        disposition:
+                            crate::routed::vocabulary::SettlementDisposition::InvalidRequest {
+                                cause: crate::routed::vocabulary::Cause::AbsentKind,
+                            },
                         ..
                     })
                 ),
@@ -1728,7 +1737,7 @@ mod tests {
             ContractFeatureRecordV1::InvalidInput { node_id } if *node_id == absent
         ));
         assert!(settled[1].admitted.occurrences.is_empty());
-        let process = BackendDescriptor {
+        let process = crate::negotiation_descriptor! {
             identity: "context-test-process".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Process,
@@ -1743,9 +1752,9 @@ mod tests {
                 RoutedGenerationItem::from_descriptor(
                     request_index,
                     node_id,
-                    Candidate {
-                        identity: process.identity.clone(),
-                    },
+                    Candidate::new(fsl_foundation::BackendId::new(
+                        process.identity().to_owned(),
+                    )),
                     &process,
                 )
                 .expect("process route")
@@ -1952,7 +1961,7 @@ mod tests {
                     &requested[0]
                 )
             );
-            let descriptor = BackendDescriptor {
+            let descriptor = crate::negotiation_descriptor! {
                 identity: "kani".to_owned(),
                 advertised: Vec::new(),
                 origin: ProviderOrigin::Linked,
@@ -1967,9 +1976,7 @@ mod tests {
                     RoutedGenerationItem::from_descriptor(
                         index,
                         node_id,
-                        Candidate {
-                            identity: "kani".to_owned(),
-                        },
+                        Candidate::new(fsl_foundation::BackendId::new("kani")),
                         &descriptor,
                     )
                     .expect("linked Kani route")
@@ -2310,7 +2317,7 @@ mod tests {
             crate::routed::capability::negotiate_backend_provider(&BackendProviderEnvelope {
                 contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
                 capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
-                manifest: vec![BackendDescriptor {
+                manifest: vec![crate::negotiation_descriptor! {
                     identity: "kani".to_owned(),
                     advertised: vec![(
                         crate::routed::vocabulary::CapabilityKind::ValueValidity,
@@ -2332,9 +2339,9 @@ mod tests {
                         bounds: Vec::new(),
                     }),
                     named_backend: None,
-                    candidates: Candidates::Set(vec![Candidate {
-                        identity: "kani".to_owned(),
-                    }]),
+                    candidates: Candidates::Set(vec![Candidate::new(
+                        fsl_foundation::BackendId::new("kani"),
+                    )]),
                     kani_form: Some(crate::routed::capability::KaniForm::V2ScalarClaim {
                         package: std::sync::Arc::new(source.clone()),
                         contract: admitted.clone(),
@@ -2353,7 +2360,7 @@ mod tests {
             assert!(
                 matches!(
                     settle(&checked, positions.to_vec(), request_index),
-                    crate::routed::vocabulary::Disposition::Supported { .. }
+                    crate::routed::vocabulary::SettlementDisposition::Supported { .. }
                 ),
                 "selected occurrence {request_index} must settle"
             );
@@ -2367,7 +2374,7 @@ mod tests {
         }
         assert!(matches!(
             settle(&checked, missing, 1),
-            crate::routed::vocabulary::Disposition::InvalidRequest {
+            crate::routed::vocabulary::SettlementDisposition::InvalidRequest {
                 cause: crate::routed::vocabulary::Cause::KaniFormInvalid {
                     refusal:
                         crate::kani::generate::outcome::InvalidObligationItem::ScalarResultMissing,
@@ -2387,7 +2394,7 @@ mod tests {
         }
         assert!(matches!(
             settle(&checked, cross_context.clone(), 1),
-            crate::routed::vocabulary::Disposition::InvalidRequest {
+            crate::routed::vocabulary::SettlementDisposition::InvalidRequest {
                 cause: crate::routed::vocabulary::Cause::KaniFormInvalid {
                     refusal:
                         crate::kani::generate::outcome::InvalidObligationItem::ScalarContextMismatch,
@@ -2397,12 +2404,12 @@ mod tests {
         ));
         assert!(matches!(
             settle(&checked, cross_context.clone(), 0),
-            crate::routed::vocabulary::Disposition::Supported { .. }
+            crate::routed::vocabulary::SettlementDisposition::Supported { .. }
         ));
         let foreign_checked = admitted_named_source("foreign-items", SOURCE);
         assert!(matches!(
             settle(&foreign_checked, positions.to_vec(), 0),
-            crate::routed::vocabulary::Disposition::InvalidRequest {
+            crate::routed::vocabulary::SettlementDisposition::InvalidRequest {
                 cause: crate::routed::vocabulary::Cause::KaniFormInvalid {
                     refusal:
                         crate::kani::generate::outcome::InvalidObligationItem::ScalarSourceMismatch,
@@ -2420,7 +2427,7 @@ mod tests {
         }
         assert!(matches!(
             settle(&checked, absent_application, 0),
-            crate::routed::vocabulary::Disposition::InvalidRequest {
+            crate::routed::vocabulary::SettlementDisposition::InvalidRequest {
                 cause: crate::routed::vocabulary::Cause::KaniFormInvalid {
                     refusal:
                         crate::kani::generate::outcome::InvalidObligationItem::ScalarContextMismatch,
@@ -2449,7 +2456,7 @@ mod tests {
         }
         assert!(matches!(
             settle(&checked, foreign_conversion, 0),
-            crate::routed::vocabulary::Disposition::InvalidRequest {
+            crate::routed::vocabulary::SettlementDisposition::InvalidRequest {
                 cause: crate::routed::vocabulary::Cause::KaniFormInvalid {
                     refusal:
                         crate::kani::generate::outcome::InvalidObligationItem::ScalarContextMismatch,
@@ -2461,14 +2468,14 @@ mod tests {
         missing_root.remove(1);
         assert!(matches!(
             settle(&checked, missing_root, 0),
-            crate::routed::vocabulary::Disposition::InvalidRequest {
+            crate::routed::vocabulary::SettlementDisposition::InvalidRequest {
                 cause: crate::routed::vocabulary::Cause::KaniFormInvalid {
                     refusal: crate::kani::generate::outcome::InvalidObligationItem::ScalarPositionMismatch,
                     ..
                 }
             }
         ));
-        let descriptor = BackendDescriptor {
+        let descriptor = crate::negotiation_descriptor! {
             identity: "kani".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Linked,
@@ -2486,9 +2493,7 @@ mod tests {
         let route_after_excluded = RoutedGenerationItem::from_descriptor(
             2,
             add.clone(),
-            Candidate {
-                identity: "kani".to_owned(),
-            },
+            Candidate::new(fsl_foundation::BackendId::new("kani")),
             &descriptor,
         )
         .expect("Kani route")
@@ -2521,9 +2526,7 @@ mod tests {
                 RoutedGenerationItem::from_descriptor(
                     request_index,
                     add.clone(),
-                    Candidate {
-                        identity: "kani".to_owned(),
-                    },
+                    Candidate::new(fsl_foundation::BackendId::new("kani")),
                     &descriptor,
                 )
                 .expect("linked Kani route")
@@ -3412,7 +3415,7 @@ mod tests {
         );
         assert_eq!(scalar.claim_map.items[0].node_id, unbounded);
         assert!(!scalar.artifacts[1].contents.contains("pub fn oracle_"));
-        let kani = BackendDescriptor {
+        let kani = crate::negotiation_descriptor! {
             identity: "kani".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Linked,
@@ -3423,9 +3426,7 @@ mod tests {
         let routed = [RoutedGenerationItem::from_descriptor(
             3,
             unbounded,
-            Candidate {
-                identity: "kani".to_owned(),
-            },
+            Candidate::new(fsl_foundation::BackendId::new("kani")),
             &kani,
         )
         .expect("linked Kani route")
@@ -3897,9 +3898,9 @@ mod tests {
         BackendProviderEnvelope {
             contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
             capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
-            manifest: vec![BackendDescriptor {
+            manifest: vec![crate::negotiation_descriptor! {
                 identity: "temporal-engine".to_owned(),
-                advertised,
+                advertised: advertised,
                 origin: ProviderOrigin::Linked,
                 profile: Default::default(),
                 domains: None,
@@ -3914,9 +3915,9 @@ mod tests {
                     bounds: Vec::new(),
                 }),
                 named_backend: None,
-                candidates: Candidates::Set(vec![Candidate {
-                    identity: "temporal-engine".to_owned(),
-                }]),
+                candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                    "temporal-engine",
+                ))]),
                 kani_form: Some(KaniForm::OutsideSet {
                     package: std::sync::Arc::new(package.clone()),
                     node_id: clause.clone(),
@@ -3985,7 +3986,7 @@ mod tests {
         };
         assert_eq!(
             settled.backend.as_ref().map(|backend| &backend.disposition),
-            Some(&Disposition::Supported {
+            Some(&SettlementDisposition::Supported {
                 backend: "temporal-engine".to_owned()
             })
         );
@@ -4009,7 +4010,10 @@ mod tests {
         assert!(
             matches!(
                 refusal,
-                Some(Disposition::Unsupported { .. } | Disposition::InvalidRequest { .. })
+                Some(
+                    SettlementDisposition::Unsupported { .. }
+                        | SettlementDisposition::InvalidRequest { .. }
+                )
             ),
             "{refusal:?}"
         );
@@ -4040,12 +4044,14 @@ mod tests {
     }
 
     /// Settles one Kani item under `form` through the public negotiation entry.
-    fn settle_value_clause_form(form: KaniForm) -> crate::routed::vocabulary::Disposition {
+    fn settle_value_clause_form(
+        form: KaniForm,
+    ) -> crate::routed::vocabulary::SettlementDisposition {
         use crate::routed::vocabulary::{CapabilityKind as Kind, ExtentClassification, Mode};
         crate::routed::capability::negotiate_backend_provider(&BackendProviderEnvelope {
             contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
             capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
-            manifest: vec![BackendDescriptor {
+            manifest: vec![crate::negotiation_descriptor! {
                 identity: "kani".to_owned(),
                 advertised: vec![(Kind::ValueValidity, Mode::Bounded)],
                 origin: ProviderOrigin::Linked,
@@ -4062,9 +4068,9 @@ mod tests {
                     bounds: Vec::new(),
                 }),
                 named_backend: None,
-                candidates: Candidates::Set(vec![Candidate {
-                    identity: "kani".to_owned(),
-                }]),
+                candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
+                    "kani",
+                ))]),
                 kani_form: Some(form),
                 requirements: Default::default(),
             }],
@@ -4088,10 +4094,10 @@ mod tests {
     }
 
     fn invalid_form_refusal(
-        disposition: crate::routed::vocabulary::Disposition,
+        disposition: crate::routed::vocabulary::SettlementDisposition,
     ) -> crate::kani::generate::outcome::InvalidObligationItem {
         match disposition {
-            Disposition::InvalidRequest {
+            SettlementDisposition::InvalidRequest {
                 cause: Cause::KaniFormInvalid { refusal, .. },
             } => refusal,
             other => panic!("expected KaniFormInvalid: {other:?}"),
@@ -4123,7 +4129,7 @@ mod tests {
             occurrence.ordinal,
         ));
         match disposition {
-            Disposition::Unsupported {
+            SettlementDisposition::Unsupported {
                 cause:
                     Cause::KaniFormRefused {
                         form,
@@ -4326,10 +4332,16 @@ mod tests {
             &clause,
             vec![(CapabilityKind::TemporalSatisfaction, Mode::Bounded)],
         );
-        envelope.manifest[0].identity = "kani".to_owned();
-        envelope.items[0].candidates = Candidates::Set(vec![Candidate {
+        envelope.manifest[0] = crate::negotiation_descriptor! {
             identity: "kani".to_owned(),
-        }]);
+            advertised: vec![(CapabilityKind::TemporalSatisfaction, Mode::Bounded)],
+            origin: ProviderOrigin::Linked,
+            profile: Default::default(),
+            domains: None,
+            bounds: None,
+        };
+        envelope.items[0].candidates =
+            Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new("kani"))]);
         envelope.items[0].kani_form = Some(KaniForm::V2ScalarClaim {
             package: std::sync::Arc::new(checked.clone()),
             contract: Box::new((*admitted).clone()),
@@ -4344,7 +4356,7 @@ mod tests {
             .as_ref()
             .map(|backend| &backend.disposition);
         match disposition {
-            Some(Disposition::Unsupported {
+            Some(SettlementDisposition::Unsupported {
                 cause:
                     Cause::KaniFormRefused {
                         refusal:
@@ -4426,10 +4438,10 @@ mod tests {
             ("kani", ProviderOrigin::Linked),
             ("temporal-process", ProviderOrigin::Process),
         ] {
-            let descriptor = BackendDescriptor {
+            let descriptor = crate::negotiation_descriptor! {
                 identity: identity.to_owned(),
                 advertised: vec![(CapabilityKind::TemporalSatisfaction, Mode::Bounded)],
-                origin,
+                origin: origin,
                 profile: Default::default(),
                 domains: None,
                 bounds: None,
@@ -4437,9 +4449,7 @@ mod tests {
             let item = RoutedGenerationItem::from_descriptor(
                 0,
                 clause.clone(),
-                Candidate {
-                    identity: identity.to_owned(),
-                },
+                Candidate::new(fsl_foundation::BackendId::new(identity)),
                 &descriptor,
             )
             .expect("routed item")

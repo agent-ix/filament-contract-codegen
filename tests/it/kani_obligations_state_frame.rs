@@ -59,7 +59,8 @@ use fsl_package::ObligationIdentity;
 use fsl_replay::{
     CallSiteRefusal, DisagreementCause, FrameChange, FrameIdentityMismatch, Identifier,
     InconclusiveCause, OccurrenceKey, OperationSite, Origin, QualifiedName, ReplayRefusal,
-    ReplayResult, ReplaySource, Role, TerminalValue, Verdict, WitnessSettlement,
+    ReplayResult, ReplayResultVerdict as Verdict, ReplaySource, Role, TerminalValue,
+    WitnessSettlement,
 };
 use ix_trace_rs::trace;
 use native_twin::{

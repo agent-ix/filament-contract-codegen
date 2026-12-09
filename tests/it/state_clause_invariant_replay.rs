@@ -693,7 +693,7 @@ fn tc_035_invariant_is_selected_by_its_declared_name() {
                     .replay_target
                     .state_clause
                     .as_ref()
-                    .map(ToString::to_string),
+                    .map(fsl_foundation::QualifiedName::render_double_colon),
                 Some(clause.to_owned())
             );
             assert_eq!(replay.packet.clause_node, Some(site.node.clone()));

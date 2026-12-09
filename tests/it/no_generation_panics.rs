@@ -9,9 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use filament_contract_codegen::{
-    negotiate_kani_obligations, CapabilityKind, Cause, ClaimDisposition, Disposition,
-    ItemSettlement, KaniObligationOutcome, KaniObligationRequest, ObligationDisposition,
-    ObligationItem, UnsupportedObligation,
+    negotiate_kani_obligations, CapabilityKind, Cause, ClaimDisposition, ItemSettlement,
+    KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
+    SettlementDisposition, UnsupportedObligation,
 };
 use filament_contract_model::CheckedNodeId;
 use ix_trace_rs::trace;
@@ -582,7 +582,7 @@ fn tc_042_ac3_an_unsupported_settlement_warns_only_for_an_unsupported_projection
     let settle = |cause: Cause| ItemSettlement {
         request_index: 0,
         kind: Some(CapabilityKind::Refinement),
-        disposition: Disposition::Unsupported { cause },
+        disposition: SettlementDisposition::Unsupported { cause },
     };
     let invalid = [
         Cause::AbsentKind,

@@ -6,8 +6,8 @@
 
 use crate::common::proof_ceilings::proof_ceilings;
 use filament_contract_codegen::{
-    generate_routed, routed_contract_lowering_profile, BackendDescriptor, Candidate,
-    ClaimDisposition, ContractDriverResultSelection, ContractRequestPosition, GeneratedScalarClaim,
+    generate_routed, routed_contract_lowering_profile, Candidate, ClaimDisposition,
+    ContractDriverResultSelection, ContractRequestPosition, GeneratedScalarClaim,
     GenerationContexts, KaniGenerationContext, KindOutput, ProviderOrigin, RoutedGenerationItem,
 };
 use filament_contract_model::{
@@ -139,10 +139,8 @@ fn assert_generated(
     let route = RoutedGenerationItem::from_descriptor(
         0,
         node.node_id.clone(),
-        Candidate {
-            identity: "kani".to_owned(),
-        },
-        &BackendDescriptor {
+        Candidate::new(fsl_foundation::BackendId::new("kani")),
+        &negotiation_descriptor! {
             identity: "kani".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Linked,
