@@ -1,0 +1,3 @@
+# Initial origin inventory and shrink-only active baseline.
+# kind: file or function; file identity is `-`, function identity is name#ordinal.
+# format: section<TAB>kind<TAB>workspace-path<TAB>identity<TAB>maximum-lines

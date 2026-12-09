@@ -275,8 +275,12 @@ use-remote:
 
 .NOTPARALLEL: ci
 .PHONY: ci
-ci: fspec-preflight
+ci: fspec-preflight size-ratchet
 	$(MAKE) -j1 fmt-check spec lint msrv deny rustdoc test
+
+.PHONY: size-ratchet
+size-ratchet:
+	cargo test --locked --test it size_ratchet -- --ignored --test-threads=4
 
 # =============================================================================
 # Documentation figures
