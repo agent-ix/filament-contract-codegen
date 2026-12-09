@@ -546,6 +546,26 @@ pub enum SettlementDisposition {
     },
 }
 
+/// Project Codegen's cause-preserving negotiation result to the FSL routing
+/// disposition consumed after negotiation.
+///
+/// The richer causes stay in Codegen; routing receives only the disposition
+/// and, for `supported`, the shared candidate identity.
+impl From<SettlementDisposition> for fsl_route::routing::RouteDisposition {
+    fn from(disposition: SettlementDisposition) -> Self {
+        use fsl_route::routing::RouteDisposition;
+
+        match disposition {
+            SettlementDisposition::Supported { backend } => {
+                RouteDisposition::Supported(Candidate::new(fsl_foundation::BackendId::new(backend)))
+            }
+            SettlementDisposition::RequiresBound { .. } => RouteDisposition::RequiresBound,
+            SettlementDisposition::Unsupported { .. } => RouteDisposition::Unsupported,
+            SettlementDisposition::InvalidRequest { .. } => RouteDisposition::InvalidRequest,
+        }
+    }
+}
+
 /// The dynamics a backend decides (FSpec FR-193 "Routing a hybrid item").
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
