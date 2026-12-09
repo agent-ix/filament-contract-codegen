@@ -1,0 +1,536 @@
+//! CG-owned solver execution evidence for FSL-authored SMT queries (FR-045).
+//!
+//! This module classifies only the producer's two associated solver records.
+//! FSL owns the query encoder, inductive method outcome and terminal record.
+
+use std::{
+    ffi::OsString,
+    fmt,
+    num::NonZeroU64,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use filament_exact::Cancel;
+use ix_trace_rs::implements;
+
+use filament_process_runner::process::{
+    run_bounded_process, ProcessError, ProcessOutcome, ProcessRequest, ProcessRun,
+};
+
+pub use crate::replay::SolverStatus;
+pub use filament_process_runner::process::ProcessLimits;
+
+pub mod scalar;
+pub mod temporal;
+pub mod z3;
+
+/// The exact FSL-owned selection and query bytes requested by the caller.
+///
+/// The caller supplies authoritative identity types for product, item,
+/// instance and query kind. CG retains them without deriving or hashing an
+/// identity. The selected depth is nonzero and the exact bytes are retained.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuerySelection<Product, Item, Instance, Kind> {
+    /// The selected HP-2 product identity.
+    pub product: Product,
+    /// The selected safety item identity.
+    pub item: Item,
+    /// The selected object-parameter instance identity.
+    pub instance: Instance,
+    /// Induction depth in joint steps.
+    pub depth: std::num::NonZeroU64,
+    /// FSL's base or step query kind.
+    pub kind: Kind,
+    /// The exact FSL-authored query bytes sent to the solver.
+    pub query_bytes: Vec<u8>,
+}
+
+/// A FSL selection paired with CG's distinct process-attempt identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueryAssociation<Product, Item, Instance, Kind> {
+    /// The FSL-owned selection sent to the solver.
+    pub selection: QuerySelection<Product, Item, Instance, Kind>,
+    attempt: NonZeroU64,
+}
+
+impl<Product, Item, Instance, Kind> QueryAssociation<Product, Item, Instance, Kind> {
+    /// Return the CG-assigned identity of this invocation.
+    #[must_use]
+    pub fn attempt(&self) -> NonZeroU64 {
+        self.attempt
+    }
+}
+
+/// One solver response paired with its FSL-supplied query association.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueryRun<Product, Item, Instance, Kind> {
+    /// Exact selection and CG-assigned attempt for this invocation.
+    pub association: QueryAssociation<Product, Item, Instance, Kind>,
+    /// The solver response or typed non-success.
+    pub status: SolverStatus,
+}
+
+/// The selected child invocation and its associated, interpreted response.
+///
+/// The process record keeps the actual executable, arguments, limits, completion
+/// and bounded raw streams. The association keeps the exact FSL query bytes.
+#[derive(Debug)]
+pub struct SolverExecution<Product, Item, Instance, Kind> {
+    /// The typed query identity and non-proof or response status.
+    query: QueryRun<Product, Item, Instance, Kind>,
+    /// The exact owned child invocation record.
+    process: ProcessRun,
+}
+
+impl<Product, Item, Instance, Kind> SolverExecution<Product, Item, Instance, Kind> {
+    /// Return the CG-authenticated query identity and solver status.
+    #[must_use]
+    pub fn query(&self) -> &QueryRun<Product, Item, Instance, Kind> {
+        &self.query
+    }
+
+    /// Return the selected invocation and actual bounded process result.
+    #[must_use]
+    pub fn process(&self) -> &ProcessRun {
+        &self.process
+    }
+}
+
+/// Why CG could not produce an authenticated solver execution record.
+#[derive(Debug)]
+pub enum SolverRunError {
+    /// The process-wide attempt counter cannot issue another distinct identity.
+    AttemptExhausted,
+    /// The bounded child mechanism failed before a trustworthy process result.
+    Process(ProcessError),
+}
+
+impl fmt::Display for SolverRunError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AttemptExhausted => write!(formatter, "solver attempt identities exhausted"),
+            Self::Process(error) => write!(formatter, "solver process: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for SolverRunError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::AttemptExhausted => None,
+            Self::Process(error) => Some(error),
+        }
+    }
+}
+
+impl From<ProcessError> for SolverRunError {
+    fn from(error: ProcessError) -> Self {
+        Self::Process(error)
+    }
+}
+
+// Only uniqueness is published. No process result is synchronized through this counter.
+static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+
+fn next_attempt() -> Result<NonZeroU64, SolverRunError> {
+    let value = NEXT_ATTEMPT
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            value.checked_add(1)
+        })
+        .map_err(|_| SolverRunError::AttemptExhausted)?;
+    NonZeroU64::new(value).ok_or(SolverRunError::AttemptExhausted)
+}
+
+/// Invoke the selected solver directly for exactly one FSL-authored query.
+///
+/// This records a solver response; it never constructs a FSL outcome.
+#[implements("FR-045-AC-3")]
+pub fn run_solver_query<Product, Item, Instance, Kind>(
+    selection: QuerySelection<Product, Item, Instance, Kind>,
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    limits: ProcessLimits,
+    cancel: Cancel,
+) -> Result<SolverExecution<Product, Item, Instance, Kind>, SolverRunError> {
+    let association = QueryAssociation {
+        selection,
+        attempt: next_attempt()?,
+    };
+    let (status, process) = run_query_bytes(
+        &association.selection.query_bytes,
+        executable,
+        arguments,
+        limits,
+        cancel,
+    )?;
+    Ok(SolverExecution {
+        query: QueryRun {
+            association,
+            status,
+        },
+        process,
+    })
+}
+
+/// Run one exact FSL query through the common bounded child and status parser.
+/// Scalar and temporal selections share this invocation path and its limits.
+#[implements("FR-045-AC-3", "FR-058-AC-3", "FR-058-AC-5")]
+pub(super) fn run_query_bytes(
+    query_bytes: &[u8],
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    limits: ProcessLimits,
+    cancel: Cancel,
+) -> Result<(SolverStatus, ProcessRun), SolverRunError> {
+    let process = if query_bytes.len() > limits.input_bytes.get() {
+        ProcessRun {
+            executable,
+            arguments,
+            limits,
+            started: false,
+            stdout: None,
+            stderr: None,
+            outcome: ProcessOutcome::InputOverLimit,
+        }
+    } else {
+        run_bounded_process(ProcessRequest {
+            executable,
+            arguments,
+            stdin: query_bytes.to_vec(),
+            limits,
+            cancel,
+        })?
+    };
+    let status = match &process.outcome {
+        ProcessOutcome::MissingTool => SolverStatus::MissingTool,
+        ProcessOutcome::InputOverLimit => SolverStatus::StoppedAtInputLimit,
+        ProcessOutcome::TimedOut => SolverStatus::StoppedAtWallClockLimit,
+        ProcessOutcome::OutputOverLimit { .. } => SolverStatus::StoppedAtOutputLimit,
+        ProcessOutcome::MemoryLimitExceeded => SolverStatus::StoppedAtMemoryLimit,
+        ProcessOutcome::MemoryObservationFailed { .. } => SolverStatus::ProcessFailed,
+        ProcessOutcome::Cancelled { .. } => SolverStatus::Cancelled,
+        ProcessOutcome::Completed { success: true, .. } => process
+            .stdout
+            .as_deref()
+            .map_or(SolverStatus::MalformedResponse, parse_solver_status),
+        ProcessOutcome::Completed { success: false, .. }
+        | ProcessOutcome::OutputUnread { .. }
+        | ProcessOutcome::InputUnread { .. } => SolverStatus::ProcessFailed,
+    };
+    Ok((status, process))
+}
+
+fn parse_solver_status(stdout: &[u8]) -> SolverStatus {
+    let Some((status, tail)) = status_and_tail(stdout) else {
+        return SolverStatus::MalformedResponse;
+    };
+    if valid_solver_tail(tail) {
+        status
+    } else {
+        SolverStatus::MalformedResponse
+    }
+}
+
+fn status_and_tail(stdout: &[u8]) -> Option<(SolverStatus, &[u8])> {
+    let mut offset = 0;
+    for line in stdout.split_inclusive(|byte| *byte == b'\n') {
+        offset += line.len();
+        let line = line.trim_ascii();
+        if line.is_empty() || line.starts_with(b";") || line == b"success" {
+            continue;
+        }
+        let status = match line {
+            b"sat" => SolverStatus::Sat,
+            b"unsat" => SolverStatus::Unsat,
+            b"unknown" => SolverStatus::Unknown,
+            _ => return None,
+        };
+        return Some((status, &stdout[offset..]));
+    }
+    None
+}
+
+// cvc5 dumps one outer list after the result. Remove only its delimiters;
+// the bytes of its Alethe commands stay unchanged for FSL's checker.
+pub(super) fn captured_alethe_proof(stdout: &[u8]) -> Result<Option<&[u8]>, SolverStatus> {
+    let Some((status, tail)) = status_and_tail(stdout) else {
+        return Err(SolverStatus::MalformedResponse);
+    };
+    if status != SolverStatus::Unsat {
+        return Ok(None);
+    }
+    let mut index = 0;
+    while tail.get(index).is_some_and(u8::is_ascii_whitespace) {
+        index += 1;
+    }
+    if index == tail.len() {
+        return Ok(None);
+    }
+    if tail[index] != b'(' {
+        return Err(SolverStatus::MalformedResponse);
+    }
+    let end = sexpr_end(tail, index).ok_or(SolverStatus::MalformedResponse)?;
+    if !tail[end..].trim_ascii().is_empty() {
+        return Err(SolverStatus::MalformedResponse);
+    }
+    let proof = &tail[index + 1..end - 1];
+    if !valid_proof_commands(proof) {
+        return Err(SolverStatus::MalformedResponse);
+    }
+    Ok(Some(proof))
+}
+
+fn valid_proof_commands(proof: &[u8]) -> bool {
+    let mut index = 0;
+    while index < proof.len() {
+        match proof[index] {
+            byte if byte.is_ascii_whitespace() => index += 1,
+            b';' => {
+                while index < proof.len() && proof[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'(' => {
+                if solver_error_head(&proof[index..]) {
+                    return false;
+                }
+                let Some(end) = sexpr_end(proof, index) else {
+                    return false;
+                };
+                index = end;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+// Model and proof output is retained raw. Only its outer SMT-LIB response
+// framing is checked: comments, success notices and balanced S-expressions.
+fn valid_solver_tail(bytes: &[u8]) -> bool {
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            byte if byte.is_ascii_whitespace() => index += 1,
+            b';' => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b's' if bytes[index..].starts_with(b"success")
+                && bytes.get(index + 7).is_none_or(u8::is_ascii_whitespace) =>
+            {
+                index += 7;
+            }
+            b'(' => {
+                if solver_error_head(&bytes[index..]) {
+                    return false;
+                }
+                let Some(end) = sexpr_end(bytes, index) else {
+                    return false;
+                };
+                index = end;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn solver_error_head(bytes: &[u8]) -> bool {
+    let after_open = bytes[1..].trim_ascii_start();
+    after_open.starts_with(b"error")
+        && after_open
+            .get(5)
+            .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b')')
+}
+
+fn sexpr_end(bytes: &[u8], start: usize) -> Option<usize> {
+    enum Quote {
+        Plain,
+        String,
+        Symbol,
+        Comment,
+    }
+    let mut depth = 0usize;
+    let mut quote = Quote::Plain;
+    let mut index = start;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Quote::Plain => match byte {
+                b'(' => depth = depth.checked_add(1)?,
+                b')' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(index + 1);
+                    }
+                }
+                b'"' => quote = Quote::String,
+                b'|' => quote = Quote::Symbol,
+                b';' => quote = Quote::Comment,
+                _ => {}
+            },
+            Quote::String if byte == b'"' => {
+                if bytes.get(index + 1) == Some(&b'"') {
+                    index += 1;
+                } else {
+                    quote = Quote::Plain;
+                }
+            }
+            Quote::Symbol if byte == b'\\' => index += 1,
+            Quote::Symbol if byte == b'|' => quote = Quote::Plain,
+            Quote::Comment if byte == b'\n' => quote = Quote::Plain,
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// CG's assessment of a base/step pair as run evidence only.
+///
+/// This is not a FSL method outcome or terminal settlement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairEvidence {
+    /// Both correctly associated solver responses were `unsat`.
+    InductionEligible,
+    /// A base `sat` can only be a candidate for FSL reconstruction and replay.
+    BaseSatCandidate,
+    /// A `sat` step does not close induction after an `unsat` base.
+    StepSatNotClosed,
+    /// A response came from another query, item, product, instance or depth.
+    AssociationMismatch,
+    /// A required response is absent.
+    MissingResponse,
+    /// The pair has the retained non-proof solver disposition.
+    NonProof(SolverStatus),
+}
+
+/// Classify one base/step pair without manufacturing FSL-owned outcomes.
+///
+/// The expected associations include the exact bytes and query kind. The
+/// FSL-facing caller supplies each identity type. A response from another
+/// run cannot complete this pair, even if its solver status is `unsat`.
+#[must_use]
+pub fn classify_pair<Product: Eq, Item: Eq, Instance: Eq, Kind: Eq>(
+    expected_base: &QueryAssociation<Product, Item, Instance, Kind>,
+    expected_step: &QueryAssociation<Product, Item, Instance, Kind>,
+    base: Option<&SolverExecution<Product, Item, Instance, Kind>>,
+    step: Option<&SolverExecution<Product, Item, Instance, Kind>>,
+) -> PairEvidence {
+    let (Some(base), Some(step)) = (base, step) else {
+        return PairEvidence::MissingResponse;
+    };
+    if expected_base.attempt == expected_step.attempt
+        || expected_base.selection.kind == expected_step.selection.kind
+        || &base.query.association != expected_base
+        || &step.query.association != expected_step
+    {
+        return PairEvidence::AssociationMismatch;
+    }
+    for execution in [base, step] {
+        if matches!(
+            execution.query.status,
+            SolverStatus::Sat | SolverStatus::Unsat | SolverStatus::Unknown
+        ) && (!execution.process.started
+            || !matches!(
+                execution.process.outcome,
+                ProcessOutcome::Completed { success: true, .. }
+            ))
+        {
+            return PairEvidence::NonProof(SolverStatus::ProcessFailed);
+        }
+    }
+    for status in [base.query.status, step.query.status] {
+        if matches!(
+            status,
+            SolverStatus::Unknown
+                | SolverStatus::MissingTool
+                | SolverStatus::StoppedAtInputLimit
+                | SolverStatus::StoppedAtWallClockLimit
+                | SolverStatus::StoppedAtOutputLimit
+                | SolverStatus::StoppedAtMemoryLimit
+                | SolverStatus::MalformedResponse
+                | SolverStatus::ProcessFailed
+                | SolverStatus::Cancelled
+        ) {
+            return PairEvidence::NonProof(status);
+        }
+    }
+    match (base.query.status, step.query.status) {
+        (SolverStatus::Unsat, SolverStatus::Unsat) => PairEvidence::InductionEligible,
+        (SolverStatus::Sat, _) => PairEvidence::BaseSatCandidate,
+        (SolverStatus::Unsat, SolverStatus::Sat) => PairEvidence::StepSatNotClosed,
+        (other, _) if other != SolverStatus::Unsat => PairEvidence::NonProof(other),
+        (_, other) => PairEvidence::NonProof(other),
+    }
+}
+
+#[cfg(test)]
+mod pair_tests;
+
+#[cfg(test)]
+mod proof_tests {
+    use ix_trace_rs::trace;
+
+    use super::{captured_alethe_proof, parse_solver_status, SolverStatus};
+
+    #[trace("TC-059")]
+    #[test]
+    fn completed_unsat_stdout_unwraps_one_proof_list_without_changing_commands() {
+        let response = b"success\nunsat\n(\n(assume a0 true)\n(step s0 (cl) :rule resolution)\n)\n";
+        assert_eq!(parse_solver_status(response), SolverStatus::Unsat);
+        assert_eq!(
+            captured_alethe_proof(response),
+            Ok(Some(
+                b"\n(assume a0 true)\n(step s0 (cl) :rule resolution)\n".as_slice()
+            ))
+        );
+        assert_eq!(
+            captured_alethe_proof(b"unsat\n()"),
+            Ok(Some(b"".as_slice()))
+        );
+    }
+
+    #[trace("TC-059", "FR-045-AC-7")]
+    #[test]
+    fn absent_or_ambiguous_proof_tail_is_not_proof_evidence() {
+        assert_eq!(captured_alethe_proof(b"unsat\n"), Ok(None));
+        assert_eq!(captured_alethe_proof(b"unknown\n"), Ok(None));
+        for response in [
+            b"unsat\nsat\n".as_slice(),
+            b"unsat\n(error \"failure\")\n",
+            b"unsat\n((step s0 (cl) :rule resolution)",
+            b"unsat\n((step s0 (cl) :rule resolution)) trailing",
+            b"unsat\nsuccess\n",
+            b"unsat\n(step s0 (cl) :rule resolution)",
+            b"unsat\n((step s0 (cl) :rule resolution))((step s1 (cl) :rule resolution))",
+        ] {
+            assert_eq!(
+                captured_alethe_proof(response),
+                Err(SolverStatus::MalformedResponse)
+            );
+        }
+        for response in [
+            b"unsat\nsat\n".as_slice(),
+            b"unsat\n(error \"failure\")\n",
+            b"unsat\n(step s0 (cl) :rule resolution",
+            b"unsat\n(step s0 (cl) :rule resolution) trailing",
+        ] {
+            assert_eq!(
+                parse_solver_status(response),
+                SolverStatus::MalformedResponse
+            );
+        }
+        assert_eq!(
+            parse_solver_status(b"unsat\nsuccess\n"),
+            SolverStatus::Unsat
+        );
+    }
+}
+
+pub mod refinement;
+/// Production preparation and execution of FSL-owned refinement queries.
+pub mod refinement_driver;

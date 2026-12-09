@@ -44,28 +44,24 @@ mod kani_terminal_private;
 // The leaf directory: artifact, diagnostic, identity, profile and source-map.
 // `core` here is this crate's own layout module (the AD names the directory `core/`). In this
 // file it shadows the extern `core` crate, so `crate::core::` is the explicit spelling.
-mod core;
-// The Kani subsystem.
-mod kani;
+pub use filament_codegen_core::core;
+pub use filament_codegen_core::publication;
+/// Kani harness generation, execution, and output reading.
+pub mod kani {
+    pub use filament_codegen_kani_gen::kani::{abi, census, generate, identity, tractability};
+    pub use filament_codegen_kani_run::kani::{classify, output, run, terminal};
+}
 // The oracle subsystem and its canonical operation catalog path.
-pub mod oracle;
+pub use filament_codegen_oracle::oracle;
 // The publication subsystem.
-mod publication;
+
 // Shared bounded child execution for proof backends and SMT solvers.
-pub use kani::run::process;
+pub use filament_codegen_kani_run::kani::run::process;
 // The routed subsystem.
-mod routed;
+pub use filament_codegen_routed::routed;
 // CG-owned solver run evidence, implemented in the routed subsystem.
 pub use routed::smt;
 // One caller-owned default parser context for this process entry point.
-static CALL_SITE_CONTEXT: std::sync::OnceLock<crate::replay::CallSiteContext> =
-    std::sync::OnceLock::new();
-
-/// Returns the replay parser context reused by this process entry point.
-#[implements("NFR-141-AC-10")]
-pub(crate) fn call_site_context() -> &'static crate::replay::CallSiteContext {
-    CALL_SITE_CONTEXT.get_or_init(crate::replay::CallSiteContext::new)
-}
 
 /// Returns the explicit four-label invocation reference shared by test fixtures.
 #[cfg(test)]
@@ -120,11 +116,15 @@ pub(crate) fn function_source_observation(
 }
 
 // The replay subsystem.
-mod replay;
-// The evidence subsystem.
-mod evidence;
+pub use filament_codegen_replay::replay;
+/// Coverage observations and live coverage orchestration.
+pub mod evidence {
+    pub use filament_codegen_oracle::evidence::*;
+    pub use filament_codegen_routed::routed::live_coverage;
+    pub use filament_codegen_routed::routed::live_coverage::*;
+}
 // The strategy subsystem.
-mod strategy;
+pub use filament_codegen_strategy::strategy;
 
 pub use strategy::census::{
     compute_census, render_boundary_constants, render_edge_constants, BoundaryCensus, CensusCase,
@@ -152,12 +152,90 @@ pub use strategy::selected_claim::{
     V2SelectedClaimRequest,
 };
 
-pub use kani::generate::corpus::bounded_kani_corpus::{
-    generate_bounded_kani_corpus_case, BoundedCorpusArtifacts, BoundedCorpusCase,
-    BoundedCorpusExpectation, BoundedCorpusFamily, BoundedCorpusRequest, CorpusGenerationError,
-    CorpusProofDependencyGraph, CorpusRenderError, CorpusRenderErrorCode, EmittedCorpusIdentities,
-    CORPUS_PROOF_GRAPH_SCHEMA,
+pub use filament_codegen_replay::replay::function::{
+    BoundedCorpusReplay, BoundedCorpusReplayError,
 };
+
+pub use kani::generate::corpus::bounded_kani_corpus::{
+    BoundedCorpusArtifacts, BoundedCorpusExpectation, BoundedCorpusFamily, BoundedCorpusRequest,
+    CorpusGenerationError, CorpusProofDependencyGraph, CorpusRenderError, CorpusRenderErrorCode,
+    EmittedCorpusIdentities, CORPUS_PROOF_GRAPH_SCHEMA,
+};
+
+/// Complete codegen result for one supported corpus case.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundedCorpusCase {
+    /// Semantic family selected before lowering.
+    pub family: BoundedCorpusFamily,
+    /// Finite oracle prediction, distinct from a run-authenticated Kani outcome.
+    pub expectation: BoundedCorpusExpectation,
+    /// The exact Kani symbol whose playback is joined to this case's FSL source.
+    pub harness_symbol: core::identity::HarnessSymbol,
+    /// Generated roles derived from the same profile and finite input selection.
+    pub artifacts: BoundedCorpusArtifacts,
+}
+
+impl From<filament_codegen_kani_gen::kani::generate::corpus::bounded_kani_corpus::BoundedCorpusCase>
+    for BoundedCorpusCase
+{
+    fn from(
+        value: filament_codegen_kani_gen::kani::generate::corpus::bounded_kani_corpus::BoundedCorpusCase,
+    ) -> Self {
+        Self {
+            family: value.family,
+            expectation: value.expectation,
+            harness_symbol: value.harness_symbol,
+            artifacts: value.artifacts,
+        }
+    }
+}
+
+impl BoundedCorpusCase {
+    /// Replays one captured counterexample against this case's retained FSL package.
+    #[allow(clippy::result_large_err)]
+    #[implements("FR-024-AC-79")]
+    pub fn replay_counterexample(
+        &self,
+        invocation: filament_semantic_value::value_path::InvocationDocumentRef,
+        observation: FunctionSourceObservation,
+        playback: &Playback<'_>,
+        limits: WitnessDecodeLimits,
+        output_owner: &mut fsl_foundation::budget::OutputAdmission,
+    ) -> Result<ReplayVerdict, BoundedCorpusReplayError> {
+        filament_codegen_replay::replay::function::replay_bounded_corpus_case(
+            &self.artifacts,
+            &self.harness_symbol,
+            invocation,
+            observation,
+            playback,
+            limits,
+            output_owner,
+        )
+    }
+}
+
+/// Generates the complete codegen corpus case from one validated Contract IR input.
+#[implements("FR-015-AC-124")]
+pub fn generate_bounded_kani_corpus_case(
+    ceilings: ProofCeilings,
+    profile: &filament_contract_ir::kani::KaniProfile,
+    dispatch: &filament_contract_ir::kani::DispatchIndex,
+    input: &filament_contract_ir::kani::ValidatedFiniteInput,
+    request: BoundedCorpusRequest,
+    dependencies: &[ProofDependencyRequest<'_>],
+    emitted: &mut EmittedCorpusIdentities,
+) -> Result<BoundedCorpusCase, CorpusGenerationError> {
+    filament_codegen_kani_gen::kani::generate::corpus::bounded_kani_corpus::generate_bounded_kani_corpus_case(
+        ceilings,
+        profile,
+        dispatch,
+        input,
+        request,
+        dependencies,
+        emitted,
+    )
+    .map(Into::into)
+}
 pub use kani::generate::lower::bounded_kani_profile::{
     classify_bounded_kani_profile, BoundedKaniProfile,
 };

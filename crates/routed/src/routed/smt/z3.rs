@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Optional Z3 cross-check execution for FSL-authored temporal SMT queries.
+
+use std::{ffi::OsString, path::PathBuf};
+
+use crate::replay::{CrossCheck, CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
+use filament_exact::Cancel;
+use filament_process_runner::process::{ProcessError, ProcessFailurePhase};
+use ix_trace_rs::implements;
+
+use super::{
+    parse_solver_status, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, SolverStatus,
+};
+
+/// A Z3 invocation's kind, exact FSL query, and interpreted status.
+#[derive(Debug)]
+pub struct Z3QueryResult {
+    /// The query role selected by FSL.
+    pub kind: SmtQueryKind,
+    /// The exact bytes encoded by FSL and sent to Z3.
+    pub query_bytes: Vec<u8>,
+    /// The solver response for a started process.
+    pub status: SolverStatus,
+    /// The termination signal retained for a signaled child process.
+    pub termination_signal: Option<i32>,
+    /// The complete bounded-process record, absent when the process layer returns an error.
+    pub process: Option<ProcessRun>,
+}
+
+/// The aggregate result and the query invocations that support it.
+#[derive(Debug)]
+pub struct Z3CrossCheckResult {
+    /// FSL's representation of the optional Z3 cross-check.
+    pub run: CrossCheckRun,
+    /// Query attempts in FSL order. MissingTool retains a process row. Selection or spawn errors
+    /// have no query row; capture, wait, or other process errors keep a ProcessFailed row without
+    /// a ProcessRun.
+    pub queries: Vec<Z3QueryResult>,
+}
+
+struct Z3Invocation {
+    status: SolverStatus,
+    termination_signal: Option<i32>,
+    process: Option<ProcessRun>,
+}
+
+/// Caller-selected Z3 executable and its separate argument vector.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Z3SolverSelection {
+    /// Absolute executable path chosen by the caller.
+    pub executable: PathBuf,
+    /// Arguments passed directly to Z3, without shell interpretation.
+    pub arguments: Vec<OsString>,
+}
+
+/// Run Z3 over the existing FSL-encoded temporal query records.
+///
+/// The caller supplies the same records sent to cvc5. Their bytes are passed
+/// unchanged to Z3. Z3's verdict is only cross-check evidence and cannot settle
+/// the proof itself.
+#[implements("FR-290-AC-21")]
+pub fn run_z3_cross_check(
+    encoded: &[(SmtQueryKind, Vec<u8>)],
+    selection: Option<&Z3SolverSelection>,
+    limits: ProcessLimits,
+    cancel: &Cancel,
+) -> Z3CrossCheckResult {
+    run_z3_cross_check_with(
+        encoded,
+        selection,
+        limits,
+        cancel,
+        super::run_bounded_process,
+    )
+}
+
+#[implements("FR-290-AC-21", "FR-045-AC-3")]
+pub(super) fn run_z3_cross_check_with(
+    encoded: &[(SmtQueryKind, Vec<u8>)],
+    selection: Option<&Z3SolverSelection>,
+    limits: ProcessLimits,
+    cancel: &Cancel,
+    mut invoke: impl FnMut(ProcessRequest) -> Result<ProcessRun, ProcessError>,
+) -> Z3CrossCheckResult {
+    let Some(selection) = selection else {
+        return absent_result(Vec::new());
+    };
+    if encoded.is_empty() {
+        return ran_result(Vec::new(), CrossCheckVerdict::Inconclusive);
+    }
+    run_encoded_queries(encoded.to_vec(), |query_bytes| {
+        let process = match invoke(ProcessRequest {
+            executable: selection.executable.clone(),
+            arguments: selection.arguments.clone(),
+            stdin: query_bytes.to_vec(),
+            limits,
+            cancel: cancel.clone(),
+        }) {
+            Ok(process) => process,
+            Err(ProcessError::Io {
+                phase:
+                    ProcessFailurePhase::CaptureSetup
+                    | ProcessFailurePhase::Wait
+                    | ProcessFailurePhase::Other,
+                ..
+            }) => {
+                return Some(Z3Invocation {
+                    status: SolverStatus::ProcessFailed,
+                    termination_signal: None,
+                    process: None,
+                });
+            }
+            Err(ProcessError::Io { .. }) => return None,
+        };
+        let (status, termination_signal) = status_for_process(&process);
+        Some(Z3Invocation {
+            status,
+            termination_signal,
+            process: Some(process),
+        })
+    })
+}
+
+#[implements("FR-290-AC-16", "FR-290-AC-21", "FR-045-AC-3")]
+fn status_for_process(process: &ProcessRun) -> (SolverStatus, Option<i32>) {
+    match &process.outcome {
+        ProcessOutcome::MissingTool => (SolverStatus::MissingTool, None),
+        ProcessOutcome::InputOverLimit => (SolverStatus::StoppedAtInputLimit, None),
+        ProcessOutcome::TimedOut => (SolverStatus::StoppedAtWallClockLimit, None),
+        ProcessOutcome::OutputOverLimit { .. } => (SolverStatus::StoppedAtOutputLimit, None),
+        ProcessOutcome::MemoryLimitExceeded => (SolverStatus::StoppedAtMemoryLimit, None),
+        ProcessOutcome::MemoryObservationFailed { .. } => (SolverStatus::ProcessFailed, None),
+        ProcessOutcome::Cancelled { .. } => (SolverStatus::Cancelled, None),
+        ProcessOutcome::Completed { success: true, .. } if process.started => (
+            process
+                .stdout
+                .as_deref()
+                .map_or(SolverStatus::MalformedResponse, parse_solver_status),
+            None,
+        ),
+        ProcessOutcome::Completed {
+            success: false,
+            signal,
+            ..
+        } => (SolverStatus::ProcessFailed, *signal),
+        ProcessOutcome::Completed { .. }
+        | ProcessOutcome::OutputUnread { .. }
+        | ProcessOutcome::InputUnread { .. } => (SolverStatus::ProcessFailed, None),
+    }
+}
+
+#[implements("FR-290-AC-21")]
+fn run_encoded_queries(
+    encoded: Vec<(SmtQueryKind, Vec<u8>)>,
+    mut invoke: impl FnMut(&[u8]) -> Option<Z3Invocation>,
+) -> Z3CrossCheckResult {
+    let mut queries = Vec::with_capacity(encoded.len());
+    for (kind, query_bytes) in encoded {
+        let Some(invocation) = invoke(&query_bytes) else {
+            return absent_result(queries);
+        };
+        let result = Z3QueryResult {
+            kind,
+            query_bytes,
+            status: invocation.status,
+            termination_signal: invocation.termination_signal,
+            process: invocation.process,
+        };
+        let sat = result.status == SolverStatus::Sat;
+        let unavailable = result.status == SolverStatus::MissingTool;
+        queries.push(result);
+        if unavailable {
+            return absent_result(queries);
+        }
+        if sat {
+            return ran_result(queries, CrossCheckVerdict::Refuted);
+        }
+    }
+    let verdict = if queries
+        .iter()
+        .all(|query| query.status == SolverStatus::Unsat)
+    {
+        CrossCheckVerdict::Proved
+    } else {
+        CrossCheckVerdict::Inconclusive
+    };
+    ran_result(queries, verdict)
+}
+
+fn absent_result(queries: Vec<Z3QueryResult>) -> Z3CrossCheckResult {
+    Z3CrossCheckResult {
+        run: CrossCheckRun::Absent {
+            tool: "z3".to_owned(),
+        },
+        queries,
+    }
+}
+
+fn ran_result(queries: Vec<Z3QueryResult>, verdict: CrossCheckVerdict) -> Z3CrossCheckResult {
+    Z3CrossCheckResult {
+        run: CrossCheckRun::Ran(CrossCheck {
+            tool: "z3".to_owned(),
+            verdict,
+        }),
+        queries,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, num::NonZeroUsize, time::Duration};
+
+    use crate::replay::{CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
+    use ix_trace_rs::trace;
+
+    use super::{
+        run_encoded_queries, run_z3_cross_check, status_for_process, Z3Invocation, Z3QueryResult,
+    };
+    use crate::routed::smt::{ProcessLimits, SolverStatus};
+    use filament_process_runner::process::{
+        run_bounded_process, ProcessError, ProcessFailurePhase, ProcessOutcome, ProcessRequest,
+        ProcessRun,
+    };
+
+    /// Rust test-double for a Z3 process: records exact stdin and returns queued statuses.
+    struct Z3Double {
+        responses: Vec<Option<(SolverStatus, Option<i32>)>>,
+        queries: RefCell<Vec<Vec<u8>>>,
+    }
+
+    impl Z3Double {
+        fn new(responses: Vec<Option<SolverStatus>>) -> Self {
+            Self {
+                responses: responses
+                    .into_iter()
+                    .map(|response| response.map(|status| (status, None)))
+                    .collect(),
+                queries: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn invoke(&self, query: &[u8]) -> Option<Z3Invocation> {
+            let mut queries = self.queries.borrow_mut();
+            queries.push(query.to_vec());
+            self.responses
+                .get(queries.len() - 1)
+                .copied()
+                .flatten()
+                .map(|(status, termination_signal)| Z3Invocation {
+                    status,
+                    termination_signal,
+                    process: None,
+                })
+        }
+    }
+
+    fn encoded() -> Vec<(SmtQueryKind, Vec<u8>)> {
+        vec![
+            (
+                SmtQueryKind::InductionBase { depth: 2 },
+                b"base bytes".to_vec(),
+            ),
+            (
+                SmtQueryKind::InductionStep { depth: 2 },
+                b"step bytes".to_vec(),
+            ),
+        ]
+    }
+
+    fn verdict(result: &super::Z3CrossCheckResult) -> Option<CrossCheckVerdict> {
+        match &result.run {
+            CrossCheckRun::Ran(check) => Some(check.verdict),
+            CrossCheckRun::Absent { .. } => None,
+        }
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_unconfigured_is_absent_without_starting_a_query() {
+        let result = run_z3_cross_check(
+            &encoded(),
+            None,
+            ProcessLimits {
+                input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
+                wall_clock: Duration::from_secs(1),
+                output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: None,
+            },
+            &filament_exact::Cancel::new(),
+        );
+        assert_eq!(
+            result.run,
+            CrossCheckRun::Absent {
+                tool: "z3".to_owned()
+            }
+        );
+        assert!(result.queries.is_empty());
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_double_preserves_bytes_and_proves_only_when_all_queries_are_unsat() {
+        let double = Z3Double::new(vec![Some(SolverStatus::Unsat), Some(SolverStatus::Unsat)]);
+        let result = run_encoded_queries(encoded(), |query| double.invoke(query));
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Proved));
+        assert_eq!(
+            *double.queries.borrow(),
+            vec![b"base bytes".to_vec(), b"step bytes".to_vec()]
+        );
+        assert_eq!(result.queries.len(), 2);
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_double_short_circuits_base_sat_before_step() {
+        let double = Z3Double::new(vec![Some(SolverStatus::Sat), Some(SolverStatus::Unsat)]);
+        let result = run_encoded_queries(encoded(), |query| double.invoke(query));
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Refuted));
+        assert_eq!(*double.queries.borrow(), vec![b"base bytes".to_vec()]);
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_double_unknown_base_then_sat_step_is_refuted() {
+        let double = Z3Double::new(vec![Some(SolverStatus::Unknown), Some(SolverStatus::Sat)]);
+        let result = run_encoded_queries(encoded(), |query| double.invoke(query));
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Refuted));
+        assert_eq!(double.queries.borrow().len(), 2);
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_double_sat_on_step_refutes_after_unsat_base() {
+        let double = Z3Double::new(vec![Some(SolverStatus::Unsat), Some(SolverStatus::Sat)]);
+        let result = run_encoded_queries(encoded(), |query| double.invoke(query));
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Refuted));
+        assert_eq!(double.queries.borrow().len(), 2);
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_double_has_no_sat_means_non_unsat_results_are_inconclusive() {
+        let double = Z3Double::new(vec![
+            Some(SolverStatus::StoppedAtWallClockLimit),
+            Some(SolverStatus::Unsat),
+        ]);
+        let result = run_encoded_queries(encoded(), |query| double.invoke(query));
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Inconclusive));
+        let _query_shape: Vec<Z3QueryResult> = result.queries;
+    }
+
+    #[trace("FR-290-AC-21", "TC-059", "FR-045-AC-3")]
+    #[test]
+    fn z3_memory_limit_stop_is_typed_and_aggregates_as_inconclusive() {
+        let double = Z3Double::new(vec![
+            Some(SolverStatus::StoppedAtMemoryLimit),
+            Some(SolverStatus::Unsat),
+        ]);
+        let result = run_encoded_queries(encoded(), |query| double.invoke(query));
+
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Inconclusive));
+        assert_eq!(result.queries.len(), 2);
+        assert_eq!(result.queries[0].status, SolverStatus::StoppedAtMemoryLimit);
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_double_signal_termination_is_inconclusive_and_retains_the_signal() {
+        let double = run_bounded_process(ProcessRequest {
+            executable: std::env::current_exe().expect("unit test executable path is available"),
+            arguments: vec![
+                "--exact".into(),
+                "routed::smt::z3::tests::rust_signal_double_process_entry".into(),
+                "--nocapture".into(),
+            ],
+            stdin: Vec::new(),
+            limits: ProcessLimits {
+                input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
+                wall_clock: Duration::from_secs(5),
+                output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: None,
+            },
+            cancel: filament_exact::Cancel::new(),
+        })
+        .expect("Rust test double runs as a bounded child");
+        assert!(double.started);
+        assert!(matches!(
+            &double.outcome,
+            ProcessOutcome::Completed {
+                success: false,
+                signal: Some(9),
+                ..
+            }
+        ));
+        let (status, termination_signal) = status_for_process(&double);
+        let mut process = Some(double);
+        let result = run_encoded_queries(
+            vec![(
+                SmtQueryKind::InductionBase { depth: 2 },
+                b"base bytes".to_vec(),
+            )],
+            |_| {
+                Some(Z3Invocation {
+                    status,
+                    termination_signal,
+                    process: process.take(),
+                })
+            },
+        );
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Inconclusive));
+        assert_eq!(result.queries[0].status, SolverStatus::ProcessFailed);
+        assert_eq!(result.queries[0].termination_signal, Some(9));
+        assert!(matches!(
+            result.queries[0]
+                .process
+                .as_ref()
+                .map(|process| &process.outcome),
+            Some(ProcessOutcome::Completed {
+                signal: Some(9),
+                ..
+            })
+        ));
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn rust_signal_double_process_entry() {
+        let arguments: Vec<_> = std::env::args().collect();
+        if !arguments.windows(2).any(|pair| {
+            pair[0] == "--exact"
+                && pair[1] == "routed::smt::z3::tests::rust_signal_double_process_entry"
+        }) {
+            return;
+        }
+        let process_group = rustix::process::Pid::from_raw(std::process::id() as i32)
+            .expect("the test process id fits rustix Pid");
+        rustix::process::kill_process_group(process_group, rustix::process::Signal::KILL)
+            .expect("the test child can signal its isolated process group");
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_double_start_failure_discards_partial_verdict_as_absent() {
+        let double = Z3Double::new(vec![Some(SolverStatus::Unsat), None]);
+        let result = run_encoded_queries(encoded(), |query| double.invoke(query));
+        assert_eq!(
+            result.run,
+            CrossCheckRun::Absent {
+                tool: "z3".to_owned()
+            }
+        );
+        assert_eq!(result.queries.len(), 1);
+        assert_eq!(double.queries.borrow().len(), 2);
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_pre_spawn_errors_are_absent_without_a_process_row() {
+        for phase in [ProcessFailurePhase::Selection, ProcessFailurePhase::Spawn] {
+            let selection = super::Z3SolverSelection {
+                executable: "/test/z3".into(),
+                arguments: Vec::new(),
+            };
+            let result = super::run_z3_cross_check_with(
+                &encoded(),
+                Some(&selection),
+                ProcessLimits {
+                    input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
+                    wall_clock: Duration::from_secs(1),
+                    output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                    memory_bytes: None,
+                },
+                &filament_exact::Cancel::new(),
+                move |_request| {
+                    Err(ProcessError::Io {
+                        phase,
+                        source: std::io::Error::other("test pre-spawn failure"),
+                    })
+                },
+            );
+            assert_eq!(
+                result.run,
+                CrossCheckRun::Absent {
+                    tool: "z3".to_owned()
+                }
+            );
+            assert!(result.queries.is_empty());
+        }
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_wait_error_is_inconclusive_without_a_process_record() {
+        let selection = super::Z3SolverSelection {
+            executable: "/test/z3".into(),
+            arguments: Vec::new(),
+        };
+        let result = super::run_z3_cross_check_with(
+            &encoded(),
+            Some(&selection),
+            ProcessLimits {
+                input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
+                wall_clock: Duration::from_secs(1),
+                output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: None,
+            },
+            &filament_exact::Cancel::new(),
+            |_request| {
+                Err(ProcessError::Io {
+                    phase: ProcessFailurePhase::Wait,
+                    source: std::io::Error::other("test wait failure"),
+                })
+            },
+        );
+        assert_eq!(verdict(&result), Some(CrossCheckVerdict::Inconclusive));
+        assert_eq!(result.queries.len(), 2);
+        assert!(result.queries.iter().all(|query| {
+            query.status == SolverStatus::ProcessFailed && query.process.is_none()
+        }));
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_missing_tool_record_is_retained_but_aggregate_is_absent() {
+        let process = ProcessRun {
+            executable: "/missing/z3".into(),
+            arguments: Vec::new(),
+            limits: ProcessLimits {
+                input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
+                wall_clock: Duration::from_secs(1),
+                output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: None,
+            },
+            started: false,
+            stdout: None,
+            stderr: None,
+            outcome: ProcessOutcome::MissingTool,
+        };
+        let (status, termination_signal) = status_for_process(&process);
+        let mut process = Some(process);
+        let result = run_encoded_queries(encoded(), |_| {
+            Some(Z3Invocation {
+                status,
+                termination_signal,
+                process: process.take(),
+            })
+        });
+        assert_eq!(
+            result.run,
+            CrossCheckRun::Absent {
+                tool: "z3".to_owned()
+            }
+        );
+        assert_eq!(result.queries.len(), 1);
+        assert_eq!(result.queries[0].status, SolverStatus::MissingTool);
+        assert!(matches!(
+            result.queries[0].process.as_ref().map(|run| &run.outcome),
+            Some(ProcessOutcome::MissingTool)
+        ));
+    }
+}
