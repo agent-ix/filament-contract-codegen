@@ -685,8 +685,8 @@ fn skip_alias(text: &[char], cursor: &mut usize) {
 #[test]
 fn l_1_workspace_has_the_eight_compiler_held_packages() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
-    for member in [
+    let members = workspace_members(root);
+    let expected = BTreeSet::from([
         "process-runner",
         "crates/core",
         "crates/oracle",
@@ -695,11 +695,12 @@ fn l_1_workspace_has_the_eight_compiler_held_packages() {
         "crates/strategy",
         "crates/replay",
         "crates/routed",
-    ] {
-        assert!(
-            manifest.contains(&format!("\"{member}\"")),
-            "missing workspace member {member}"
-        );
+    ])
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(members, expected, "workspace member set changed");
+    for member in &members {
         assert!(
             root.join(member).join("Cargo.toml").is_file(),
             "missing manifest for {member}"
@@ -824,17 +825,13 @@ fn l_2_workspace_packages_do_not_reach_each_other_through_the_facade() {
 
 fn workspace_path_dependencies() -> BTreeMap<String, BTreeSet<String>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifests = [
-        "Cargo.toml",
-        "process-runner/Cargo.toml",
-        "crates/core/Cargo.toml",
-        "crates/oracle/Cargo.toml",
-        "crates/strategy/Cargo.toml",
-        "crates/kani-gen/Cargo.toml",
-        "crates/kani-run/Cargo.toml",
-        "crates/replay/Cargo.toml",
-        "crates/routed/Cargo.toml",
-    ];
+    let manifests = std::iter::once("Cargo.toml".to_owned())
+        .chain(
+            workspace_members(root)
+                .into_iter()
+                .map(|member| format!("{member}/Cargo.toml")),
+        )
+        .collect::<Vec<_>>();
     let mut graph = BTreeMap::new();
     for relative in manifests {
         let path = root.join(relative);
@@ -876,6 +873,27 @@ fn workspace_path_dependencies() -> BTreeMap<String, BTreeSet<String>> {
         graph.insert(package, dependencies);
     }
     graph
+}
+
+fn workspace_members(root: &Path) -> BTreeSet<String> {
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
+    let workspace = manifest
+        .split_once("[workspace]")
+        .map(|(_, rest)| rest)
+        .expect("workspace table");
+    let members = workspace
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with('['))
+        .find_map(|line| line.trim().strip_prefix("members = "))
+        .expect("workspace members array");
+    members
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(str::trim)
+        .filter(|member| !member.is_empty())
+        .map(|member| member.trim_matches('"').to_owned())
+        .collect()
 }
 
 fn package_cycle(
