@@ -21,7 +21,15 @@ const SOURCES: [(&str, &str); 8] = [
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let manifest_path = root.join("Cargo.toml");
+    let manifest_path = root
+        .ancestors()
+        .map(|ancestor| ancestor.join("Cargo.toml"))
+        .find(|candidate| {
+            fs::read_to_string(candidate)
+                .ok()
+                .is_some_and(|text| text.contains("name = \"filament-contract-codegen\""))
+        })
+        .expect("workspace root Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     let text = fs::read_to_string(&manifest_path)
         .unwrap_or_else(|error| panic!("could not read {}: {error}", manifest_path.display()));

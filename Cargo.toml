@@ -11,7 +11,7 @@ publish = false
 repository = "https://github.com/agent-ix/filament-contract-codegen"
 
 [workspace]
-members = ["process-runner"]
+members = ["process-runner", "crates/core", "crates/oracle", "crates/strategy", "crates/kani-gen", "crates/kani-run", "crates/replay", "crates/routed"]
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
@@ -32,11 +32,18 @@ path = "scripts/cg_gates.rs"
 ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
 filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
 filament-process-runner = { path = "process-runner", features = ["unix-launch"] }
+filament-codegen-core = { path = "crates/core" }
+filament-codegen-oracle = { path = "crates/oracle" }
+filament-codegen-strategy = { path = "crates/strategy" }
+filament-codegen-kani-gen = { path = "crates/kani-gen" }
+filament-codegen-kani-run = { path = "crates/kani-run" }
+filament-codegen-replay = { path = "crates/replay" }
+filament-codegen-routed = { path = "crates/routed" }
 filament-semantic-value = { version = "0.1.5", git = "https://github.com/agent-ix/filament-semantic-value", rev = "0004f6e311f308066d0fe15ac20993b49df89418" }
 filament-contract-ir = { version = "0.1.5", git = "https://github.com/agent-ix/filament-contract-ir", rev = "a59fbeb59a2aa355bacee448639add76ac572c46" }
+filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "bb83fe6e82f952bc5008b82e6ed7b852d1d5bc5d" }
 # Contract IR, model and FSL are pinned to their merged QSL-3125 cohort heads.
 filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-ir", rev = "a59fbeb59a2aa355bacee448639add76ac572c46" }
-filament-contract-runtime = { version = "0.1.1", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "bb83fe6e82f952bc5008b82e6ed7b852d1d5bc5d" }
 # fsl-replay is the admitted-context facade; fsl-package supplies its structural identities.
 # replay adapter in src/replay/function.rs builds its requests from `call_site` and the crate's own
 # re-exports and goes through its `replay` entry. Cargo.lock records the selected public source.

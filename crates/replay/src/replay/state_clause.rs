@@ -1,0 +1,1547 @@
+//! Native replay of a postcondition state-clause counterexample: a Kani falsification of an
+//! operation-contract harness (FR-015-AC-26) is put before FSL's `replay_state_clause` as a
+//! request and an envelope built here (FR-024-AC-11 to AC-19).
+//!
+//! The clause's identities are not computed by this crate: [`fsl_replay::call_site`] compiles the
+//! proved unit, with its domain packages and dependencies, and names the clause, so the envelope's
+//! `clause_node` and `occurrence_key` are FSL's own answer for the clause name. The payload carries
+//! neither identity (FSL FR-122).
+//!
+//! The invocation document and the two snapshot documents the replay reads are built here from the
+//! decoded playback and the caller's post-state values. Each is a typed record whose bytes
+//! come from [`crate::core::canonical`] and nowhere else (AD-004): this module
+//! orders no member and rewrites no string.
+//!
+//! The package is read by the harness generator's own reader (`kani::generate::frame`): the
+//! clause, its anchor, the framed object and each field's admitted model range, so replay and
+//! generation cannot disagree about one package. This module adds the clause's parameter names
+//! to tell the supported operation shape from an unsupported one.
+//!
+//! A state field of a model declaration comes from the caller's ordered field list, checked
+//! against the admitted model table. An `IntRange` fitting `i64` is checked and becomes a
+//! `DeclaredDomain`; a present field without one remains an integer without an assumption.
+
+pub mod graph;
+pub mod invariant;
+
+use std::{collections::BTreeMap, fmt};
+
+use ix_trace_rs::implements;
+
+use filament_canonical::{Encode, FixedShape, ReadError};
+use filament_contract_model::{CheckedModelFieldsError, CheckedNodeId, CheckedPackageV2};
+use filament_exact::Integer;
+use filament_semantic_value::bound::DomainKey;
+use filament_semantic_value::catalog::InternalFault;
+use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
+use fsl_replay::{
+    derive_state_clause_witness, replay_state_clause, CallSiteRefusal, ClauseName, DeclaredDomain,
+    DerivationRefusal, EmptyQualifiedName, EnvelopeSource, MalformedTranscript, OperationName,
+    QualifiedName, ReplayRefusal, ReplayRequestWire, ReplaySource, ReplayTargetMembers,
+    RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample, StateClauseReplayResult,
+    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+};
+use fsl_semantics::model::observation::{ClauseSelectionInput, DocumentRef};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    core::canonical::{content_bytes, DigestError},
+    core::ir::clause::ClauseGraphView,
+    kani::{
+        abi::{KaniBindingRole, KaniPrimitiveType},
+        generate::{
+            frame::{field_range, postcondition_check_text, ClauseShape},
+            outcome::{BoundNotResolvedCause, StateFrameRefusal},
+        },
+        identity::{ObligationBinding, StateFrameIdentity, StateFrameProperty},
+        output::playback::{Playback, WitnessDecodeLimits},
+        terminal::ReplaySettlement,
+    },
+    replay::{
+        function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
+        witness::{decode_playback, DecodeFailure},
+    },
+};
+
+/// The state object's address in the snapshots: the population that holds it, its key in that
+/// population, and its object type.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StateObjectAddress {
+    /// The population's identity.
+    pub population: String,
+    /// The object's key in the population.
+    pub key: String,
+    /// The object type's identity.
+    pub object_type: String,
+}
+
+/// The two labels that identify one document.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentLabel {
+    /// The document's authority.
+    pub authority: String,
+    /// The document's identity.
+    pub identity: String,
+}
+
+/// Everything one state-clause replay needs beyond the proved unit.
+#[derive(Clone, Debug)]
+pub struct StateClauseReplayInputs<'a> {
+    /// The proving run's lock. A state-clause replay selects by the clause, so no function is
+    /// named.
+    pub run: ReplayInputs,
+    /// The domain package documents the unit's `model` declarations select: the whole byte
+    /// provision this replay is given beside the documents it builds.
+    pub packages: Vec<ProvidedDocument>,
+    /// The admitted package the harness was generated from.
+    pub package: &'a CheckedPackageV2,
+    /// The package's `state`/`state_clause` node of the clause.
+    pub clause_node: &'a CheckedNodeId,
+    /// The state struct's fields in the harness draw order.
+    pub state_fields: Vec<String>,
+    /// The operation the clause anchors.
+    pub operation: OperationName,
+    /// The clause's declared name.
+    pub clause: ClauseName,
+    /// The state object the single-`self` harness draws.
+    pub object: StateObjectAddress,
+    /// The invocation document's label.
+    pub invocation_label: DocumentLabel,
+    /// The pre snapshot's label.
+    pub pre_label: DocumentLabel,
+    /// The post snapshot's label.
+    pub post_label: DocumentLabel,
+    /// The decoded playback: the `i64` Kani bound to each state field, the symbolic pre state.
+    pub playback: Vec<(String, i64)>,
+    /// The post state: the `i64` of each state field after the caller ran the customer's subject
+    /// natively over the pre state.
+    pub post_state: Vec<(String, i64)>,
+    /// The identity of the obligation the counterexample falsified.
+    pub obligation_identity: fsl_package::ObligationIdentity,
+}
+
+/// Why the framed model declaration does not supply the requested field list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StateClauseModelFieldsCause {
+    /// The Contract IR model-fields accessor refused the object.
+    Accessor(CheckedModelFieldsError),
+    /// A requested field is absent from the accessor's table.
+    Absent {
+        /// The first absent field in caller order.
+        field: String,
+    },
+}
+
+/// What an operation declares beyond `self`: the parameters and the result the supported shape
+/// does not have.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OperationDeclaration {
+    /// The declared parameters' names, in declaration order.
+    pub parameters: Vec<String>,
+    /// Whether the operation declares a result.
+    pub result: bool,
+}
+
+/// Why the model header of a document could not be taken from the supplied domain packages.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ModelError {
+    /// The state object's type is not an `ix://<package identity>/<name>` address.
+    NotAnAddress {
+        /// The object type.
+        object_type: String,
+    },
+    /// A supplied package is not a package document: it has no `package` identity and version.
+    Unreadable,
+    /// No supplied package has an identity that owns the object type.
+    NoOwner {
+        /// The object type.
+        object_type: String,
+    },
+    /// More than one supplied package has an identity that owns the object type.
+    Ambiguous {
+        /// The object type.
+        object_type: String,
+    },
+}
+
+impl fmt::Display for ModelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAnAddress { object_type } => {
+                write!(
+                    f,
+                    "`{object_type}` is not an `ix://<package>/<name>` address"
+                )
+            }
+            Self::Unreadable => f.write_str("a supplied package is not a package document"),
+            Self::NoOwner { object_type } => {
+                write!(f, "no supplied package owns `{object_type}`")
+            }
+            Self::Ambiguous { object_type } => {
+                write!(f, "more than one supplied package owns `{object_type}`")
+            }
+        }
+    }
+}
+
+/// Why a document could not be built or a fact it is built from could not be read.
+#[derive(Debug)]
+pub enum DocumentError {
+    /// The document has no RFC 8785 encoding.
+    Encode(DigestError),
+    /// The model header could not be taken from the supplied packages.
+    Model(ModelError),
+    /// The clause, its anchor, its frame or its parameters are not readable from the admitted
+    /// package: the harness generator's own refusal of the same node.
+    Clause {
+        /// The generator's refusal.
+        refusal: StateFrameRefusal,
+    },
+}
+
+impl fmt::Display for DocumentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Encode(cause) => cause.fmt(f),
+            Self::Model(cause) => cause.fmt(f),
+            Self::Clause { refusal } => write!(f, "the clause is not readable: {refusal}"),
+        }
+    }
+}
+
+impl std::error::Error for DocumentError {}
+
+/// The persisted harness member that differs from the selected state-clause replay.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateClauseHarnessMember {
+    /// The source clause node.
+    Clause,
+    /// The operation name.
+    Operation,
+    /// The framed object node.
+    Object,
+    /// The operation anchor node.
+    Anchor,
+    /// The frame node.
+    Frame,
+    /// The ordered state field names.
+    StateFields,
+    /// The selected clause's postcondition predicate.
+    Property,
+}
+
+impl fmt::Display for StateClauseHarnessMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Clause => "clause",
+            Self::Operation => "operation",
+            Self::Object => "object",
+            Self::Anchor => "anchor",
+            Self::Frame => "frame",
+            Self::StateFields => "state fields",
+            Self::Property => "property",
+        })
+    }
+}
+
+/// Why a state-clause replay produced no result.
+#[derive(Debug)]
+pub enum StateClauseReplayError {
+    /// The original emitted package could not be retained for replay.
+    RawPackage(ReadError),
+    /// The supplied harness is not an operation-contract postcondition harness.
+    NotPostconditionHarness,
+    /// The supplied harness is not a V2 object-type invariant harness.
+    NotInvariantHarness,
+    /// The harness and the selected replay inputs name different obligations or field order.
+    HarnessMismatch {
+        /// The member that differs.
+        member: StateClauseHarnessMember,
+    },
+    /// The harness's FSL `ObligationIdentity` (node, model and ordinal) differs from the identity
+    /// the caller supplied (FR-024-AC-65 and FR-024-AC-71).
+    ObligationIdentityMismatch,
+    /// The input already carries playback values; the Kani adapter requires an empty slot.
+    PlaybackAlreadySupplied,
+    /// The shared decoder refused the Kani playback.
+    Decode(DecodeFailure),
+    /// The selected assertion does not name this harness's postcondition.
+    AssertionMismatch,
+    /// FSL selected a clause node other than the one the harness was generated from.
+    ClauseSelectionMismatch,
+    /// The lock's dependency selections are not admitted.
+    Dependencies(DependencyLockError),
+    /// FSL could not compile the unit or find the clause in it.
+    CallSite(Box<CallSiteRefusal>),
+    /// FCD package documents were refused before locating or replaying the clause.
+    ModelIntake(Box<fsl_model_intake::ModelRefusal>),
+    /// A qualified name built from the operation's identifiers is not admitted.
+    Name(EmptyQualifiedName),
+    /// The harness text would change the witness transcript's field boundaries.
+    Transcript(MalformedTranscript),
+    /// The envelope this adapter built is not one FSL admits.
+    Envelope(WitnessRefusal),
+    /// A document could not be built.
+    Document(DocumentError),
+    /// Two supplied documents declare the same two identity labels (authority, identity).
+    DuplicateDocumentIdentity {
+        /// The repeated labels.
+        identity: DocumentRef,
+    },
+    /// A declared integer domain could not be paired with its finite range.
+    ProofBound(ProofBoundRefusal),
+    /// The framed model declaration does not provide the requested field list.
+    ModelFields {
+        /// The model declaration node.
+        object: CheckedNodeId,
+        /// The exact accessor error or first missing field.
+        cause: StateClauseModelFieldsCause,
+    },
+    /// The playback or the post state binds no value for a declared state field.
+    MissingField {
+        /// The field.
+        field: String,
+    },
+    /// The playback or the post state binds a name the framed object does not declare as a field.
+    UndeclaredField {
+        /// The name.
+        field: String,
+    },
+    /// The playback or the post state binds one state field more than once.
+    DuplicateField {
+        /// The field.
+        field: String,
+    },
+    /// A playback value lies outside its field's declared integer range.
+    OutOfDomain {
+        /// The field.
+        field: String,
+    },
+    /// The caller supplied a value for a field the invariant harness draws or the clause reads;
+    /// only a field the invariant does not read takes a supplied value.
+    UnreadValueForReadField {
+        /// The field.
+        field: String,
+    },
+    /// The caller supplied a value for a declared field that has no `i64` accessor range (a
+    /// Boolean or string field, an unbounded integer, or a range wider than `i64`); no integer
+    /// is written into such a field.
+    UnreadFieldNotRanged {
+        /// The field.
+        field: String,
+    },
+    /// The operation declares a parameter or a result, which the invocation document this path
+    /// builds does not carry.
+    UnsupportedOperationShape {
+        /// The operation.
+        operation: OperationName,
+        /// What it declares.
+        declaration: OperationDeclaration,
+    },
+    /// A graph playback slot lies outside the domain the harness assumed.
+    GraphWitnessNotInDomain,
+    /// A graph playback starts from one object and targets another, which the replay of a
+    /// `self, self` claim cannot express.
+    GraphStartIsNotTarget,
+    /// FSL refused the request or the envelope before settling a result.
+    Refused(Box<ReplayRefusal>),
+    /// FSL's derivation of the separating witness (FR-269) hit an internal fault.
+    DerivationFault(InternalFault),
+}
+
+impl fmt::Display for StateClauseReplayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RawPackage(cause) => cause.fmt(f),
+            Self::NotPostconditionHarness => f.write_str("the harness is not a postcondition"),
+            Self::NotInvariantHarness => f.write_str("the harness is not a V2 invariant"),
+            Self::HarnessMismatch { member } => write!(f, "the harness's {member} differs"),
+            Self::ObligationIdentityMismatch => {
+                f.write_str("the harness's obligation identity differs from the supplied one")
+            }
+            Self::PlaybackAlreadySupplied => f.write_str("playback values were already supplied"),
+            Self::Decode(cause) => write!(f, "the Kani playback did not decode: {}", cause.code),
+            Self::AssertionMismatch => f.write_str("the Kani assertion differs from the harness"),
+            Self::ClauseSelectionMismatch => {
+                f.write_str("the selected clause differs from the harness clause")
+            }
+            Self::Dependencies(cause) => cause.fmt(f),
+            Self::CallSite(refusal) => write!(f, "the clause was not located: {refusal}"),
+            Self::ModelIntake(cause) => write!(f, "model package intake was refused: {cause:?}"),
+            Self::Name(cause) => write!(f, "the operation's name is not admitted: {cause}"),
+            Self::Transcript(cause) => write!(f, "the witness transcript is not admitted: {cause}"),
+            Self::Envelope(cause) => write!(f, "the envelope is not admitted: {cause}"),
+            Self::Document(cause) => write!(f, "a document was not built: {cause}"),
+            Self::DuplicateDocumentIdentity { identity } => {
+                write!(f, "two documents declare the same identity: {identity:?}")
+            }
+            Self::ProofBound(cause) => write!(f, "a proof bound was not built: {cause}"),
+            Self::ModelFields { object, cause } => {
+                write!(f, "model fields of {object:?} are unavailable: {cause:?}")
+            }
+            Self::MissingField { field } => {
+                write!(f, "no value is bound for the state field `{field}`")
+            }
+            Self::UndeclaredField { field } => {
+                write!(f, "`{field}` is not a state field of the framed object")
+            }
+            Self::DuplicateField { field } => {
+                write!(f, "the state field `{field}` is bound more than once")
+            }
+            Self::OutOfDomain { field } => write!(
+                f,
+                "the value of the state field `{field}` is outside its declared range"
+            ),
+            Self::UnreadValueForReadField { field } => write!(
+                f,
+                "a value was supplied for `{field}`, which the invariant harness draws or the \
+                 clause reads"
+            ),
+            Self::UnreadFieldNotRanged { field } => write!(
+                f,
+                "a value was supplied for `{field}`, which declares no `i64` range"
+            ),
+            Self::UnsupportedOperationShape {
+                operation,
+                declaration,
+            } => write!(
+                f,
+                "the operation {operation} declares parameters {:?} and a result: {}; the \
+                 state-clause replay supports neither",
+                declaration.parameters, declaration.result
+            ),
+            Self::GraphWitnessNotInDomain => {
+                f.write_str("a graph playback slot lies outside the harness's domain")
+            }
+            Self::GraphStartIsNotTarget => {
+                f.write_str("the graph playback starts from one object and targets another")
+            }
+            Self::Refused(refusal) => write!(f, "the state-clause replay was refused: {refusal}"),
+            Self::DerivationFault(fault) => {
+                write!(f, "the separating witness derivation faulted: {fault:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StateClauseReplayError {}
+
+/// A state-clause replay failure, read as the settlement of a falsified run (FR-029-AC-16): the
+/// failures this repository raised carry no FSL code and are defects or limits, and the FSL
+/// refusals read by their walked content, as the frame path's do.
+impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
+    fn from(error: &'a StateClauseReplayError) -> Self {
+        match error {
+            StateClauseReplayError::NotPostconditionHarness
+            | StateClauseReplayError::NotInvariantHarness
+            | StateClauseReplayError::HarnessMismatch { .. }
+            | StateClauseReplayError::ObligationIdentityMismatch
+            | StateClauseReplayError::PlaybackAlreadySupplied
+            | StateClauseReplayError::Decode(_)
+            | StateClauseReplayError::AssertionMismatch
+            | StateClauseReplayError::ClauseSelectionMismatch => Self::CgDefect,
+            StateClauseReplayError::Dependencies(cause) => cause.into(),
+            StateClauseReplayError::CallSite(refusal) => refusal.as_ref().into(),
+            StateClauseReplayError::ModelIntake(_) => Self::CgDefect,
+            StateClauseReplayError::RawPackage(_)
+            | StateClauseReplayError::Name(_)
+            | StateClauseReplayError::Transcript(_)
+            | StateClauseReplayError::Envelope(_)
+            | StateClauseReplayError::Document(_)
+            | StateClauseReplayError::DuplicateDocumentIdentity { .. }
+            | StateClauseReplayError::ProofBound(_)
+            | StateClauseReplayError::ModelFields { .. }
+            | StateClauseReplayError::MissingField { .. }
+            | StateClauseReplayError::UndeclaredField { .. }
+            | StateClauseReplayError::DuplicateField { .. }
+            | StateClauseReplayError::OutOfDomain { .. }
+            | StateClauseReplayError::UnreadValueForReadField { .. }
+            | StateClauseReplayError::UnreadFieldNotRanged { .. }
+            | StateClauseReplayError::GraphWitnessNotInDomain
+            | StateClauseReplayError::GraphStartIsNotTarget
+            | StateClauseReplayError::UnsupportedOperationShape { .. } => Self::CgDefect,
+            StateClauseReplayError::Refused(refusal) => Self::Refused(refusal),
+            StateClauseReplayError::DerivationFault(_) => Self::Fault,
+        }
+    }
+}
+
+/// A state-clause replay result, read as the settlement of a falsified run (FR-029-AC-16): a
+/// witness-arm agreement in the `violation` category is a reproduction, an inconclusive one is a
+/// disagreement with its cause, and anything else cannot be read as either.
+
+/// A state-clause counterexample ready to replay: FSL's request and the packet the envelope is
+/// reconstructed from.
+pub struct StateClauseReplay {
+    /// The request supplying the package reference, byte provision and limits.
+    pub wire: ReplayRequestWire,
+    /// The envelope's members. `clause_node` and `occurrence_key` are the `ClauseSite`'s.
+    pub packet: WitnessPacket<StateClauseCounterexample>,
+    /// The caller's configured replay reader bound.
+    replay_limits: fsl_replay::ReplayLimits,
+}
+
+impl StateClauseReplayInputs<'_> {
+    /// Decodes a parsed falsified operation-contract harness playback into this input's symbolic
+    /// pre state. `self.playback` must be empty; the caller obtains the
+    /// native post state independently and then passes this input to [`StateClauseReplay::new`].
+    /// The effective decode bound is the smaller of `limits` and `run.decode_limits` for each
+    /// dimension, so neither supplied bound can widen the other.
+    ///
+    /// # Errors
+    ///
+    /// [`StateClauseReplayError`] when the run, harness, assertion or decoded state is not the
+    /// selected postcondition.
+    pub fn decode_falsification(
+        &mut self,
+        harness: &StateFrameIdentity,
+        playback: &Playback<'_>,
+        limits: WitnessDecodeLimits,
+    ) -> Result<(), StateClauseReplayError> {
+        let limits = WitnessDecodeLimits {
+            bytes: limits.bytes.min(self.run.decode_limits.bytes),
+            values: limits.values.min(self.run.decode_limits.values),
+        };
+        if !self.playback.is_empty() {
+            return Err(StateClauseReplayError::PlaybackAlreadySupplied);
+        }
+        let StateFrameProperty::Postcondition {
+            field,
+            comparison,
+            left_is_pre,
+        } = &harness.property
+        else {
+            return Err(StateClauseReplayError::NotPostconditionHarness);
+        };
+        if harness.obligation != self.obligation_identity {
+            return Err(StateClauseReplayError::ObligationIdentityMismatch);
+        }
+        let graph = ClauseGraphView::new(self.package);
+        let shape = ClauseShape::read(&graph, self.clause_node).map_err(|refusal| {
+            StateClauseReplayError::Document(DocumentError::Clause { refusal })
+        })?;
+        for (member, same) in [
+            (
+                StateClauseHarnessMember::Clause,
+                &harness.clause == self.clause_node,
+            ),
+            (
+                StateClauseHarnessMember::Operation,
+                harness.scope.operation == self.operation.operation.as_str(),
+            ),
+            (
+                StateClauseHarnessMember::Object,
+                harness.scope.object == shape.scope.object,
+            ),
+            (
+                StateClauseHarnessMember::Anchor,
+                harness.scope.anchor == shape.scope.anchor,
+            ),
+            (
+                StateClauseHarnessMember::Frame,
+                harness.scope.frame == shape.scope.frame,
+            ),
+            (
+                StateClauseHarnessMember::StateFields,
+                harness.state_fields == self.state_fields,
+            ),
+        ] {
+            if !same {
+                return Err(StateClauseReplayError::HarnessMismatch { member });
+            }
+        }
+        let selected_property = shape
+            .postcondition_property(&graph, self.clause_node)
+            .map_err(|refusal| {
+                StateClauseReplayError::Document(DocumentError::Clause { refusal })
+            })?;
+        if harness.property != selected_property {
+            return Err(StateClauseReplayError::HarnessMismatch {
+                member: StateClauseHarnessMember::Property,
+            });
+        }
+        let bindings = harness
+            .state_fields
+            .iter()
+            .map(|field| ObligationBinding {
+                identifier: field.clone(),
+                role: KaniBindingRole::Argument,
+                primitive_type: KaniPrimitiveType::I64,
+                integer_bounds: None,
+                dependencies: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let decoded = decode_playback(
+            harness.harness_symbol.as_str(),
+            harness.module_symbol.as_str(),
+            &bindings,
+            playback,
+            limits,
+        )
+        .map_err(StateClauseReplayError::Decode)?;
+        let expected =
+            postcondition_check_text(&harness.scope.operation, field, *comparison, *left_is_pre);
+        if !playback.matches_generated_postcondition(&expected) {
+            return Err(StateClauseReplayError::AssertionMismatch);
+        }
+        self.playback = decoded
+            .values
+            .into_iter()
+            .map(|(name, value)| {
+                let WitnessValue::Integer(integer) = value else {
+                    return Err(StateClauseReplayError::Decode(DecodeFailure::new(
+                        "kani_witness_unsupported_value",
+                        harness.harness_symbol.as_str(),
+                        &name,
+                    )));
+                };
+                let integer = i64::try_from(integer).map_err(|_| {
+                    StateClauseReplayError::Decode(DecodeFailure::new(
+                        "kani_witness_i64_overflow",
+                        harness.harness_symbol.as_str(),
+                        &name,
+                    ))
+                })?;
+                Ok((name, integer))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(())
+    }
+}
+
+impl StateClauseReplay {
+    /// The caller's reader bound used to admit this request and envelope.
+    pub fn replay_limits(&self) -> fsl_replay::ReplayLimits {
+        self.replay_limits
+    }
+
+    /// Compiles the proved unit against its domain packages and dependencies, locates the clause
+    /// in it, reads the operation's shape and the state object's fields from the admitted package,
+    /// builds the invocation and snapshot documents, and builds the request and envelope members.
+    ///
+    /// # Errors
+    ///
+    /// [`StateClauseReplayError`] when the lock's dependencies are not admitted, FSL does not
+    /// compile the unit or find the clause, the operation declares a parameter or a result, a
+    /// state field has no playback or post-state value or its playback value is outside its range,
+    /// or a document or the transcript is not admitted.
+    #[implements("FR-024-AC-72", "FR-039-AC-13")]
+    pub fn new(inputs: StateClauseReplayInputs<'_>) -> Result<Self, StateClauseReplayError> {
+        let StateClauseReplayInputs {
+            run,
+            packages,
+            package,
+            clause_node,
+            state_fields: requested_fields,
+            operation,
+            clause,
+            object,
+            invocation_label,
+            pre_label,
+            post_label,
+            playback,
+            post_state,
+            obligation_identity,
+        } = inputs;
+        let (run, dependencies, clocks) =
+            run.admit().map_err(StateClauseReplayError::Dependencies)?;
+        let model_packages = crate::replay::intake::package_input(
+            packages.iter().map(|package| package.bytes.as_slice()),
+        )
+        .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
+        let located = crate::call_site_context()
+            .call_site(
+                run.source.source_identity(),
+                fsl_replay::CallSiteUnit::new(
+                    package.name().to_owned(),
+                    &run.source.identity,
+                    &run.source.bytes,
+                ),
+                &model_packages,
+                &dependencies,
+                &clocks,
+                &clause,
+            )
+            .map_err(StateClauseReplayError::CallSite)?;
+        let raw_package = fsl_replay::ReplayPackage::read(&located.package, u64::MAX)
+            .map_err(StateClauseReplayError::RawPackage)?;
+        let site = located.site;
+        if package
+            .structural_key(clause_node)
+            .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
+            .as_ref()
+            != Some(&site.node)
+        {
+            return Err(StateClauseReplayError::ClauseSelectionMismatch);
+        }
+
+        let graph = ClauseGraphView::new(package);
+        let shape = ClauseShape::read(&graph, clause_node).map_err(|refusal| {
+            StateClauseReplayError::Document(DocumentError::Clause { refusal })
+        })?;
+        let declaration = operation_declaration(&graph, &shape)?;
+        if declaration.result || !declaration.parameters.is_empty() {
+            return Err(StateClauseReplayError::UnsupportedOperationShape {
+                operation,
+                declaration,
+            });
+        }
+        let fields = state_fields(&graph, &shape.scope.object, &requested_fields)?;
+        let pre = bind(&fields, &playback, Side::Playback)?;
+        let post = bind(&fields, &post_state, Side::PostState)?;
+        let domains = declared_domains(package, &shape, &fields)?;
+
+        let model = model_header(&packages, &object.object_type)
+            .map_err(|cause| StateClauseReplayError::Document(DocumentError::Model(cause)))?;
+        let pre_snapshot = snapshot(&model, &object, &pre_label, "pre", &pre)
+            .map_err(StateClauseReplayError::Document)?;
+        let post_snapshot = snapshot(&model, &object, &post_label, "post", &post)
+            .map_err(StateClauseReplayError::Document)?;
+        let invocation_document = InvocationDocument {
+            format: "filament.state.invocation/v1",
+            identity: (&invocation_label).into(),
+            model: model.clone(),
+            context: object.object_type.clone(),
+            operation: operation.operation.as_str().to_owned(),
+            self_object: ObjectRef {
+                population: object.population.clone(),
+                key: object.key.clone(),
+            },
+            pre: pre_snapshot.link(&pre_label),
+            post: post_snapshot.link(&post_label),
+            parameters: BTreeMap::new(),
+            result: None,
+            created: Vec::new(),
+            deleted: Vec::new(),
+        };
+        let invocation_encoded = encode_document(&invocation_document)
+            .map_err(|cause| StateClauseReplayError::Document(DocumentError::Encode(cause)))?;
+        let invocation = invocation_label.reference();
+
+        let selected =
+            QualifiedName::new(vec![site.name.clone()]).map_err(StateClauseReplayError::Name)?;
+        let bindings = pre
+            .iter()
+            .map(|(field, value)| (field.as_str(), i128::from(*value)))
+            .collect::<Vec<_>>();
+        let witness = render_witness(&operation.to_string(), clause.0.as_str(), &bindings)
+            .map_err(StateClauseReplayError::Transcript)?;
+        let payload = StateClauseCounterexample {
+            observation: ClauseSelectionInput::Invocation { invocation },
+            witness: None,
+        };
+        let state_documents = [
+            &invocation_encoded.bytes,
+            &pre_snapshot.bytes,
+            &post_snapshot.bytes,
+        ];
+        let documents = packages
+            .iter()
+            .map(|document| document.bytes.as_slice())
+            .chain(state_documents.iter().map(|bytes| bytes.as_slice()))
+            .collect::<Vec<_>>();
+        ensure_unique_documents(&documents)?;
+        let wire = run.wire(
+            raw_package.clone(),
+            RequestTargetWire::state_clause(selected.clone()),
+            ReplaySource::Witness(witness.clone()),
+            obligation_identity.clone(),
+            &documents,
+        );
+        let packet = WitnessPacket {
+            obligation_identity: Some(obligation_identity),
+            occurrence_key: Some(site.occurrence),
+            clause_node: Some(site.node),
+            replay_target: ReplayTargetMembers::state_clause(selected),
+            profile_selections: Some(Vec::new()),
+            run_limits: Some(run.accounting_limits),
+            declared_domains: Some(domains),
+            backend: Some(wire.backend.clone()),
+            trace_position: Some(None),
+            source: Some(EnvelopeSource::Witness(witness)),
+            family_payload: Some(payload),
+        };
+        Ok(Self {
+            wire,
+            packet,
+            replay_limits: run.replay_limits,
+        })
+    }
+
+    /// Replays the counterexample through [`fsl_replay::replay_state_clause`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::replay_through`].
+    pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
+        let replay_limits = self.replay_limits;
+        self.replay_through(|wire, envelope| {
+            let packages =
+                crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
+                    .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
+            replay_state_clause(wire, &packages, envelope, replay_limits)
+        })
+    }
+
+    /// Admits the envelope and hands the request and the envelope to `executor`, returning the
+    /// executor's result as it is. [`Self::replay`] passes `fsl_replay::replay_state_clause`; a
+    /// caller that observes or wraps the call passes a function that ends in it.
+    ///
+    /// # Errors
+    ///
+    /// [`StateClauseReplayError::Envelope`] when the packet is no admitted envelope (the executor
+    /// is not called), and [`StateClauseReplayError::Refused`] when the executor refuses.
+    pub fn replay_through(
+        self,
+        executor: impl FnOnce(
+            ReplayRequestWire,
+            &WitnessEnvelope<StateClauseCounterexample>,
+        ) -> Result<StateClauseReplayResult, ReplayRefusal>,
+    ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
+        let mut packet = self.packet;
+        let envelope = WitnessEnvelope::reconstruct(packet.clone(), self.replay_limits)
+            .map_err(StateClauseReplayError::Envelope)?;
+        let model_packages =
+            crate::replay::intake::package_input(self.wire.documents.iter().map(Vec::as_slice))
+                .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
+        let derived = derive_state_clause_witness(
+            self.wire.clone(),
+            &model_packages,
+            &envelope,
+            self.replay_limits,
+        );
+        carry_derived_witness(&mut packet, derived)?;
+        let envelope = WitnessEnvelope::reconstruct(packet, self.replay_limits)
+            .map_err(StateClauseReplayError::Envelope)?;
+        executor(self.wire, &envelope)
+            .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
+    }
+}
+
+/// Stores the record FSL derived (FR-269) in the packet's payload. No record is a closed scope and
+/// leaves the payload as it is. A post state out of range, a clause that holds, and an evaluation
+/// FSL refused, left undefined or ran out of meter on are settled by the replay itself, which
+/// reports them as an inconclusive `NoValue` disagreement with the replayed category (FR-122,
+/// FR-029-AC-16), not by a catalog code, so each leaves it too. A refusal of the request ends the
+/// replay as the replay's own refusal, and an internal fault as a fault.
+fn carry_derived_witness(
+    packet: &mut WitnessPacket<StateClauseCounterexample>,
+    derived: Result<Option<SeparatingWitnessRecord>, DerivationRefusal>,
+) -> Result<(), StateClauseReplayError> {
+    match derived {
+        Ok(Some(record)) => {
+            if let Some(payload) = packet.family_payload.as_mut() {
+                payload.witness = Some(record);
+            }
+            Ok(())
+        }
+        Ok(None)
+        | Err(
+            DerivationRefusal::RangeViolation(_)
+            | DerivationRefusal::NotRefuted
+            | DerivationRefusal::Refused(_)
+            | DerivationRefusal::Undefined { .. }
+            | DerivationRefusal::Exhausted,
+        ) => Ok(()),
+        Err(DerivationRefusal::Replay(refusal)) => {
+            Err(StateClauseReplayError::Refused(Box::new(refusal)))
+        }
+        Err(DerivationRefusal::Fault(fault)) => Err(StateClauseReplayError::DerivationFault(fault)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Documents
+// ---------------------------------------------------------------------------
+
+/// A document's canonical bytes from [`crate::core::canonical`].
+#[derive(Debug, Eq, PartialEq)]
+pub struct EncodedDocument {
+    /// The RFC 8785 bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// Encodes `document` only through [`crate::core::canonical`].
+///
+/// # Errors
+///
+/// [`DigestError`] when `document` has no RFC 8785 encoding.
+pub fn encode_document<T: Encode + ?Sized>(document: &T) -> Result<EncodedDocument, DigestError> {
+    Ok(EncodedDocument {
+        bytes: content_bytes(document)?,
+    })
+}
+
+impl DocumentLabel {
+    fn reference(&self) -> DocumentRef {
+        DocumentRef {
+            authority: self.authority.clone(),
+            identity: self.identity.clone(),
+        }
+    }
+}
+
+/// The self-declared identity of a state document. FSL validates the full document shape.
+fn document_identity(bytes: &[u8]) -> Option<DocumentRef> {
+    #[derive(Deserialize)]
+    struct IdentityRead {
+        identity: IdentityMember,
+    }
+    let identity = serde_json::from_slice::<IdentityRead>(bytes).ok()?.identity;
+    Some(DocumentRef {
+        authority: identity.authority,
+        identity: identity.identity,
+    })
+}
+
+/// Reject repeated declared labels before request construction, regardless of document bytes.
+fn ensure_unique_documents(documents: &[&[u8]]) -> Result<(), StateClauseReplayError> {
+    let mut seen = Vec::new();
+    for bytes in documents {
+        if let Some(identity) = document_identity(bytes) {
+            if seen.contains(&identity) {
+                return Err(StateClauseReplayError::DuplicateDocumentIdentity { identity });
+            }
+            seen.push(identity);
+        }
+    }
+    Ok(())
+}
+
+/// A document's identity member.
+#[derive(Clone, Deserialize, Serialize, FixedShape)]
+pub struct IdentityMember {
+    authority: String,
+    identity: String,
+}
+
+impl From<&DocumentLabel> for IdentityMember {
+    fn from(label: &DocumentLabel) -> Self {
+        Self {
+            authority: label.authority.clone(),
+            identity: label.identity.clone(),
+        }
+    }
+}
+
+/// The model header of a document: the domain package it is over.
+#[derive(Clone, Serialize, FixedShape)]
+struct ModelHeader {
+    identity: String,
+}
+
+/// An integer value as the snapshot grammar spells it: a decimal string.
+///
+/// The leaf shapes below (`IntegerValue`, `SnapshotObject`, `SnapshotPopulation`, `ObjectRef`,
+/// `SnapshotLink`) are written and read through one definition: the frame replay reads the
+/// invocation and pre snapshot it ties to a playback with them (`replay::frame`).
+#[derive(Deserialize, Serialize, FixedShape)]
+pub struct IntegerValue {
+    pub integer: String,
+}
+
+#[derive(Deserialize, Serialize, FixedShape)]
+pub struct SnapshotObject {
+    pub key: String,
+    #[serde(rename = "type")]
+    object_type: String,
+    pub fields: BTreeMap<String, IntegerValue>,
+}
+
+#[derive(Deserialize, Serialize, FixedShape)]
+pub struct SnapshotPopulation {
+    pub population: String,
+    complete: bool,
+    pub objects: Vec<SnapshotObject>,
+}
+
+#[derive(Serialize, FixedShape)]
+struct SnapshotDocument {
+    format: &'static str,
+    identity: IdentityMember,
+    observation: &'static str,
+    model: ModelHeader,
+    populations: Vec<SnapshotPopulation>,
+}
+
+/// An object named by its population and key.
+#[derive(Deserialize, Serialize, FixedShape)]
+pub struct ObjectRef {
+    pub population: String,
+    pub key: String,
+}
+
+/// A snapshot as the invocation names it, by its two identity labels (authority, identity).
+#[derive(Deserialize, Serialize, FixedShape)]
+pub struct SnapshotLink {
+    identity: IdentityMember,
+}
+
+impl SnapshotLink {
+    pub fn reference(&self) -> DocumentRef {
+        DocumentRef {
+            authority: self.identity.authority.clone(),
+            identity: self.identity.identity.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, FixedShape)]
+struct InvocationDocument {
+    format: &'static str,
+    identity: IdentityMember,
+    model: ModelHeader,
+    context: String,
+    operation: String,
+    #[serde(rename = "self")]
+    self_object: ObjectRef,
+    pre: SnapshotLink,
+    post: SnapshotLink,
+    parameters: BTreeMap<String, IntegerValue>,
+    result: Option<IntegerValue>,
+    created: Vec<ObjectRef>,
+    deleted: Vec<ObjectRef>,
+}
+
+/// An encoded snapshot.
+struct Snapshot {
+    bytes: Vec<u8>,
+}
+
+impl Snapshot {
+    fn link(&self, label: &DocumentLabel) -> SnapshotLink {
+        SnapshotLink {
+            identity: label.into(),
+        }
+    }
+}
+
+/// The one `complete` population holding `object`, every declared field an integer.
+fn populations(object: &StateObjectAddress, values: &[(String, i64)]) -> Vec<SnapshotPopulation> {
+    vec![SnapshotPopulation {
+        population: object.population.clone(),
+        complete: true,
+        objects: vec![SnapshotObject {
+            key: object.key.clone(),
+            object_type: object.object_type.clone(),
+            fields: values
+                .iter()
+                .map(|(field, value)| {
+                    (
+                        field.clone(),
+                        IntegerValue {
+                            integer: value.to_string(),
+                        },
+                    )
+                })
+                .collect(),
+        }],
+    }]
+}
+
+/// The snapshot of `object` with `values` in `observation`'s role: one `complete` population
+/// holding the one object, every declared field an integer.
+fn snapshot(
+    model: &ModelHeader,
+    object: &StateObjectAddress,
+    label: &DocumentLabel,
+    observation: &'static str,
+    values: &[(String, i64)],
+) -> Result<Snapshot, DocumentError> {
+    let document = SnapshotDocument {
+        format: "filament.state.snapshot/v1",
+        identity: label.into(),
+        observation,
+        model: model.clone(),
+        populations: populations(object, values),
+    };
+    let EncodedDocument { bytes } = encode_document(&document).map_err(DocumentError::Encode)?;
+    Ok(Snapshot { bytes })
+}
+
+/// The members of a domain package document this module reads: the `package` identity and version
+/// a model header names. The document itself is FSL's to validate.
+#[derive(Deserialize)]
+struct DomainPackageHeader {
+    package: DomainPackageIdentity,
+}
+
+#[derive(Deserialize)]
+struct DomainPackageIdentity {
+    identity: String,
+    #[serde(rename = "version")]
+    _version: String,
+}
+
+/// The model header of the one supplied package whose identity owns `object_type`
+/// (`ix://<identity>/<name>`). Every supplied package must declare a package identity and version.
+fn model_header(
+    packages: &[ProvidedDocument],
+    object_type: &str,
+) -> Result<ModelHeader, ModelError> {
+    let owner = object_type
+        .strip_prefix("ix://")
+        .ok_or_else(|| ModelError::NotAnAddress {
+            object_type: object_type.to_owned(),
+        })?;
+    let mut owners = Vec::new();
+    for package in packages {
+        let header = serde_json::from_slice::<DomainPackageHeader>(&package.bytes)
+            .map_err(|_| ModelError::Unreadable)?;
+        let identity = header.package.identity;
+        if owner
+            .strip_prefix(identity.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+        {
+            owners.push(ModelHeader { identity });
+        }
+    }
+    let mut owners = owners.into_iter();
+    match (owners.next(), owners.next()) {
+        (Some(header), None) => Ok(header),
+        (None, _) => Err(ModelError::NoOwner {
+            object_type: object_type.to_owned(),
+        }),
+        (Some(_), Some(_)) => Err(ModelError::Ambiguous {
+            object_type: object_type.to_owned(),
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State fields
+// ---------------------------------------------------------------------------
+
+/// One state field of the framed object and the inclusive range its member declares, if any.
+struct StateField {
+    name: String,
+    range: Option<(i64, i64)>,
+}
+
+/// Which supplied values are being bound.
+#[derive(Clone, Copy)]
+enum Side {
+    /// The decoded playback: range-checked.
+    Playback,
+    /// The post state: whatever the subject ran to, not range-checked.
+    PostState,
+}
+
+/// The framed object's selected model fields in caller draw order, checked against the admitted
+/// table. A present field without a representable `i64` range remains unranged.
+fn state_fields(
+    graph: &ClauseGraphView<'_>,
+    object: &CheckedNodeId,
+    requested: &[String],
+) -> Result<Vec<StateField>, StateClauseReplayError> {
+    let fields = graph
+        .package()
+        .model_object_fields(object)
+        .map_err(|cause| StateClauseReplayError::ModelFields {
+            object: object.clone(),
+            cause: StateClauseModelFieldsCause::Accessor(cause),
+        })?;
+    let mut resolved = Vec::with_capacity(requested.len());
+    for name in requested {
+        if fields.field(name).is_none() {
+            return Err(StateClauseReplayError::ModelFields {
+                object: object.clone(),
+                cause: StateClauseModelFieldsCause::Absent {
+                    field: name.clone(),
+                },
+            });
+        }
+        resolved.push(StateField {
+            name: name.clone(),
+            range: replay_range(graph, object, name)?,
+        });
+    }
+    Ok(resolved)
+}
+
+/// The shared field reader's range or its typed refusal, with only known non-range types
+/// carried without a domain. An absent field and an accessor failure cannot become unranged.
+fn replay_range(
+    graph: &ClauseGraphView<'_>,
+    object: &CheckedNodeId,
+    name: &str,
+) -> Result<Option<(i64, i64)>, StateClauseReplayError> {
+    match field_range(graph, object, name) {
+        Ok(range) => Ok(Some(range)),
+        Err(BoundNotResolvedCause::MemberAbsent { .. }) => {
+            Err(StateClauseReplayError::ModelFields {
+                object: object.clone(),
+                cause: StateClauseModelFieldsCause::Absent {
+                    field: name.to_owned(),
+                },
+            })
+        }
+        Err(BoundNotResolvedCause::ModelFieldsUnavailable { error, .. }) => {
+            Err(StateClauseReplayError::ModelFields {
+                object: object.clone(),
+                cause: StateClauseModelFieldsCause::Accessor(error),
+            })
+        }
+        Err(BoundNotResolvedCause::ModelMemberNotI64Range { .. }) => Ok(None),
+    }
+}
+
+/// The value bound to each declared field in `values`, in declaration order. A name the object
+/// does not declare and a field bound twice are refused before any field is read; on the
+/// playback, a value must also lie in its field's declared range.
+fn bind(
+    fields: &[StateField],
+    values: &[(String, i64)],
+    side: Side,
+) -> Result<Vec<(String, i64)>, StateClauseReplayError> {
+    for (position, (name, _)) in values.iter().enumerate() {
+        if !fields.iter().any(|field| field.name == *name) {
+            return Err(StateClauseReplayError::UndeclaredField {
+                field: name.clone(),
+            });
+        }
+        if values.iter().take(position).any(|(seen, _)| seen == name) {
+            return Err(StateClauseReplayError::DuplicateField {
+                field: name.clone(),
+            });
+        }
+    }
+    fields
+        .iter()
+        .map(|field| {
+            let (_, value) = values
+                .iter()
+                .find(|(name, _)| *name == field.name)
+                .ok_or_else(|| StateClauseReplayError::MissingField {
+                    field: field.name.clone(),
+                })?;
+            if let (Side::Playback, Some((minimum, maximum))) = (side, field.range) {
+                if !(minimum..=maximum).contains(value) {
+                    return Err(StateClauseReplayError::OutOfDomain {
+                        field: field.name.clone(),
+                    });
+                }
+            }
+            Ok((field.name.clone(), *value))
+        })
+        .collect()
+}
+
+/// One `DeclaredDomain` per state field that declares a range: the range, on `self`'s parameter
+/// node, at the field's child index among the framed object's members.
+#[implements("FR-039-AC-13")]
+fn declared_domains(
+    package: &CheckedPackageV2,
+    shape: &ClauseShape,
+    fields: &[StateField],
+) -> Result<Vec<DeclaredDomain>, StateClauseReplayError> {
+    let unreadable = |at: &CheckedNodeId| {
+        StateClauseReplayError::Document(DocumentError::Clause {
+            refusal: StateFrameRefusal::MalformedClause { at: at.clone() },
+        })
+    };
+    let Some(self_parameter) = shape.parameters.first() else {
+        return Err(unreadable(&shape.scope.anchor));
+    };
+    let parameter = package
+        .structural_key(self_parameter)
+        .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
+        .ok_or_else(|| unreadable(self_parameter))?;
+    let mut domains = Vec::new();
+    for (position, field) in fields.iter().enumerate() {
+        let Some((minimum, maximum)) = field.range else {
+            continue;
+        };
+        let path = u32::try_from(position).map_err(|_| unreadable(self_parameter))?;
+        let bound = FiniteBound::integer_range(Integer::from(minimum), Integer::from(maximum))
+            .map_err(|_| unreadable(&shape.scope.object))?;
+        domains.push(DeclaredDomain::new(
+            ProofBound::new(
+                DomainKey::Node {
+                    node: parameter.clone(),
+                    path: vec![path],
+                },
+                Some(DomainKind::Integer),
+                bound,
+            )
+            .map_err(StateClauseReplayError::ProofBound)?,
+        ));
+    }
+    Ok(domains)
+}
+
+// ---------------------------------------------------------------------------
+// The admitted package
+// ---------------------------------------------------------------------------
+
+/// What the clause's operation declares beyond `self` (FR-341: the clause binds `self` at level
+/// 0, then `result` when the operation has one, then its parameters in declared order). The
+/// clause's parameter nodes come from the generator's `ClauseShape`; each node's `name` and
+/// `level` are read here. A parameter named `result` at level 1 is the result.
+fn operation_declaration(
+    graph: &ClauseGraphView<'_>,
+    shape: &ClauseShape,
+) -> Result<OperationDeclaration, StateClauseReplayError> {
+    let mut declaration = OperationDeclaration::default();
+    let declared = shape.declared_parameters(graph).map_err(|at| {
+        StateClauseReplayError::Document(DocumentError::Clause {
+            refusal: StateFrameRefusal::MalformedClause { at },
+        })
+    })?;
+    for (name, level) in declared {
+        if name == "result" && level == "1" {
+            declaration.result = true;
+        } else {
+            declaration.parameters.push(name);
+        }
+    }
+    Ok(declaration)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filament_semantic_value::location::{ExpressionLocation, ExpressionOwner};
+    use fsl_replay::SeparationRefusal;
+    use ix_trace_rs::trace;
+
+    /// A document whose members are in non-sorted source order, whose text holds characters JSON
+    /// escapes and whose numbers include a large integer, a fraction and an exponent form.
+    #[derive(Serialize, FixedShape)]
+    struct Vector {
+        zebra: &'static str,
+        alpha: &'static str,
+        large: i64,
+        fraction: f64,
+        exponent: f64,
+        middle: Option<()>,
+    }
+
+    fn vector() -> Vector {
+        Vector {
+            zebra: "quote \" backslash \\ control \u{1} letter \u{e9}",
+            alpha: "first",
+            large: 9_007_199_254_740_991,
+            fraction: 0.25,
+            exponent: 1.0e21,
+            middle: None,
+        }
+    }
+
+    /// FR-024-AC-53: the builder returns the bytes `core::canonical` returns, and the
+    /// bytes are RFC 8785's: members by UTF-16 code unit, JSON escapes, ES6 number spellings.
+    #[trace("FR-024-AC-53", "TC-035")]
+    #[test]
+    fn tc_035_the_builder_returns_what_core_canonical_returns_for_the_vector() {
+        let document = vector();
+        let built = encode_document(&document).expect("the vector encodes");
+        assert_eq!(built.bytes, content_bytes(&document).expect("bytes"));
+        let expected = "{\"alpha\":\"first\",\"exponent\":1e+21,\"fraction\":0.25,\
+            \"large\":9007199254740991,\"middle\":null,\
+            \"zebra\":\"quote \\\" backslash \\\\ control \\u0001 letter \u{e9}\"}";
+        assert_eq!(String::from_utf8(built.bytes).expect("UTF-8"), expected);
+    }
+
+    fn package(bytes: &[u8]) -> ProvidedDocument {
+        ProvidedDocument {
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    const BANK: &[u8] = br#"{"package":{"identity":"test/bank","version":"1.0.0"}}"#;
+
+    /// The model header names the one package that owns the object type; an unreadable package, a type nobody owns,
+    /// a type that is no address, a package whose identity only shares a prefix, and two owners
+    /// are each their own error.
+    #[trace("FR-024-AC-52", "TC-035")]
+    #[test]
+    fn tc_035_the_model_header_is_the_one_owner_or_a_distinct_error() {
+        let bank = package(BANK);
+        let header = model_header(std::slice::from_ref(&bank), "ix://test/bank/Account")
+            .expect("one package owns the type");
+        assert_eq!(header.identity, "test/bank");
+
+        let error = |packages: &[ProvidedDocument], object_type: &str| {
+            model_header(packages, object_type)
+                .err()
+                .expect("the header is refused")
+        };
+        let owned = "ix://test/bank/Account";
+        assert_eq!(
+            error(&[package(b"not json")], owned),
+            ModelError::Unreadable
+        );
+        assert_eq!(
+            error(std::slice::from_ref(&bank), "ix://other/Thing"),
+            ModelError::NoOwner {
+                object_type: "ix://other/Thing".to_owned()
+            }
+        );
+        assert_eq!(
+            error(std::slice::from_ref(&bank), "test/bank/Account"),
+            ModelError::NotAnAddress {
+                object_type: "test/bank/Account".to_owned()
+            }
+        );
+        let prefix = package(br#"{"package":{"identity":"test/ban","version":"1.0.0"}}"#);
+        assert_eq!(
+            error(&[prefix], owned),
+            ModelError::NoOwner {
+                object_type: owned.to_owned()
+            }
+        );
+        assert_eq!(
+            error(&[bank.clone(), bank], owned),
+            ModelError::Ambiguous {
+                object_type: owned.to_owned()
+            }
+        );
+    }
+
+    /// Equal or different document bytes with identical declared labels are both refused.
+    #[trace("FR-024-AC-52", "TC-035")]
+    #[test]
+    fn tc_035_duplicate_document_labels_refuse_before_request() {
+        let first = br#"{"identity":{"authority":"a","identity":"i"},"value":1}"#;
+        let changed = br#"{"identity":{"authority":"a","identity":"i"},"value":2}"#;
+        for second in [first.as_slice(), changed.as_slice()] {
+            let error = ensure_unique_documents(&[first.as_slice(), second])
+                .expect_err("repeated labels refuse regardless of bytes");
+            assert!(
+                matches!(error, StateClauseReplayError::DuplicateDocumentIdentity { identity }
+                    if identity.authority == "a" && identity.identity == "i")
+            );
+        }
+    }
+
+    /// FR-024-AC-53: the production source of this module holds no encoder, no hashing, no member
+    /// sort and no escaping routine of its own, and `sha2` is not a dependency.
+    #[trace("FR-024-AC-53", "TC-035")]
+    #[test]
+    fn tc_035_the_module_encodes_only_through_core_canonical() {
+        let source = include_str!("state_clause.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("the source has a production part")
+            .replace(
+                "use filament_canonical::{Encode, FixedShape, ReadError};",
+                "",
+            );
+        for banned in [
+            "filament_canonical",
+            "sha2::",
+            "extern crate sha2",
+            "Sha256::",
+            ".sort",
+            "sort_by",
+            "escape",
+            "to_vec(",
+        ] {
+            assert!(
+                !production.contains(banned),
+                "the production source names `{banned}`"
+            );
+        }
+        let manifest = include_str!("../../../../Cargo.toml");
+        let dependencies = manifest
+            .split("[dependencies]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .expect("the manifest has a dependencies table");
+        assert!(!dependencies.contains("sha2 ="));
+        assert!(!dependencies.contains("sha2="));
+    }
+
+    fn packet() -> WitnessPacket<StateClauseCounterexample> {
+        WitnessPacket {
+            obligation_identity: None,
+            occurrence_key: None,
+            clause_node: None,
+            replay_target: ReplayTargetMembers::default(),
+            profile_selections: None,
+            run_limits: None,
+            declared_domains: None,
+            backend: None,
+            trace_position: None,
+            source: None,
+            family_payload: Some(StateClauseCounterexample {
+                observation: ClauseSelectionInput::Invocation {
+                    invocation: DocumentRef {
+                        authority: "test".to_owned(),
+                        identity: "invocation".to_owned(),
+                    },
+                },
+                witness: None,
+            }),
+        }
+    }
+
+    /// FR-024-AC-77: no record (a closed scope), a post state out of range, a clause that holds and
+    /// an evaluation FSL refused, left undefined or ran out of meter on each leave the payload's
+    /// witness absent and the replay running, so the replay's own settlement stands.
+    #[trace("FR-024-AC-77", "TC-035")]
+    #[test]
+    fn tc_035_a_closed_scope_and_every_evaluation_outcome_carry_no_record() {
+        let refused = SeparationRefusal {
+            code: "integer_out_of_domain".to_owned(),
+            cause: "outside-domain".to_owned(),
+            fields: BTreeMap::new(),
+        };
+        let location = ExpressionLocation::root(ExpressionOwner::Body {
+            function: "f".to_owned(),
+            index: 0,
+        });
+        for derived in [
+            Ok(None),
+            Err(DerivationRefusal::RangeViolation(Vec::new())),
+            Err(DerivationRefusal::NotRefuted),
+            Err(DerivationRefusal::Refused(refused)),
+            Err(DerivationRefusal::Undefined {
+                expression: location,
+                cause: "division-by-zero",
+            }),
+            Err(DerivationRefusal::Exhausted),
+        ] {
+            let mut packet = packet();
+            carry_derived_witness(&mut packet, derived).expect("the replay goes on");
+            assert!(packet.family_payload.expect("payload").witness.is_none());
+        }
+    }
+
+    /// FR-024-AC-77: a refusal of the request ends the replay as the replay's own refusal, read as
+    /// every FSL refusal is, and an internal fault as a fault.
+    #[trace("FR-024-AC-77", "FR-029-AC-16", "TC-035")]
+    #[test]
+    fn tc_035_a_request_refusal_and_a_fault_end_the_replay() {
+        let mut packet = packet();
+        let error = carry_derived_witness(
+            &mut packet,
+            Err(DerivationRefusal::Replay(
+                ReplayRefusal::WrongModelGraphEntry,
+            )),
+        )
+        .expect_err("a refusal ends the replay");
+        assert!(matches!(
+            &error,
+            StateClauseReplayError::Refused(refusal)
+                if matches!(**refusal, ReplayRefusal::WrongModelGraphEntry)
+        ));
+        assert!(matches!(
+            ReplaySettlement::from(&error),
+            ReplaySettlement::Refused(ReplayRefusal::WrongModelGraphEntry)
+        ));
+        let fault = carry_derived_witness(
+            &mut packet,
+            Err(DerivationRefusal::Fault(InternalFault::new(
+                "replay", "broken",
+            ))),
+        )
+        .expect_err("a fault ends the replay");
+        assert!(matches!(fault, StateClauseReplayError::DerivationFault(_)));
+        assert!(matches!(
+            ReplaySettlement::from(&fault),
+            ReplaySettlement::Fault
+        ));
+    }
+}
