@@ -11,7 +11,7 @@
 
 /// The exact source case used by this scratch run, admitted independently through the public root.
 pub fn context() -> &'static fsl_replay::AdmittedContext {
-    static ORIGINAL: std::sync::OnceLock<fsl_replay::AdmittedCompilation> = std::sync::OnceLock::new();
+    static ORIGINAL: std::sync::OnceLock<fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>> = std::sync::OnceLock::new();
     ORIGINAL.get_or_init(|| {
         let case = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/case-mode"))
             .expect("host retained original source case");

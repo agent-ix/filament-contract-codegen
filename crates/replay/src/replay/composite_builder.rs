@@ -27,13 +27,12 @@ use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::bound::ProofBound;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use fsl_replay::{
-    compile_admitted, parity_obligation, settle_verified_shadow, AdmittedCompilation,
-    AdmittedContext, AdmittedRefusal, BoundEntries, CompileUnit, CompositeEvidence,
-    CompositeIdentity, CompositeParityClaim, DependencyInput, Domain, EnvelopeSource,
-    FalsifiedParity, IdentityEncodeError, NoPayload, OperandIdentity, ParityArgument,
-    ParityPreimage, QualifiedName, ReplayRequest, ReplayRequestRefusal, ReplayRequestWire,
-    ReplayTarget, ReplayTargetMembers, RequestTargetWire, VerifiedShadow, VerifiedShadowReport,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal,
+    compile_admitted, parity_obligation, settle_verified_shadow, AdmittedContext, AdmittedRefusal,
+    BoundEntries, CompileUnit, CompositeEvidence, CompositeIdentity, CompositeParityClaim,
+    DependencyInput, Domain, EmittedUnit, EnvelopeSource, FalsifiedParity, IdentityEncodeError,
+    NoPayload, OperandIdentity, ParityArgument, ParityPreimage, QualifiedName, ReplayRequest,
+    ReplayRequestRefusal, ReplayRequestWire, ReplayTarget, ReplayTargetMembers, RequestTargetWire,
+    VerifiedShadow, VerifiedShadowReport, WitnessEnvelope, WitnessPacket, WitnessRefusal,
 };
 use fsl_replay::{replay_composite_parity, CompositeParityReport};
 
@@ -586,7 +585,7 @@ mod admitted_failure_tests {
 
 /// A constructed original equality request. Its claim and wire cannot be mutated after construction.
 pub struct OriginalCompositeEqRequest {
-    admitted: AdmittedCompilation,
+    admitted: EmittedUnit<AdmittedContext>,
     wire: ReplayRequestWire,
     claim: CompositeParityClaim,
     operands: CheckedCompositeOperands,
@@ -837,7 +836,7 @@ impl OriginalReplayContext {
     pub fn check_recompiled_context(
         &self,
         wire: &ReplayRequestWire,
-    ) -> Result<AdmittedCompilation, CompositeBuildError> {
+    ) -> Result<EmittedUnit<AdmittedContext>, CompositeBuildError> {
         let request = ReplayRequest::decode(wire.clone(), self.inputs.replay_limits)
             .map_err(|cause| CompositeBuildError::RequestDecode(Box::new(cause)))?;
         let compiled = compile_admitted(fsl_replay::CompileRequest::new(

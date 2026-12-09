@@ -153,10 +153,10 @@ fn checked_with_dependencies(
     dependencies: &DependencyInput,
     evidence: &CheckedPackageEvidence,
 ) -> OriginalPackage {
-    read_checked(compiled(source, dependencies).bytes(), evidence)
+    read_checked(compiled(source, dependencies).package().bytes(), evidence)
 }
 
-fn compiled(source: &str, dependencies: &DependencyInput) -> fsl_replay::CompiledPackage {
+fn compiled(source: &str, dependencies: &DependencyInput) -> fsl_replay::EmittedUnit {
     compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "original-eq.native"),
@@ -188,7 +188,7 @@ fn checked_with_extra_source(
     extra: &filament_contract_model::CheckedSourceRef,
 ) -> OriginalPackage {
     let compiled = compiled(source, &DependencyInput::default());
-    let mut wire: serde_json::Value = serde_json::from_slice(compiled.bytes()).unwrap();
+    let mut wire: serde_json::Value = serde_json::from_slice(compiled.package().bytes()).unwrap();
     wire["lock"]["sources"]
         .as_array_mut()
         .unwrap()
@@ -913,7 +913,7 @@ fn first_child(
 /// the row rewritten to match.
 fn opt_none_with_inline_operand() -> OriginalPackage {
     let compiled = compiled(SOURCE, &DependencyInput::default());
-    let mut wire: serde_json::Value = serde_json::from_slice(compiled.bytes()).unwrap();
+    let mut wire: serde_json::Value = serde_json::from_slice(compiled.package().bytes()).unwrap();
     let is_none = |id: &serde_json::Value| {
         id["path"]
             .as_array()
@@ -1606,13 +1606,13 @@ fn original_imported_context_refuses_before_invocation() {
         ))
         .unwrap();
         let admitted = match CheckedPackageV2::read(
-            compiled.bytes(),
+            compiled.package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &evidence(),
         ) {
             CheckedPackageV2ReadResult::Admitted(package) => OriginalPackage {
                 checked: *package,
-                raw: fsl_replay::ReplayPackage::read(compiled.bytes(), u64::MAX).unwrap(),
+                raw: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
             },
             other => panic!("genuine library admits: {other:?}"),
         };

@@ -1,7 +1,7 @@
 //! Authentic public-facade enum fixture, shared by generator and generated native tests.
 
 use fsl_replay::{
-    compile_admitted, AdmittedCompilation, CompileUnit, DependencyInput, ReplayLimits,
+    compile_admitted, AdmittedContext, CompileUnit, DependencyInput, EmittedUnit, ReplayLimits,
     SourceIdentity, StageLimits,
 };
 
@@ -15,7 +15,7 @@ function ordered_different using v(a: Ordered,b: Ordered): Boolean pure { a != b
 function unordered_same using v(a: Unordered,b: Unordered): Boolean pure { a = b }\n\
 function other_same using v(a: Other,b: Other): Boolean pure { a = b }\n";
 
-pub fn compile(source: &str) -> AdmittedCompilation {
+pub fn compile(source: &str) -> EmittedUnit<AdmittedContext> {
     compile_admitted(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "admitted-enums.native"),
@@ -31,7 +31,12 @@ pub fn compile(source: &str) -> AdmittedCompilation {
     .expect("authentic enum source compiles through the public root facade")
 }
 
-pub fn imported(transitive: bool) -> (AdmittedCompilation, Vec<(String, AdmittedCompilation)>) {
+pub fn imported(
+    transitive: bool,
+) -> (
+    EmittedUnit<AdmittedContext>,
+    Vec<(String, EmittedUnit<AdmittedContext>)>,
+) {
     const HEADER: &str =
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n";
     let library = |identity: &str, name: &str, body: &str| fsl_replay::SuppliedLibrary {

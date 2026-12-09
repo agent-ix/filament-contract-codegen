@@ -1839,7 +1839,7 @@ pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedN
     ))
     .expect("FSL compiles the recursive item types");
     let read = CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         filament_contract_model::CheckedPackageReadLimits::bounded(),
         &evidence(),
     );
@@ -1847,7 +1847,7 @@ pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedN
         matches!(read, CheckedPackageV2ReadResult::Admitted(_)),
         "FSL package strict reader: {read:?}"
     );
-    let wire = serde_json::from_slice(compiled.bytes()).expect("FSL checked package JSON");
+    let wire = serde_json::from_slice(compiled.package().bytes()).expect("FSL checked package JSON");
     recursive_items_package_from_wire(wire)
 }
 

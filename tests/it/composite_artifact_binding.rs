@@ -75,7 +75,7 @@ fn context(
 }
 pub(super) fn binding(
     package: &CheckedPackageV2,
-    compiled: &fsl_replay::AdmittedCompilation,
+    compiled: &fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
     generated: &CompositeEqualityOracles,
     node: &CheckedNodeId,
     occurrence: &CheckedOccurrence,

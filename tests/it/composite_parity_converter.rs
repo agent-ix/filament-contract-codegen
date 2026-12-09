@@ -107,7 +107,7 @@ fn public_composite_fixture() -> PublicCompositeFixture {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) else {
@@ -231,7 +231,7 @@ fn public_composite_fixture() -> PublicCompositeFixture {
     let wire = ReplayRequestWire {
         invocation: Some(crate::test_invocation_ref()),
         source_invocation: Some(crate::test_invocation_ref()),
-        package: fsl_replay::ReplayPackage::read(compiled.bytes(), u64::MAX).unwrap(),
+        package: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
         profile_selections: Vec::new(),
         dependencies: Vec::new(),
         replay_target: RequestTargetWire::function(

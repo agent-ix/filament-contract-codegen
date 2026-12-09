@@ -126,7 +126,7 @@ fn fsl_package_with(
     ))
     .expect("FSL compiles the source");
     let mut wire: serde_json::Value =
-        serde_json::from_slice(compiled.bytes()).expect("FSL emits JSON");
+        serde_json::from_slice(compiled.package().bytes()).expect("FSL emits JSON");
     rewrite(&mut wire);
     let bytes = serde_json::to_vec(&wire).expect("canonical bytes");
     let mut evidence = CheckedPackageEvidence::new();

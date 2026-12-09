@@ -10,7 +10,7 @@ use filament_contract_codegen::{
 };
 use ix_trace_rs::trace;
 
-fn foreign_context() -> fsl_replay::AdmittedCompilation {
+fn foreign_context() -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
     fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "foreign-composites.native"),

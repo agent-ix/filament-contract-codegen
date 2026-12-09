@@ -82,7 +82,9 @@ mod generated {
     }
 }
 use ix_trace_rs::trace;
-use fsl_replay::{AdmittedCompilation, AdmittedComposite, AdmittedCompositeForm, AdmittedContext};
+use fsl_replay::{
+    AdmittedComposite, AdmittedCompositeForm, AdmittedContext, EmittedUnit,
+};
 use filament_exact::{ChargePoint, FieldValue, InjectedDenial, LimitKind, Meter, Outcome, Presence, ScalarLimits, Value, ValueType};
 use filament_semantic_value::declaration::{CompositeDeclaration, CompositeShape, EqualityOperand, EqualityOperator, FieldDeclaration, TypeEnvironment};
 
@@ -90,7 +92,7 @@ type Constructor = for<'ctx> fn(Option<&'ctx AdmittedContext>) -> Result<generat
 type Oracle = fn(&generated::PreparedEqualityEnvironment<'_>, &Value, &Value, &mut Meter) -> Outcome<bool>;
 const LIMITS: ScalarLimits = ScalarLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX };
 
-fn compilation() -> (AdmittedCompilation, Vec<(String, AdmittedCompilation)>) {
+fn compilation() -> (EmittedUnit<AdmittedContext>, Vec<(String, EmittedUnit<AdmittedContext>)>) {
     let mode = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/context-mode")).expect("retained source choice");
     match mode.as_str() { "direct" => fixture::imported(false), "transitive" => fixture::imported(true), other => panic!("unknown source choice {other}") }
 }

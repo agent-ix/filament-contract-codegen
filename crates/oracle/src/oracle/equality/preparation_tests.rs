@@ -30,7 +30,7 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
         ),
     )
     .expect("the public producer issues real component identities");
-    let packet: serde_json::Value = serde_json::from_slice(compiled.bytes()).unwrap();
+    let packet: serde_json::Value = serde_json::from_slice(compiled.package().bytes()).unwrap();
     let nodes = packet["semantic_graph"]["nodes"].as_array().unwrap();
     let node_id = serde_json::from_value(
         nodes
@@ -71,7 +71,7 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
     };
     let mut builder = SourceBuilder::new(super::MAX_GENERATED_SOURCE_BYTES).unwrap();
     builder.expected_package = Some("equality-native-preparation".into());
-    builder.expected_package_bytes = Some(String::from_utf8(compiled.bytes().to_vec()).unwrap());
+    builder.expected_package_bytes = Some(String::from_utf8(compiled.package().bytes().to_vec()).unwrap());
     builder
         .item(
             "component",
@@ -101,7 +101,7 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
     let emitted = fs::read_to_string(&library).unwrap();
     fs::write(&library, format!("{emitted}\n{NATIVE_CHECKS}")).unwrap();
     fs::write(scratch.join("source.native"), SOURCE).unwrap();
-    fs::write(scratch.join("checked-package.json"), compiled.bytes()).unwrap();
+    fs::write(scratch.join("checked-package.json"), compiled.package().bytes()).unwrap();
     let manifest = format!(
         "{}\n[dev-dependencies]\nfsv-failing-allocator = {{ {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n",
         crate::core::profile::equality_oracle_crate_manifest("equality-native-preparation"),

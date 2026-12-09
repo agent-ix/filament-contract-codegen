@@ -1,6 +1,6 @@
 //! Native agreement values from genuine owner declarations and retained source selection.
 use super::fixture::imported;
-use fsl_replay::{AdmittedCompilation, AdmittedContext};
+use fsl_replay::{AdmittedContext, EmittedUnit};
 use filament_exact::{EnumMember, EnumShape, Value, ValueType};
 use filament_semantic_value::enumeration::{EnumDeclaration, EnumMemberIndex, EnumValue};
 
@@ -73,7 +73,7 @@ pub fn enum_data(context: &AdmittedContext, name: &str) -> EnumData {
 
 /// Real direct or transitive imports; returned libraries are the exact independently compiled inputs.
 /// The host runner records which genuine source/dependency fixture produced these exact artifacts.
-pub fn native_compilation() -> (AdmittedCompilation, Vec<(String, AdmittedCompilation)>) {
+pub fn native_compilation() -> (EmittedUnit<AdmittedContext>, Vec<(String, EmittedUnit<AdmittedContext>)>) {
     let mode = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/context-mode"))
         .expect("the generator retained its actual source/dependency mode");
     match mode.as_str() {

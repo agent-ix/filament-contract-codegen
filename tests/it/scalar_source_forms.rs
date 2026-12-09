@@ -31,7 +31,7 @@ pub(crate) fn emitted(declarations: &str) -> Vec<u8> {
         ReplayLimits::default(),
     ))
     .expect("public FSL facade emits the authored source");
-    emitted.bytes().to_vec()
+    emitted.package().bytes().to_vec()
 }
 
 pub(crate) fn compiled(declarations: &str) -> CheckedPackageV2 {

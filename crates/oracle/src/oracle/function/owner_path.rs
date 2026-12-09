@@ -300,12 +300,12 @@ pub fn select_checked_callable(
     let expected_owner = owner_name(declaring_package)?;
     let unit_bytes = package_bytes(admitted_unit)?;
     let handle = acquired.handle();
-    if handle.package_name() != &expected_unit || acquired.package().bytes() != unit_bytes {
+    if handle.package_name() != &expected_unit || acquired.package().package().bytes() != unit_bytes {
         return Err(CheckedFunctionError::OwnerIdentityMismatch);
     }
     if !std::ptr::eq(admitted_unit, declaring_package) {
         let actual = if expected_owner == expected_unit {
-            acquired.package().bytes()
+            acquired.package().package().bytes()
         } else {
             acquired
                 .owner_package_bytes(&expected_owner)
@@ -351,7 +351,7 @@ pub fn selected_nested_call_site(
     let handle = acquired.handle();
     let actual = match handle.selection_owner_package_bytes(caller) {
         Ok(bytes) => bytes,
-        Err(ClosureOwnerRefusal::OwnUnit) => acquired.package().bytes(),
+        Err(ClosureOwnerRefusal::OwnUnit) => acquired.package().package().bytes(),
         Err(cause) => return Err(CheckedFunctionError::OwnerPackage(cause)),
     };
     if caller.owner_package_name() != &owner_name(declaring_package)?
@@ -406,7 +406,7 @@ pub fn checked_function_declarations(
     let handle = acquired.handle();
     let actual = match handle.selection_owner_package_bytes(selection) {
         Ok(bytes) => bytes,
-        Err(ClosureOwnerRefusal::OwnUnit) => acquired.package().bytes(),
+        Err(ClosureOwnerRefusal::OwnUnit) => acquired.package().package().bytes(),
         Err(cause) => return Err(CheckedFunctionError::OwnerPackage(cause)),
     };
     if selection.owner_package_name() != &owner_name(declaring_package)?
@@ -722,7 +722,7 @@ mod tests {
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
         let read = CheckedPackageV2::read(
-            compiled.package().bytes(),
+            compiled.package().package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &evidence,
         );
@@ -765,7 +765,7 @@ mod tests {
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
         let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
-            compiled.package().bytes(),
+            compiled.package().package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &evidence,
         ) else {
@@ -798,7 +798,7 @@ mod tests {
         let mut library_evidence = CheckedPackageEvidence::new();
         library_evidence.support_feature("filament.value.complete/v1");
         let library_read = CheckedPackageV2::read(
-            library_compiled.package().bytes(),
+            library_compiled.package().package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &library_evidence,
         );
@@ -851,7 +851,7 @@ mod tests {
             .insert_dependency_package("test/function-library", Arc::clone(&library))
             .expect("retain the admitted declaring package");
         let CheckedPackageV2ReadResult::Admitted(unit) = CheckedPackageV2::read(
-            unit_compiled.package().bytes(),
+            unit_compiled.package().package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &unit_evidence,
         ) else {

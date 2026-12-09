@@ -97,7 +97,7 @@ fn generated_library_body_matches_importer_facade_application() {
         ReplayLimits::default(),
     )
     .expect("FSL admits the source library");
-    let library = admitted(compiled_library.package().bytes(), None);
+    let library = admitted(compiled_library.package().package().bytes(), None);
     let dependencies = DependencyInput::new([SuppliedLibrary {
         identity: "test/function-library".to_owned(),
         source: library_identity(),
@@ -118,7 +118,7 @@ fn generated_library_body_matches_importer_facade_application() {
         ReplayLimits::default(),
     )
     .expect("FSL admits the source importer");
-    let unit = admitted(compiled_unit.package().bytes(), Some(&library));
+    let unit = admitted(compiled_unit.package().package().bytes(), Some(&library));
     let arguments = vec![
         Value::Integer(Integer::from(3_u64)),
         Value::Integer(Integer::from(4_u64)),

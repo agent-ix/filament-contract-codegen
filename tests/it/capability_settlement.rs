@@ -633,7 +633,7 @@ fn integer_scalar(operation_identity: &str) -> KaniForm {
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
         let package = match CheckedPackageV2::read(
-            compiled.bytes(),
+            compiled.package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &evidence,
         ) {

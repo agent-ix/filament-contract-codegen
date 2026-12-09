@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Authentic record and tuple sources compiled only through the public replay root.
 use fsl_replay::{
-    compile_admitted, AdmittedCompilation, CompileUnit, DependencyInput, ReplayLimits,
+    compile_admitted, AdmittedContext, CompileUnit, DependencyInput, EmittedUnit, ReplayLimits,
     SourceIdentity, StageLimits, SuppliedLibrary,
 };
 
@@ -20,7 +20,7 @@ function other_pair_same using v(a: OtherPair,b: OtherPair): Boolean pure { a = 
 function other_holder_same using v(a: OtherHolder,b: OtherHolder): Boolean pure { a = b }
 "#;
 
-pub fn compile(source: &str, dependencies: &DependencyInput) -> AdmittedCompilation {
+pub fn compile(source: &str, dependencies: &DependencyInput) -> EmittedUnit<AdmittedContext> {
     compile_admitted(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "admitted-composites.native"),
@@ -36,7 +36,12 @@ pub fn compile(source: &str, dependencies: &DependencyInput) -> AdmittedCompilat
     .expect("authentic composite source compiles")
 }
 
-pub fn imported(transitive: bool) -> (AdmittedCompilation, Vec<(String, AdmittedCompilation)>) {
+pub fn imported(
+    transitive: bool,
+) -> (
+    EmittedUnit<AdmittedContext>,
+    Vec<(String, EmittedUnit<AdmittedContext>)>,
+) {
     let header =
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n";
     let library = |identity: &str, name: &str, body: &str| SuppliedLibrary {

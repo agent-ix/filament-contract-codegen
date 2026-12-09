@@ -106,7 +106,7 @@ pub(super) fn replay_fixture_guarded(
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let checked = match CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) {
@@ -250,7 +250,7 @@ pub(super) fn replay_fixture_guarded(
     ReplayFixture {
         harness: (**harness).clone(),
         checked: *checked,
-        raw_package: fsl_replay::ReplayPackage::read(compiled.bytes(), u64::MAX).unwrap(),
+        raw_package: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
         source,
         artifacts: generated
             .oracle_artifacts
@@ -278,7 +278,7 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let checked = match CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) {
@@ -374,7 +374,7 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
     ReplayFixture {
         harness: (**harness).clone(),
         checked: *checked,
-        raw_package: fsl_replay::ReplayPackage::read(compiled.bytes(), u64::MAX).unwrap(),
+        raw_package: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
         source,
         artifacts: generated
             .oracle_artifacts

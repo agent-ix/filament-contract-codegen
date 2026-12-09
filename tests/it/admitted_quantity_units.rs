@@ -6,7 +6,7 @@ use filament_contract_codegen::{
     ClaimDisposition, CompositeEqualityOracles, CompositeEqualityRefusal, OracleGenerationError,
 };
 use fsl_replay::{
-    compile_admitted, AdmittedCompilation, CompileUnit, DependencyInput, ReplayLimits,
+    compile_admitted, AdmittedContext, CompileUnit, DependencyInput, EmittedUnit, ReplayLimits,
     SourceIdentity, StageLimits,
 };
 use ix_trace_rs::trace;
@@ -29,7 +29,7 @@ function same_nested_quantity using v(a: WithQuantity, b: WithQuantity): Boolean
 function healthy using v(a: Int[0,9], b: Int[0,9]): Boolean pure { a = b }
 "#;
 
-fn compile() -> AdmittedCompilation {
+fn compile() -> EmittedUnit<AdmittedContext> {
     compile_admitted(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("agent-ix", "quantity-owner-source"),

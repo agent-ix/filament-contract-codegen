@@ -60,7 +60,7 @@ fn package() -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let read = CheckedPackageV2::read(
-        acquired.package().bytes(),
+        acquired.package().package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     );
@@ -92,7 +92,7 @@ fn unrelated_package() -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let read = CheckedPackageV2::read(
-        acquired.package().bytes(),
+        acquired.package().package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     );
