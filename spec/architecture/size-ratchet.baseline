@@ -1,3 +1,29 @@
 # Initial origin inventory and shrink-only active baseline.
 # kind: file or function; file identity is `-`, function identity is name#ordinal.
 # format: section<TAB>kind<TAB>workspace-path<TAB>identity<TAB>maximum-lines
+origin	file	src/kani/generate/clause/mod.rs	-	3751
+baseline	file	src/kani/generate/clause/mod.rs	-	3751
+origin	file	src/kani/run/execute.rs	-	6113
+baseline	file	src/kani/run/execute.rs	-	6113
+origin	file	src/oracle/equality/mod.rs	-	5088
+baseline	file	src/oracle/equality/mod.rs	-	5088
+origin	file	src/oracle/function/mod.rs	-	4488
+baseline	file	src/oracle/function/mod.rs	-	4488
+origin	file	src/oracle/scalar/lower.rs	-	3144
+baseline	file	src/oracle/scalar/lower.rs	-	3144
+origin	file	src/routed/contract_package_tests.rs	-	4620
+baseline	file	src/routed/contract_package_tests.rs	-	4620
+origin	function	src/kani/generate/clause/mod.rs	native_term#1	319
+baseline	function	src/kani/generate/clause/mod.rs	native_term#1	319
+origin	function	src/kani/generate/shadow/composite.rs	generate_composite_with#1	440
+baseline	function	src/kani/generate/shadow/composite.rs	generate_composite_with#1	440
+origin	function	src/oracle/equality/mod.rs	generate_composite_equality_oracles#1	447
+baseline	function	src/oracle/equality/mod.rs	generate_composite_equality_oracles#1	447
+origin	function	src/oracle/equality/resolution.rs	resolve_type#1	388
+baseline	function	src/oracle/equality/resolution.rs	resolve_type#1	388
+origin	function	src/oracle/function/mod.rs	generate_exact_function_oracles#1	536
+baseline	function	src/oracle/function/mod.rs	generate_exact_function_oracles#1	536
+origin	function	src/oracle/function/mod.rs	generate_function_schedules_with_limits#1	341
+baseline	function	src/oracle/function/mod.rs	generate_function_schedules_with_limits#1	341
+origin	function	src/oracle/scalar/render.rs	body#1	377
+baseline	function	src/oracle/scalar/render.rs	body#1	377
