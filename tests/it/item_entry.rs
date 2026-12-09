@@ -331,6 +331,13 @@ fn item_without_a_form_settles_except_on_a_kani_candidate() {
         unreachable!("asserted above");
     };
     assert_eq!(cause.code(), "invalid_capability");
+    assert_eq!(
+        serde_json::to_value(cause).expect("candidate cause serializes"),
+        serde_json::json!({
+            "cause": "inconsistent-candidates",
+            "candidates": [{"identity": "kani"}],
+        })
+    );
 }
 
 /// The generic arm settles before the Kani arm reads its form: an unadvertised mode is not hidden by a missing form.

@@ -9,10 +9,40 @@ use std::collections::{BTreeMap, BTreeSet};
 use filament_semantic_value::bound::DomainKey;
 use fsl_foundation::bound::{DomainKind, ProofBound};
 use fsl_route::BackendDescriptor as FslBackendDescriptor;
-use serde::Serialize;
+use serde::{ser::SerializeSeq, ser::SerializeStruct, Serialize, Serializer};
 use std::num::NonZeroU64;
 
 pub use fsl_route::{Candidate, EvidenceKind, Mode, ProviderOrigin};
+
+/// Serializes FSL's shared candidate using CG's established FR-331 wire shape.
+pub(super) fn serialize_candidate<S: Serializer>(
+    candidate: &Candidate,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut wire = serializer.serialize_struct("Candidate", 1)?;
+    wire.serialize_field("identity", candidate.id().as_str())?;
+    wire.end()
+}
+
+/// Serializes shared FSL candidates with the established FR-331 wire shape.
+fn serialize_candidates<S: Serializer>(
+    candidates: &[Candidate],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut wire = serializer.serialize_seq(Some(candidates.len()))?;
+    for candidate in candidates {
+        wire.serialize_element(&CandidateWire(candidate))?;
+    }
+    wire.end()
+}
+
+struct CandidateWire<'a>(&'a Candidate);
+
+impl Serialize for CandidateWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_candidate(self.0, serializer)
+    }
+}
 
 fn serialize_domain_kind<S: serde::Serializer>(
     kind: &DomainKind,
@@ -408,11 +438,13 @@ pub enum Cause {
     /// disagrees with the named backend.
     InconsistentCandidates {
         /// Every offending candidate, in candidate order.
+        #[serde(serialize_with = "serialize_candidates")]
         candidates: Vec<Candidate>,
     },
     /// More than one candidate, and the request names no backend.
     AmbiguousBackend {
         /// Every candidate, in candidate order.
+        #[serde(serialize_with = "serialize_candidates")]
         candidates: Vec<Candidate>,
     },
     /// No registered backend advertises the item's kind.

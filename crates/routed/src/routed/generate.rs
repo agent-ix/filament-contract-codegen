@@ -47,7 +47,7 @@ use crate::{
     },
     routed::{
         capability::BackendKind,
-        vocabulary::{Candidate, NegotiationDescriptor},
+        vocabulary::{serialize_candidate, Candidate, NegotiationDescriptor},
     },
 };
 
@@ -195,6 +195,7 @@ pub struct RoutedItemOutput {
     /// The driver's request index.
     pub request_index: usize,
     /// The routed backend.
+    #[serde(serialize_with = "serialize_candidate")]
     pub backend: Candidate,
     /// Exact admitted record and available source occurrences for this position.
     pub admitted: AdmittedItemAccounting,
