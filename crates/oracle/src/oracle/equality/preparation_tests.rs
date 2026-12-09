@@ -16,16 +16,18 @@ const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \
 #[test]
 fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
     let compiled = filament_codegen_core::core::fsl_replay::compile_package(
-        filament_codegen_core::core::fsl_replay::CompileUnit {
-            source: fsl_foundation::SourceIdentity::new("test", "equality-preparation.native"),
-            package_name: "equality-native-preparation".to_owned(),
-            path: "equality-preparation.native",
-            bytes: SOURCE.as_bytes(),
-        },
-        &fsl_model_intake::ModelPackageInput::new(),
-        &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
-        filament_codegen_core::core::fsl_replay::StageLimits::default(),
-        filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+        filament_codegen_core::core::fsl_replay::CompileRequest::new(
+            filament_codegen_core::core::fsl_replay::CompileUnit {
+                source: fsl_foundation::SourceIdentity::new("test", "equality-preparation.native"),
+                package_name: "equality-native-preparation".to_owned(),
+                path: "equality-preparation.native",
+                bytes: SOURCE.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
+            filament_codegen_core::core::fsl_replay::StageLimits::default(),
+            filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+        ),
     )
     .expect("the public producer issues real component identities");
     let packet: serde_json::Value = serde_json::from_slice(compiled.bytes()).unwrap();
@@ -100,7 +102,12 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
     fs::write(&library, format!("{emitted}\n{NATIVE_CHECKS}")).unwrap();
     fs::write(scratch.join("source.native"), SOURCE).unwrap();
     fs::write(scratch.join("checked-package.json"), compiled.bytes()).unwrap();
-    let manifest = format!("{}\n[dev-dependencies]\nfsv-failing-allocator = {{ {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n", crate::core::profile::equality_oracle_crate_manifest("equality-native-preparation"), crate::core::profile::SEMANTIC_VALUE_DEPENDENCY_SOURCE, crate::core::profile::EXACT_DEPENDENCY_SOURCE);
+    let manifest = format!(
+        "{}\n[dev-dependencies]\nfsv-failing-allocator = {{ {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n",
+        crate::core::profile::equality_oracle_crate_manifest("equality-native-preparation"),
+        crate::core::profile::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+        crate::core::profile::EXACT_DEPENDENCY_SOURCE
+    );
     fs::write(scratch.join("Cargo.toml"), manifest).unwrap();
     fs::copy(root.join("Cargo.lock"), scratch.join("Cargo.lock")).unwrap();
     // The scratch adds a dependency from a git source the lock already pins, and resolving that
@@ -164,11 +171,11 @@ const LIMITS: exact::ScalarLimits = exact::ScalarLimits {
 };
 #[test]
 fn preparation_preserves_owner_errors_and_semantics() {
-    let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(filament_codegen_core::core::fsl_replay::CompileUnit {
+    let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(filament_codegen_core::core::fsl_replay::CompileRequest::new(filament_codegen_core::core::fsl_replay::CompileUnit {
         source: fsl_foundation::SourceIdentity::new("test", "equality-preparation.native"),
         package_name: "equality-native-preparation".to_owned(), path: "equality-preparation.native",
         bytes: include_bytes!("../source.native"),
-    }, [], &filament_codegen_core::core::fsl_replay::DependencyInput::default(), filament_codegen_core::core::fsl_replay::StageLimits::default(), filament_codegen_core::core::fsl_replay::ReplayLimits::default()).unwrap();
+    }, &fsl_model_intake::ModelPackageInput::new(), &filament_codegen_core::core::fsl_replay::DependencyInput::default(), filament_codegen_core::core::fsl_replay::StageLimits::default(), filament_codegen_core::core::fsl_replay::ReplayLimits::default())).unwrap();
     let context = compiled.context();
     let direct_environment = sv::TypeEnvironment::default();
     fsv_failing_allocator::arm(0);

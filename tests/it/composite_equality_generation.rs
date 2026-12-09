@@ -1530,7 +1530,7 @@ fn tc_029_ac8_a_duplicate_field_is_refused_with_its_declaration_cause() {
         "record Point { x: Integer; x: Integer; }\n",
         "function f using v(a: Point,b: Point): Boolean pure { a = b }\n",
     );
-    let result = fsl_replay::compile_admitted(
+    let result = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "duplicate-field.native"),
             package_name: "duplicate-field".to_owned(),
@@ -1541,7 +1541,7 @@ fn tc_029_ac8_a_duplicate_field_is_refused_with_its_declaration_cause() {
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    );
+    ));
     let fsl_replay::AdmittedRefusal::Package(refusal) =
         result.expect_err("duplicate source produces no admitted context")
     else {

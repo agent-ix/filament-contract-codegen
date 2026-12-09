@@ -23,7 +23,8 @@ mod tests {
         RequirementOccurrence, RequirementRecordInput, RequirementRecords, RoutedRequirement,
     };
     use crate::replay::{
-        compile_package, DependencyInput, ReplayLimits, StageLimits, SuppliedLibrary,
+        compile_package, CompileRequest, DependencyInput, ReplayLimits, StageLimits,
+        SuppliedLibrary,
     };
     use crate::routed::capability::{
         negotiate_backend_provider, negotiate_contract_package, BackendProviderEnvelope,
@@ -295,7 +296,7 @@ mod tests {
             profile v = \"filament.value.complete/v1\";\n\
             function add using v(a: Integer): Integer pure { a + a }\n";
         let library_source_id = SourceIdentity::new("test", "reader-library");
-        let library_compiled = compile_package(
+        let library_compiled = compile_package(CompileRequest::new(
             crate::replay::CompileUnit {
                 source: library_source_id.clone(),
                 package_name: "test/reader-library".to_owned(),
@@ -306,7 +307,7 @@ mod tests {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("integer library compiles");
         let mut library_evidence = CheckedPackageEvidence::new();
         library_evidence.support_feature("filament.value.complete/v1");
@@ -330,7 +331,7 @@ mod tests {
             bytes: library_source.as_bytes().to_vec(),
         }])
         .expect("one imported library");
-        let program = compile_package(
+        let program = compile_package(CompileRequest::new(
             crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", "reader-program"),
                 package_name: "reader-program".to_owned(),
@@ -341,7 +342,7 @@ mod tests {
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("imported integer call compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -560,7 +561,7 @@ mod tests {
 
     fn admitted_source_with_identity(name: &str, identity: &str, source: &str) -> CheckedPackageV2 {
         let path = format!("{name}.native");
-        let compiled = compile_package(
+        let compiled = compile_package(CompileRequest::new(
             crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", identity),
                 package_name: name.to_owned(),
@@ -571,7 +572,7 @@ mod tests {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("FSL compiles the source");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3227,7 +3228,7 @@ mod tests {
             function same using v(a: Integer): Boolean pure { a = a }\n\
             function mixed using v(a: Int[0, 9], p: Integer): Integer pure { a + p }\n";
         let checked = admitted_source(source);
-        let genuine = crate::replay::compile_admitted(
+        let genuine = crate::replay::compile_admitted(crate::replay::CompileRequest::new(
             crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", "package-items.native"),
                 package_name: "package-items".to_owned(),
@@ -3238,7 +3239,7 @@ mod tests {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("same original source supplies the admitted context");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3488,7 +3489,7 @@ mod tests {
             "{}function h using v(a: Int[0, 9]): Boolean pure {{ a > 1 }}\n",
             SOURCE.replace("a = a", "a < 5")
         );
-        let library_compiled = compile_package(
+        let library_compiled = compile_package(CompileRequest::new(
             crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", "geometry"),
                 package_name: "test/geometry".to_owned(),
@@ -3499,7 +3500,7 @@ mod tests {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("library compiles with its own identity");
         let mut library_evidence = CheckedPackageEvidence::new();
         library_evidence.support_feature("filament.value.complete/v1");
@@ -3552,7 +3553,7 @@ mod tests {
             bytes: library_source.into_bytes(),
         }])
         .expect("one supplied library");
-        let compiled = compile_package(
+        let compiled = compile_package(CompileRequest::new(
             crate::replay::CompileUnit {
                 source: SourceIdentity::new("test", "program"),
                 package_name: "program".to_owned(),
@@ -3563,7 +3564,7 @@ mod tests {
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("imported call compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3865,10 +3866,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let package = fsl_package::CheckedPackage::link(graph);
-        let emission = fsl_package::emit_checked_with_temporal_selections(
+        let emission = fsl_package::emit(
             &package,
-            &clocks,
-            fsl_package::EmitLimits::fixture(),
+            &fsl_package::EmitRequest::new(fsl_package::EmitLimits::fixture()).selections(&clocks),
         )
         .expect("FSL emits the temporal clause with its clock");
         let bytes = emission.package().bytes();

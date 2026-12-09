@@ -21,18 +21,18 @@ function other_holder_same using v(a: OtherHolder,b: OtherHolder): Boolean pure 
 "#;
 
 pub fn compile(source: &str, dependencies: &DependencyInput) -> AdmittedCompilation {
-    compile_admitted(
+    compile_admitted(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "admitted-composites.native"),
             package_name: "admitted-composites".to_owned(),
             path: "admitted-composites.native",
             bytes: source.as_bytes(),
         },
-        &fsl_model_intake::ModelPackageInput::new(),
+        &fsl_replay::ModelPackageInput::new(),
         dependencies,
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("authentic composite source compiles")
 }
 
@@ -46,18 +46,18 @@ pub fn imported(transitive: bool) -> (AdmittedCompilation, Vec<(String, Admitted
         bytes: format!("{header}{body}").into_bytes(),
     };
     let compile_library = |item: &SuppliedLibrary, dependencies: &DependencyInput| {
-        compile_admitted(
+        compile_admitted(fsl_replay::CompileRequest::new(
             CompileUnit {
                 source: item.source.clone(),
                 package_name: item.identity.clone(),
                 path: &item.path,
                 bytes: &item.bytes,
             },
-            &fsl_model_intake::ModelPackageInput::new(),
+            &fsl_replay::ModelPackageInput::new(),
             dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("real library compiles")
     };
     let leaf = library("test/composites", "composites", "tuple ImportedPair(Boolean, Boolean);\nrecord ImportedHolder { flag: Boolean; pair: ImportedPair; }\n");

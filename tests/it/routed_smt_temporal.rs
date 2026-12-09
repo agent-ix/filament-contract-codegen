@@ -325,12 +325,17 @@ impl TemporalRequestFixture {
             .expect("the FSL model package admits")
             .into_value();
         let checked = spine::check(
-            &parsed,
-            "temporal-smt-fixture".to_owned(),
-            &admitted,
-            &DependencyInput::default(),
-            limits,
-            &cancel,
+            spine::CheckSubject {
+                parsed: &parsed,
+                execution_points: None,
+            },
+            spine::UnitCheckOptions::new(
+                "temporal-smt-fixture".to_owned(),
+                &admitted,
+                &DependencyInput::default(),
+                limits,
+                &cancel,
+            ),
         )
         .expect("the FSL temporal item checks")
         .into_value();

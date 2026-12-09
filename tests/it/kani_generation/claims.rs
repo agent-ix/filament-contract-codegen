@@ -16,7 +16,7 @@ use ix_trace_rs::trace;
 const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction implication using v(left: Boolean, right: Boolean): Boolean pure { left implies right }\n";
 
 fn checked_source(source: &str) -> filament_contract_model::CheckedPackageV2 {
-    let compiled = fsl_replay::compile_admitted(
+    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "implication.native"),
             package_name: "current-implication".to_owned(),
@@ -27,7 +27,7 @@ fn checked_source(source: &str) -> filament_contract_model::CheckedPackageV2 {
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    )
+    ))
     .expect("authored implications compile through FSL");
     crate::admitted_enum_equality::checked(&compiled, &[])
 }

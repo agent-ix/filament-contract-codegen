@@ -1825,7 +1825,7 @@ pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedN
     };
 
     let source = include_bytes!("recursive.native");
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("a", "u"),
             package_name: BASE_PACKAGE_NAME.to_owned(),
@@ -1836,7 +1836,7 @@ pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedN
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("FSL compiles the recursive item types");
     let read = CheckedPackageV2::read(
         compiled.bytes(),

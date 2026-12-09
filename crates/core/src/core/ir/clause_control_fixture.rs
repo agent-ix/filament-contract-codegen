@@ -18,19 +18,20 @@ const SOURCE: &str = concat!(
 );
 
 pub fn package() -> CheckedPackageV2 {
-    let compiled = crate::core::fsl_replay::compile_admitted(
-        crate::core::fsl_replay::CompileUnit {
-            source: fsl_foundation::SourceIdentity::new("test", "controls.native"),
-            package_name: "controls".to_owned(),
-            path: "controls.native",
-            bytes: SOURCE.as_bytes(),
-        },
-        &fsl_model_intake::ModelPackageInput::new(),
-        &crate::core::fsl_replay::DependencyInput::default(),
-        crate::core::fsl_replay::StageLimits::default(),
-        crate::core::fsl_replay::ReplayLimits::default(),
-    )
-    .expect("the control functions compile");
+    let compiled =
+        crate::core::fsl_replay::compile_admitted(crate::core::fsl_replay::CompileRequest::new(
+            crate::core::fsl_replay::CompileUnit {
+                source: fsl_foundation::SourceIdentity::new("test", "controls.native"),
+                package_name: "controls".to_owned(),
+                path: "controls.native",
+                bytes: SOURCE.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &crate::core::fsl_replay::DependencyInput::default(),
+            crate::core::fsl_replay::StageLimits::default(),
+            crate::core::fsl_replay::ReplayLimits::default(),
+        ))
+        .expect("the control functions compile");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let read = CheckedPackageV2::read(

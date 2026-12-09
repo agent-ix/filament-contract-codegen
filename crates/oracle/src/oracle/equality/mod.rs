@@ -2671,6 +2671,7 @@ mod tests {
     #[test]
     fn original_package_encoding_equals_the_admitted_context_with_requirement_items() {
         let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
+            filament_codegen_core::core::fsl_replay::CompileRequest::new(
             filament_codegen_core::core::fsl_replay::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "one-scalar.native"),
                 package_name: "one-scalar".to_owned(),
@@ -2681,6 +2682,7 @@ mod tests {
             &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
             filament_codegen_core::core::fsl_replay::StageLimits::default(),
             filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+            )
         )
         .expect("the one-operation package compiles");
         let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
@@ -2851,7 +2853,7 @@ mod tests {
         filament_codegen_core::core::fsl_replay::AdmittedContext,
     ) {
         use filament_codegen_core::core::fsl_replay::{
-            compile_admitted, DependencyInput, ReplayLimits, StageLimits,
+            compile_admitted, CompileRequest, DependencyInput, ReplayLimits, StageLimits,
         };
         use filament_contract_model::{
             CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
@@ -2862,7 +2864,7 @@ mod tests {
             include_str!("../../../../../tests/composite_equality_support/recursive.native"),
             "\nfunction integer_same using v(a: Integer,b: Integer): Boolean pure { a = b }\n"
         );
-        let compiled = compile_admitted(
+        let compiled = compile_admitted(CompileRequest::new(
             filament_codegen_core::core::fsl_replay::CompileUnit {
                 source: SourceIdentity::new("a", "u"),
                 package_name: "recursive".to_owned(),
@@ -2873,7 +2875,7 @@ mod tests {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("FSL compiles recursive records");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -2939,16 +2941,18 @@ mod tests {
             "function f using v(a: Pair,b: Pair): Boolean pure { a = b }\n",
         );
         let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
-            filament_codegen_core::core::fsl_replay::CompileUnit {
-                source: fsl_foundation::SourceIdentity::new("test", "numeric-member.native"),
-                package_name: "numeric-member".to_owned(),
-                path: "numeric-member.native",
-                bytes: source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
-            filament_codegen_core::core::fsl_replay::StageLimits::default(),
-            filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+            filament_codegen_core::core::fsl_replay::CompileRequest::new(
+                filament_codegen_core::core::fsl_replay::CompileUnit {
+                    source: fsl_foundation::SourceIdentity::new("test", "numeric-member.native"),
+                    package_name: "numeric-member".to_owned(),
+                    path: "numeric-member.native",
+                    bytes: source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
+                filament_codegen_core::core::fsl_replay::StageLimits::default(),
+                filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+            ),
         )
         .expect("the unchanged original numeric member source compiles");
         let mut evidence = CheckedPackageEvidence::new();
@@ -3299,7 +3303,7 @@ mod tests {
         CheckedNodeId,
     ) {
         use filament_codegen_core::core::fsl_replay::{
-            compile_admitted, DependencyInput, ReplayLimits, StageLimits,
+            compile_admitted, CompileRequest, DependencyInput, ReplayLimits, StageLimits,
         };
         use filament_contract_model::{
             CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
@@ -3347,7 +3351,7 @@ mod tests {
         eprintln!(
             "genuine large fixture records={records}; optional={optional}; source_bytes={source_bytes}; token_bound={token_bound}; syntax_nodes={syntax_nodes}"
         );
-        let admitted = compile_admitted(
+        let admitted = compile_admitted(CompileRequest::new(
             filament_codegen_core::core::fsl_replay::CompileUnit {
                 source: SourceIdentity::new("test", "deep.native"),
                 package_name: "deep".to_owned(),
@@ -3358,7 +3362,7 @@ mod tests {
             &DependencyInput::default(),
             stages,
             ReplayLimits::default().with_input_bytes(source_bytes),
-        )
+        ))
         .expect("the unchanged large source must compile before its identities are used");
         let bytes = admitted.package().bytes();
         // Finite fixture-read budgets for the existing large record count and its fixed grammar.
@@ -4926,6 +4930,7 @@ fn deep_matches_shallow() {
         let requests = [request('1'), request('2')];
         let mut claims = vec![generated_claim('1'), generated_claim('2')];
         let admitted = filament_codegen_core::core::fsl_replay::compile_admitted(
+            filament_codegen_core::core::fsl_replay::CompileRequest::new(
             filament_codegen_core::core::fsl_replay::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "render-boundary.native"),
                 package_name: "render-boundary".to_owned(),
@@ -4934,7 +4939,7 @@ fn deep_matches_shallow() {
             },
             &fsl_model_intake::ModelPackageInput::new(), &filament_codegen_core::core::fsl_replay::DependencyInput::default(), filament_codegen_core::core::fsl_replay::StageLimits::default(),
             filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
-        ).expect("the render boundary has a genuine owner-admitted quantity unit");
+        )).expect("the render boundary has a genuine owner-admitted quantity unit");
         let package = admitted.context().package_name().as_str();
         for claim in &mut claims {
             let ClaimDisposition::Generated(claim) = &mut claim.result else {

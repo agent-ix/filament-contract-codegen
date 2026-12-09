@@ -12,7 +12,7 @@ pub fn compile(
     source: &str,
     document: &str,
 ) -> (fsl_replay::AdmittedCompilation, CheckedPackageV2) {
-    let compiled = fsl_replay::compile_admitted(
+    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("agent-ix", "enum-comparison"),
             package_name: "agent-ix/enum-comparison".to_owned(),
@@ -24,7 +24,7 @@ pub fn compile(
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    )
+    ))
     .expect("the original FSpec color source and model compile");
     let wire: serde_json::Value =
         serde_json::from_slice(compiled.package().bytes()).expect("original emission JSON");

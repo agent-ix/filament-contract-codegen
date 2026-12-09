@@ -12,7 +12,7 @@ use crate::core::contract_package::{
 };
 use crate::oracle::claim::ClaimDisposition;
 use filament_codegen_core::core::fsl_replay::{
-    compile_package, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
+    compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedOccurrenceRole, CheckedPackageEvidence,
@@ -41,7 +41,7 @@ fn first_reference(node: &CheckedSemanticNodeV2) -> Option<&CheckedNodeId> {
 }
 
 fn admitted_source(source: &str) -> CheckedPackageV2 {
-    let compiled = compile_package(
+    let compiled = compile_package(CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "package-items.native"),
             package_name: "package-items".to_owned(),
@@ -52,7 +52,7 @@ fn admitted_source(source: &str) -> CheckedPackageV2 {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("FSL compiles genuine scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -285,7 +285,13 @@ fn ir_988_scalar_source_selections_use_retained_occurrences() {
             }
             let graph_nodes = admitted.wire().semantic_graph.nodes.len();
             let source_entries = admitted.wire().source_map.nodes.len();
-            println!("scalar_sources K={requests} R={unrelated} G={graph_nodes} S={source_entries} whole_map_visits={} indexed_lookups={} application_occurrences={} conversion_occurrences={}", work.whole_map_visits, work.indexed_lookups, work.application_occurrences, work.conversion_occurrences);
+            println!(
+                "scalar_sources K={requests} R={unrelated} G={graph_nodes} S={source_entries} whole_map_visits={} indexed_lookups={} application_occurrences={} conversion_occurrences={}",
+                work.whole_map_visits,
+                work.indexed_lookups,
+                work.application_occurrences,
+                work.conversion_occurrences
+            );
             if let Some(directory) = std::env::var_os("IR988_SCALAR_BOUNDARY_OUTPUT_DIR") {
                 let directory = std::path::PathBuf::from(directory);
                 std::fs::create_dir_all(&directory).expect("evidence directory");

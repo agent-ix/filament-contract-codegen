@@ -16,18 +16,18 @@ function unordered_same using v(a: Unordered,b: Unordered): Boolean pure { a = b
 function other_same using v(a: Other,b: Other): Boolean pure { a = b }\n";
 
 pub fn compile(source: &str) -> AdmittedCompilation {
-    compile_admitted(
+    compile_admitted(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "admitted-enums.native"),
             package_name: "admitted-enums".to_owned(),
             path: "admitted-enums.native",
             bytes: source.as_bytes(),
         },
-        &crate::empty_model_packages(),
+        &fsl_replay::ModelPackageInput::new(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("authentic enum source compiles through the public root facade")
 }
 
@@ -41,18 +41,18 @@ pub fn imported(transitive: bool) -> (AdmittedCompilation, Vec<(String, Admitted
         bytes: format!("{HEADER}{body}").into_bytes(),
     };
     let compile_library = |item: &fsl_replay::SuppliedLibrary, dependencies: &DependencyInput| {
-        compile_admitted(
+        compile_admitted(fsl_replay::CompileRequest::new(
             CompileUnit {
                 source: item.source.clone(),
                 package_name: item.identity.clone(),
                 path: &item.path,
                 bytes: &item.bytes,
             },
-            &crate::empty_model_packages(),
+            &fsl_replay::ModelPackageInput::new(),
             dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("real library compiles")
     };
     let shades = library("test/shades", "shades", "enum Shade { DARK, LIGHT }\n");
@@ -78,18 +78,18 @@ pub fn imported(transitive: bool) -> (AdmittedCompilation, Vec<(String, Admitted
         &format!("{import}ordered enum Ordered"),
         1,
     );
-    let compiled = compile_admitted(
+    let compiled = compile_admitted(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "admitted-enums.native"),
             package_name: "admitted-enums".to_owned(),
             path: "admitted-enums.native",
             bytes: text.as_bytes(),
         },
-        &crate::empty_model_packages(),
+        &fsl_replay::ModelPackageInput::new(),
         &DependencyInput::new(supplied).expect("real dependency provision"),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("the real root compiles with its original libraries");
     (compiled, retained)
 }

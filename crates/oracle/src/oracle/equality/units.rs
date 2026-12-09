@@ -20,7 +20,7 @@ pub(super) fn attach_owner_units(
 mod tests {
     use super::attach_owner_units;
     use filament_codegen_core::core::fsl_replay::{
-        compile_admitted, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
+        compile_admitted, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
     };
     use filament_exact::{Integer, Quantity, Rational, ValueType};
     use filament_semantic_value::declaration::TypeEnvironment;
@@ -30,7 +30,7 @@ mod tests {
     #[trace("TC-029", "FR-018-AC-45")]
     #[test]
     fn preparation_preserves_the_complete_owner_table_and_returned_unit_ids() {
-        let compiled = compile_admitted(
+        let compiled = compile_admitted(CompileRequest::new(
             CompileUnit {
                 source: SourceIdentity::new("agent-ix", "unit-environment"),
                 package_name: "unit-environment".to_owned(),
@@ -47,7 +47,7 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("genuine owner quantity declarations compile");
         let context = compiled.context();
         let original = TypeEnvironment::new([], []).expect("an empty environment");

@@ -15,8 +15,8 @@ use filament_contract_model::{
 };
 use filament_exact::{DivisionProfile, IntegerDomain, IntegerInterval};
 use fsl_replay::{
-    admit_integer_division, compile_package, compile_package_with_integer_division, CompileUnit,
-    DefinitionRole, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+    admit_integer_division, compile_package, CompileRequest, CompileUnit, DefinitionRole,
+    DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
 };
 use ix_trace_rs::trace;
 
@@ -45,22 +45,24 @@ fn compiled_with_profile(
         };
         let selection = admit_integer_division(&[role.reference()], None)
             .expect("owner admits one actual division definition");
-        compile_package_with_integer_division(
+        compile_package(CompileRequest {
             unit,
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            &selection,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        )
+            packages: &crate::empty_model_packages(),
+            dependencies: &DependencyInput::default(),
+            execution_points: None,
+            temporal_selections: &[],
+            integer_division: Some(&selection),
+            limits: StageLimits::default(),
+            replay_limits: ReplayLimits::default(),
+        })
     } else {
-        compile_package(
+        compile_package(fsl_replay::CompileRequest::new(
             unit,
             &crate::empty_model_packages(),
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
     }
     .expect("FSL compiles genuine integer source under the supplied owner selection");
     let mut evidence = CheckedPackageEvidence::new();

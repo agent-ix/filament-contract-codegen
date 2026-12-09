@@ -194,7 +194,12 @@ fn replay_with_intake(
     let packages =
         fsl_model_intake::package_input_from_documents(wire.documents.iter().map(Vec::as_slice))
             .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
-    replay(wire, &packages, replay_limits, output_owner)
+    replay(fsl_replay::ReplayJob::new(
+        wire,
+        &packages,
+        replay_limits,
+        output_owner,
+    ))
 }
 
 /// Replays one decoded falsification through [`fsl_replay::replay()`].
@@ -317,7 +322,7 @@ fn replay_falsification_through(
                 | WitnessValue::Bag(_) => {
                     return Err(SpineReplayError::UnsupportedWitnessValue {
                         argument: argument.clone(),
-                    })
+                    });
                 }
             };
             Ok((position, parameter.node_id, text))
@@ -979,12 +984,12 @@ impl ReplayPackage {
             )
             .map_err(SpineReplayError::Identity)?;
         match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
-            replay(
+            replay(fsl_replay::ReplayJob::new(
                 request,
                 &fsl_model_intake::ModelPackageInput::new(),
                 self.inputs.replay_limits,
                 output_owner,
-            )
+            ))
         })? {
             ReplayResult::Input(result) => match result.value() {
                 Some(fsl_replay::EvaluatedValue::Boolean(value)) => Ok(value),
@@ -1834,7 +1839,7 @@ pub fn replay_harness_counterexample_through(
         Err(cause) => {
             return Ok(ReplayVerdict::EvidenceFailure(
                 EvidenceFailureCause::Decode(cause),
-            ))
+            ));
         }
     };
     if let Some(argument) = first_out_of_domain(&identity.arguments, &decoded.values) {

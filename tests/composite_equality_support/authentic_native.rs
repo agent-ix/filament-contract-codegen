@@ -71,7 +71,7 @@ pub fn compile(case: &str) -> AdmittedCompilation {
 }
 
 pub fn compile_source(source: &str) -> AdmittedCompilation {
-    fsl_replay::compile_admitted(
+    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "composite-agreement.native"),
             package_name: "composite-agreement".to_owned(),
@@ -82,6 +82,6 @@ pub fn compile_source(source: &str) -> AdmittedCompilation {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("the original agreement source must admit before any key is used")
 }

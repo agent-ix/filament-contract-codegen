@@ -544,7 +544,7 @@ mod admitted_failure_tests {
     #[trace("FR-018-AC-35", "TC-029")]
     #[test]
     fn boundary_mapping_retains_a_genuine_malformed_source_package_refusal() {
-        let cause = compile_admitted(
+        let cause = compile_admitted(fsl_replay::CompileRequest::new(
             CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "invalid.native"),
                 package_name: "invalid".to_owned(),
@@ -555,7 +555,7 @@ mod admitted_failure_tests {
             &DependencyInput::default(),
             fsl_replay::StageLimits::default(),
             fsl_replay::ReplayLimits::default(),
-        )
+        ))
         .expect_err("malformed source cannot produce an admitted context");
         assert!(matches!(cause, AdmittedRefusal::Package(_)));
         let CompositeBuildError::Recompile(cause) = recompile_failure(cause) else {
@@ -840,7 +840,7 @@ impl OriginalReplayContext {
     ) -> Result<AdmittedCompilation, CompositeBuildError> {
         let request = ReplayRequest::decode(wire.clone(), self.inputs.replay_limits)
             .map_err(|cause| CompositeBuildError::RequestDecode(Box::new(cause)))?;
-        let compiled = compile_admitted(
+        let compiled = compile_admitted(fsl_replay::CompileRequest::new(
             CompileUnit {
                 source: self.inputs.source.source_identity(),
                 package_name: self.original.name().to_owned(),
@@ -851,7 +851,7 @@ impl OriginalReplayContext {
             &self.dependencies,
             request.stage_limits().clone(),
             self.inputs.replay_limits,
-        )
+        ))
         .map_err(recompile_failure)?;
         if compiled.package().bytes() != self.raw_package.bytes() {
             return Err(CompositeBuildError::ContextMismatch);

@@ -90,7 +90,7 @@ pub(super) fn replay_fixture_guarded(
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction subject using v({parameters}): {result} pure {{ {expression} }}\n{extra}"
     );
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "scalar-playback.native"),
             package_name: "scalar-playback".to_owned(),
@@ -101,7 +101,7 @@ pub(super) fn replay_fixture_guarded(
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("FSL compiles the authored scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -262,7 +262,7 @@ pub(super) fn replay_fixture_guarded(
 /// any scalar harness, but the family has no operator-parity route.
 pub(super) fn routed_implies_fixture() -> ReplayFixture {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction subject using v(p: Boolean, q: Boolean): Boolean pure { p implies q }\n".to_owned();
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "scalar-playback.native"),
             package_name: "scalar-playback".to_owned(),
@@ -273,7 +273,7 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("FSL compiles the authored source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");

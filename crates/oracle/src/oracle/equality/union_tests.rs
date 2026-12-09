@@ -338,6 +338,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     let dependencies =
         filament_codegen_core::core::fsl_replay::DependencyInput::new([library]).unwrap();
     let importer = filament_codegen_core::core::fsl_replay::compile_admitted(
+        filament_codegen_core::core::fsl_replay::CompileRequest::new(
         filament_codegen_core::core::fsl_replay::CompileUnit {
             source: fsl_foundation::SourceIdentity::new("test", "union-importer.native"),
             package_name: "union-importer".to_owned(),
@@ -351,6 +352,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         &dependencies,
         Default::default(),
         Default::default(),
+        ),
     )
     .expect("distinct authentic importer source");
     let owner = context.package_name();

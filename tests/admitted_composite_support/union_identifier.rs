@@ -8,18 +8,18 @@ mod generated {
 #[ix_trace_rs::trace("FR-018-AC-2", "FR-018-AC-8", "FR-018-AC-17", "TC-029")]
 #[test]
 fn reconstructed_union_members_execute_equality() {
-    let compiled = fsl_replay::compile_admitted(
+    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "union.native"),
             package_name: "union-identifier".to_owned(),
             path: "union.native",
             bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/original.native")),
         },
-        [],
+        &fsl_replay::ModelPackageInput::new(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    )
+    ))
     .expect("same original union context");
     let prepared = generated::environment_shape(Some(compiled.context()))
         .expect("rebuild union members using validated Identifier values");
@@ -56,7 +56,8 @@ fn reconstructed_union_members_execute_equality() {
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
-            result_units: u64::MAX, projection_bytes: u64::MAX,
+            result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         });
         assert_eq!(
             generated::oracle_shape(&prepared, left, right, &mut meter),

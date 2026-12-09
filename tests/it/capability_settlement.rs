@@ -617,7 +617,7 @@ fn integer_scalar(operation_identity: &str) -> KaniForm {
         let source = "language \"ix:native\" edition \"1-draft\";\n\
              profile v = \"filament.value.complete/v1\";\n\
              function f using v(a: Int[0, 9]): Int[0, 18] pure { a + a }\n";
-        let compiled = compile_package(
+        let compiled = compile_package(fsl_replay::CompileRequest::new(
             fsl_replay::CompileUnit {
                 source: SourceIdentity::new("test", "selected-add.native"),
                 package_name: "selected-add".to_owned(),
@@ -628,7 +628,7 @@ fn integer_scalar(operation_identity: &str) -> KaniForm {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("FSL emits bounded integer add");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");

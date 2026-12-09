@@ -647,6 +647,7 @@ mod tests {
     #[test]
     fn package_bytes_carry_requirement_items_and_equal_the_fsl_closure_bytes() {
         let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
+            filament_codegen_core::core::fsl_replay::CompileRequest::new(
             filament_codegen_core::core::fsl_replay::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "bytes.native"),
                 package_name: "bytes".to_owned(),
@@ -657,6 +658,7 @@ mod tests {
             &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
             filament_codegen_core::core::fsl_replay::StageLimits::default(),
             filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+            )
         )
         .expect("the one-operation package compiles");
         let mut evidence = CheckedPackageEvidence::new();

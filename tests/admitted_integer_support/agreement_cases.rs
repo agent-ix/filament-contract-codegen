@@ -16,27 +16,27 @@ mod generated {
         assert_eq!(prepared.right_target, None);
     }
 }
-use ix_trace_rs::trace;
 use filament_exact::{
     ChargePoint, Integer, IntegerInterval, LimitKind, Meter, Outcome, ScalarLimits, Value,
     ValueType,
 };
 use filament_semantic_value::declaration::{EqualityOperand, EqualityOperator, TypeEnvironment};
+use ix_trace_rs::trace;
 
 fn compile_source() -> fsl_replay::AdmittedCompilation {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: Int[0, 9],b: Integer): Boolean pure { convert<Integer>(a) = b }\n";
-    fsl_replay::compile_admitted(
+    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "admitted-enums.native"),
             package_name: "admitted-enums".to_owned(),
             path: "admitted-enums.native",
             bytes: source.as_bytes(),
         },
-        [],
+        &fsl_replay::ModelPackageInput::new(),
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    )
+    ))
     .expect("independently compile exactly the retained original source")
 }
 fn bounded_integer() -> ValueType {
@@ -55,7 +55,8 @@ const LIMITS: ScalarLimits = ScalarLimits {
     unit_edges: 1000,
     value_occurrences: 1000,
     work_units: 1000,
-    result_units: 1000, projection_bytes: u64::MAX,
+    result_units: 1000,
+    projection_bytes: u64::MAX,
 };
 fn observed(
     run: impl FnOnce(&mut Meter) -> Outcome<bool>,
@@ -133,17 +134,17 @@ fn unbounded_right_values_outside_sibling_interval_still_complete() {
 #[trace("FR-018-AC-40", "FR-018-AC-42", "TC-029")]
 #[test]
 fn context_free_constructor_rejects_explicit_wrong_context() {
-    let other = fsl_replay::compile_admitted(
+    let other = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "other.native"),
             package_name: "other".to_owned(),
             path: "other.native",
             bytes: b"language \"ix:native\" edition \"1-draft\"; profile v = \"filament.value.complete/v1\"; function other using v(): Boolean pure { true }",
         },
-        [],
+        &fsl_replay::ModelPackageInput::new(),
         &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    ).expect("another actual source package");
+    )).expect("another actual source package");
     assert!(matches!(
         generated::environment_numeric(Some(other.context())),
         Err(generated::EnvironmentError::ContextPackageMismatch { .. })

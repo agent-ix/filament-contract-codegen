@@ -18,7 +18,7 @@ use ix_trace_rs::trace;
 
 pub(crate) fn emitted(declarations: &str) -> Vec<u8> {
     let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}\n");
-    let emitted = compile_package(
+    let emitted = compile_package(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "scalar-source-forms.native"),
             package_name: "scalar-source-forms".to_owned(),
@@ -29,7 +29,7 @@ pub(crate) fn emitted(declarations: &str) -> Vec<u8> {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("public FSL facade emits the authored source");
     emitted.bytes().to_vec()
 }
@@ -492,10 +492,10 @@ use filament_semantic_value::quantity as owner;
 #[test]
 fn values_and_ledgers() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ndimension Length;\nunit m : Length = rational(1, 1);\nunit cm : Length = rational(1, 100) * m;\nfunction subject using v(a: Quantity<cm, Int[0, 1000]>): Quantity<m> pure { convert<Quantity<m>>(a) }";
-    let admitted = fsl_replay::compile_admitted(fsl_replay::CompileUnit {
+    let admitted = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(fsl_replay::CompileUnit {
         source: fsl_replay::SourceIdentity::new("test", "scalar-source-forms.native"),
         package_name: "scalar-source-forms".to_owned(), path: "scalar-source-forms.native", bytes: source.as_bytes(),
-    }, &crate::empty_model_packages(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default()).unwrap();
+    }, &crate::empty_model_packages(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default())).unwrap();
     let context = admitted.context();
     let unit = |name: &str| context.units().find(|unit| unit.qualified_name().last().map(|part| part.as_str()) == Some(name)).unwrap();
     let cm = unit("cm");

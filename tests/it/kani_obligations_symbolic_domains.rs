@@ -741,12 +741,12 @@ fn replay_collection_function(
             output_bytes: 1_000_000,
         },
     );
-    replay(
+    replay(fsl_replay::ReplayJob::new(
         request,
         &packages,
         ReplayLimits::default(),
         &mut output_owner,
-    )
+    ))
     .expect("FSL admits and executes the native replay")
 }
 
