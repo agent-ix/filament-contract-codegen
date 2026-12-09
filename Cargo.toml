@@ -66,6 +66,7 @@ sha2 = "0.10.9"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
+arch-lint = { git = "https://github.com/agent-ix/filament-spec-language", rev = "8f16da32037cac8d98643826b2148f6e2193ade5" }
 # The temporal formula ids fsl-eval's traits take; the same revision as filament-eval.
 filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "be061573c726ef3da385549ebf7501fc2f4adc38" }
 fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "fa57e284fe9caf9b7a7406a6e0276d654938678e" }
