@@ -3828,7 +3828,7 @@ mod tests {
             SourceIdentity::new("test", "temporal-routed"),
             "temporal-routed.native",
             source.as_bytes(),
-            fsl_cst::Limits::default(),
+            fsl_cst::SyntaxLimits::default(),
         )
         .expect("the temporal unit parses");
         let unit = fsl_forms::build_unit(&parsed).expect("the temporal unit builds");
