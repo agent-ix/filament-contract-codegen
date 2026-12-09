@@ -55,7 +55,7 @@ fn checked_source(package: &str, declarations_source: &str) -> CheckedPackage {
         SourceIdentity::new("qsl-3125", package),
         "division.native",
         text.as_bytes(),
-        fsl_cst::Limits::default(),
+        fsl_cst::SyntaxLimits::default(),
     )
     .expect("the source checked division package parses");
     let unit = fsl_forms::build_unit(&parsed).expect("the division unit builds");
