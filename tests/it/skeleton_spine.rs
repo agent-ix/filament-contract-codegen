@@ -1247,12 +1247,12 @@ fn tc_035_public_function_domain_boundaries_stop_before_replay() {
             &package,
             |wire| {
                 calls += 1;
-                fsl_replay::replay(
+                fsl_replay::replay(fsl_replay::ReplayJob::new(
                     wire,
                     &crate::empty_model_packages(),
                     ReplayLimits::default(),
                     &mut output_owner(),
-                )
+                ))
             },
         );
         if expected_domain_failure {

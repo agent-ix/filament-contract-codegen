@@ -63,7 +63,8 @@ macro_rules! shared_helpers {
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
             work_units: u64::MAX,
-            result_units: u64::MAX, projection_bytes: u64::MAX,
+            result_units: u64::MAX,
+            projection_bytes: u64::MAX,
         };
 
         /// `ScalarLimitsV1` in field order.
@@ -78,7 +79,8 @@ macro_rules! shared_helpers {
                 unit_edges: v[6],
                 value_occurrences: v[7],
                 work_units: v[8],
-                result_units: v[9], projection_bytes: u64::MAX,
+                result_units: v[9],
+                projection_bytes: u64::MAX,
             }
         }
 
@@ -514,18 +516,18 @@ pub mod rt_side {
                 source.push_str(";\n");
             }
             source.push_str("function fixture using v(): Boolean pure { true }\n");
-            let compiled = fsl_replay::compile_admitted(
+            let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
                 fsl_replay::CompileUnit {
                     source: fsl_replay::SourceIdentity::new("agent-ix", owner),
                     package_name: owner.to_owned(),
                     path: "fixture.native",
                     bytes: source.as_bytes(),
                 },
-                [],
+                &fsl_replay::ModelPackageInput::new(),
                 &fsl_replay::DependencyInput::default(),
                 fsl_replay::StageLimits::default(),
                 fsl_replay::ReplayLimits::default(),
-            )
+            ))
             .unwrap_or_else(|error| panic!("named owner fixture failed: {error:?}\n{source}"));
             let context = compiled.context();
             for d in &dimensions {
@@ -633,18 +635,18 @@ pub mod rt_side {
         );
         let mut enums = ENUMS.get_or_init(Mutex::default).lock().unwrap();
         let admitted = enums.entry(source.clone()).or_insert_with(|| {
-            let compiled = fsl_replay::compile_admitted(
+            let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
                 fsl_replay::CompileUnit {
                     source: fsl_replay::SourceIdentity::new("agent-ix", "example-model"),
                     package_name: "example-model".to_owned(),
                     path: "enum.native",
                     bytes: source.as_bytes(),
                 },
-                [],
+                &fsl_replay::ModelPackageInput::new(),
                 &fsl_replay::DependencyInput::default(),
                 fsl_replay::StageLimits::default(),
                 fsl_replay::ReplayLimits::default(),
-            )
+            ))
             .expect("genuine enum source");
             let admitted = compiled
                 .context()

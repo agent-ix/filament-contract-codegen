@@ -699,7 +699,8 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
     let compile_path = workspace.join("compile.json");
     std::fs::write(&compile_path, compile_request.to_string())
         .expect("the compile request is written");
-    fsl_command::command::compile(&compile_path).expect("the package form compiles");
+    fsl_command::command::compile(&fsl_command::command::CompileRequest::new(&compile_path))
+        .expect("the package form compiles");
     let package_path = workspace.join("package-analyze.json");
     let package_request = json!({
         "format": "native-analyze/1",

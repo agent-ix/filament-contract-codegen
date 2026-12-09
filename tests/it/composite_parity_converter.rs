@@ -91,7 +91,7 @@ fn public_composite_fixture() -> PublicCompositeFixture {
         SourceIdentity, StageLimits,
     };
     let source = b"language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: Sequence<Int[0, 9]>[0, 3], b: Sequence<Int[0, 9]>[0, 3]): Boolean pure { a = b }\n";
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir666"),
             package_name: "ir666".to_owned(),
@@ -102,7 +102,7 @@ fn public_composite_fixture() -> PublicCompositeFixture {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("compile package");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");

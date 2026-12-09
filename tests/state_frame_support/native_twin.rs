@@ -23,8 +23,8 @@ use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    call_site, compile_package_with_execution_points, AnchorKind, CallSiteRefusal, ClaimedChange,
-    ClauseName, ClauseSite, DependencyInput, DocumentRef, FrameReplayResult, Identifier,
+    call_site, compile_package, AnchorKind, CallSiteRefusal, ClaimedChange, ClauseName, ClauseSite,
+    CompileRequest, CompileUnit, DependencyInput, DocumentRef, FrameReplayResult, Identifier,
     OccurrenceKey, OperationName, OperationSite, ReplayLimits, ReplayRefusal, ScalarLimits,
     SelectedAnchor, SelectedObject, SourceIdentity, StageLimits, WitnessEnvelope,
     DEFAULT_REPLAY_INPUT_BYTES,
@@ -1834,18 +1834,22 @@ impl Twin {
             .iter()
             .map(|(name, point)| ((*name).to_owned(), point.clone()))
             .collect();
-        let compiled = compile_package_with_execution_points(
-            SourceIdentity::new(AUTHORITY, self.identity),
-            self.identity.to_owned(),
-            self.identity,
-            &self.unit,
-            &fsl_model_intake::package_input([self.domain.as_slice()])
+        let compiled = compile_package(CompileRequest {
+            unit: CompileUnit {
+                source: SourceIdentity::new(AUTHORITY, self.identity),
+                package_name: self.identity.to_owned(),
+                path: self.identity,
+                bytes: &self.unit,
+            },
+            packages: &fsl_model_intake::package_input([self.domain.as_slice()])
                 .expect("the twin domain is a valid package input"),
-            &DependencyInput::default(),
-            &selected,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        )
+            dependencies: &DependencyInput::default(),
+            execution_points: Some(&selected),
+            temporal_selections: &[],
+            integer_division: None,
+            limits: StageLimits::default(),
+            replay_limits: ReplayLimits::default(),
+        })
         .expect("FSL accepts the authored clause points");
         let mut evidence = CheckedPackageEvidence::new();
         evidence

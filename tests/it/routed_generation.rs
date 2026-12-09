@@ -1679,7 +1679,7 @@ function plain_negate_nested using v(x: Int[0, 9], p: Integer): Integer pure { -
 function huge_nested using v(x: Int[0, 9]): Int[0, 9] pure { (x + 100000000000000000000000) + -100000000000000000000000 }\n";
 
 fn nested_fsl_package() -> CheckedPackageV2 {
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir306-nested.native"),
             package_name: "ir306-nested".to_owned(),
@@ -1690,7 +1690,7 @@ fn nested_fsl_package() -> CheckedPackageV2 {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("nested operand fixture compiles through FSL's public facade");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -1709,7 +1709,7 @@ fn deep_fsl_package() -> CheckedPackageV2 {
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction deep_nested using v(x: Int[0, 9]): Int[0, 9] pure {{ {expression} }}\nfunction sibling using v(x: Int[0, 9]): Int[0, 10] pure {{ x + 1 }}\n"
     );
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir306-deep.native"),
             package_name: "ir306-deep".to_owned(),
@@ -1720,7 +1720,7 @@ fn deep_fsl_package() -> CheckedPackageV2 {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("deep operand fixture compiles through FSL's public facade");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -1750,7 +1750,7 @@ fn wide_fsl_package() -> CheckedPackageV2 {
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction wide_nested using v(x: Int[1, 1]): Int[0, 0] pure {{ ({wide_product}) - ({wide_product}) }}\n"
     );
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir306-wide.native"),
             package_name: "ir306-wide".to_owned(),
@@ -1761,7 +1761,7 @@ fn wide_fsl_package() -> CheckedPackageV2 {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("wide endpoint fixture compiles through FSL's public facade");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -1796,7 +1796,7 @@ fn work_fsl_package() -> CheckedPackageV2 {
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction work_nested using v(x: Int[0, 0]): Int[0, 2098176] pure {{ {expression} }}\nfunction sibling using v(x: Int[0, 9]): Int[0, 10] pure {{ x + 1 }}\n"
     );
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir306-work.native"),
             package_name: "ir306-work".to_owned(),
@@ -1812,7 +1812,7 @@ fn work_fsl_package() -> CheckedPackageV2 {
             .with_named("emit.output_bytes", WORK_PACKAGE_BYTES)
             .expect("emit.output_bytes is a stage limit"),
         ReplayLimits::default(),
-    )
+    ))
     .expect("high-work operand fixture compiles through FSL's public facade");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");

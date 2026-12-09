@@ -30,7 +30,7 @@ function healthy using v(a: Int[0,9], b: Int[0,9]): Boolean pure { a = b }
 "#;
 
 fn compile() -> AdmittedCompilation {
-    compile_admitted(
+    compile_admitted(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("agent-ix", "quantity-owner-source"),
             package_name: "quantity-owner-source".to_owned(),
@@ -41,7 +41,7 @@ fn compile() -> AdmittedCompilation {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("genuine quantity and union source must compile without a quantity literal")
 }
 
@@ -216,7 +216,7 @@ fn nested_quantity_stays_unsupported_with_owner_metadata_and_healthy_unions() {
         }
     ));
 
-    let other = compile_admitted(
+    let other = compile_admitted(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("agent-ix", "foreign-quantity-owner"),
             package_name: "foreign-quantity-owner".to_owned(),
@@ -229,7 +229,7 @@ fn nested_quantity_stays_unsupported_with_owner_metadata_and_healthy_unions() {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("a distinct genuine owner compiles");
     assert!(matches!(
         generate_items(&package, Some(other.context()), &items, &[]),

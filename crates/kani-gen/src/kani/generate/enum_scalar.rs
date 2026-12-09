@@ -598,7 +598,7 @@ fn render_text(
 mod tests {
     use super::*;
     use filament_codegen_core::core::fsl_replay::{
-        compile_admitted, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
+        compile_admitted, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
     };
     use filament_contract_model::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
@@ -616,7 +616,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
 
     /// The checked package, the owner-admitted `Level`, and the owner-admitted `Color`.
     fn owners() -> (OwnerEnum, OwnerEnum) {
-        let compiled = compile_admitted(
+        let compiled = compile_admitted(CompileRequest::new(
             CompileUnit {
                 source: SourceIdentity::new("test", "enum-scalar.native"),
                 package_name: "enum-scalar".to_owned(),
@@ -627,7 +627,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("the source compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -776,7 +776,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         CheckedPackageV2,
         filament_codegen_core::core::fsl_replay::AdmittedCompilation,
     ) {
-        let compiled = compile_admitted(
+        let compiled = compile_admitted(CompileRequest::new(
             CompileUnit {
                 source: SourceIdentity::new("test", "enum-scalar.native"),
                 package_name: name.to_owned(),
@@ -787,7 +787,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("the source compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -947,7 +947,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 if body == "a < b" { "Color" } else { "Level" },
                 "Color",
             );
-            let compiled = compile_admitted(
+            let compiled = compile_admitted(CompileRequest::new(
                 CompileUnit {
                     source: SourceIdentity::new("test", "ill.native"),
                     package_name: "ill".to_owned(),
@@ -958,7 +958,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 &DependencyInput::default(),
                 StageLimits::default(),
                 ReplayLimits::default(),
-            );
+            ));
             let refusal = compiled.expect_err("FSL refuses the source");
             let text = format!("{refusal:?}");
             assert!(text.contains("Package(Check"), "{body}: {text}");

@@ -15,7 +15,7 @@ use ix_trace_rs::trace;
 use super::admitted_enum_fixture as fixture;
 
 fn foreign_context() -> fsl_replay::AdmittedCompilation {
-    fsl_replay::compile_admitted(
+    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "foreign-enums.native"),
             package_name: "foreign-enums".to_owned(),
@@ -26,7 +26,7 @@ fn foreign_context() -> fsl_replay::AdmittedCompilation {
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    )
+    ))
     .expect("independent foreign enum source compiles")
 }
 

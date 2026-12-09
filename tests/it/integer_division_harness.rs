@@ -12,7 +12,7 @@ use filament_contract_model::{
 };
 use filament_exact::DivisionProfile;
 use fsl_replay::{
-    admit_integer_division, compile_package_with_integer_division, CompileUnit, DefinitionRole,
+    admit_integer_division, compile_package, CompileRequest, CompileUnit, DefinitionRole,
     DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
 };
 use ix_trace_rs::trace;
@@ -81,14 +81,16 @@ pub(crate) fn compile(text: &str, profile: DivisionProfile) -> CheckedPackageV2 
     };
     let selection = admit_integer_division(&[role(profile).reference()], None)
         .expect("owner admits one actual division definition");
-    let compiled = compile_package_with_integer_division(
+    let compiled = compile_package(CompileRequest {
         unit,
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        &selection,
-        StageLimits::default(),
-        ReplayLimits::default(),
-    )
+        packages: &crate::empty_model_packages(),
+        dependencies: &DependencyInput::default(),
+        execution_points: None,
+        temporal_selections: &[],
+        integer_division: Some(&selection),
+        limits: StageLimits::default(),
+        replay_limits: ReplayLimits::default(),
+    })
     .expect("FSL compiles the division source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");

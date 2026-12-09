@@ -157,7 +157,7 @@ fn checked_with_dependencies(
 }
 
 fn compiled(source: &str, dependencies: &DependencyInput) -> fsl_replay::CompiledPackage {
-    compile_package(
+    compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "original-eq.native"),
             package_name: "original-eq".to_owned(),
@@ -168,7 +168,7 @@ fn compiled(source: &str, dependencies: &DependencyInput) -> fsl_replay::Compile
         dependencies,
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("fixture compiles through public FSL facade")
 }
 
@@ -1592,7 +1592,7 @@ fn original_imported_context_refuses_before_invocation() {
             identity: "eq-library.native".to_owned(),
             bytes,
         };
-        let compiled = compile_package(
+        let compiled = compile_package(fsl_replay::CompileRequest::new(
             fsl_replay::CompileUnit {
                 source: SourceIdentity::new("test", "eq-library.native"),
                 package_name: "test/eq-library".to_owned(),
@@ -1603,7 +1603,7 @@ fn original_imported_context_refuses_before_invocation() {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .unwrap();
         let admitted = match CheckedPackageV2::read(
             compiled.bytes(),

@@ -16,7 +16,7 @@ const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
 #[trace("FR-018-AC-47", "TC-029")]
 #[test]
 fn genuine_inline_integer_literals_generate_and_wrong_descriptor_refuses() {
-    let compiled = fsl_replay::compile_admitted(
+    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "inline-integer-equality.native"),
             package_name: "inline-integer-equality".to_owned(),
@@ -27,7 +27,7 @@ fn genuine_inline_integer_literals_generate_and_wrong_descriptor_refuses() {
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    )
+    ))
     .expect("genuine FSL source compiles");
     let package = checked(&compiled, &[]);
     let expression = package

@@ -2345,16 +2345,16 @@ pub fn checked_integer_function_application_is_supported_with_graph(
             ) {
                 ContractPackageReadResult::Admitted(package) => *package,
                 ContractPackageReadResult::CatalogUnavailable(cause) => {
-                    return Err(FunctionPackageReadFailure::CatalogUnavailable(cause))
+                    return Err(FunctionPackageReadFailure::CatalogUnavailable(cause));
                 }
                 ContractPackageReadResult::Refused(refusal) => {
-                    return Err(FunctionPackageReadFailure::Refused(Box::new(refusal)))
+                    return Err(FunctionPackageReadFailure::Refused(Box::new(refusal)));
                 }
                 ContractPackageReadResult::Incomplete(incomplete) => {
-                    return Err(FunctionPackageReadFailure::Incomplete(incomplete))
+                    return Err(FunctionPackageReadFailure::Incomplete(incomplete));
                 }
                 ContractPackageReadResult::HostAllocationFailed(failure) => {
-                    return Err(FunctionPackageReadFailure::HostAllocationFailed(failure))
+                    return Err(FunctionPackageReadFailure::HostAllocationFailed(failure));
                 }
             };
             owned_positions = requested_ids.map(|node_id| ContractRequestPosition::DriverItem {
@@ -3823,8 +3823,8 @@ mod tests {
     #[test]
     fn selected_imported_call_is_ineligible_for_temporal_body_guard() -> Result<(), String> {
         use filament_codegen_core::core::fsl_replay::{
-            compile_package, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
-            SuppliedLibrary,
+            compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits,
+            StageLimits, SuppliedLibrary,
         };
         use filament_contract_model::{
             CheckedPackageEvidence, CheckedPackageV2ReadResult, ContractDependencyInput,
@@ -3834,7 +3834,7 @@ mod tests {
         let library_source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             function f using v(a: Int[0, 9]): Boolean pure { a < 5 }\n";
-        let library_compiled = compile_package(
+        let library_compiled = compile_package(CompileRequest::new(
             CompileUnit {
                 source: SourceIdentity::new("test", "selected-library"),
                 package_name: "test/selected-library".to_owned(),
@@ -3845,7 +3845,7 @@ mod tests {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("source-backed library compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3868,7 +3868,7 @@ mod tests {
             bytes: library_source.as_bytes().to_vec(),
         }])
         .expect("one selected library");
-        let compiled = compile_package(
+        let compiled = compile_package(CompileRequest::new(
             CompileUnit {
                 source: SourceIdentity::new("test", "selected-program"),
                 package_name: "selected-program".to_owned(),
@@ -3879,7 +3879,7 @@ mod tests {
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
-        )
+        ))
         .expect("imported call compiles");
         evidence
             .insert_dependency_package(

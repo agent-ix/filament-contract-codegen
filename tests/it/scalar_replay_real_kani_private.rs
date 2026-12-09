@@ -57,7 +57,7 @@ struct Fixture {
 
 /// The FSL-emitted `x + 1` over `Int[0, 9]` through the native routed generation.
 fn native_fixture() -> Fixture {
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "scalar-playback.native"),
             package_name: "scalar-playback".to_owned(),
@@ -68,7 +68,7 @@ fn native_fixture() -> Fixture {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("FSL compiles the authored scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");

@@ -11,7 +11,7 @@ use filament_contract_codegen::{
 use ix_trace_rs::trace;
 
 fn foreign_context() -> fsl_replay::AdmittedCompilation {
-    fsl_replay::compile_admitted(
+    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "foreign-composites.native"),
             package_name: "foreign-composites".to_owned(),
@@ -22,7 +22,7 @@ fn foreign_context() -> fsl_replay::AdmittedCompilation {
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    )
+    ))
     .expect("independent foreign source compiles")
 }
 
@@ -653,7 +653,7 @@ fn reader_refuses_a_package_without_its_checked_term_sidecar() {
 #[test]
 fn genuine_union_reconstruction_compiles_and_prepares_typed_members() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nunion Shape { Empty, Flag(Boolean) }\nfunction f using v(a: Shape,b: Shape): Boolean pure { a = b }\n";
-    let compiled = fsl_replay::compile_admitted(
+    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "union.native"),
             package_name: "union-identifier".to_owned(),
@@ -664,7 +664,7 @@ fn genuine_union_reconstruction_compiles_and_prepares_typed_members() {
         &fsl_replay::DependencyInput::default(),
         fsl_replay::StageLimits::default(),
         fsl_replay::ReplayLimits::default(),
-    )
+    ))
     .expect("genuine union source");
     let package = checked(&compiled, &[]);
     let item = super::admitted_enum_equality::direct_source_item(&package, "f");

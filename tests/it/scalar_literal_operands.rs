@@ -25,7 +25,7 @@ fn compiled(parameters: &str, result: &str, expression: &str) -> CheckedPackageV
          profile v = \"filament.value.complete/v1\";\n\
          function subject using v({parameters}): {result} pure {{ {expression} }}\n"
     );
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "scalar-literals.native"),
             package_name: "scalar-literals".to_owned(),
@@ -36,7 +36,7 @@ fn compiled(parameters: &str, result: &str, expression: &str) -> CheckedPackageV
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("FSL compiles the authored scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");

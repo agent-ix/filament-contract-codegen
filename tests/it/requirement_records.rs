@@ -112,7 +112,7 @@ fn fsl_package_with(
     rewrite: impl FnOnce(&mut serde_json::Value),
 ) -> CheckedPackageV2 {
     let path = format!("{name}.native");
-    let compiled = compile_package(
+    let compiled = compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", &path),
             package_name: name.to_owned(),
@@ -123,7 +123,7 @@ fn fsl_package_with(
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    )
+    ))
     .expect("FSL compiles the source");
     let mut wire: serde_json::Value =
         serde_json::from_slice(compiled.bytes()).expect("FSL emits JSON");
