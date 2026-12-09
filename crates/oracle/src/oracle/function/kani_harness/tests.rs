@@ -65,7 +65,7 @@ impl Fixture {
             ReplayLimits::default(),
         )
         .expect("genuine checked source");
-        let bytes = compiled.package().bytes().to_vec();
+        let bytes = compiled.package().package().bytes().to_vec();
         let evidence = evidence();
         let CheckedPackageV2ReadResult::Admitted(package) =
             CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence)

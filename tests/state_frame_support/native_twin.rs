@@ -1857,7 +1857,7 @@ impl Twin {
             .expect("retain emitted model document");
         evidence.support_feature("filament.value.complete/v1");
         let package = match CheckedPackageV2::read(
-            compiled.bytes(),
+            compiled.package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &evidence,
         ) {

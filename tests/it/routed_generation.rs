@@ -1695,7 +1695,7 @@ fn nested_fsl_package() -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     match CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) {
@@ -1725,7 +1725,7 @@ fn deep_fsl_package() -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     match CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) {
@@ -1766,7 +1766,7 @@ fn wide_fsl_package() -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     match CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) {
@@ -1817,7 +1817,7 @@ fn work_fsl_package() -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     match CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         CheckedPackageReadLimits {
             bytes: WORK_PACKAGE_BYTES,
             ..CheckedPackageReadLimits::bounded()

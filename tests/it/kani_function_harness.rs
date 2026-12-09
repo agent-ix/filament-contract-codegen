@@ -84,7 +84,7 @@ fn host_prepared(
         ReplayLimits::default(),
     )
     .expect("genuine checked source");
-    let bytes = compiled.package().bytes().to_vec();
+    let bytes = compiled.package().package().bytes().to_vec();
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let CheckedPackageV2ReadResult::Admitted(package) =

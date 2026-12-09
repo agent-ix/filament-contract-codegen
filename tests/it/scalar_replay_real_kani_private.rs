@@ -73,7 +73,7 @@ fn native_fixture() -> Fixture {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let CheckedPackageV2ReadResult::Admitted(checked) = CheckedPackageV2::read(
-        compiled.bytes(),
+        compiled.package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) else {
@@ -178,7 +178,7 @@ fn native_fixture() -> Fixture {
     Fixture {
         harness: (**harness).clone(),
         checked: (*checked).clone(),
-        raw_package: fsl_replay::ReplayPackage::read(compiled.bytes(), u64::MAX).unwrap(),
+        raw_package: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
         artifacts: generated.oracle_artifacts.expect("retained oracle package"),
     }
 }

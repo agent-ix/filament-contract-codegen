@@ -312,7 +312,7 @@ mod tests {
         let mut library_evidence = CheckedPackageEvidence::new();
         library_evidence.support_feature("filament.value.complete/v1");
         let library = match CheckedPackageV2::read(
-            library_compiled.bytes(),
+            library_compiled.package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &library_evidence,
         ) {
@@ -351,7 +351,7 @@ mod tests {
             .insert_dependency_package("test/reader-library", std::sync::Arc::new(*library))
             .expect("retain imported library");
         let checked = match CheckedPackageV2::read(
-            program.bytes(),
+            program.package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &evidence,
         ) {
@@ -577,7 +577,7 @@ mod tests {
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
         match CheckedPackageV2::read(
-            compiled.bytes(),
+            compiled.package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &evidence,
         ) {
@@ -3505,7 +3505,7 @@ mod tests {
         let mut library_evidence = CheckedPackageEvidence::new();
         library_evidence.support_feature("filament.value.complete/v1");
         let library = match CheckedPackageV2::read(
-            library_compiled.bytes(),
+            library_compiled.package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &library_evidence,
         ) {
@@ -3572,7 +3572,7 @@ mod tests {
             .insert_dependency_package("test/geometry", std::sync::Arc::new(library.clone()))
             .expect("retain imported geometry package");
         let checked = match CheckedPackageV2::read(
-            compiled.bytes(),
+            compiled.package().bytes(),
             CheckedPackageReadLimits::bounded(),
             &evidence,
         ) {
@@ -3600,7 +3600,7 @@ mod tests {
             .node_id
             .clone();
         SelectedFixture {
-            checked_bytes: compiled.bytes().to_vec(),
+            checked_bytes: compiled.package().bytes().to_vec(),
             library,
             checked,
             target,

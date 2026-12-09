@@ -95,7 +95,7 @@ fn admitted_source_text(source: &str) -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let read = CheckedPackageV2::read(
-        acquired.package().bytes(),
+        acquired.package().package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     );
@@ -607,7 +607,7 @@ pub(super) fn genuine_temporal_and_healthy_under(
         ReplayLimits::default(),
     )
     .expect("FSL admits the model-backed temporal and function source");
-    let bytes = acquired.package().bytes();
+    let bytes = acquired.package().package().bytes();
     let wire: serde_json::Value = serde_json::from_slice(bytes).expect("FSL V2 JSON");
     let mut evidence = CheckedPackageEvidence::new();
     for feature in wire["lock"]["required_features"]
@@ -715,7 +715,7 @@ fn imported_corpus() -> (
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let read = CheckedPackageV2::read(
-        compiled.package().bytes(),
+        compiled.package().package().bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     );
