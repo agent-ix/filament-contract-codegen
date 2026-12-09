@@ -14,6 +14,7 @@ use filament_contract_codegen::{
 };
 use filament_exact::PathSegment;
 use fsl_replay::{DomainKey, DomainKind, NodeKey};
+use fsl_route::routing::RouteDisposition;
 use ix_trace_rs::trace;
 
 const KIND: CapabilityKind = CapabilityKind::TemporalSatisfaction;
@@ -92,6 +93,75 @@ fn domain(kind: DomainKind) -> ExtentDomain {
 fn supported(backend: &str) -> SettlementDisposition {
     SettlementDisposition::Supported {
         backend: backend.to_owned(),
+    }
+}
+
+#[trace("FSpec-FR-290-AC-14", "TC-1741")]
+#[test]
+fn negotiation_descriptor_wraps_the_shared_registry_descriptor() {
+    let backend = fsl_route::descriptor_from_manifest(
+        fsl_route::Candidate::new(fsl_foundation::BackendId::new("en-1")),
+        ProviderOrigin::Process,
+        [(Some("temporal-satisfaction"), Some("unbounded"))],
+        fsl_route::ManifestMembers {
+            fairness_kinds: Some(fsl_route::FairnessKindsMember::List(&[])),
+            ..fsl_route::ManifestMembers::default()
+        },
+    )
+    .expect("the shared FSL descriptor is valid");
+    let descriptor: NegotiationDescriptor = backend.clone().into();
+
+    assert_eq!(descriptor.backend, backend);
+    assert_eq!(descriptor.identity(), "en-1");
+    assert_eq!(descriptor.origin(), ProviderOrigin::Process);
+    assert_eq!(descriptor.bounds, None);
+    assert_eq!(descriptor.profile, BackendProfile::default());
+}
+
+#[trace("FSpec-FR-290-AC-14", "TC-1741")]
+#[test]
+fn settlement_disposition_projects_to_fsl_routing_and_keeps_wire_tags() {
+    let values = [
+        (
+            SettlementDisposition::Supported {
+                backend: "en-1".to_owned(),
+            },
+            RouteDisposition::Supported(Candidate::new(fsl_foundation::BackendId::new("en-1"))),
+            "supported",
+        ),
+        (
+            SettlementDisposition::RequiresBound {
+                backend: "en-1".to_owned(),
+            },
+            RouteDisposition::RequiresBound,
+            "requires-bound",
+        ),
+        (
+            SettlementDisposition::Unsupported {
+                cause: Cause::UnsupportedRequestedCapability {
+                    kind: CapabilityKind::ValueValidity,
+                    backend: None,
+                },
+            },
+            RouteDisposition::Unsupported,
+            "unsupported",
+        ),
+        (
+            SettlementDisposition::InvalidRequest {
+                cause: Cause::AbsentKind,
+            },
+            RouteDisposition::InvalidRequest,
+            "invalid-request",
+        ),
+    ];
+
+    for (settlement, expected_route, wire_tag) in values {
+        assert_eq!(RouteDisposition::from(settlement.clone()), expected_route);
+        assert_eq!(
+            serde_json::to_value(&settlement).expect("settlement serializes")["disposition"],
+            wire_tag,
+            "renaming the type does not change its wire tag"
+        );
     }
 }
 
