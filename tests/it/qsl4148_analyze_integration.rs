@@ -33,7 +33,7 @@ fn package_with_integer_division() -> CheckedPackage {
         SourceIdentity::new("qsl-4148", "division-bound"),
         "division-bound.native",
         text.as_bytes(),
-        fsl_cst::Limits::default(),
+        fsl_cst::SyntaxLimits::default(),
     )
     .expect("the division source parses");
     let unit = fsl_forms::build_unit(&parsed).expect("the division unit builds");
@@ -71,7 +71,7 @@ fn package_with_bounded_value() -> CheckedPackage {
         SourceIdentity::new("qsl-4148", "bounded-value"),
         "bounded-value.native",
         text.as_bytes(),
-        fsl_cst::Limits::default(),
+        fsl_cst::SyntaxLimits::default(),
     )
     .expect("the bounded source parses");
     let unit = fsl_forms::build_unit(&parsed).expect("the bounded unit builds");
@@ -136,7 +136,7 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
         SourceIdentity::new("qsl-4148", "temporal-proof"),
         "temporal-proof.native",
         source.as_bytes(),
-        fsl_cst::Limits::default(),
+        fsl_cst::SyntaxLimits::default(),
     )
     .expect("the temporal unit parses");
     let unit = fsl_forms::build_unit(&parsed).expect("the temporal unit builds");
@@ -735,7 +735,7 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
         };
         let (fresh, bytes) = fsl_command::command::with_analyze_execution(
             &path,
-            fsl_command::command::RunLimits::default(),
+            fsl_command::command::CommandRunLimits::default(),
             &fsl_command::command::CommandLimits::analyze(),
             &codegen,
             vec![provider()],
@@ -761,7 +761,7 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
         assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
         let hit = fsl_command::command::with_analyze_execution(
             &path,
-            fsl_command::command::RunLimits::default(),
+            fsl_command::command::CommandRunLimits::default(),
             &fsl_command::command::CommandLimits::analyze(),
             &codegen,
             vec![provider()],
