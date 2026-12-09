@@ -1,0 +1,394 @@
+//! Host controls for the actual generator's admitted Union closure and seals.
+
+use super::*;
+use admitted::composite_fixture as fixture;
+use filament_contract_model::{
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
+};
+use ix_trace_rs::trace;
+
+fn compilation() -> (
+    CheckedPackageV2,
+    filament_codegen_core::core::fsl_replay::AdmittedContext,
+) {
+    let compiled = fixture::compile(fixture::UNION_SOURCE, &Default::default());
+    let mut evidence = CheckedPackageEvidence::new();
+    evidence.support_feature("filament.value.complete/v1");
+    let read = CheckedPackageV2::read(
+        compiled.package().bytes(),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    );
+    let CheckedPackageV2ReadResult::Admitted(package) = read else {
+        panic!("authentic source must pass the strict reader: {read:?}");
+    };
+    (*package, compiled.into_parts().1)
+}
+
+fn declaration<'a>(
+    context: &'a filament_codegen_core::core::fsl_replay::AdmittedContext,
+    name: &str,
+) -> &'a filament_codegen_core::core::fsl_replay::AdmittedComposite {
+    context
+        .composites()
+        .find(|item| {
+            item.qualified_name()
+                .iter()
+                .map(|part| part.as_str())
+                .eq([name])
+        })
+        .expect("original declaration")
+}
+
+fn closure(
+    package: &CheckedPackageV2,
+    context: &filament_codegen_core::core::fsl_replay::AdmittedContext,
+) -> TypeClosure {
+    let graph = Graph::from_checked(package);
+    let root = declaration(context, "Wrap");
+    let id = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            fsl_semantics::check::wire_id::structural_key(&node.node_id)
+                .ok()
+                .as_ref()
+                == Some(root.node())
+        })
+        .expect("original Union node")
+        .node_id
+        .clone();
+    let mut closure = TypeClosure::default();
+    assert!(
+        matches!(resolve_type(Some(context), &graph, &BTreeMap::new(), &mut closure, &id),
+        Ok(ValueType::Composite(ref key)) if key == root.key())
+    );
+    closure
+}
+
+fn environment(closure: &TypeClosure) -> TypeEnvironment {
+    match admit_environment(
+        None,
+        closure.composites.values().cloned().collect(),
+        &closure.composite_bindings,
+    ) {
+        Ok(environment) => environment,
+        _ => panic!("authentic closure must admit and seal"),
+    }
+}
+
+fn meter() -> exact::Meter {
+    exact::Meter::new(exact::ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+        projection_bytes: u64::MAX,
+    })
+}
+
+#[trace("TC-029", "FR-018-AC-44")]
+#[test]
+fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
+    let (package, context) = compilation();
+    let closure = closure(&package, &context);
+    assert_eq!(
+        closure.composites.len(),
+        4,
+        "Wrap, Shape, Other and Payload"
+    );
+    let environment = environment(&closure);
+    let payload = declaration(&context, "Payload");
+    let record = environment
+        .record(
+            payload.key().clone(),
+            vec![(
+                "flag",
+                exact::FieldValue::Present(exact::Value::Boolean(true)),
+            )],
+        )
+        .expect("record payload");
+    let mut nested = Vec::new();
+    for name in ["Shape", "Other"] {
+        let actual = declaration(&context, name);
+        // Structural identity (FSL admitted composites): a Union's type handle is derived from
+        // its declaration node, so the facade key and the settled node are the same NodeKey.
+        assert_eq!(
+            actual.key(),
+            actual.node(),
+            "type handle and settled node share one structural identity"
+        );
+        assert_eq!(
+            environment.union_key(actual.key().clone()),
+            Some(actual.node().clone())
+        );
+        let members = actual.union_members().expect("owner Union");
+        assert_eq!(
+            members.iter().map(|m| m.identifier()).collect::<Vec<_>>(),
+            ["Empty", "Flag", "Boxed"]
+        );
+        assert_eq!(
+            members[2].payload(),
+            [ValueType::Composite(payload.key().clone())]
+        );
+        let CompositeShape::Union(rebuilt) = environment
+            .composite(actual.key().clone())
+            .expect("closure")
+            .shape()
+        else {
+            panic!("Union shape retained");
+        };
+        for (member, rebuilt) in members.iter().zip(rebuilt) {
+            assert_eq!(rebuilt.identifier(), member.identifier());
+            assert_eq!(rebuilt.positions(), member.payload());
+            assert_eq!(rebuilt.member(), Some(member.member()));
+        }
+        for (member, values) in members.iter().zip([
+            vec![],
+            vec![exact::Value::Boolean(true)],
+            vec![record.clone()],
+        ]) {
+            let value = environment
+                .union(actual.key().clone(), member.variant(), values.clone())
+                .expect("every member constructs");
+            let independent = exact::UnionValue::from_admitted(member.member().clone(), values);
+            assert!(environment
+                .admits(&ValueType::Composite(actual.key().clone()), &independent)
+                .expect("owner binding admitted"));
+            let operand = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
+            let checked = environment
+                .check_equality(
+                    sv::EqualityOperator::Equal,
+                    operand.clone(),
+                    operand,
+                    &closure.enum_members,
+                )
+                .expect("Union equality");
+            let mut meter = meter();
+            assert_eq!(
+                checked.evaluate(&environment, &value, &independent, &mut meter),
+                exact::Outcome::Completed(true)
+            );
+            assert!(
+                meter.consumed(exact::LimitKind::WorkUnits) > 0,
+                "real equality evaluation"
+            );
+            nested.push(value);
+        }
+    }
+    let shape = declaration(&context, "Shape");
+    let other = declaration(&context, "Other");
+    assert_ne!(shape.key(), other.key());
+    assert_ne!(shape.node(), other.node());
+    assert!(!environment
+        .admits(&ValueType::Composite(other.key().clone()), &nested[0])
+        .expect("membership runs"));
+    let wrap = declaration(&context, "Wrap");
+    let members = wrap.union_members().expect("Wrap members");
+    assert_eq!(
+        members[2].payload(),
+        [
+            ValueType::Composite(shape.key().clone()),
+            ValueType::Composite(other.key().clone())
+        ]
+    );
+    for (member, values) in members.iter().zip([
+        vec![],
+        vec![nested[1].clone()],
+        vec![nested[2].clone(), nested[5].clone()],
+    ]) {
+        let value = environment
+            .union(wrap.key().clone(), member.variant(), values)
+            .expect("nested Union payload");
+        assert!(environment
+            .admits(&ValueType::Composite(wrap.key().clone()), &value)
+            .expect("nested membership"));
+    }
+    let unsealed = TypeEnvironment::new(closure.composites.values().cloned(), [])
+        .expect("unsealed declarations");
+    assert!(
+        unsealed
+            .union(
+                shape.key().clone(),
+                shape.union_members().unwrap()[0].variant(),
+                vec![]
+            )
+            .is_err(),
+        "sealing is necessary"
+    );
+}
+
+fn lookup_closure(
+    context: &filament_codegen_core::core::fsl_replay::AdmittedContext,
+    node: &CheckedNodeId,
+) -> TypeClosure {
+    TypeClosure {
+        node_keys: std::sync::Arc::new(
+            context
+                .wire_graph()
+                .key(node)
+                .ok()
+                .map(|key| (node.clone(), key))
+                .into_iter()
+                .collect(),
+        ),
+        ..TypeClosure::default()
+    }
+}
+
+#[trace("TC-029", "FR-018-AC-44")]
+#[test]
+fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
+    let (package, context) = compilation();
+    let healthy = closure(&package, &context);
+    let shape = declaration(&context, "Shape");
+    let original = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            fsl_semantics::check::wire_id::structural_key(&node.node_id)
+                .ok()
+                .as_ref()
+                == Some(shape.node())
+        })
+        .unwrap();
+    let unchanged = environment(&healthy).union_key(shape.key().clone());
+    for form in ["record", "tuple"] {
+        let mut node = original.clone();
+        node.semantic_form = form.into();
+        assert_eq!(
+            admitted::resolve_composite(
+                &context,
+                &mut lookup_closure(&context, &node.node_id),
+                &node
+            ),
+            Err(CompositeEqualityRefusal::CompositeContextMismatch {
+                declaration: node.node_id.clone()
+            })
+        );
+    }
+    let mut renamed = original.clone();
+    renamed.declaration.as_mut().unwrap().qualified_name = vec!["Wrong".into()];
+    assert!(matches!(
+        admitted::resolve_composite(
+            &context,
+            &mut lookup_closure(&context, &renamed.node_id),
+            &renamed
+        ),
+        Err(CompositeEqualityRefusal::CompositeContextMismatch { .. })
+    ));
+    let mut unknown = original.clone();
+    unknown
+        .node_id
+        .path
+        .push(filament_contract_model::CheckedNodePathSegment::Name(
+            "unknown".into(),
+        ));
+    let unknown_key = fsl_semantics::check::wire_id::structural_key(&unknown.node_id)
+        .expect("structural unknown key");
+    assert_eq!(
+        admitted::resolve_composite(
+            &context,
+            &mut lookup_closure(&context, &unknown.node_id),
+            &unknown
+        ),
+        Err(CompositeEqualityRefusal::UnknownComposite {
+            declaration: unknown_key.to_string()
+        })
+    );
+    let mut wrong_kind = original.clone();
+    let marker = context.enums().next().expect("genuine enum");
+    wrong_kind.node_id = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            fsl_semantics::check::wire_id::structural_key(&node.node_id)
+                .ok()
+                .as_ref()
+                == Some(marker.key())
+        })
+        .expect("genuine enum key")
+        .node_id
+        .clone();
+    assert_eq!(
+        admitted::resolve_composite(
+            &context,
+            &mut lookup_closure(&context, &wrong_kind.node_id),
+            &wrong_kind
+        ),
+        Err(CompositeEqualityRefusal::WrongAdmittedKind {
+            declaration: marker.key().to_string()
+        })
+    );
+    let library = filament_codegen_core::core::fsl_replay::SuppliedLibrary {
+        identity: "admitted-composites".to_owned(),
+        source: fsl_foundation::SourceIdentity::new("test", "admitted-composites.native"),
+        path: "admitted-composites.native".to_owned(),
+        bytes: fixture::UNION_SOURCE.as_bytes().to_vec(),
+    };
+    let dependencies =
+        filament_codegen_core::core::fsl_replay::DependencyInput::new([library]).unwrap();
+    let importer = filament_codegen_core::core::fsl_replay::compile_admitted(
+        filament_codegen_core::core::fsl_replay::CompileUnit {
+            source: fsl_foundation::SourceIdentity::new("test", "union-importer.native"),
+            package_name: "union-importer".to_owned(),
+            path: "union-importer.native",
+            bytes:
+                br#"language "ix:native" edition "1-draft"; profile v = "filament.value.complete/v1";
+        import "admitted-composites" as u;
+        function healthy using v(a: Boolean,b: Boolean): Boolean pure { a = b }"#,
+        },
+        &fsl_model_intake::ModelPackageInput::new(),
+        &dependencies,
+        Default::default(),
+        Default::default(),
+    )
+    .expect("distinct authentic importer source");
+    let owner = context.package_name();
+    assert_eq!(
+        admitted::resolve_composite(
+            importer.context(),
+            &mut lookup_closure(importer.context(), &original.node_id),
+            original
+        ),
+        Err(CompositeEqualityRefusal::ForeignComposite {
+            declaration: shape.node().to_string(),
+            package_name: owner.as_str().to_owned(),
+        })
+    );
+    // Swap a genuine owner declaration under a different handle: no forged member/key. With
+    // structural identity every settled node is itself a declared composite key, so the
+    // kernel refuses the forged settlement as a duplicate key before it reaches the member
+    // binding comparison.
+    let mut bindings = healthy.composite_bindings.clone();
+    bindings.get_mut(shape.key()).unwrap().declaration = declaration(&context, "Wrap").clone();
+    bindings.remove(declaration(&context, "Wrap").key());
+    let failure = admit_environment(
+        None,
+        healthy.composites.values().cloned().collect(),
+        &bindings,
+    );
+    assert!(matches!(
+        failure,
+        Err(ItemCheckError::Refusal(
+            CompositeEqualityRefusal::Declaration {
+                cause: DeclarationRefusalCause::DuplicateKey,
+                ..
+            }
+        ))
+    ));
+    assert_eq!(
+        environment(&healthy).union_key(shape.key().clone()),
+        unchanged,
+        "failed item leaves healthy closure unchanged"
+    );
+}

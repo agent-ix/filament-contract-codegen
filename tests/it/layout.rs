@@ -1,11 +1,7 @@
-//! AD-004 layout decisions L-1 and L-2 and FR-024-AC-10, checked over `src/`.
+//! AD-004 layout decisions L-1 and L-2 and FR-024-AC-10, checked over the codegen workspace.
 //!
-//! L-1: `src/` holds the eight subsystem directories and `lib.rs`, and every module the AD's
-//! module-to-subsystem map names sits in the directory the map names.
-//!
-//! L-2: no file imports an item through the crate root, an import names a directory the
-//! importing directory may reach, the module graph has no cycle (`#[cfg(test)]` modules
-//! included, because the scan reads whole files), and the order inside `kani/` holds.
+//! L-1: each implementation package is an independent workspace crate and the root source is a
+//! thin facade. L-2: package dependencies follow the ownership DAG and Cargo can reject cycles.
 //!
 //! The scan reads `crate::` paths in code. Comments and string and character literals are
 //! blanked first, so doc prose and generated-source templates that spell `crate::` are not
@@ -16,7 +12,7 @@ use ix_trace_rs::trace;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use syn::{spanned::Spanned, visit::Visit, Item, UseTree};
 
@@ -70,7 +66,10 @@ fn witness_parse_calls_stay_in_the_one_adapter_renderer() {
     }
     assert_eq!(
         calls,
-        vec![("replay/function.rs".to_owned(), "render_witness".to_owned())]
+        vec![(
+            "crates/replay/src/replay/function.rs".to_owned(),
+            "render_witness".to_owned()
+        )]
     );
 }
 
@@ -367,149 +366,42 @@ fn fsl_replay_types_are_neither_defined_nor_imported_from_contract_ir() {
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
-/// The directories of `src/`, one per subsystem.
-const DIRECTORIES: [&str; 8] = [
-    "core",
-    "evidence",
-    "kani",
-    "oracle",
-    "publication",
-    "replay",
-    "routed",
-    "strategy",
-];
-
-/// Every module file of the AD's module-to-subsystem map that exists in this layout. The
-/// one-generator spec and renderer, and the routed adapter, are created by later steps.
-const MODULE_FILES: &[&str] = &[
-    "core/artifact.rs",
-    "core/diagnostic.rs",
-    "core/identity.rs",
-    "core/naming.rs",
-    "core/profile.rs",
-    "core/source_map.rs",
-    "core/test_support.rs",
-    "oracle/boolean_v1.rs",
-    "oracle/bound_v1.rs",
-    "oracle/claim.rs",
-    "oracle/equality/mod.rs",
-    "oracle/function/mod.rs",
-    "oracle/scalar/mod.rs",
-    "oracle/scalar/derive.rs",
-    "oracle/scalar/lower.rs",
-    "oracle/scalar/render.rs",
-    "strategy/campaign.rs",
-    "strategy/harness.rs",
-    "strategy/bound/mod.rs",
-    "evidence/bound_coverage.rs",
-    "evidence/vacuity.rs",
-    "kani/abi.rs",
-    "kani/census.rs",
-    "kani/classify.rs",
-    "kani/identity.rs",
-    "kani/terminal.rs",
-    "kani/test_support.rs",
-    "kani/generate/census_validation.rs",
-    "kani/generate/clause.rs",
-    "kani/generate/collection.rs",
-    "kani/generate/corpus/bounded_kani_corpus.rs",
-    "kani/generate/frame.rs",
-    "kani/generate/lower/bounded_kani_profile.rs",
-    "kani/generate/lower/finite_reference_graphs.rs",
-    "kani/generate/negotiate.rs",
-    "kani/generate/outcome.rs",
-    "kani/generate/record.rs",
-    "kani/generate/scalar.rs",
-    "kani/output/diagnostics.rs",
-    "kani/output/playback.rs",
-    "kani/output/report.rs",
-    "kani/run/execute.rs",
-    "kani/run/harness.rs",
-    "kani/run/launch.rs",
-    "kani/run/report_file.rs",
-    "kani/run/tool.rs",
-    "replay/frame.rs",
-    "replay/function.rs",
-    "replay/state_clause.rs",
-    "replay/witness.rs",
-    "routed/capability.rs",
-    "routed/generate.rs",
-    "publication/publish.rs",
-    // The `mod.rs` of each directory of the tree.
-    "core/mod.rs",
-    "oracle/mod.rs",
-    "strategy/mod.rs",
-    "evidence/mod.rs",
-    "kani/mod.rs",
-    "kani/generate/mod.rs",
-    "kani/generate/corpus/mod.rs",
-    "kani/generate/lower/mod.rs",
-    "kani/output/mod.rs",
-    "kani/run/mod.rs",
-    "replay/mod.rs",
-    "routed/mod.rs",
-    "publication/mod.rs",
-    // The files of `strategy/bound/` (the five `bound_strategy` files).
-    "strategy/bound/census.rs",
-    "strategy/bound/generation.rs",
-    "strategy/bound/population.rs",
-    "strategy/bound/relation.rs",
-];
-
-/// The directories a directory may import, besides itself: AD-004's dependency direction.
-fn may_import(directory: &str) -> &'static [&'static str] {
-    match directory {
-        "core" => &[],
-        "oracle" | "publication" => &["core"],
-        "strategy" | "evidence" | "kani" => &["oracle", "core"],
-        "replay" => &["kani", "core"],
-        "routed" => &["replay", "kani", "strategy", "oracle", "core"],
-        other => panic!("`{other}` is not a directory of the layout"),
-    }
-}
-
-/// The order of the top-level modules of `kani/`: a file imports only earlier names. `generate`
-/// and `output` share a rank, so neither imports the other.
-fn kani_rank(name: &str) -> Option<u8> {
-    match name {
-        "abi" => Some(0),
-        "census" => Some(1),
-        "identity" => Some(2),
-        "generate" | "output" => Some(3),
-        "classify" => Some(4),
-        "run" => Some(5),
-        "terminal" => Some(6),
-        _ => None,
-    }
-}
-
-fn source_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
-}
-
 /// Every `.rs` file under `src/`: its path relative to `src/` with `/` separators, and its text.
 pub(crate) fn source_files() -> BTreeMap<String, String> {
-    fn walk(root: &Path, directory: &Path, files: &mut BTreeMap<String, String>) {
+    fn walk(root: &Path, prefix: &str, directory: &Path, files: &mut BTreeMap<String, String>) {
         for entry in fs::read_dir(directory).expect("a readable source directory") {
             let path = entry.expect("a readable directory entry").path();
             if path.is_dir() {
-                walk(root, &path, files);
+                walk(root, prefix, &path, files);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 let relative = path
                     .strip_prefix(root)
-                    .expect("a path under src")
+                    .expect("a path under source root")
                     .components()
                     .map(|part| part.as_os_str().to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("/");
                 let text = fs::read_to_string(&path).expect("a readable source file");
-                files.insert(relative, text);
+                files.insert(format!("{prefix}{relative}"), text);
             }
         }
     }
-    let root = source_root();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = BTreeMap::new();
-    walk(&root, &root, &mut files);
+    walk(root, "src/", &root.join("src"), &mut files);
+    walk(
+        root,
+        "process-runner/",
+        &root.join("process-runner/src"),
+        &mut files,
+    );
+    for crate_name in [
+        "core", "oracle", "strategy", "kani-gen", "kani-run", "replay", "routed",
+    ] {
+        let prefix = format!("crates/{crate_name}/src/");
+        let crate_root = root.join(&prefix);
+        walk(&crate_root, &prefix, &crate_root, &mut files);
+    }
     files
 }
 
@@ -788,348 +680,260 @@ fn skip_alias(text: &[char], cursor: &mut usize) {
     }
 }
 
-/// One `crate::` edge: the importing file, and the full path it names.
-struct Edge {
-    file: String,
-    path: Vec<String>,
-}
-
-fn edges(files: &BTreeMap<String, String>) -> Vec<Edge> {
-    let mut found = Vec::new();
-    for (file, text) in files {
-        for path in crate_paths(&code_only(text)) {
-            found.push(Edge {
-                file: file.clone(),
-                path,
-            });
-        }
-    }
-    found
-}
-
-/// The module a path resolves to: its longest prefix that is a module of this crate.
-fn resolve(path: &[String], modules: &BTreeSet<Vec<String>>) -> Option<Vec<String>> {
-    (1..=path.len())
-        .rev()
-        .map(|length| path[..length].to_vec())
-        .find(|prefix| modules.contains(prefix))
-}
-
-/// L-1: the top of `src/` is the eight directories and `lib.rs`, and the modules the map names
-/// are where the map puts them.
-///
-/// Architecture evidence: AD-004 L-1
+/// The implementation workspace has the requested packages, and the root crate is a facade.
+#[trace("TC-035", "FR-024-AC-10")]
 #[test]
-fn l_1_src_holds_the_layout_directories_and_every_mapped_module_in_its_place() {
-    let mut expected: BTreeSet<String> =
-        DIRECTORIES.iter().map(|name| (*name).to_owned()).collect();
-    expected.insert("lib.rs".to_owned());
-    let listed: BTreeSet<String> = fs::read_dir(source_root())
-        .expect("a readable src directory")
+fn l_1_workspace_has_the_eight_compiler_held_packages() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let members = workspace_members(root);
+    let expected = BTreeSet::from([
+        "process-runner",
+        "crates/core",
+        "crates/oracle",
+        "crates/kani-gen",
+        "crates/kani-run",
+        "crates/strategy",
+        "crates/replay",
+        "crates/routed",
+    ])
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(members, expected, "workspace member set changed");
+    for member in &members {
+        assert!(
+            root.join(member).join("Cargo.toml").is_file(),
+            "missing manifest for {member}"
+        );
+        assert!(
+            root.join(member).join("src/lib.rs").is_file(),
+            "missing crate root for {member}"
+        );
+    }
+    let root_source: BTreeSet<String> = fs::read_dir(root.join("src"))
+        .expect("root facade source")
         .map(|entry| {
             entry
-                .expect("a readable directory entry")
+                .expect("source entry")
                 .file_name()
                 .to_string_lossy()
                 .into_owned()
         })
         .collect();
-    assert_eq!(
-        listed, expected,
-        "src/ must hold exactly the layout directories and lib.rs"
-    );
-
-    let files = source_files();
-    let missing: Vec<&str> = MODULE_FILES
-        .iter()
-        .copied()
-        .filter(|module| !files.contains_key(*module))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "modules missing from their place: {missing:?}"
-    );
+    assert_eq!(root_source, BTreeSet::from(["lib.rs".to_owned()]));
 }
 
-/// L-2, the first clause: no `crate::` path names a root item. Every path starts at a directory
-/// of the layout.
-///
-/// Architecture evidence: AD-004 L-2
+/// The crate dependency graph states each implementation edge explicitly and contains no cycles.
+#[trace("TC-035", "FR-024-AC-10")]
 #[test]
-fn l_2_no_file_imports_an_item_through_the_crate_root() {
-    let bare: Vec<String> = edges(&source_files())
-        .into_iter()
-        .filter(|edge| !DIRECTORIES.contains(&edge.path[0].as_str()))
-        .map(|edge| format!("{}: crate::{}", edge.file, edge.path.join("::")))
-        .collect();
-    assert!(bare.is_empty(), "a root path in code: {bare:#?}");
-}
-
-/// L-2, the second clause: every import points at a directory its own directory may reach, and
-/// inside `kani/` only at an earlier name.
-///
-/// Architecture evidence: AD-004 L-2
-#[test]
-fn l_2_every_import_follows_the_dependency_direction() {
-    let files = source_files();
-    let modules: BTreeSet<Vec<String>> = files.keys().map(|file| module_of(file)).collect();
-    let mut violations = Vec::new();
-    for edge in edges(&files) {
-        let from = module_of(&edge.file);
-        let (Some(directory), Some(target)) = (from.first(), edge.path.first()) else {
-            continue;
-        };
-        let reach = may_import(directory);
-        if directory != target && !reach.contains(&target.as_str()) {
-            violations.push(format!(
-                "{}: crate::{} leaves `{directory}` for `{target}`",
-                edge.file,
-                edge.path.join("::")
-            ));
-        }
-        if let Some(allowed) = file_import_allowlist(&edge.file) {
-            if !allowed.iter().any(|prefix| {
-                edge.path.len() >= prefix.len()
-                    && edge.path.iter().zip(prefix.iter()).all(|(a, b)| a == b)
-            }) {
-                violations.push(format!(
-                    "{}: crate::{} is outside the file's allowed set {allowed:?}",
-                    edge.file,
-                    edge.path.join("::")
-                ));
-            }
-        }
-        if let Some(resolved) = resolve(&edge.path, &modules) {
-            if let Some(reason) = kani_order_violation(&from, &resolved) {
-                violations.push(format!(
-                    "{}: crate::{}: {reason}",
-                    edge.file,
-                    edge.path.join("::")
-                ));
-            }
-        }
+fn l_2_workspace_edges_follow_the_layered_ownership_graph() {
+    let graph = workspace_path_dependencies();
+    let name = |short: &str| format!("filament-codegen-{short}");
+    let expected = [
+        (
+            "filament-contract-codegen".to_owned(),
+            vec![
+                "filament-process-runner".to_owned(),
+                name("core"),
+                name("oracle"),
+                name("strategy"),
+                name("kani-gen"),
+                name("kani-run"),
+                name("replay"),
+                name("routed"),
+            ],
+        ),
+        ("filament-process-runner".to_owned(), vec![]),
+        (name("core"), vec![]),
+        (name("oracle"), vec![name("core")]),
+        (name("strategy"), vec![name("core"), name("oracle")]),
+        (name("kani-gen"), vec![name("core"), name("oracle")]),
+        (
+            name("kani-run"),
+            vec![
+                name("core"),
+                name("oracle"),
+                name("kani-gen"),
+                "filament-process-runner".to_owned(),
+            ],
+        ),
+        (
+            name("replay"),
+            vec![name("core"), name("kani-gen"), name("kani-run")],
+        ),
+        (
+            name("routed"),
+            vec![
+                name("core"),
+                name("oracle"),
+                name("strategy"),
+                name("kani-gen"),
+                name("kani-run"),
+                name("replay"),
+                "filament-process-runner".to_owned(),
+            ],
+        ),
+    ];
+    for (package, edges) in expected {
+        let actual = graph
+            .get(&package)
+            .expect("package in workspace dependency graph");
+        assert_eq!(
+            actual,
+            &edges.into_iter().collect(),
+            "{package} has a dependency outside the ownership graph"
+        );
     }
-    assert!(
-        violations.is_empty(),
-        "imports against the direction: {violations:#?}"
-    );
+    let mut state = BTreeMap::new();
+    let cycle = graph
+        .keys()
+        .find_map(|package| package_cycle(package, &graph, &mut state, &mut Vec::new()));
+    assert_eq!(cycle, None, "workspace dependency cycle");
 }
 
-/// L-2, the third clause: no file but the crate root re-exports an item. A `pub use` or
-/// `pub(crate) use` in a directory would hand another directory an item of a directory it may not
-/// import (AD-004: the arrows are not transitive), and the second clause reads only the
-/// importer's own paths, so it could not see it.
-///
-/// Architecture evidence: AD-004 L-2
+/// Every codegen dependency is declared as a direct path dependency in its owning package manifest.
+#[trace("TC-035", "FR-024-AC-10")]
 #[test]
-fn l_2_no_file_but_the_crate_root_re_exports_an_item() {
-    let reexports: Vec<String> = source_files()
-        .iter()
-        .filter(|(file, _)| file.as_str() != "lib.rs")
-        .flat_map(|(file, source)| {
-            code_only(source)
-                .lines()
-                .map(str::trim_start)
-                .filter(|line| {
-                    line.starts_with("pub use ")
-                        || (line.starts_with("pub(") && line.contains(") use "))
-                })
-                .map(|line| format!("{file}: {line}"))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    assert!(
-        reexports.is_empty(),
-        "a re-export in a directory: {reexports:#?}"
-    );
-}
-
-/// The reason an import inside `kani/` breaks the AD's order, if it does: first among the
-/// top-level names of `kani/`, then among the files of `kani/generate/`.
-fn kani_order_violation(from: &[String], to: &[String]) -> Option<String> {
-    if from.first().map(String::as_str) != Some("kani")
-        || to.first().map(String::as_str) != Some("kani")
+fn l_2_workspace_packages_do_not_reach_each_other_through_the_facade() {
+    let graph = workspace_path_dependencies();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for package in [
+        "filament-codegen-core",
+        "filament-codegen-oracle",
+        "filament-codegen-strategy",
+        "filament-codegen-kani-gen",
+        "filament-codegen-kani-run",
+        "filament-codegen-replay",
+        "filament-codegen-routed",
+    ] {
+        assert!(
+            graph.contains_key(package),
+            "missing package node {package}"
+        );
+    }
+    let source = fs::read_to_string(root.join("src/lib.rs")).expect("root facade source");
+    for package in graph
+        .keys()
+        .filter(|name| name.starts_with("filament-codegen-"))
     {
-        return None;
+        assert!(
+            source.contains(&package.replace('-', "_")),
+            "root facade does not expose {package}"
+        );
     }
-    let (importer, imported) = (from.get(1)?, to.get(1)?);
-    if importer == imported {
-        if importer == "generate" {
-            return generate_order_violation(from.get(2)?, to.get(2)?);
+}
+
+fn workspace_path_dependencies() -> BTreeMap<String, BTreeSet<String>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifests = std::iter::once("Cargo.toml".to_owned())
+        .chain(
+            workspace_members(root)
+                .into_iter()
+                .map(|member| format!("{member}/Cargo.toml")),
+        )
+        .collect::<Vec<_>>();
+    let mut graph = BTreeMap::new();
+    for relative in manifests {
+        let path = root.join(relative);
+        let text = fs::read_to_string(&path).expect("workspace package manifest");
+        let package = text
+            .lines()
+            .skip_while(|line| *line != "[package]")
+            .skip(1)
+            .find_map(|line| {
+                line.strip_prefix("name = ")
+                    .map(|name| name.trim_matches('"').to_owned())
+            })
+            .expect("package name");
+        let mut dependencies = BTreeSet::new();
+        for line in text.lines().filter(|line| line.contains(" = { path = ")) {
+            let path_value = line
+                .split("path = ")
+                .nth(1)
+                .and_then(|part| part.split('"').nth(1))
+                .expect("path dependency value");
+            let dependency_manifest = path
+                .parent()
+                .expect("manifest parent")
+                .join(path_value)
+                .join("Cargo.toml");
+            let dependency_text =
+                fs::read_to_string(&dependency_manifest).expect("path dependency manifest");
+            let dependency_name = dependency_text
+                .lines()
+                .skip_while(|line| *line != "[package]")
+                .skip(1)
+                .find_map(|line| {
+                    line.strip_prefix("name = ")
+                        .map(|name| name.trim_matches('"').to_owned())
+                })
+                .expect("dependency package name");
+            dependencies.insert(dependency_name);
         }
-        return None;
+        graph.insert(package, dependencies);
     }
-    if imported == "test_support" {
-        return None;
-    }
-    if let Some(allowed) = kani_exact_imports(importer) {
-        return (!allowed.contains(&imported.as_str()))
-            .then(|| format!("`kani::{importer}` may import only {allowed:?}, not `{imported}`"));
-    }
-    let (Some(importer_rank), Some(imported_rank)) = (kani_rank(importer), kani_rank(imported))
-    else {
-        return None;
-    };
-    (imported_rank >= importer_rank)
-        .then(|| format!("`kani::{importer}` imports `kani::{imported}`, which is not earlier"))
+    graph
 }
 
-/// What a file of `kani/generate/` imports from its own directory: an earlier name only, a
-/// family never imports `negotiate`, and `negotiate`, `frame` and the leaf `outcome` take only
-/// the names the AD lists for them.
-fn generate_order_violation(importer: &str, imported: &str) -> Option<String> {
-    if importer == imported {
-        return None;
-    }
-    if let Some(allowed) = generate_exact_imports(importer) {
-        return (!allowed.contains(&imported)).then(|| {
-            format!("`generate::{importer}` may import only {allowed:?}, not `{imported}`")
-        });
-    }
-    let (Some(importer_rank), Some(imported_rank)) =
-        (generate_rank(importer), generate_rank(imported))
-    else {
-        return None;
-    };
-    (imported_rank >= importer_rank).then(|| {
-        format!("`generate::{importer}` imports `generate::{imported}`, which is not earlier")
-    })
+fn workspace_members(root: &Path) -> BTreeSet<String> {
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
+    let workspace = manifest
+        .split_once("[workspace]")
+        .map(|(_, rest)| rest)
+        .expect("workspace table");
+    let members = workspace
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with('['))
+        .find_map(|line| line.trim().strip_prefix("members = "))
+        .expect("workspace members array");
+    members
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(str::trim)
+        .filter(|member| !member.is_empty())
+        .map(|member| member.trim_matches('"').to_owned())
+        .collect()
 }
 
-/// The crate paths a single file may import, where AD-004 names the set: the collection family
-/// imports `core`, `kani::abi`, `kani::identity`, and `outcome` and `record` of its own directory.
-fn file_import_allowlist(file: &str) -> Option<&'static [&'static [&'static str]]> {
-    match file {
-        "kani/generate/collection.rs" => Some(&[
-            &["core"],
-            &["kani", "abi"],
-            &["kani", "identity"],
-            &["kani", "generate", "outcome"],
-            &["kani", "generate", "record"],
-            &["kani", "generate", "render"],
-            &["kani", "generate", "spec"],
-        ]),
-        _ => None,
-    }
-}
-
-/// Importers inside `kani/` the AD restricts to a named set of top-level names.
-fn kani_exact_imports(importer: &str) -> Option<&'static [&'static str]> {
-    match importer {
-        "output" | "test_support" => Some(&["identity", "abi"]),
-        "run" => Some(&["identity", "output", "classify", "abi"]),
-        _ => None,
-    }
-}
-
-/// Importers inside `kani/generate/` the AD restricts to a named set of its files.
-fn generate_exact_imports(importer: &str) -> Option<&'static [&'static str]> {
-    match importer {
-        "outcome" => Some(&[]),
-        "collection" => Some(&["outcome", "record", "spec", "render"]),
-        "frame" => Some(&["outcome", "spec", "render"]),
-        "graph" => Some(&["outcome", "record", "spec", "render"]),
-        "negotiate" => Some(&[
-            "outcome",
-            "record",
-            "scalar",
-            "collection",
-            "graph",
-            "clause",
-            "precondition",
-            "contract",
-            "frame",
-        ]),
-        _ => None,
-    }
-}
-
-/// The order of the files of `kani/generate/`, earliest first; a file imports only earlier names.
-fn generate_rank(name: &str) -> Option<u8> {
-    match name {
-        "outcome" => Some(0),
-        "record" => Some(1),
-        "census_validation" => Some(2),
-        "scalar" | "collection" | "graph" => Some(3),
-        "clause" => Some(4),
-        "frame" => Some(6),
-        "lower" => Some(7),
-        "corpus" => Some(8),
-        "negotiate" => Some(10),
-        _ => None,
-    }
-}
-
-/// L-2, the third clause: the module graph has no cycle.
-///
-/// Architecture evidence: AD-004 L-2
-#[test]
-fn l_2_the_module_graph_is_acyclic() {
-    let files = source_files();
-    let modules: BTreeSet<Vec<String>> = files.keys().map(|file| module_of(file)).collect();
-    let mut graph: BTreeMap<Vec<String>, BTreeSet<Vec<String>>> = BTreeMap::new();
-    for edge in edges(&files) {
-        let from = module_of(&edge.file);
-        if from.is_empty() {
-            continue;
-        }
-        if let Some(to) = resolve(&edge.path, &modules) {
-            if to != from {
-                graph.entry(from).or_default().insert(to);
-            }
-        }
-    }
-    // The scan must have read real imports, or an empty graph would pass for acyclic.
-    assert!(
-        graph.len() >= 30,
-        "the scan found imports in only {} modules",
-        graph.len()
-    );
-    let negotiate = module_of("kani/generate/negotiate.rs");
-    let outcome = module_of("kani/generate/outcome.rs");
-    assert!(
-        graph
-            .get(&negotiate)
-            .is_some_and(|imports| imports.contains(&outcome)),
-        "the scan must see `negotiate` import `outcome`"
-    );
-    let mut state: BTreeMap<Vec<String>, bool> = BTreeMap::new();
-    let cycle = graph.keys().find_map(|start| {
-        let mut trail = Vec::new();
-        find_cycle(start, &graph, &mut state, &mut trail)
-    });
-    let names: Option<Vec<String>> =
-        cycle.map(|cycle| cycle.iter().map(|module| module.join("::")).collect());
-    assert_eq!(names, None, "an import cycle");
-}
-
-/// Depth-first search; `state` maps a module to `false` while on the trail and `true` once done.
-fn find_cycle(
-    module: &Vec<String>,
-    graph: &BTreeMap<Vec<String>, BTreeSet<Vec<String>>>,
-    state: &mut BTreeMap<Vec<String>, bool>,
-    trail: &mut Vec<Vec<String>>,
-) -> Option<Vec<Vec<String>>> {
-    match state.get(module) {
+fn package_cycle(
+    package: &str,
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    state: &mut BTreeMap<String, bool>,
+    trail: &mut Vec<String>,
+) -> Option<Vec<String>> {
+    match state.get(package) {
         Some(true) => return None,
         Some(false) => {
-            let start = trail.iter().position(|seen| seen == module).unwrap_or(0);
+            let start = trail.iter().position(|seen| seen == package).unwrap_or(0);
             let mut cycle = trail[start..].to_vec();
-            cycle.push(module.clone());
+            cycle.push(package.to_owned());
             return Some(cycle);
         }
         None => {}
     }
-    state.insert(module.clone(), false);
-    trail.push(module.clone());
-    for next in graph.get(module).into_iter().flatten() {
-        if let Some(cycle) = find_cycle(next, graph, state, trail) {
+    state.insert(package.to_owned(), false);
+    trail.push(package.to_owned());
+    for dependency in graph.get(package).into_iter().flatten() {
+        if let Some(cycle) = package_cycle(dependency, graph, state, trail) {
             return Some(cycle);
         }
     }
     trail.pop();
-    state.insert(module.clone(), true);
+    state.insert(package.to_owned(), true);
     None
+}
+
+/// The workspace Cargo graph, rather than one source module tree, must be acyclic.
+#[trace("TC-035", "FR-024-AC-10")]
+#[test]
+fn l_2_the_module_graph_is_acyclic() {
+    let graph = workspace_path_dependencies();
+    let mut state = BTreeMap::new();
+    let cycle = graph
+        .keys()
+        .find_map(|package| package_cycle(package, &graph, &mut state, &mut Vec::new()));
+    assert_eq!(cycle, None, "workspace dependency cycle");
 }
 
 /// The scan reads code, not comments or literals, and expands a use tree to its full paths.

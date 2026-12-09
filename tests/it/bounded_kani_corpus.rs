@@ -10,10 +10,9 @@ use filament_contract_codegen::{
     classify_kani_run, generate_bounded_kani_corpus_case, parse_assertion_playback,
     prepare_finite_graph_reaches, select_counterexample, BoundedCorpusCase, BoundedCorpusRequest,
     CorpusGenerationError, CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering,
-    GraphRequest,
-    KaniInconclusiveReason, KaniRunOutcome, Playback, ProofDependencyKind, ProofDependencyRequest,
-    ProofDependencyState, ProofReadiness, ReplayVerdict, WitnessDecodeLimits,
-    CORPUS_PROOF_GRAPH_SCHEMA,
+    GraphRequest, KaniInconclusiveReason, KaniRunOutcome, Playback, ProofDependencyKind,
+    ProofDependencyRequest, ProofDependencyState, ProofReadiness, ReplayVerdict,
+    WitnessDecodeLimits, CORPUS_PROOF_GRAPH_SCHEMA,
 };
 use filament_contract_ir::kani::{
     CapabilityDisposition, CapabilityEntry, DispatchIndex, FiniteInput, FiniteObject,
@@ -48,7 +47,8 @@ fn typed_playback(transcript: &str, limits: WitnessDecodeLimits) -> Playback<'_>
 #[trace("FR-015-AC-91", "TC-023")]
 #[test]
 fn tc_023_pre_run_case_cannot_expose_a_certifiable_kani_outcome() {
-    let source = include_str!("../../src/kani/generate/corpus/bounded_kani_corpus.rs");
+    let source =
+        include_str!("../../crates/kani-gen/src/kani/generate/corpus/bounded_kani_corpus.rs");
     assert!(source.contains("pub expectation: BoundedCorpusExpectation"));
     assert!(!source.contains("pub outcome: KaniOutcome"));
     assert!(!source.contains("KaniOutcome::proved("));
@@ -862,15 +862,16 @@ fn public_family_and_corpus_results_have_direct_ir_errors_and_unchanged_successe
     assert!(graph.reachable);
     assert_eq!(graph.expanded, ["a"]);
     let mut emitted = EmittedCorpusIdentities::new();
-    let corpus: Result<BoundedCorpusCase, CorpusGenerationError> = generate_bounded_kani_corpus_case(
-        crate::common::proof_ceilings::proof_ceilings(),
-        &profile,
-        &dispatch,
-        &input,
-        BoundedCorpusRequest::Graph(direct_graph(2)),
-        &[],
-        &mut emitted,
-    );
+    let corpus: Result<BoundedCorpusCase, CorpusGenerationError> =
+        generate_bounded_kani_corpus_case(
+            crate::common::proof_ceilings::proof_ceilings(),
+            &profile,
+            &dispatch,
+            &input,
+            BoundedCorpusRequest::Graph(direct_graph(2)),
+            &[],
+            &mut emitted,
+        );
     let corpus = corpus.expect("all corpus artifacts are retained");
     for artifact in [
         &corpus.artifacts.oracle,
@@ -898,15 +899,16 @@ fn public_family_and_corpus_results_have_direct_ir_errors_and_unchanged_successe
     assert!(corpus.artifacts.kani_harness.contents.contains(
         "kani::cover!(true, \"the harness runs to its end past the oracle assertion\");"
     ));
-    let duplicate: Result<BoundedCorpusCase, CorpusGenerationError> = generate_bounded_kani_corpus_case(
-        crate::common::proof_ceilings::proof_ceilings(),
-        &profile,
-        &dispatch,
-        &input,
-        BoundedCorpusRequest::Graph(direct_graph(2)),
-        &[],
-        &mut emitted,
-    );
+    let duplicate: Result<BoundedCorpusCase, CorpusGenerationError> =
+        generate_bounded_kani_corpus_case(
+            crate::common::proof_ceilings::proof_ceilings(),
+            &profile,
+            &dispatch,
+            &input,
+            BoundedCorpusRequest::Graph(direct_graph(2)),
+            &[],
+            &mut emitted,
+        );
     assert_direct_refusal(
         duplicate.unwrap_err().outcome(),
         KaniOutcomeKind::InvalidInput,
@@ -1052,7 +1054,10 @@ fn direct_corpus_refusals_preserve_earliest_failure_and_identity_transactions() 
         &mut emitted,
     )
     .unwrap_err();
-    assert_eq!(mismatch_error.outcome().kind(), KaniOutcomeKind::InvalidInput);
+    assert_eq!(
+        mismatch_error.outcome().kind(),
+        KaniOutcomeKind::InvalidInput
+    );
     assert_eq!(
         mismatch_error.outcome().code(),
         std001_code!("kani_profile_input_mismatch")
