@@ -14,7 +14,7 @@ use ix_trace_rs::trace;
 
 use super::admitted_enum_fixture as fixture;
 
-fn foreign_context() -> fsl_replay::AdmittedCompilation {
+fn foreign_context() -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
     fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("test", "foreign-enums.native"),
@@ -42,8 +42,8 @@ const CASES: [(&str, &str, EqualityOperatorKind); 4] = [
 ];
 
 pub(super) fn checked(
-    compiled: &fsl_replay::AdmittedCompilation,
-    libraries: &[(String, fsl_replay::AdmittedCompilation)],
+    compiled: &fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
+    libraries: &[(String, fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>)],
 ) -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -109,8 +109,8 @@ pub(super) fn application(package: &CheckedPackageV2, function: &str) -> Checked
 }
 
 fn generate(
-    compiled: &fsl_replay::AdmittedCompilation,
-    libraries: &[(String, fsl_replay::AdmittedCompilation)],
+    compiled: &fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
+    libraries: &[(String, fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>)],
 ) -> CompositeEqualityOracles {
     let checked = checked(compiled, libraries);
     let items = enum_items(&checked, compiled.context());
@@ -189,7 +189,7 @@ pub(super) fn generate_items_with_libraries(
     items: &[CompositeEqualityItem],
     extra_roots: &[CheckedNodeId],
     limits: filament_contract_codegen::CompositeEqualityLimits,
-    libraries: &[(String, fsl_replay::AdmittedCompilation)],
+    libraries: &[(String, fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>)],
 ) -> Result<CompositeEqualityOracles, OracleGenerationError> {
     let retained = libraries
         .iter()
@@ -747,7 +747,7 @@ fn authentic_enum_request_order_repeatability_and_dual_operator_symbols() {
 }
 
 fn genuine_asymmetric_integer_equality() -> (
-    fsl_replay::AdmittedCompilation,
+    fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
     CheckedPackageV2,
     CompositeEqualityItem,
 ) {

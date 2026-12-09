@@ -764,7 +764,9 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     /// The compiled corpus: its checked package and the admitted compilation.
     fn corpus() -> (
         CheckedPackageV2,
-        filament_codegen_core::core::fsl_replay::AdmittedCompilation,
+        filament_codegen_core::core::fsl_replay::EmittedUnit<
+            filament_codegen_core::core::fsl_replay::AdmittedContext,
+        >,
     ) {
         compile(SOURCE, "enum-scalar")
     }
@@ -774,7 +776,9 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         name: &str,
     ) -> (
         CheckedPackageV2,
-        filament_codegen_core::core::fsl_replay::AdmittedCompilation,
+        filament_codegen_core::core::fsl_replay::EmittedUnit<
+            filament_codegen_core::core::fsl_replay::AdmittedContext,
+        >,
     ) {
         let compiled = compile_admitted(CompileRequest::new(
             CompileUnit {

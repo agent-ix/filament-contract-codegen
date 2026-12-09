@@ -41,7 +41,7 @@ function text_eq using v(a: Text[0, 16; nfc], b: Text[0, 16; nfc]): Boolean pure
 function seq_eq using v(a: Sequence<Int[0, 9]>[0, 3], b: Sequence<Int[0, 9]>[0, 3]): Boolean pure { a = b }\n";
 
 struct Corpus {
-    compiled: fsl_replay::AdmittedCompilation,
+    compiled: fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
     package: CheckedPackageV2,
 }
 

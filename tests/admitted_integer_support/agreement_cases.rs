@@ -23,7 +23,7 @@ use filament_exact::{
 use filament_semantic_value::declaration::{EqualityOperand, EqualityOperator, TypeEnvironment};
 use ix_trace_rs::trace;
 
-fn compile_source() -> fsl_replay::AdmittedCompilation {
+fn compile_source() -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: Int[0, 9],b: Integer): Boolean pure { convert<Integer>(a) = b }\n";
     fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {

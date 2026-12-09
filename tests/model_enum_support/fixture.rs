@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 pub fn compile(
     source: &str,
     document: &str,
-) -> (fsl_replay::AdmittedCompilation, CheckedPackageV2) {
+) -> (
+    fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
+    CheckedPackageV2,
+) {
     let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: fsl_replay::SourceIdentity::new("agent-ix", "enum-comparison"),
@@ -49,7 +52,7 @@ pub fn compile(
 }
 
 pub fn colors(
-    compiled: &fsl_replay::AdmittedCompilation,
+    compiled: &fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
     package: &CheckedPackageV2,
 ) -> BTreeMap<String, EnumValue> {
     let term_data = package

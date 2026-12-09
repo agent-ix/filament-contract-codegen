@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Each legacy agreement vector retains its own genuine source/context and original scalar domains.
-use fsl_replay::{AdmittedCompilation, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
+use fsl_replay::{
+    AdmittedContext, DependencyInput, EmittedUnit, ReplayLimits, SourceIdentity, StageLimits,
+};
 
 pub const CASES: &[&str] = &[
     "record",
@@ -62,7 +64,7 @@ pub fn source(case: &str) -> String {
     format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}function f using v(a: {left},b: {right}): Boolean pure {{ {left_expression} = b }}\n")
 }
 
-pub fn compile(case: &str) -> AdmittedCompilation {
+pub fn compile(case: &str) -> EmittedUnit<AdmittedContext> {
     assert!(
         CASES.contains(&case) || case == BOUNDED_CASE || case == WIDE_CASE,
         "the retained source case is declared"
@@ -70,7 +72,7 @@ pub fn compile(case: &str) -> AdmittedCompilation {
     compile_source(&source(case))
 }
 
-pub fn compile_source(source: &str) -> AdmittedCompilation {
+pub fn compile_source(source: &str) -> EmittedUnit<AdmittedContext> {
     fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "composite-agreement.native"),

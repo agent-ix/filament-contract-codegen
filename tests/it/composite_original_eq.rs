@@ -156,7 +156,7 @@ fn checked_with_dependencies(
     read_checked(compiled(source, dependencies).bytes(), evidence)
 }
 
-fn compiled(source: &str, dependencies: &DependencyInput) -> fsl_replay::CompiledPackage {
+fn compiled(source: &str, dependencies: &DependencyInput) -> fsl_replay::EmittedUnit {
     compile_package(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "original-eq.native"),
