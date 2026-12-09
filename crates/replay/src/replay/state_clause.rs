@@ -36,10 +36,10 @@ use filament_semantic_value::catalog::InternalFault;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
 use fsl_replay::{
     derive_state_clause_witness, replay_state_clause, CallSiteRefusal, ClauseName, DeclaredDomain,
-    DerivationRefusal, EmptyQualifiedName, EnvelopeSource, MalformedTranscript, OperationName,
-    QualifiedName, ReplayRefusal, ReplayRequestWire, ReplaySource, ReplayTargetMembers,
-    RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample, StateClauseReplayResult,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+    DerivationRefusal, EnvelopeSource, InvalidQualifiedName, MalformedTranscript, OperationName,
+    QualifiedName, ReplayRefusal, ReplayRequestWire, ReplaySource,
+    ReplayTargetMembers, RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample,
+    StateClauseReplayResult, WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
 };
 use fsl_semantics::model::observation::{ClauseSelectionInput, DocumentRef};
 use serde::{Deserialize, Serialize};
@@ -276,7 +276,7 @@ pub enum StateClauseReplayError {
     /// FCD package documents were refused before locating or replaying the clause.
     ModelIntake(Box<fsl_model_intake::ModelRefusal>),
     /// A qualified name built from the operation's identifiers is not admitted.
-    Name(EmptyQualifiedName),
+    Name(InvalidQualifiedName),
     /// The harness text would change the witness transcript's field boundaries.
     Transcript(MalformedTranscript),
     /// The envelope this adapter built is not one FSL admits.

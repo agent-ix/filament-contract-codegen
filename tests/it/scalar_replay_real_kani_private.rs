@@ -18,8 +18,8 @@ use crate::kani::{
 };
 use filament_contract_codegen::{
     generate_routed_native, routed_contract_lowering_profile, scalar_run_terminal_value, Artifact,
-    BackendDescriptor, Candidate, ContractDriverResultSelection, ContractRequestPosition,
-    GenerationContexts, KaniGenerationContext, KindOutput, LockedSource, OriginalScalarContext,
+    Candidate, ContractDriverResultSelection, ContractRequestPosition, GenerationContexts,
+    KaniGenerationContext, KindOutput, LockedSource, NegotiationDescriptor, OriginalScalarContext,
     ProviderOrigin, ReplayInputs, RoutedGenerationItem, ScalarDriverObservation, ScalarSentRequest,
     ScalarSettlement, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
 };
@@ -137,10 +137,8 @@ fn native_fixture() -> Fixture {
     let route = RoutedGenerationItem::from_descriptor(
         0,
         node_id,
-        Candidate {
-            identity: "kani".to_owned(),
-        },
-        &BackendDescriptor {
+        Candidate::new(fsl_foundation::BackendId::new("kani")),
+        &NegotiationDescriptor {
             identity: "kani".to_owned(),
             advertised: Vec::new(),
             origin: ProviderOrigin::Linked,

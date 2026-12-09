@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use fsl_foundation::bound::ProofBound;
 
 use crate::routed::vocabulary::{
-    BackendDescriptor, CapabilityKind, Cause, Disposition, Dynamics, ExtentClassification,
-    ItemRequirements, Mode, RequestedEvidence, Requirement,
+    CapabilityKind, Cause, Dynamics, ExtentClassification, ItemRequirements, Mode,
+    NegotiationDescriptor, RequestedEvidence, Requirement, SettlementDisposition,
 };
 
 /// Settle one item on one candidate from the manifest entry and the item alone.
@@ -24,13 +24,13 @@ use crate::routed::vocabulary::{
 /// the obligation-form rule. The first rule that does not pass settles the
 /// item; when all pass the item is `supported` on the candidate.
 pub fn negotiate_generic(
-    backend: &BackendDescriptor,
+    backend: &NegotiationDescriptor,
     kind: CapabilityKind,
     extent: &ExtentClassification,
     needs: &ItemRequirements,
-) -> Disposition {
+) -> SettlementDisposition {
     let settled = negotiate_extent(backend, kind, extent);
-    if !matches!(settled, Disposition::Supported { .. }) {
+    if !matches!(settled, SettlementDisposition::Supported { .. }) {
         return settled;
     }
     negotiate_requirements(backend, kind, needs).unwrap_or(settled)
@@ -38,12 +38,12 @@ pub fn negotiate_generic(
 
 /// The domain-kind check and the advertised-mode table (FSpec FR-290).
 fn negotiate_extent(
-    backend: &BackendDescriptor,
+    backend: &NegotiationDescriptor,
     kind: CapabilityKind,
     extent: &ExtentClassification,
-) -> Disposition {
+) -> SettlementDisposition {
     let modes = backend.modes_for(kind);
-    let advertised_domains = backend.domains.as_ref();
+    let advertised_domains = backend.domains();
     let unsupported_domain = match extent.extent {
         Mode::Bounded => extent
             .bounds
@@ -63,47 +63,47 @@ fn negotiate_extent(
             }),
     };
     if let Some(domain) = unsupported_domain {
-        return Disposition::Unsupported {
+        return SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind,
                 domain,
-                backend: backend.identity.clone(),
+                backend: backend.identity().to_owned(),
             },
         };
     }
     match extent.extent {
         Mode::Bounded if modes.contains(&Mode::Bounded) => supported(backend),
-        Mode::Bounded => Disposition::Unsupported {
+        Mode::Bounded => SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability {
                 kind,
-                backend: Some(backend.identity.clone()),
+                backend: Some(backend.identity().to_owned()),
             },
         },
         Mode::Unbounded if modes.contains(&Mode::Unbounded) => supported(backend),
-        Mode::Unbounded if extent.finite_bound_available => Disposition::RequiresBound {
-            backend: backend.identity.clone(),
+        Mode::Unbounded if extent.finite_bound_available => SettlementDisposition::RequiresBound {
+            backend: backend.identity().to_owned(),
         },
-        Mode::Unbounded => Disposition::Unsupported {
+        Mode::Unbounded => SettlementDisposition::Unsupported {
             cause: Cause::UnboundedExtent {
                 kind,
-                backend: backend.identity.clone(),
+                backend: backend.identity().to_owned(),
             },
         },
     }
 }
 
-fn supported(backend: &BackendDescriptor) -> Disposition {
-    Disposition::Supported {
-        backend: backend.identity.clone(),
+fn supported(backend: &NegotiationDescriptor) -> SettlementDisposition {
+    SettlementDisposition::Supported {
+        backend: backend.identity().to_owned(),
     }
 }
 
 /// The rules after the mode table; `None` when every one passes.
 fn negotiate_requirements(
-    backend: &BackendDescriptor,
+    backend: &NegotiationDescriptor,
     kind: CapabilityKind,
     needs: &ItemRequirements,
-) -> Option<Disposition> {
+) -> Option<SettlementDisposition> {
     negotiate_evidence(backend, kind, needs)
         .or_else(|| negotiate_dynamics(backend, kind, needs))
         .or_else(|| {
@@ -137,15 +137,15 @@ fn first_missing<T: Ord + Copy>(wanted: &BTreeSet<T>, held: &BTreeSet<T>) -> Opt
 }
 
 fn unsupported_requirement(
-    backend: &BackendDescriptor,
+    backend: &NegotiationDescriptor,
     kind: CapabilityKind,
     requirement: Requirement,
-) -> Disposition {
-    Disposition::Unsupported {
+) -> SettlementDisposition {
+    SettlementDisposition::Unsupported {
         cause: Cause::UnsupportedRequirement {
             kind,
             requirement,
-            backend: backend.identity.clone(),
+            backend: backend.identity().to_owned(),
         },
     }
 }
@@ -153,18 +153,18 @@ fn unsupported_requirement(
 /// A `probabilistic-satisfaction` item names exactly one evidence kind and a
 /// candidate advertises it (FSpec FR-290 "Evidence kinds").
 fn negotiate_evidence(
-    backend: &BackendDescriptor,
+    backend: &NegotiationDescriptor,
     kind: CapabilityKind,
     needs: &ItemRequirements,
-) -> Option<Disposition> {
+) -> Option<SettlementDisposition> {
     if kind != CapabilityKind::ProbabilisticSatisfaction {
         return None;
     }
     match &needs.evidence {
-        None => Some(Disposition::InvalidRequest {
+        None => Some(SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentEvidenceKind,
         }),
-        Some(RequestedEvidence::Unknown(received)) => Some(Disposition::InvalidRequest {
+        Some(RequestedEvidence::Unknown(received)) => Some(SettlementDisposition::InvalidRequest {
             cause: Cause::UnknownEvidenceKind {
                 received: received.clone(),
             },
@@ -178,10 +178,10 @@ fn negotiate_evidence(
 /// A candidate decides `hybrid` for an item carrying the hybrid-dynamics
 /// requirement and `discrete` for a temporal item carrying none (FSpec FR-193).
 fn negotiate_dynamics(
-    backend: &BackendDescriptor,
+    backend: &NegotiationDescriptor,
     kind: CapabilityKind,
     needs: &ItemRequirements,
-) -> Option<Disposition> {
+) -> Option<SettlementDisposition> {
     if kind != CapabilityKind::TemporalSatisfaction {
         return None;
     }
@@ -193,12 +193,10 @@ fn negotiate_dynamics(
     (!backend.profile.decides(required)).then(|| inconsistent(backend))
 }
 
-fn inconsistent(backend: &BackendDescriptor) -> Disposition {
-    Disposition::InvalidRequest {
+fn inconsistent(backend: &NegotiationDescriptor) -> SettlementDisposition {
+    SettlementDisposition::InvalidRequest {
         cause: Cause::InconsistentCandidates {
-            candidates: vec![crate::routed::vocabulary::Candidate {
-                identity: backend.identity.clone(),
-            }],
+            candidates: vec![backend.backend.candidate().clone()],
         },
     }
 }

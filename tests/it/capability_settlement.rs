@@ -3,12 +3,12 @@
 //! Each test walks one row of FR-290's ordered rules.
 
 use filament_contract_codegen::{
-    negotiate_backend_provider, routed_contract_lowering_profile, BackendDescriptor, BackendKind,
+    negotiate_backend_provider, routed_contract_lowering_profile, BackendKind,
     BackendProviderEnvelope, Candidate, Candidates, CapabilityKind, Cause,
-    ContractDriverResultSelection, ContractRequestPosition, Disposition, EnvelopeRefusal,
-    ExtentClassification, ExtentDomain, InvalidObligationItem, ItemSettlement, KaniForm, Mode,
-    ProviderOrigin, RequestItem, RequestedKind, UnsupportedObligation, BACKEND_PROVIDER_CONTRACT,
-    CAPABILITY_VOCABULARY,
+    ContractDriverResultSelection, ContractRequestPosition, EnvelopeRefusal, ExtentClassification,
+    ExtentDomain, InvalidObligationItem, ItemSettlement, KaniForm, Mode, NegotiationDescriptor,
+    ProviderOrigin, RequestItem, RequestedKind, SettlementDisposition, UnsupportedObligation,
+    BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -53,20 +53,62 @@ fn function_body_target(body: &CheckedTerm) -> Option<&CheckedNodeId> {
     })
 }
 
-fn kani(advertised: Vec<(CapabilityKind, Mode)>) -> BackendDescriptor {
-    BackendDescriptor {
-        identity: BackendKind::Kani.identity().to_owned(),
+fn kani(advertised: Vec<(CapabilityKind, Mode)>) -> NegotiationDescriptor {
+    descriptor(
+        BackendKind::Kani.identity(),
         advertised,
-        origin: ProviderOrigin::Linked,
-        profile: Default::default(),
-        domains: Some(BTreeSet::from([
+        ProviderOrigin::Linked,
+        Some(BTreeSet::from([
             DomainKind::Collection,
             DomainKind::Population,
             DomainKind::Integer,
             DomainKind::Recursive,
         ])),
-        bounds: None,
-    }
+        None,
+    )
+}
+
+fn descriptor(
+    identity: &str,
+    advertised: Vec<(CapabilityKind, Mode)>,
+    origin: ProviderOrigin,
+    domains: Option<BTreeSet<DomainKind>>,
+    bounds: Option<BTreeMap<String, u64>>,
+) -> NegotiationDescriptor {
+    let backend = fsl_route::BackendDescriptor::new(
+        Candidate::new(fsl_foundation::BackendId::new(identity)),
+        origin,
+        advertised.into_iter().map(|(kind, mode)| {
+            (
+                fsl_semantics::check::Capability::from_wire(kind.label())
+                    .expect("Codegen capability is in FSL's vocabulary"),
+                mode,
+            )
+        }),
+        domains,
+        None,
+    )
+    .expect("test backend descriptor is valid");
+    let mut descriptor: NegotiationDescriptor = backend.into();
+    descriptor.bounds = bounds;
+    descriptor
+}
+
+fn replace_backend(
+    mut descriptor: NegotiationDescriptor,
+    identity: &str,
+    origin: ProviderOrigin,
+    domains: Option<BTreeSet<DomainKind>>,
+) -> NegotiationDescriptor {
+    descriptor.backend = fsl_route::BackendDescriptor::new(
+        Candidate::new(fsl_foundation::BackendId::new(identity)),
+        origin,
+        descriptor.backend.advertises(),
+        domains,
+        Some(descriptor.backend.evidence_kinds().clone()),
+    )
+    .expect("the modified test descriptor is valid");
+    descriptor
 }
 
 #[trace("TC-030", "FR-019-AC-54")]
@@ -279,7 +321,7 @@ fn admitted_function_read_keeps_supported_settlement() {
             request,
         )
         .disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: "kani".to_owned()
         }
     );
@@ -415,7 +457,7 @@ fn genuine_function_backend_refusals_stay_item_level() {
     assert!(
         matches!(
             &settled.disposition,
-            Disposition::Unsupported {
+            SettlementDisposition::Unsupported {
                 cause: Cause::KaniFormRefused {
                     refusal: UnsupportedObligation::OperationNotRendered {
                         operation_identity,
@@ -446,9 +488,7 @@ fn genuine_function_backend_refusals_stay_item_level() {
 }
 
 fn candidate(identity: &str) -> Candidate {
-    Candidate {
-        identity: identity.to_owned(),
-    }
+    Candidate::new(fsl_foundation::BackendId::new(identity))
 }
 
 fn bounded() -> Option<ExtentClassification> {
@@ -469,7 +509,10 @@ fn unbounded(finite_bound_available: bool) -> Option<ExtentClassification> {
     })
 }
 
-fn envelope(manifest: Vec<BackendDescriptor>, items: Vec<RequestItem>) -> BackendProviderEnvelope {
+fn envelope(
+    manifest: Vec<NegotiationDescriptor>,
+    items: Vec<RequestItem>,
+) -> BackendProviderEnvelope {
     BackendProviderEnvelope {
         contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
         capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
@@ -478,7 +521,7 @@ fn envelope(manifest: Vec<BackendDescriptor>, items: Vec<RequestItem>) -> Backen
     }
 }
 
-fn settle_one(manifest: Vec<BackendDescriptor>, item: RequestItem) -> ItemSettlement {
+fn settle_one(manifest: Vec<NegotiationDescriptor>, item: RequestItem) -> ItemSettlement {
     let settled = negotiate_backend_provider(&envelope(manifest, vec![item]))
         .expect("a well-formed envelope is not refused");
     assert_eq!(settled.len(), 1, "one item settles once");
@@ -635,18 +678,17 @@ fn outside_form() -> KaniForm {
     }
 }
 
-fn process(id: &str, modes: &[Mode], domains: &[DomainKind]) -> BackendDescriptor {
-    BackendDescriptor {
-        identity: id.to_owned(),
-        advertised: modes
+fn process(id: &str, modes: &[Mode], domains: &[DomainKind]) -> NegotiationDescriptor {
+    descriptor(
+        id,
+        modes
             .iter()
             .map(|mode| (CapabilityKind::ValueValidity, *mode))
             .collect(),
-        origin: ProviderOrigin::Process,
-        profile: Default::default(),
-        domains: Some(domains.iter().copied().collect::<BTreeSet<_>>()),
-        bounds: None,
-    }
+        ProviderOrigin::Process,
+        (!domains.is_empty()).then(|| domains.iter().copied().collect::<BTreeSet<_>>()),
+        None,
+    )
 }
 
 fn fixture_node(seed: u8) -> NodeKey {
@@ -753,7 +795,7 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
     let settlement = negotiate_backend_provider(&envelope).expect("valid envelope");
     assert_eq!(
         settlement[0].disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: BackendKind::Kani.identity().to_owned(),
         }
     );
@@ -819,7 +861,7 @@ fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
         assert_eq!(settlement.request_index, expected_index);
         assert_eq!(
             settlement.disposition,
-            Disposition::Supported {
+            SettlementDisposition::Supported {
                 backend: BackendKind::Kani.identity().to_owned()
             }
         );
@@ -870,7 +912,7 @@ fn process_kind_uses_origin_manifest_modes_and_explicit_bound_kinds() {
     let supported = settle_one(vec![backend.clone()], request.clone()).disposition;
     assert_eq!(
         supported,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: "kani".to_owned()
         }
     );
@@ -885,7 +927,7 @@ fn process_kind_uses_origin_manifest_modes_and_explicit_bound_kinds() {
     let unsupported = settle_one(vec![backend], request.clone());
     assert_eq!(
         unsupported.disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind: CapabilityKind::ValueValidity,
                 domain: DomainKind::Population,
@@ -902,7 +944,7 @@ fn process_kind_uses_origin_manifest_modes_and_explicit_bound_kinds() {
     request.candidates = Candidates::Set(vec![candidate("solver")]);
     assert_eq!(
         settle_one(vec![unbounded_only], request).disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind: CapabilityKind::ValueValidity,
                 domain: DomainKind::Population,
@@ -916,10 +958,8 @@ fn process_kind_uses_origin_manifest_modes_and_explicit_bound_kinds() {
 #[test]
 fn process_manifest_bounds_keep_absence_distinct_from_present_empty() {
     let absent = process("solver", &[Mode::Bounded], &[DomainKind::Integer]);
-    let present_empty = BackendDescriptor {
-        bounds: Some(BTreeMap::new()),
-        ..absent.clone()
-    };
+    let mut present_empty = absent.clone();
+    present_empty.bounds = Some(BTreeMap::new());
     assert_eq!(absent.bounds, None);
     assert_eq!(present_empty.bounds, Some(BTreeMap::new()));
     assert_ne!(absent, present_empty);
@@ -938,13 +978,13 @@ fn process_manifest_bounds_keep_absence_distinct_from_present_empty() {
     invalid.candidates = Candidates::UnknownBackend("missing".to_owned());
     assert_eq!(
         settle_one(vec![absent], invalid.clone()).disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentKind,
         }
     );
     assert_eq!(
         settle_one(vec![present_empty], invalid).disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentKind,
         }
     );
@@ -971,14 +1011,14 @@ fn process_unbounded_settlement_checks_only_boundable_domains() {
     ];
     assert_eq!(
         settle_one(vec![backend.clone()], request.clone()).disposition,
-        Disposition::RequiresBound {
+        SettlementDisposition::RequiresBound {
             backend: "solver".to_owned()
         }
     );
     request.extent.as_mut().unwrap().finite_bound_available = false;
     assert_eq!(
         settle_one(vec![backend.clone()], request.clone()).disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnboundedExtent {
                 kind: CapabilityKind::ValueValidity,
                 backend: "solver".to_owned()
@@ -993,7 +1033,7 @@ fn process_unbounded_settlement_checks_only_boundable_domains() {
         .push(extent_domain(DomainKind::Integer));
     assert_eq!(
         settle_one(vec![backend], request.clone()).disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind: CapabilityKind::ValueValidity,
                 domain: DomainKind::Integer,
@@ -1004,7 +1044,7 @@ fn process_unbounded_settlement_checks_only_boundable_domains() {
     let unbounded_backend = process("solver", &[Mode::Unbounded], &[]);
     assert_eq!(
         settle_one(vec![unbounded_backend], request).disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: "solver".to_owned()
         }
     );
@@ -1025,14 +1065,14 @@ fn process_bounded_coverage_reads_explicit_kind_with_fixed_domain_key() {
     request.extent.as_mut().unwrap().bounds = vec![covered];
     assert_eq!(
         settle_one(vec![backend.clone()], request.clone()).disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: "solver".to_owned()
         }
     );
     request.extent.as_mut().unwrap().bounds = vec![uncovered];
     assert_eq!(
         settle_one(vec![backend], request).disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind: CapabilityKind::ValueValidity,
                 domain: DomainKind::Population,
@@ -1053,13 +1093,13 @@ fn process_bounded_maximum_does_not_change_domain_coverage() {
     for (kind, expected) in [
         (
             DomainKind::Integer,
-            Disposition::Supported {
+            SettlementDisposition::Supported {
                 backend: "solver".to_owned(),
             },
         ),
         (
             DomainKind::Population,
-            Disposition::Unsupported {
+            SettlementDisposition::Unsupported {
                 cause: Cause::UnsupportedDomain {
                     kind: CapabilityKind::ValueValidity,
                     domain: DomainKind::Population,
@@ -1090,7 +1130,7 @@ fn process_settlement_does_not_resolve_provider_identity_as_an_executable() {
     );
     assert_eq!(
         settle_one(vec![descriptor], request).disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: identity.to_owned()
         }
     );
@@ -1114,7 +1154,7 @@ fn process_settlement_does_not_resolve_provider_identity_as_an_executable() {
     );
     assert_eq!(
         settle_one(vec![descriptor], request).disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: identity.to_owned()
         }
     );
@@ -1138,10 +1178,17 @@ fn process_settlement_does_not_resolve_provider_identity_as_an_executable() {
 fn tc_030_every_backend_kind_has_a_dispatched_arm() {
     for backend in BackendKind::ALL {
         let descriptor = kani(vec![(CapabilityKind::OperationContract, Mode::Bounded)]);
-        let descriptor = BackendDescriptor {
-            identity: backend.identity().to_owned(),
-            ..descriptor
-        };
+        let descriptor = replace_backend(
+            descriptor,
+            backend.identity(),
+            ProviderOrigin::Linked,
+            Some(BTreeSet::from([
+                DomainKind::Collection,
+                DomainKind::Population,
+                DomainKind::Integer,
+                DomainKind::Recursive,
+            ])),
+        );
         let settlement = settle_one(
             vec![descriptor],
             item(
@@ -1151,7 +1198,7 @@ fn tc_030_every_backend_kind_has_a_dispatched_arm() {
         );
         assert_eq!(
             settlement.disposition,
-            Disposition::Supported {
+            SettlementDisposition::Supported {
                 backend: backend.identity().to_owned(),
             },
             "{} has no arm that settles",
@@ -1160,7 +1207,7 @@ fn tc_030_every_backend_kind_has_a_dispatched_arm() {
     }
     let identity = "process-arm";
     let settlement = settle_one(
-        vec![process(identity, &[Mode::Bounded], &[])],
+        vec![process(identity, &[Mode::Bounded], &[DomainKind::Integer])],
         item(
             RequestedKind::Known(CapabilityKind::ValueValidity),
             Candidates::Set(vec![candidate(identity)]),
@@ -1168,7 +1215,7 @@ fn tc_030_every_backend_kind_has_a_dispatched_arm() {
     );
     assert_eq!(
         settlement.disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: identity.to_owned(),
         },
         "Process(id) has no arm that settles"
@@ -1192,7 +1239,7 @@ fn tc_030_an_absent_or_unknown_kind_settles_before_the_candidate_table() {
     );
     assert_eq!(
         absent.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentKind
         }
     );
@@ -1206,7 +1253,7 @@ fn tc_030_an_absent_or_unknown_kind_settles_before_the_candidate_table() {
     );
     assert_eq!(
         unknown.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::UnknownKind {
                 received: "value-validity-v2".to_owned()
             }
@@ -1234,7 +1281,7 @@ fn tc_030_an_absent_extent_classification_settles_invalid_request() {
     );
     assert_eq!(
         settlement.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentExtent
         }
     );
@@ -1257,7 +1304,7 @@ fn tc_030_an_unroutable_backend_settles_invalid_request() {
     );
     assert_eq!(
         marked.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::UnknownBackend {
                 backend: "cvc5".to_owned()
             }
@@ -1266,7 +1313,7 @@ fn tc_030_an_unroutable_backend_settles_invalid_request() {
 
     // Registered and advertising the kind: the generic arm settles it, so it is
     // never refused as an unknown backend.
-    let registered_linked = BackendDescriptor {
+    let registered_linked = negotiation_descriptor! {
         identity: "cvc5".to_owned(),
         advertised: vec![(CapabilityKind::ValueValidity, Mode::Unbounded)],
         origin: ProviderOrigin::Linked,
@@ -1283,7 +1330,7 @@ fn tc_030_an_unroutable_backend_settles_invalid_request() {
     );
     assert_eq!(
         settled.disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability {
                 kind: CapabilityKind::ValueValidity,
                 backend: Some("cvc5".to_owned())
@@ -1308,7 +1355,7 @@ fn tc_030_inconsistent_candidates_settle_invalid_request() {
     );
     assert_eq!(
         absent_from_manifest.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::InconsistentCandidates {
                 candidates: vec![candidate("kani-unregistered")]
             }
@@ -1325,7 +1372,7 @@ fn tc_030_inconsistent_candidates_settle_invalid_request() {
     );
     assert_eq!(
         does_not_advertise.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::InconsistentCandidates {
                 candidates: vec![candidate(BackendKind::Kani.identity())]
             }
@@ -1349,7 +1396,7 @@ fn tc_030_an_empty_candidate_set_settles_unsupported_with_a_warning() {
     );
     assert_eq!(
         unnamed.disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability {
                 kind: CapabilityKind::Realizability,
                 backend: None
@@ -1386,7 +1433,7 @@ fn tc_030_an_empty_candidate_set_settles_unsupported_with_a_warning() {
 #[trace("FR-019-AC-4", "TC-030")]
 #[test]
 fn tc_030_two_candidates_with_no_named_backend_settle_ambiguous() {
-    let second = BackendDescriptor {
+    let second = negotiation_descriptor! {
         identity: "kani-nightly".to_owned(),
         advertised: vec![(CapabilityKind::ValueValidity, Mode::Unbounded)],
         origin: ProviderOrigin::Process,
@@ -1416,14 +1463,14 @@ fn tc_030_two_candidates_with_no_named_backend_settle_ambiguous() {
         );
         assert_eq!(
             settlement.disposition,
-            Disposition::InvalidRequest {
+            SettlementDisposition::InvalidRequest {
                 cause: Cause::AmbiguousBackend {
                     candidates: ordered.clone()
                 }
             },
             "registration order changed the disposition or the candidate order"
         );
-        let Disposition::InvalidRequest { cause } = &settlement.disposition else {
+        let SettlementDisposition::InvalidRequest { cause } = &settlement.disposition else {
             panic!("ambiguous candidates must be an invalid request");
         };
         assert_eq!(cause.code(), "invalid_capability");
@@ -1437,7 +1484,7 @@ fn tc_030_two_candidates_with_no_named_backend_settle_ambiguous() {
 fn tc_030_three_candidates_settle_ambiguous_in_candidate_order() {
     let descriptors = [
         kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)]),
-        BackendDescriptor {
+        negotiation_descriptor! {
             identity: "kani-nightly".to_owned(),
             advertised: vec![(CapabilityKind::ValueValidity, Mode::Unbounded)],
             origin: ProviderOrigin::Process,
@@ -1445,7 +1492,7 @@ fn tc_030_three_candidates_settle_ambiguous_in_candidate_order() {
             domains: None,
             bounds: None,
         },
-        BackendDescriptor {
+        negotiation_descriptor! {
             identity: "alpha-backend".to_owned(),
             advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
             origin: ProviderOrigin::Process,
@@ -1477,14 +1524,14 @@ fn tc_030_three_candidates_settle_ambiguous_in_candidate_order() {
         );
         assert_eq!(
             settlement.disposition,
-            Disposition::InvalidRequest {
+            SettlementDisposition::InvalidRequest {
                 cause: Cause::AmbiguousBackend {
                     candidates: candidates.clone()
                 }
             },
             "candidate list or cause changed for registration order {order:?}"
         );
-        let Disposition::InvalidRequest { cause } = &settlement.disposition else {
+        let SettlementDisposition::InvalidRequest { cause } = &settlement.disposition else {
             panic!("ambiguous candidates must be an invalid request");
         };
         assert_eq!(cause.code(), "invalid_capability");
@@ -1506,11 +1553,11 @@ fn tc_030_repeated_backend_identity_refuses_in_both_orders() {
 
     assert!(matches!(
         settle_one(vec![unbounded_advertisement.clone()], request.clone()).disposition,
-        Disposition::Supported { .. }
+        SettlementDisposition::Supported { .. }
     ));
     assert!(matches!(
         settle_one(vec![bounded_only.clone()], request.clone()).disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnboundedExtent { .. }
         }
     ));
@@ -1534,20 +1581,31 @@ fn tc_030_repeated_backend_identity_refuses_in_both_orders() {
 #[test]
 fn tc_030_repeated_descriptors_refuse_the_whole_envelope() {
     let first = kani(vec![(CapabilityKind::ValueValidity, Mode::Unbounded)]);
-    let other = BackendDescriptor {
-        identity: "other".to_owned(),
-        ..first.clone()
-    };
+    let other = replace_backend(
+        first.clone(),
+        "other",
+        ProviderOrigin::Linked,
+        Some(BTreeSet::from([
+            DomainKind::Collection,
+            DomainKind::Population,
+            DomainKind::Integer,
+            DomainKind::Recursive,
+        ])),
+    );
     let differing = kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)]);
-    let different_origin = BackendDescriptor {
-        origin: ProviderOrigin::Process,
-        profile: Default::default(),
-        ..first.clone()
-    };
-    let different_field = BackendDescriptor {
-        bounds: Some(BTreeMap::new()),
-        ..first.clone()
-    };
+    let different_origin = replace_backend(
+        first.clone(),
+        BackendKind::Kani.identity(),
+        ProviderOrigin::Process,
+        Some(BTreeSet::from([
+            DomainKind::Collection,
+            DomainKind::Population,
+            DomainKind::Integer,
+            DomainKind::Recursive,
+        ])),
+    );
+    let mut different_field = first.clone();
+    different_field.bounds = Some(BTreeMap::new());
     let request = item(
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
@@ -1584,10 +1642,12 @@ fn tc_030_repeated_descriptors_refuse_the_whole_envelope() {
 #[test]
 fn tc_030_domains_only_change_refuses_without_settlements() {
     let first = kani(vec![(CapabilityKind::ValueValidity, Mode::Unbounded)]);
-    let different_domains = BackendDescriptor {
-        domains: Some(BTreeSet::new()),
-        ..first.clone()
-    };
+    let different_domains = replace_backend(
+        first.clone(),
+        BackendKind::Kani.identity(),
+        ProviderOrigin::Linked,
+        Some(BTreeSet::from([DomainKind::Integer])),
+    );
     let request = item(
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
@@ -1613,10 +1673,17 @@ fn tc_030_domains_only_change_refuses_without_settlements() {
 fn tc_030_backend_identities_that_differ_only_in_case_are_distinct() {
     let kind = CapabilityKind::ValueValidity;
     let manifest = vec![
-        BackendDescriptor {
-            identity: "Kani".to_owned(),
-            ..kani(vec![(kind, Mode::Unbounded)])
-        },
+        replace_backend(
+            kani(vec![(kind, Mode::Unbounded)]),
+            "Kani",
+            ProviderOrigin::Linked,
+            Some(BTreeSet::from([
+                DomainKind::Collection,
+                DomainKind::Population,
+                DomainKind::Integer,
+                DomainKind::Recursive,
+            ])),
+        ),
         kani(vec![(kind, Mode::Unbounded)]),
     ];
     let mut request = item(
@@ -1627,7 +1694,7 @@ fn tc_030_backend_identities_that_differ_only_in_case_are_distinct() {
     assert!(matches!(
         negotiate_backend_provider(&envelope(manifest, vec![request])),
         Ok(settlements) if matches!(settlements.as_slice(), [ItemSettlement {
-            disposition: Disposition::Supported { backend }, ..
+            disposition: SettlementDisposition::Supported { backend }, ..
         }] if backend == BackendKind::Kani.identity())
     ));
 }
@@ -1636,14 +1703,28 @@ fn tc_030_backend_identities_that_differ_only_in_case_are_distinct() {
 #[trace("TC-030", "FR-019-AC-46")]
 #[test]
 fn tc_030_repeated_identity_precedence_and_bytewise_selection() {
-    let a = BackendDescriptor {
-        identity: "A".to_owned(),
-        ..kani(vec![])
-    };
-    let b = BackendDescriptor {
-        identity: "B".to_owned(),
-        ..kani(vec![])
-    };
+    let a = replace_backend(
+        kani(vec![]),
+        "A",
+        ProviderOrigin::Linked,
+        Some(BTreeSet::from([
+            DomainKind::Collection,
+            DomainKind::Population,
+            DomainKind::Integer,
+            DomainKind::Recursive,
+        ])),
+    );
+    let b = replace_backend(
+        kani(vec![]),
+        "B",
+        ProviderOrigin::Linked,
+        Some(BTreeSet::from([
+            DomainKind::Collection,
+            DomainKind::Population,
+            DomainKind::Integer,
+            DomainKind::Recursive,
+        ])),
+    );
     let request = item(
         RequestedKind::Unknown("unread-kind".to_owned()),
         Candidates::Set(Vec::new()),
@@ -1712,14 +1793,14 @@ fn tc_030_the_advertised_mode_table_settles_each_row() {
         (
             Mode::Bounded,
             bounded(),
-            Disposition::Supported {
+            SettlementDisposition::Supported {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Unbounded,
             bounded(),
-            Disposition::Unsupported {
+            SettlementDisposition::Unsupported {
                 cause: Cause::UnsupportedRequestedCapability {
                     kind,
                     backend: Some(kani_backend.clone()),
@@ -1729,21 +1810,21 @@ fn tc_030_the_advertised_mode_table_settles_each_row() {
         (
             Mode::Unbounded,
             unbounded(false),
-            Disposition::Supported {
+            SettlementDisposition::Supported {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Bounded,
             unbounded(true),
-            Disposition::RequiresBound {
+            SettlementDisposition::RequiresBound {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Bounded,
             unbounded(false),
-            Disposition::Unsupported {
+            SettlementDisposition::Unsupported {
                 cause: Cause::UnboundedExtent {
                     kind,
                     backend: kani_backend.clone(),
@@ -1788,7 +1869,7 @@ fn bounded_only_kani_requires_a_bound_or_warns_without_one() {
         if finite_bound_available {
             assert_eq!(
                 settlement.disposition,
-                Disposition::RequiresBound {
+                SettlementDisposition::RequiresBound {
                     backend: backend.clone()
                 }
             );
@@ -1796,14 +1877,14 @@ fn bounded_only_kani_requires_a_bound_or_warns_without_one() {
         } else {
             assert_eq!(
                 settlement.disposition,
-                Disposition::Unsupported {
+                SettlementDisposition::Unsupported {
                     cause: Cause::UnboundedExtent {
                         kind,
                         backend: backend.clone()
                     }
                 }
             );
-            let Disposition::Unsupported { cause } = &settlement.disposition else {
+            let SettlementDisposition::Unsupported { cause } = &settlement.disposition else {
                 panic!("an unboundable item must be unsupported");
             };
             assert_eq!(cause.code(), "unsupported_projection");
@@ -1841,7 +1922,7 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
             request.clone(),
         )
         .disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: backend.clone()
         },
         "a current integer add form stays supported"
@@ -1854,7 +1935,7 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
             request.clone(),
         )
         .disposition,
-        Disposition::RequiresBound {
+        SettlementDisposition::RequiresBound {
             backend: backend.clone()
         },
         "an admitted unbounded form follows the finite-bound path"
@@ -1867,7 +1948,7 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
     );
     assert!(matches!(
         refused.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::KaniFormInvalid {
                 refusal: InvalidObligationItem::ScalarResultMissing,
                 ..
@@ -1903,7 +1984,7 @@ fn a_selected_quantity_conversion_settles_as_operation_not_rendered() {
     assert!(
         matches!(
             &settled.disposition,
-            Disposition::Unsupported {
+            SettlementDisposition::Unsupported {
                 cause: Cause::KaniFormRefused {
                     refusal: UnsupportedObligation::OperationNotRendered { operation_identity, .. },
                     backend: refusing,
@@ -1943,7 +2024,7 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
             request.clone()
         )
         .disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::KaniFormInvalid {
                 refusal: InvalidObligationItem::ScalarResultMissing,
                 ..
@@ -1957,7 +2038,7 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
             request.clone()
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability { .. }
         }
     ));
@@ -1969,7 +2050,7 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
             request
         )
         .disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentExtent
         }
     ));
@@ -2008,7 +2089,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
     ));
     assert_eq!(
         settle_one(kani_manifest.clone(), request.clone()).disposition,
-        Disposition::Supported {
+        SettlementDisposition::Supported {
             backend: BackendKind::Kani.identity().to_owned(),
         }
     );
@@ -2019,7 +2100,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
             request.clone(),
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability {
                 kind: CapabilityKind::ValueValidity,
                 backend: Some(BackendKind::Kani.identity().to_owned()),
@@ -2034,7 +2115,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
     ));
     let wrong_callee = settle_one(kani_manifest.clone(), request.clone());
     match wrong_callee.disposition {
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause:
                 Cause::KaniFormInvalid {
                     form,
@@ -2061,7 +2142,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
     request.kani_form = Some(form(function, vec![argument_b, argument_a]));
     assert!(matches!(
         settle_one(kani_manifest, request).disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::KaniFormInvalid {
                 refusal: InvalidObligationItem::UnknownNode,
                 ..
@@ -2233,7 +2314,7 @@ fn kani_selected_division_settles_and_renders() {
             request.clone(),
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability { .. }
         }
     ));
@@ -2243,7 +2324,7 @@ fn kani_selected_division_settles_and_renders() {
         request,
     );
     assert!(
-        matches!(settled.disposition, Disposition::Supported { .. }),
+        matches!(settled.disposition, SettlementDisposition::Supported { .. }),
         "selected integer division settles on Kani: {settled:?}"
     );
 
@@ -2402,7 +2483,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
             },
         );
         assert!(
-            matches!(healthy.disposition, Disposition::Supported { .. }),
+            matches!(healthy.disposition, SettlementDisposition::Supported { .. }),
             "healthy state-frame role {role:?} refused as {:?}",
             healthy.disposition
         );
@@ -2426,7 +2507,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
             mismatch,
         )
         .disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::KaniFormInvalid { .. }
         }
     ));
@@ -2445,7 +2526,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
             contract,
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::KaniStateFrameRefused {
                 refusal: StateFrameRefusal::ConditionNotSupported { .. },
                 backend: received,
@@ -2468,7 +2549,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
             frame,
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::KaniStateFrameRefused {
                 refusal: StateFrameRefusal::NothingForbidden { .. },
                 backend: received,
@@ -2521,7 +2602,7 @@ fn kani_state_frame_refusal_identity_keeps_operation_and_contract_frame_role() {
                 requirements: Default::default(),
             },
         );
-        let Disposition::Unsupported {
+        let SettlementDisposition::Unsupported {
             cause:
                 Cause::KaniStateFrameRefused {
                     form,
@@ -2625,7 +2706,7 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
         assert!(
             matches!(
                 settlement.disposition,
-                Disposition::InvalidRequest {
+                SettlementDisposition::InvalidRequest {
                     cause: Cause::KaniFormInvalid {
                         refusal: InvalidObligationItem::ScalarResultMissing,
                         ..
@@ -2677,7 +2758,7 @@ fn kani_scalar_family_selectors_require_selected_result() {
             },
         );
         match settled.disposition {
-            Disposition::InvalidRequest {
+            SettlementDisposition::InvalidRequest {
                 cause:
                     Cause::KaniFormInvalid {
                         form,
@@ -2707,7 +2788,7 @@ fn kani_boolean_operator_selector_requires_selected_result() {
     );
     assert!(matches!(
         settled.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::KaniFormInvalid {
                 form: filament_contract_codegen::KaniFormIdentity {
                     family: filament_contract_codegen::KaniFormFamily::Boolean,
@@ -2744,7 +2825,7 @@ fn kani_scalar_path_requires_selected_result_for_nonderivable_nodes() {
     );
     assert!(matches!(
         value_settlement.disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::KaniFormInvalid {
                 refusal: InvalidObligationItem::ScalarResultMissing,
                 ..
@@ -2776,7 +2857,7 @@ fn kani_scalar_path_requires_selected_result_for_nonderivable_nodes() {
             requirements: Default::default(),
         },
     );
-    let Disposition::InvalidRequest {
+    let SettlementDisposition::InvalidRequest {
         cause: Cause::KaniFormInvalid { form, refusal, .. },
     } = state_settlement.disposition
     else {
@@ -2809,7 +2890,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
             one.clone(),
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedKaniForm { .. }
         }
     ));
@@ -2824,7 +2905,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
             unbounded_item,
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnboundedExtent { .. }
         }
     ));
@@ -2843,7 +2924,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
             one.clone(),
         )
         .disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::KaniFormInvalid { .. }
         }
     ));
@@ -2856,12 +2937,12 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
             one.clone(),
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability { .. }
         }
     ));
 
-    let process_candidate = BackendDescriptor {
+    let process_candidate = negotiation_descriptor! {
         identity: "kani-nightly".to_owned(),
         advertised: vec![(CapabilityKind::ValueValidity, Mode::Bounded)],
         origin: ProviderOrigin::Process,
@@ -2882,7 +2963,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
             one.clone(),
         )
         .disposition,
-        Disposition::InvalidRequest {
+        SettlementDisposition::InvalidRequest {
             cause: Cause::AmbiguousBackend { .. }
         }
     ));
@@ -2894,7 +2975,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
             one,
         )
         .disposition,
-        Disposition::Unsupported {
+        SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedKaniForm { .. }
         }
     ));

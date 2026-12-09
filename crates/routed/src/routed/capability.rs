@@ -29,10 +29,11 @@ use crate::core::contract_package::{
 };
 use crate::routed::generic::negotiate_generic;
 use crate::routed::vocabulary::{
-    BackendDescriptor, Candidate, CapabilityKind, Cause, Disposition, ExtentClassification,
-    ItemRequirements, KaniFormFamily, KaniFormIdentity, KaniFormName, KaniObligationRole,
-    KaniStateFrameRole, ProviderOrigin,
+    Candidate, CapabilityKind, Cause, ExtentClassification, ItemRequirements, KaniFormFamily,
+    KaniFormIdentity, KaniFormName, KaniObligationRole, KaniStateFrameRole, NegotiationDescriptor,
+    ProviderOrigin, SettlementDisposition,
 };
+pub use fsl_route::BACKEND_PROVIDER_CONTRACT;
 use ix_trace_rs::implements;
 
 #[cfg(test)]
@@ -185,9 +186,6 @@ impl<'a> CapabilityLookups<'a> {
             .or_insert_with(|| crate::oracle::function::FunctionPreflightGraph::new(package))
     }
 }
-
-/// The FR-331 envelope's contract version, the only one this module reads.
-pub const BACKEND_PROVIDER_CONTRACT: &str = "filament.backend-provider/v1";
 
 /// The FR-290 vocabulary identity, the only one this module reads.
 pub const CAPABILITY_VOCABULARY: &str = "filament.capability-kind/v1";
@@ -580,7 +578,7 @@ impl KaniForm {
     #[implements("FR-019-AC-55")]
     fn preflight<'a>(
         &'a self,
-        backend: &BackendDescriptor,
+        backend: &NegotiationDescriptor,
         admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
         lookups: &mut CapabilityLookups<'a>,
     ) -> Result<KaniFormPreflightOutcome, Box<Cause>> {
@@ -614,14 +612,14 @@ impl KaniForm {
                         Err(Box::new(Cause::KaniFormRefused {
                             form: identity,
                             refusal,
-                            backend: backend.identity.clone(),
+                            backend: backend.identity().to_owned(),
                         }))
                     }
                     ScalarFormAssessment::Invalid(refusal) => {
                         Err(Box::new(Cause::KaniFormInvalid {
                             form: identity,
                             refusal,
-                            backend: backend.identity.clone(),
+                            backend: backend.identity().to_owned(),
                         }))
                     }
                 }
@@ -642,14 +640,14 @@ impl KaniForm {
                         Err(Box::new(Cause::KaniFormRefused {
                             form: identity,
                             refusal,
-                            backend: backend.identity.clone(),
+                            backend: backend.identity().to_owned(),
                         }))
                     }
                     ScalarFormAssessment::Invalid(refusal) => {
                         Err(Box::new(Cause::KaniFormInvalid {
                             form: identity,
                             refusal,
-                            backend: backend.identity.clone(),
+                            backend: backend.identity().to_owned(),
                         }))
                     }
                     ScalarFormAssessment::Supported => Ok(KaniFormPreflightOutcome::Ready),
@@ -683,7 +681,7 @@ impl KaniForm {
                             return Err(Box::new(Cause::KaniFormInvalid {
                                 form: identity,
                                 refusal: crate::kani::generate::outcome::InvalidObligationItem::UnknownNode,
-                                backend: backend.identity.clone(),
+                                backend: backend.identity().to_owned(),
                             }));
                         }
                         StateFrameRole::Contract
@@ -704,7 +702,7 @@ impl KaniForm {
                     Err(refusal) => Err(Box::new(Cause::KaniStateFrameRefused {
                         form: identity,
                         refusal,
-                        backend: backend.identity.clone(),
+                        backend: backend.identity().to_owned(),
                     })),
                 }
             }
@@ -726,7 +724,7 @@ impl KaniForm {
                     return Err(Box::new(Cause::KaniFormInvalid {
                         form: identity,
                         refusal: crate::kani::generate::outcome::InvalidObligationItem::UnknownNode,
-                        backend: backend.identity.clone(),
+                        backend: backend.identity().to_owned(),
                     }));
                 }
                 let supported =
@@ -780,7 +778,7 @@ impl KaniForm {
                             operation_identity: "filament.op.function.call".to_owned(),
                             derived_domains: Vec::new(),
                         },
-                        backend: backend.identity.clone(),
+                        backend: backend.identity().to_owned(),
                     }))
                 }
             }
@@ -790,7 +788,7 @@ impl KaniForm {
                     return Err(Box::new(Cause::KaniFormInvalid {
                         form: identity,
                         refusal: crate::kani::generate::outcome::InvalidObligationItem::UnknownNode,
-                        backend: backend.identity.clone(),
+                        backend: backend.identity().to_owned(),
                     }));
                 };
                 if lookups.scalar_family(package, node_id).is_some()
@@ -799,12 +797,12 @@ impl KaniForm {
                     Err(Box::new(Cause::KaniFormInvalid {
                         form: identity,
                         refusal: crate::kani::generate::outcome::InvalidObligationItem::UnknownNode,
-                        backend: backend.identity.clone(),
+                        backend: backend.identity().to_owned(),
                     }))
                 } else {
                     Err(Box::new(Cause::UnsupportedKaniForm {
                         form: identity,
-                        backend: backend.identity.clone(),
+                        backend: backend.identity().to_owned(),
                     }))
                 }
             }
@@ -858,7 +856,7 @@ pub struct BackendProviderEnvelope {
     /// One descriptor per backend identity in a valid FR-331 registry snapshot.
     /// A caller-supplied repeat violates the CG input precondition; FR-019-AC-45
     /// requires whole-envelope refusal even when both descriptors are identical.
-    pub manifest: Vec<BackendDescriptor>,
+    pub manifest: Vec<NegotiationDescriptor>,
     /// The request's items, in request order.
     pub items: Vec<RequestItem>,
 }
@@ -1100,7 +1098,7 @@ pub struct ItemSettlement {
     /// The kind that settled, absent when the item named none this module reads.
     pub kind: Option<CapabilityKind>,
     /// The disposition.
-    pub disposition: Disposition,
+    pub disposition: SettlementDisposition,
 }
 
 impl ItemSettlement {
@@ -1119,7 +1117,7 @@ impl ItemSettlement {
     #[must_use]
     pub fn warning(&self) -> Option<String> {
         match &self.disposition {
-            Disposition::Unsupported { cause } => match cause {
+            SettlementDisposition::Unsupported { cause } => match cause {
                 Cause::UnsupportedRequestedCapability { kind, backend } => Some(match backend {
                     Some(backend) => format!(
                         "no registered backend advertises {} for named backend {backend}",
@@ -1185,9 +1183,9 @@ impl ItemSettlement {
                 | Cause::InconsistentCandidates { .. }
                 | Cause::AmbiguousBackend { .. } => None,
             },
-            Disposition::Supported { .. }
-            | Disposition::RequiresBound { .. }
-            | Disposition::InvalidRequest { .. } => None,
+            SettlementDisposition::Supported { .. }
+            | SettlementDisposition::RequiresBound { .. }
+            | SettlementDisposition::InvalidRequest { .. } => None,
         }
     }
 }
@@ -1247,10 +1245,12 @@ impl BackendKind {
 
     /// Classify a descriptor by its registry origin before reading its identity.
     #[must_use]
-    pub fn from_descriptor(descriptor: &BackendDescriptor) -> Option<Self> {
-        match descriptor.origin {
-            ProviderOrigin::Linked => Self::from_identity(&descriptor.identity),
-            ProviderOrigin::Process => Some(Self::Process(BackendId(descriptor.identity.clone()))),
+    pub fn from_descriptor(descriptor: &NegotiationDescriptor) -> Option<Self> {
+        match descriptor.origin() {
+            ProviderOrigin::Linked => Self::from_identity(descriptor.identity()),
+            ProviderOrigin::Process => {
+                Some(Self::Process(BackendId(descriptor.identity().to_owned())))
+            }
         }
     }
 }
@@ -1324,7 +1324,7 @@ fn validate_backend_provider_envelope(
     if let Some(identity) = envelope
         .manifest
         .iter()
-        .map(|backend| backend.identity.as_str())
+        .map(|backend| backend.identity())
         .filter(|identity| !identities.insert(*identity))
         .min()
     {
@@ -1436,9 +1436,9 @@ pub fn negotiate_contract_package(
 // Implements: FR-711
 // The refusal is boxed: it carries FR-019's typed projection by value.
 pub fn negotiate_item(
-    manifest: &[BackendDescriptor],
+    manifest: &[NegotiationDescriptor],
     item: &RequestItem,
-) -> Result<Disposition, Box<EnvelopeRefusal>> {
+) -> Result<SettlementDisposition, Box<EnvelopeRefusal>> {
     let mut lookups = CapabilityLookups::new(std::slice::from_ref(item));
     negotiate_item_in(manifest, item, None, &mut lookups).map_err(Box::new)
 }
@@ -1447,19 +1447,19 @@ pub fn negotiate_item(
 // FR-019 requires the typed projection by value in the public refusal.
 #[allow(clippy::result_large_err)]
 fn negotiate_item_in<'a>(
-    manifest: &[BackendDescriptor],
+    manifest: &[NegotiationDescriptor],
     item: &'a RequestItem,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-) -> Result<Disposition, EnvelopeRefusal> {
+) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let kind = match &item.kind {
         RequestedKind::Absent => {
-            return Ok(Disposition::InvalidRequest {
+            return Ok(SettlementDisposition::InvalidRequest {
                 cause: Cause::AbsentKind,
             })
         }
         RequestedKind::Unknown(received) => {
-            return Ok(Disposition::InvalidRequest {
+            return Ok(SettlementDisposition::InvalidRequest {
                 cause: Cause::UnknownKind {
                     received: received.clone(),
                 },
@@ -1468,13 +1468,13 @@ fn negotiate_item_in<'a>(
         RequestedKind::Known(kind) => *kind,
     };
     let Some(extent) = item.extent.as_ref() else {
-        return Ok(Disposition::InvalidRequest {
+        return Ok(SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentExtent,
         });
     };
     let candidates = match &item.candidates {
         Candidates::UnknownBackend(backend) => {
-            return Ok(Disposition::InvalidRequest {
+            return Ok(SettlementDisposition::InvalidRequest {
                 cause: Cause::UnknownBackend {
                     backend: backend.clone(),
                 },
@@ -1483,20 +1483,20 @@ fn negotiate_item_in<'a>(
         Candidates::Set(candidates) => candidates.as_slice(),
     };
     if let Some(backend) = unroutable_named_backend(manifest, item.named_backend.as_deref()) {
-        return Ok(Disposition::InvalidRequest {
+        return Ok(SettlementDisposition::InvalidRequest {
             cause: Cause::UnknownBackend { backend },
         });
     }
     let offending = inconsistent_candidates(manifest, item, kind, candidates);
     if !offending.is_empty() {
-        return Ok(Disposition::InvalidRequest {
+        return Ok(SettlementDisposition::InvalidRequest {
             cause: Cause::InconsistentCandidates {
                 candidates: offending,
             },
         });
     }
     match candidates {
-        [] => Ok(Disposition::Unsupported {
+        [] => Ok(SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedRequestedCapability {
                 kind,
                 backend: item.named_backend.clone(),
@@ -1505,7 +1505,7 @@ fn negotiate_item_in<'a>(
         [single] => {
             negotiate_single_candidate(manifest, single, kind, extent, item, admitted, lookups)
         }
-        many if item.named_backend.is_none() => Ok(Disposition::InvalidRequest {
+        many if item.named_backend.is_none() => Ok(SettlementDisposition::InvalidRequest {
             cause: Cause::AmbiguousBackend {
                 candidates: many.to_vec(),
             },
@@ -1514,7 +1514,7 @@ fn negotiate_item_in<'a>(
         // the request names one": a repeated candidate entry reaches this arm
         // even with a unique manifest. This fallback classifies the unmatched
         // many-candidate case as inconsistent candidates.
-        many => Ok(Disposition::InvalidRequest {
+        many => Ok(SettlementDisposition::InvalidRequest {
             cause: Cause::InconsistentCandidates {
                 candidates: many.to_vec(),
             },
@@ -1530,16 +1530,19 @@ fn negotiate_item_in<'a>(
 /// row swallow the ambiguous-backend row below it. Every admitted registration
 /// has a negotiation arm (FSpec FR-711), so only an unregistered name reaches
 /// this cause.
-fn unroutable_named_backend(manifest: &[BackendDescriptor], named: Option<&str>) -> Option<String> {
+fn unroutable_named_backend(
+    manifest: &[NegotiationDescriptor],
+    named: Option<&str>,
+) -> Option<String> {
     named
-        .filter(|named| !manifest.iter().any(|backend| backend.identity == *named))
+        .filter(|named| !manifest.iter().any(|backend| backend.identity() == *named))
         .map(str::to_owned)
 }
 
 /// Every candidate absent from the manifest, not advertising the kind, or
 /// disagreeing with the named backend, in candidate order.
 fn inconsistent_candidates(
-    manifest: &[BackendDescriptor],
+    manifest: &[NegotiationDescriptor],
     item: &RequestItem,
     kind: CapabilityKind,
     candidates: &[Candidate],
@@ -1551,7 +1554,7 @@ fn inconsistent_candidates(
             let disagrees = item
                 .named_backend
                 .as_ref()
-                .is_some_and(|named| *named != candidate.identity);
+                .is_some_and(|named| *named != candidate.id().as_str());
             disagrees || registered.is_none_or(|backend| !backend.advertises(kind))
         })
         .cloned()
@@ -1559,12 +1562,12 @@ fn inconsistent_candidates(
 }
 
 fn descriptor<'a>(
-    manifest: &'a [BackendDescriptor],
+    manifest: &'a [NegotiationDescriptor],
     candidate: &Candidate,
-) -> Option<&'a BackendDescriptor> {
+) -> Option<&'a NegotiationDescriptor> {
     manifest
         .iter()
-        .find(|backend| backend.identity == candidate.identity)
+        .find(|backend| backend.identity() == candidate.id().as_str())
 }
 
 /// The backend-specific arms that run after the generic arm passes.
@@ -1579,7 +1582,7 @@ enum SpecificArm {
 }
 
 impl SpecificArm {
-    fn of(backend: &BackendDescriptor) -> Self {
+    fn of(backend: &NegotiationDescriptor) -> Self {
         match BackendKind::from_descriptor(backend) {
             Some(BackendKind::Kani) => Self::Kani,
             Some(BackendKind::Process(_)) | None => Self::None,
@@ -1589,27 +1592,27 @@ impl SpecificArm {
 
 /// Settle the single candidate: the generic arm, then its backend-specific arm.
 ///
-/// Every function that constructs a [`Disposition`] is named `negotiate_*`.
+/// Every function that constructs a [`SettlementDisposition`] is named `negotiate_*`.
 // FR-019 requires the typed projection by value in the public refusal.
 #[allow(clippy::result_large_err)]
 fn negotiate_single_candidate<'a>(
-    manifest: &[BackendDescriptor],
+    manifest: &[NegotiationDescriptor],
     candidate: &Candidate,
     kind: CapabilityKind,
     extent: &ExtentClassification,
     item: &'a RequestItem,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-) -> Result<Disposition, EnvelopeRefusal> {
+) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let Some(backend) = descriptor(manifest, candidate) else {
-        return Ok(Disposition::InvalidRequest {
+        return Ok(SettlementDisposition::InvalidRequest {
             cause: Cause::InconsistentCandidates {
                 candidates: vec![candidate.clone()],
             },
         });
     };
     let generic = negotiate_generic(backend, kind, extent, &item.requirements);
-    if !matches!(generic, Disposition::Supported { .. }) {
+    if !matches!(generic, SettlementDisposition::Supported { .. }) {
         return Ok(generic);
     }
     match SpecificArm::of(backend) {
@@ -1629,18 +1632,16 @@ fn negotiate_single_candidate<'a>(
 // FR-019 requires the typed projection by value in the public refusal.
 #[allow(clippy::result_large_err)]
 fn negotiate_kani<'a>(
-    backend: &BackendDescriptor,
-    generic: Disposition,
+    backend: &NegotiationDescriptor,
+    generic: SettlementDisposition,
     kani_form: Option<&'a KaniForm>,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-) -> Result<Disposition, EnvelopeRefusal> {
+) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let Some(kani_form) = kani_form else {
-        return Ok(Disposition::InvalidRequest {
+        return Ok(SettlementDisposition::InvalidRequest {
             cause: Cause::InconsistentCandidates {
-                candidates: vec![Candidate {
-                    identity: backend.identity.clone(),
-                }],
+                candidates: vec![backend.backend.candidate().clone()],
             },
         });
     };
@@ -1648,15 +1649,15 @@ fn negotiate_kani<'a>(
         Ok(readiness) => readiness,
         Err(cause) => match *cause {
             cause @ Cause::KaniFormInvalid { .. } => {
-                return Ok(Disposition::InvalidRequest { cause })
+                return Ok(SettlementDisposition::InvalidRequest { cause })
             }
-            cause => return Ok(Disposition::Unsupported { cause }),
+            cause => return Ok(SettlementDisposition::Unsupported { cause }),
         },
     };
     match readiness {
         KaniFormPreflightOutcome::EnvelopeRefusal(refusal) => Err(refusal),
-        KaniFormPreflightOutcome::RequiresBound => Ok(Disposition::RequiresBound {
-            backend: backend.identity.clone(),
+        KaniFormPreflightOutcome::RequiresBound => Ok(SettlementDisposition::RequiresBound {
+            backend: backend.identity().to_owned(),
         }),
         KaniFormPreflightOutcome::Ready => Ok(generic),
     }

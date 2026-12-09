@@ -13,8 +13,8 @@ use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
 use fsl_route::{
-    BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, descriptor_from_manifest,
-    routing::Disposition,
+    NegotiationDescriptor, Candidate, ManifestMembers, ProviderOrigin, descriptor_from_manifest,
+    routing::SettlementDisposition,
 };
 use ix_trace_rs::trace;
 use std::{
@@ -197,7 +197,7 @@ fn scalar_provider_item_with_descriptor<'a>(
     package: &'a CheckedPackage,
     claim: &filament_semantic_value::provenance::OccurrenceKey,
     target: ValueTarget<'a>,
-    descriptor: &BackendDescriptor,
+    descriptor: &NegotiationDescriptor,
 ) -> fsl_analyze::analyze::AnalyzeItem<'a> {
     let canonical_claim = package
         .graph()
@@ -243,7 +243,7 @@ fn analyze_output_admission() -> OutputAdmission {
 
 const SCALAR_BACKEND: &str = "qsl3125-scalar-smt";
 
-fn scalar_provider_descriptor() -> BackendDescriptor {
+fn scalar_provider_descriptor() -> NegotiationDescriptor {
     descriptor_from_manifest(
         Candidate::new(BackendId::new(SCALAR_BACKEND)),
         ProviderOrigin::Linked,
@@ -259,7 +259,7 @@ fn scalar_provider_descriptor() -> BackendDescriptor {
     .expect("the scalar SMT descriptor is valid")
 }
 
-fn broad_scalar_test_descriptor() -> BackendDescriptor {
+fn broad_scalar_test_descriptor() -> NegotiationDescriptor {
     // The production descriptor is integer-only. This test-only registry
     // entry routes other checked scalar domains to the provider so its own
     // typed out-of-fragment refusal is exercised before a solver launch.
@@ -281,13 +281,13 @@ fn broad_scalar_test_descriptor() -> BackendDescriptor {
 fn negotiate_scalar_disposition(
     package: &CheckedPackage,
     occurrence: &filament_semantic_value::provenance::OccurrenceKey,
-) -> Disposition {
+) -> SettlementDisposition {
     let request = scalar_request(package, occurrence);
     match cg::negotiate_item(&[scalar_codegen_descriptor(cg::Mode::Unbounded)], &request)
         .expect("the exact source-backed request is negotiated")
     {
-        cg::Disposition::Supported { backend } => {
-            Disposition::Supported(Candidate::new(BackendId::new(backend)))
+        cg::SettlementDisposition::Supported { backend } => {
+            SettlementDisposition::Supported(Candidate::new(BackendId::new(backend)))
         }
         other => panic!("the registered scalar provider must negotiate the DIV-14 item: {other:?}"),
     }
@@ -322,16 +322,16 @@ fn scalar_request(
             bounds: Vec::new(),
         }),
         named_backend: None,
-        candidates: cg::Candidates::Set(vec![cg::Candidate {
-            identity: SCALAR_BACKEND.to_owned(),
-        }]),
+        candidates: cg::Candidates::Set(vec![cg::Candidate::new(
+            fsl_foundation::BackendId::new(SCALAR_BACKEND),
+        )]),
         kani_form: None,
         requirements: cg::ItemRequirements::default(),
     }
 }
 
-fn scalar_codegen_descriptor(mode: cg::Mode) -> cg::BackendDescriptor {
-    cg::BackendDescriptor {
+fn scalar_codegen_descriptor(mode: cg::Mode) -> cg::NegotiationDescriptor {
+    negotiation_descriptor! {
         identity: SCALAR_BACKEND.to_owned(),
         advertised: vec![(cg::CapabilityKind::ValueValidity, mode)],
         origin: cg::ProviderOrigin::Linked,
@@ -418,7 +418,7 @@ fn div14_holding_and_mutated_divisor_are_source_checked_targets() {
     assert_eq!(holding.claim(), &holding_claim);
     assert!(matches!(
         negotiate_scalar_disposition(&holding_package, &holding_claim),
-        Disposition::Supported(_)
+        SettlementDisposition::Supported(_)
     ));
 
     let (mutated_package, mutated_claim) =
@@ -427,7 +427,7 @@ fn div14_holding_and_mutated_divisor_are_source_checked_targets() {
     assert_eq!(mutated.claim(), &mutated_claim);
     assert!(matches!(
         negotiate_scalar_disposition(&mutated_package, &mutated_claim),
-        Disposition::Supported(_)
+        SettlementDisposition::Supported(_)
     ));
     assert_ne!(holding.claim(), mutated.claim());
 }
@@ -458,7 +458,7 @@ fn div14_without_a_registered_scalar_provider_stays_unsupported() {
     )
     .expect("Codegen negotiates the request with no registered SMT provider");
     let fsl_disposition = match disposition {
-        cg::Disposition::Unsupported { .. } => Disposition::Unsupported,
+        cg::SettlementDisposition::Unsupported { .. } => SettlementDisposition::Unsupported,
         other => panic!("no scalar provider must remain unsupported: {other:?}"),
     };
     let item = fsl_analyze::analyze::value_item(
@@ -499,7 +499,7 @@ fn bounded_only_candidate_keeps_requires_bound_for_unbounded_integer() {
             &scalar_request(&package, &occurrence)
         )
         .expect("the bounded-only negotiation is valid"),
-        cg::Disposition::RequiresBound { .. }
+        cg::SettlementDisposition::RequiresBound { .. }
     ));
 }
 
@@ -732,7 +732,7 @@ fn run_provider_for_items_with_descriptor<'a>(
     primary: cg::smt::scalar::ScalarSmtSolverSelection,
     z3: Option<cg::smt::scalar::ScalarSmtSolverSelection>,
     certification: fsl_replay::CertificationPolicy,
-    descriptor: BackendDescriptor,
+    descriptor: NegotiationDescriptor,
 ) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
     run_provider_for_items_with_descriptor_and_cancel(
         items,
@@ -766,7 +766,7 @@ fn run_provider_for_items_with_descriptor_and_cancel<'a>(
     primary: cg::smt::scalar::ScalarSmtSolverSelection,
     z3: Option<cg::smt::scalar::ScalarSmtSolverSelection>,
     certification: fsl_replay::CertificationPolicy,
-    descriptor: BackendDescriptor,
+    descriptor: NegotiationDescriptor,
     cancel: Cancel,
 ) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
     run_provider_for_items_with_descriptor_cancel_and_options(
@@ -785,7 +785,7 @@ fn run_provider_for_items_with_descriptor_cancel_and_options<'a>(
     primary: cg::smt::scalar::ScalarSmtSolverSelection,
     z3: Option<cg::smt::scalar::ScalarSmtSolverSelection>,
     certification: fsl_replay::CertificationPolicy,
-    descriptor: BackendDescriptor,
+    descriptor: NegotiationDescriptor,
     cancel: Cancel,
     options: fsl_analyze::provider::ProviderOptions,
 ) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {

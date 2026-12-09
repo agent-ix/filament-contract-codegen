@@ -22,8 +22,8 @@ use filament_semantic_value::catalog::Category;
 use fsl_replay::{
     replay_state_clause, CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause,
     DomainKey, DomainKind, EvaluatedValue, FiniteBound, Identifier, Integer, ReplayRequestWire,
-    ReplayResult, ReplayTargetMembers, StateClauseReplayResult, TerminalValue, Verdict,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement,
+    ReplayResult, ReplayResultVerdict as Verdict, ReplayTargetMembers, StateClauseReplayResult,
+    TerminalValue, WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement,
 };
 use serde_json::{json, Value};
 
@@ -623,7 +623,7 @@ fn tc_035_replay_returns_the_direct_result_and_replay_through_returns_the_execut
                     .replay_target()
                     .as_state_clause()
                     .expect("state-clause target")
-                    .to_string(),
+                    .render_double_colon(),
                 envelope.clause_node().clone(),
             ));
             Ok(sentinel)
@@ -775,7 +775,7 @@ fn tc_035_the_envelope_carries_the_call_sites_clause_identities() {
                 .state_clause
                 .as_ref()
                 .expect("state-clause target")
-                .to_string(),
+                .render_double_colon(),
             clause
         );
         assert_eq!(site.name.as_str(), clause);

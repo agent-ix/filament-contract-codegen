@@ -24,8 +24,8 @@ use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
     CallSiteRefusal, CanonicalAssignment, Code, DeclaredDomain, DependencyInputRefusal,
     DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind, FiniteBound, Integer,
-    ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal, ReplaySource, ScalarLimits,
-    Verdict, WitnessSettlement, DEFAULT_REPLAY_INPUT_BYTES,
+    ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal, ReplayResultVerdict as Verdict,
+    ReplaySource, ScalarLimits, WitnessSettlement, DEFAULT_REPLAY_INPUT_BYTES,
 };
 use fsl_replay::{Witness, WitnessValue};
 use serde_json::json;

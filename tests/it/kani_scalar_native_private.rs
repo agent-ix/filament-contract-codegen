@@ -27,7 +27,7 @@ use crate::{
             generate_routed, GenerationContexts, KaniGenerationContext, KindOutput,
             RoutedGenerationItem,
         },
-        vocabulary::{BackendDescriptor, Candidate, ProviderOrigin},
+        vocabulary::{Candidate, NegotiationDescriptor, ProviderOrigin},
     },
 };
 use ix_trace_rs::trace;

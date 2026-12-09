@@ -39,6 +39,9 @@ pub(crate) mod checked_package_evidence;
 
 #[path = "../common/mod.rs"]
 pub(crate) mod common;
+#[macro_use]
+#[path = "../common/negotiation_descriptor.rs"]
+mod negotiation_descriptor_support;
 
 pub(crate) const fn unbounded_decode_limits() -> filament_contract_codegen::WitnessDecodeLimits {
     filament_contract_codegen::WitnessDecodeLimits {

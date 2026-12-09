@@ -1,6 +1,6 @@
 //! Shared admitted scalar routing fixture for the integration and private library controls.
 use super::{
-    generate_routed, routed_contract_lowering_profile, Artifact, BackendDescriptor, Candidate,
+    generate_routed, routed_contract_lowering_profile, Artifact, Candidate,
     ContractDriverResultSelection, ContractRequestPosition, GenerationContexts,
     KaniGenerationContext, KaniScalarObligationHarness, KindOutput, ProviderOrigin,
     RequirementOccurrence, RequirementRecordInput, RequirementRecords, RoutedGenerationItem,
@@ -149,10 +149,8 @@ fn scalar_with_policy(
         &[RoutedGenerationItem::from_descriptor(
             0,
             node_id.clone(),
-            Candidate {
-                identity: "kani".to_owned(),
-            },
-            &BackendDescriptor {
+            Candidate::new(fsl_foundation::BackendId::new("kani")),
+            &negotiation_descriptor! {
                 identity: "kani".to_owned(),
                 advertised: Vec::new(),
                 origin: ProviderOrigin::Linked,

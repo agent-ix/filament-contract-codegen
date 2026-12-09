@@ -8,7 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use filament_semantic_value::bound::DomainKey;
 use fsl_foundation::bound::{DomainKind, ProofBound};
+use fsl_route::BackendDescriptor as FslBackendDescriptor;
 use serde::Serialize;
+use std::num::NonZeroU64;
+
+pub use fsl_route::{Candidate, EvidenceKind, Mode, ProviderOrigin};
 
 fn serialize_domain_kind<S: serde::Serializer>(
     kind: &DomainKind,
@@ -128,16 +132,6 @@ impl serde::Serialize for CapabilityKind {
     }
 }
 
-/// An advertised mode. A backend advertises a set of (kind, mode) pairs.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Mode {
-    /// The backend discharges the kind over a finite bound.
-    Bounded,
-    /// The backend discharges the kind without one.
-    Unbounded,
-}
-
 /// A claim's extent, classified by the boundedness architecture.
 ///
 /// `filament-spec-language#222` owns the representation, the classification and
@@ -166,57 +160,104 @@ pub struct ExtentDomain {
     pub kind: DomainKind,
 }
 
-/// The registry-owned provider origin projected into CG's in-process descriptor.
+/// Codegen-only data needed to negotiate against an FSL registry descriptor.
 ///
-/// FSL layer R owns this closed vocabulary (FR-288, ADR-029 PV-1). The driver
-/// maps its registry value exhaustively; CG does not infer it from identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProviderOrigin {
-    /// A provider linked into the host at compile time.
-    Linked,
-    /// A process provider admitted through the registry.
-    Process,
-}
-
-/// A registered backend: its identity, advertised capabilities, and origin.
+/// The shared registration descriptor owns identity, origin, modes, domains
+/// and the provider profile. This wrapper adds only negotiation bounds and
+/// Codegen's profile extensions.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BackendDescriptor {
-    /// Backend identity, unique within a registry.
-    pub identity: String,
-    /// Advertised (kind, mode) pairs.
-    pub advertised: Vec<(CapabilityKind, Mode)>,
-    /// Origin supplied by the FSL registry, never derived from identity.
-    pub origin: ProviderOrigin,
-    /// Domain kinds admitted for finite proof bounds by the manifest.
-    pub domains: Option<BTreeSet<DomainKind>>,
+pub struct NegotiationDescriptor {
+    /// The shared registry descriptor.
+    pub backend: FslBackendDescriptor,
     /// Optional manifest run-limit defaults; absence differs from a present empty map.
     /// Negotiation retains but never compares these values.
     pub bounds: Option<BTreeMap<String, u64>>,
-    /// What the manifest entry declares beyond modes and domains: dynamics, fairness kinds,
-    /// state-graph forms, reductions, obligation forms and evidence kinds.
+    /// Codegen-specific profile extensions beyond the FSL descriptor.
     pub profile: BackendProfile,
 }
 
-impl BackendDescriptor {
+impl From<FslBackendDescriptor> for NegotiationDescriptor {
+    fn from(backend: FslBackendDescriptor) -> Self {
+        let bounds = backend
+            .max_cases()
+            .map(|value: NonZeroU64| BTreeMap::from([("max_cases".to_owned(), value.get())]));
+        let profile = BackendProfile {
+            dynamics: backend
+                .dynamics()
+                .into_iter()
+                .flatten()
+                .map(|kind| match kind {
+                    fsl_route::DynamicsKind::Discrete => Dynamics::Discrete,
+                    fsl_route::DynamicsKind::Hybrid => Dynamics::Hybrid,
+                })
+                .collect(),
+            fairness_kinds: backend
+                .fairness_kinds()
+                .iter()
+                .copied()
+                .map(|kind| match kind {
+                    filament_semantic_value::fairness::FairnessKind::Weak => FairnessKind::Weak,
+                    filament_semantic_value::fairness::FairnessKind::Strong => FairnessKind::Strong,
+                })
+                .collect(),
+            state_graph_forms: backend
+                .state_graph_forms()
+                .iter()
+                .map(|form| match form {
+                    fsl_route::StateGraphFormKind::Possible => StateGraphForm::Possible,
+                    fsl_route::StateGraphFormKind::AlwaysPossible => StateGraphForm::AlwaysPossible,
+                    fsl_route::StateGraphFormKind::UniquePath => StateGraphForm::UniquePath,
+                })
+                .collect(),
+            reductions: backend
+                .reductions()
+                .iter()
+                .copied()
+                .map(|reduction| match reduction {
+                    fsl_foundation::ReductionKind::Symmetry => Reduction::Symmetry,
+                    fsl_foundation::ReductionKind::PartialOrder => Reduction::PartialOrder,
+                    fsl_foundation::ReductionKind::StateConstraint => Reduction::Constraint,
+                })
+                .collect(),
+            obligation_forms: BTreeSet::new(),
+            evidence_kinds: backend.evidence_kinds().clone(),
+        };
+        Self {
+            backend,
+            bounds,
+            profile,
+        }
+    }
+}
+
+impl NegotiationDescriptor {
+    /// Backend identity, as owned by the FSL registry descriptor.
+    pub fn identity(&self) -> &str {
+        self.backend.id().as_str()
+    }
+
+    /// Provider origin, as owned by the FSL registry descriptor.
+    pub fn origin(&self) -> ProviderOrigin {
+        self.backend.origin()
+    }
+
+    /// Domain kinds admitted for finite proof bounds by the manifest.
+    pub fn domains(&self) -> Option<&BTreeSet<DomainKind>> {
+        self.backend.domains()
+    }
+
     /// The modes this backend advertises for `kind`, ascending.
     pub fn modes_for(&self, kind: CapabilityKind) -> BTreeSet<Mode> {
-        self.advertised
-            .iter()
-            .filter(|(advertised, _)| *advertised == kind)
-            .map(|(_, mode)| *mode)
+        self.backend
+            .advertises()
+            .filter(|(advertised, _)| advertised.to_wire() == kind.label())
+            .map(|(_, mode)| mode)
             .collect()
     }
 
     pub fn advertises(&self, kind: CapabilityKind) -> bool {
         !self.modes_for(kind).is_empty()
     }
-}
-
-/// A candidate: the identity of a registered backend.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-pub struct Candidate {
-    /// Backend identity.
-    pub identity: String,
 }
 
 /// Stable identity fields used when a Kani form is refused.
@@ -482,7 +523,7 @@ impl Cause {
 /// one into the other.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "disposition")]
-pub enum Disposition {
+pub enum SettlementDisposition {
     /// The single candidate's arm discharges the claim as requested.
     Supported {
         /// The backend that settled it.
@@ -564,16 +605,6 @@ pub enum ObligationForm {
     Composition,
     /// An FR-147 mathematical-integer obligation.
     MathematicalInteger,
-}
-
-/// The evidence kind of a probabilistic item (FSpec FR-290 "Evidence kinds").
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum EvidenceKind {
-    /// Statistical evidence.
-    Statistical,
-    /// Exact evidence.
-    Exact,
 }
 
 /// The evidence kind an item names when it is not one of the two.
