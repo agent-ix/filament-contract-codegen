@@ -143,7 +143,7 @@ pub(crate) fn rewrite_nodes(
     twin: &Twin,
     clause_name: &str,
     mut edit: impl FnMut(
-        &fsl_replay::WireGraph,
+        &fsl_package::wire_id::WireGraph,
         &[serde_json::Value],
         usize,
         &mut serde_json::Value,
@@ -151,7 +151,8 @@ pub(crate) fn rewrite_nodes(
 ) -> (CheckedPackageV2, CheckedNodeId) {
     let (package, clause) = twin.emitted_package(clause_name);
     let mut wire = twin.emitted_wire(clause_name);
-    let frame = fsl_replay::WireGraph::of_package_value(&wire).expect("original holding rows");
+    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire)
+        .expect("original holding rows");
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap().clone();
     let package_name = wire["name"].as_str().unwrap().to_owned();
     for (position, node) in nodes.iter().enumerate() {

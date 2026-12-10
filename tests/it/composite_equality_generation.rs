@@ -495,7 +495,8 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
             .expect("read authoritative FSpec fixture"),
     )
     .expect("FSpec fixture JSON");
-    let frame = fsl_replay::WireGraph::of_package_value(&wire).expect("FSpec wire context");
+    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire)
+        .expect("FSpec wire context");
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
     let document_id = |position: usize| {
         frame

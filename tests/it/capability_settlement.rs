@@ -755,7 +755,7 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
         .checked_bounds
         .first()
         .expect("integer addition has one source-derived bound");
-    let graph = fsl_replay::WireGraph::new(
+    let graph = fsl_package::wire_id::WireGraph::new(
         package
             .resolved_graph()
             .nodes

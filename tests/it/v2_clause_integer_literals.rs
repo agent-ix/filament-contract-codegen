@@ -249,7 +249,8 @@ fn noncanonical_literal_admission_and_runtime_fallback_remain_distinct() {
 // arithmetic claim. Its result type is an existing checked integer range.
 fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResult, CheckedNodeId) {
     let (result, clause) = reader_variant("(self.balance + 1) > 1000", |wire| {
-        let frame = fsl_replay::WireGraph::of_package_value(wire).expect("original holding rows");
+        let frame = fsl_package::wire_id::WireGraph::of_package_value(wire)
+            .expect("original holding rows");
         let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
         let bound_position = nodes
             .iter()
