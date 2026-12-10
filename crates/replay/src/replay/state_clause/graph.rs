@@ -15,9 +15,10 @@
 use ix_trace_rs::implements;
 
 use filament_canonical::FixedShape;
+#[cfg(test)]
+use filament_contract_model::CheckedOccurrenceRole;
 use filament_contract_model::{
-    CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedOccurrence,
-    CheckedOccurrenceRole, CheckedPackageV2,
+    CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedOccurrence, CheckedPackageV2,
 };
 use filament_exact::Origin;
 use fsl_package::ObligationIdentity;
@@ -329,14 +330,7 @@ fn not_in_domain() -> StateClauseReplayError {
 /// Whether FSL's call-site origin is the clause node occurrence a harness is keyed by: the same
 /// role and the same ordinal within that role.
 fn names_occurrence(origin: &Origin, occurrence: &CheckedOccurrence) -> bool {
-    let role = match occurrence.role {
-        CheckedOccurrenceRole::Declaration => "declaration",
-        CheckedOccurrenceRole::Type => "type",
-        CheckedOccurrenceRole::Expression => "expression",
-        CheckedOccurrenceRole::Anchor => "anchor",
-        CheckedOccurrenceRole::Claim => "claim",
-        CheckedOccurrenceRole::Generated => "generated",
-    };
+    let role = occurrence.role.as_wire();
     origin.role().as_str() == role && origin.ordinal() == occurrence.ordinal
 }
 
@@ -464,7 +458,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
+            .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {
@@ -584,7 +578,9 @@ impl StateClauseReplay {
                 snapshot: snapshot_label.reference(),
                 anchor,
                 self_object: Some(SelectedObject {
-                    population: address.population.clone(),
+                    population: fsl_semantics::model::key::PopulationKey::decode(
+                        address.population.clone(),
+                    ),
                     key: key(witness.start),
                 }),
             },

@@ -106,14 +106,13 @@ fn opaque_operation_member_does_not_add_a_consumer_to_true_narrowing() {
     let original = read(&original_bytes, &evidence, "ORIGINAL");
     // Extend a detached inspection draft, then explicitly author its new local
     // operand rows at encode_draft. Unchanged published bytes were admitted above.
-    let frame = fsl_semantics::check::wire_id::WireGraph::of_package_value(&wire).unwrap();
-    for (holder, node) in wire["semantic_graph"]["nodes"]
+    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire).unwrap();
+    for node in wire["semantic_graph"]["nodes"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .enumerate()
     {
-        *node = frame.document_value_in_row(holder, node).unwrap();
+        *node = frame.document_value(node).unwrap();
     }
     let target = original.resolved_graph().nodes.iter().find(|n| matches!(original.term(&n.node_id),
         Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some("filament.op.integer.mul"))).unwrap();

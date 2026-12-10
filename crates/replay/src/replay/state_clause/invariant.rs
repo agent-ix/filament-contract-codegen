@@ -385,7 +385,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
+            .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {
@@ -432,7 +432,9 @@ impl StateClauseReplay {
                 snapshot: snapshot_label.reference(),
                 anchor,
                 self_object: Some(SelectedObject {
-                    population: object.population.clone(),
+                    population: fsl_semantics::model::key::PopulationKey::decode(
+                        object.population.clone(),
+                    ),
                     key: object.key.clone(),
                 }),
             },

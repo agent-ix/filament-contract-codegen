@@ -93,7 +93,8 @@ fn division_claim(
         .requirements()
         .iter()
         .find(|(_, record)| {
-            record.requirements().kind() == fsl_semantics::check::Capability::ValueValidity
+            record.requirements().kind()
+                == filament_checked::model::capability::Capability::ValueValidity
                 && record.owner() == Some(owner)
                 && matches!(
                     record.requirements().extent(),
@@ -117,7 +118,8 @@ fn value_claim(
         .requirements()
         .iter()
         .find(|(_, record)| {
-            record.requirements().kind() == fsl_semantics::check::Capability::ValueValidity
+            record.requirements().kind()
+                == filament_checked::model::capability::Capability::ValueValidity
                 && record.owner() == Some(owner)
         })
         .expect("the named source function has a value-validity claim");
@@ -137,7 +139,8 @@ fn scalar_division_claim_for_out_of_fragment(
         .requirements()
         .iter()
         .find_map(|(occurrence, record)| {
-            if record.requirements().kind() != fsl_semantics::check::Capability::ValueValidity
+            if record.requirements().kind()
+                != filament_checked::model::capability::Capability::ValueValidity
                 || record.owner() != Some(owner)
             {
                 return None;

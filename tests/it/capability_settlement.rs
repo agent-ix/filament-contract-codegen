@@ -80,7 +80,7 @@ fn descriptor(
         origin,
         advertised.into_iter().map(|(kind, mode)| {
             (
-                fsl_semantics::check::Capability::from_wire(kind.label())
+                fsl_semantics::check::capability_from_wire(kind.label())
                     .expect("Codegen capability is in FSL's vocabulary"),
                 mode,
             )
@@ -755,7 +755,7 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
         .checked_bounds
         .first()
         .expect("integer addition has one source-derived bound");
-    let graph = fsl_replay::WireGraph::new(
+    let graph = fsl_package::wire_id::WireGraph::new(
         package
             .resolved_graph()
             .nodes

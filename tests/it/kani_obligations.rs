@@ -790,7 +790,7 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
     let (_, scalar_harnesses) =
         emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
     let source = &scalar_harnesses[0].rust.contents;
-    let graph = fsl_replay::WireGraph::new(
+    let graph = fsl_package::wire_id::WireGraph::new(
         scalar
             .resolved_graph()
             .nodes

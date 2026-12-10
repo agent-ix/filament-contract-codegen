@@ -37,9 +37,9 @@ use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefus
 use fsl_replay::{
     derive_state_clause_witness, replay_state_clause, CallSiteRefusal, ClauseName, DeclaredDomain,
     DerivationRefusal, EnvelopeSource, InvalidQualifiedName, MalformedTranscript, OperationName,
-    QualifiedName, ReplayRefusal, ReplayRequestWire, ReplaySource,
-    ReplayTargetMembers, RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample,
-    StateClauseReplayResult, WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+    QualifiedName, ReplayRefusal, ReplayRequestWire, ReplaySource, ReplayTargetMembers,
+    RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample, StateClauseReplayResult,
+    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
 };
 use fsl_semantics::model::observation::{ClauseSelectionInput, DocumentRef};
 use serde::{Deserialize, Serialize};
@@ -668,7 +668,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
+            .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
             .as_ref()
             != Some(&site.node)
         {
@@ -1245,7 +1245,7 @@ fn declared_domains(
     };
     let parameter = package
         .structural_key(self_parameter)
-        .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
+        .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
         .ok_or_else(|| unreadable(self_parameter))?;
     let mut domains = Vec::new();
     for (position, field) in fields.iter().enumerate() {

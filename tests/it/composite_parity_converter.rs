@@ -114,7 +114,7 @@ fn public_composite_fixture() -> PublicCompositeFixture {
         panic!("read package")
     };
     let nodes = &package.resolved_graph().nodes;
-    let graph = fsl_replay::WireGraph::new(nodes.iter().map(|node| &node.node_id))
+    let graph = fsl_package::wire_id::WireGraph::new(nodes.iter().map(|node| &node.node_id))
         .expect("admitted graph has structural keys");
     let named = |name: &str| {
         nodes

@@ -249,7 +249,8 @@ fn noncanonical_literal_admission_and_runtime_fallback_remain_distinct() {
 // arithmetic claim. Its result type is an existing checked integer range.
 fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResult, CheckedNodeId) {
     let (result, clause) = reader_variant("(self.balance + 1) > 1000", |wire| {
-        let frame = fsl_replay::WireGraph::of_package_value(wire).expect("original holding rows");
+        let frame = fsl_package::wire_id::WireGraph::of_package_value(wire)
+            .expect("original holding rows");
         let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
         let bound_position = nodes
             .iter()
@@ -258,18 +259,13 @@ fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResul
             })
             .expect("original declared range");
         let bound = frame
-            .document_value_in_row(bound_position, &nodes[bound_position]["node_id"])
+            .document_value(&nodes[bound_position]["node_id"])
             .unwrap();
         let authored = nodes
             .iter()
             .enumerate()
             .filter(|(_, node)| node["body"]["operation"]["identity"] == "filament.op.integer.add")
-            .map(|(position, node)| {
-                (
-                    position,
-                    frame.document_value_in_row(position, node).unwrap(),
-                )
-            })
+            .map(|(position, node)| (position, frame.document_value(node).unwrap()))
             .collect::<Vec<_>>();
         let package_name = wire["name"].as_str().unwrap().to_owned();
         let mut changed = 0;

@@ -273,7 +273,7 @@ pub fn checked_function_key(
 ) -> Result<NodeKey, CheckedFunctionError> {
     let key = ContractSourceKeyV1::from_v2_request(package, node)
         .ok_or(CheckedFunctionError::InvalidIdentity)?;
-    fsl_semantics::check::wire_id::structural_key(key.structural_key())
+    fsl_package::wire_id::structural_key(key.structural_key())
         .map_err(|_| CheckedFunctionError::InvalidIdentity)
 }
 
@@ -300,7 +300,8 @@ pub fn select_checked_callable(
     let expected_owner = owner_name(declaring_package)?;
     let unit_bytes = package_bytes(admitted_unit)?;
     let handle = acquired.handle();
-    if handle.package_name() != &expected_unit || acquired.package().package().bytes() != unit_bytes {
+    if handle.package_name() != &expected_unit || acquired.package().package().bytes() != unit_bytes
+    {
         return Err(CheckedFunctionError::OwnerIdentityMismatch);
     }
     if !std::ptr::eq(admitted_unit, declaring_package) {

@@ -46,7 +46,7 @@ fn package_with_integer_division() -> CheckedPackage {
     )
     .expect("the package declarations assemble");
     declarations.integer_division = Some(
-        fsl_semantics::value::admit_integer_division(
+        fsl_semantics::check::admit_integer_division(
             &[fsl_semantics::value::DefinitionRole::IntegerDivisionEuclidean.reference()],
             None,
         )
@@ -179,7 +179,8 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
 
     let (package, model_documents) = temporal_package();
     let clause_node = &package.graph().temporal_clauses()[0];
-    let occurrence = OccurrenceKey::new(clause_node.identity(), clause_node.claim().clone());
+    let occurrence =
+        OccurrenceKey::new(clause_node.identity().clone(), clause_node.claim().clone());
     let backend = BackendId::new("qsl4148-smt");
     let clocks = fsl_replay::RequestClocks::model_selections(&package)
         .expect("the source temporal clock selection resolves");
@@ -246,7 +247,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     let routed_item = ClaimItem {
         request_index: RequestIndex::new(0),
         claim: occurrence.clone(),
-        kind: fsl_semantics::check::Capability::TemporalSatisfaction,
+        kind: filament_checked::model::capability::Capability::TemporalSatisfaction,
         extent: fsl_route::request::ExtentClassification::Bounded,
         backend: Some(backend),
         candidates: Vec::new(),
@@ -495,7 +496,7 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
     );
     let request = requests
         .iter()
-        .find(|item| item.kind() == fsl_semantics::check::Capability::ValueValidity)
+        .find(|item| item.kind() == filament_checked::model::capability::Capability::ValueValidity)
         .expect("the checked package asks for value validity");
     let fsl_route::CandidateOutcome::Candidates(candidates) = request.candidates() else {
         panic!("the linked Codegen backend is a candidate");
@@ -621,7 +622,7 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
             }
         };
         let kind = match item.kind {
-            fsl_semantics::check::Capability::ValueValidity => {
+            filament_checked::model::capability::Capability::ValueValidity => {
                 cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity)
             }
             _ => panic!("the fixture requests value validity only"),
@@ -735,7 +736,7 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
         };
         let (fresh, bytes) = fsl_command::command::with_analyze_execution(
             &path,
-            fsl_command::command::CommandRunLimits::default(),
+            fsl_command::command::RunLimits::default(),
             &fsl_command::command::CommandLimits::analyze(),
             &codegen,
             vec![provider()],
@@ -761,7 +762,7 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
         assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
         let hit = fsl_command::command::with_analyze_execution(
             &path,
-            fsl_command::command::CommandRunLimits::default(),
+            fsl_command::command::RunLimits::default(),
             &fsl_command::command::CommandLimits::analyze(),
             &codegen,
             vec![provider()],

@@ -280,7 +280,9 @@ impl NegotiationDescriptor {
     pub fn modes_for(&self, kind: CapabilityKind) -> BTreeSet<Mode> {
         self.backend
             .advertises()
-            .filter(|(advertised, _)| advertised.to_wire() == kind.label())
+            .filter(|(advertised, _)| {
+                fsl_semantics::check::capability_wire(*advertised) == kind.label()
+            })
             .map(|(_, mode)| mode)
             .collect()
     }

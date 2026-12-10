@@ -309,7 +309,7 @@ pub(super) fn owner_evaluation(
                 name: "control".into(),
             },
             self_object: Some(fsl_replay::SelectedObject {
-                population,
+                population: fsl_semantics::model::key::PopulationKey::decode(population),
                 key: "self".into(),
             }),
         },

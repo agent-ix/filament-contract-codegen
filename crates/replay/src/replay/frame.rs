@@ -708,7 +708,7 @@ fn tie_pre_state(
 fn same_node(
     member: ScopeMember,
     harness: &filament_contract_model::CheckedNodeId,
-    keys: Option<&fsl_semantics::check::wire_id::WireGraph>,
+    keys: Option<&fsl_package::wire_id::WireGraph>,
     named: &filament_exact::NodeKey,
 ) -> Result<(), FrameReplayError> {
     if keys.and_then(|keys| keys.key(harness).ok()).as_ref() == Some(named) {
