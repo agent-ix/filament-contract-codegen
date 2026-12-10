@@ -520,15 +520,7 @@ pub fn wire_node(
 }
 
 pub fn origin(occurrence: &CheckedOccurrence) -> Origin {
-    let role = match occurrence.role {
-        CheckedOccurrenceRole::Declaration => "declaration",
-        CheckedOccurrenceRole::Type => "type",
-        CheckedOccurrenceRole::Expression => "expression",
-        CheckedOccurrenceRole::Anchor => "anchor",
-        CheckedOccurrenceRole::Claim => "claim",
-        CheckedOccurrenceRole::Generated => "generated",
-    };
-    Origin::new(Role::new(role), occurrence.ordinal)
+    Origin::new(Role::new(occurrence.role.as_wire()), occurrence.ordinal)
 }
 
 fn recompile_failure(cause: AdmittedRefusal) -> CompositeBuildError {

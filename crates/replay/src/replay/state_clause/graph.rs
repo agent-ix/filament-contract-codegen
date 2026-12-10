@@ -329,14 +329,7 @@ fn not_in_domain() -> StateClauseReplayError {
 /// Whether FSL's call-site origin is the clause node occurrence a harness is keyed by: the same
 /// role and the same ordinal within that role.
 fn names_occurrence(origin: &Origin, occurrence: &CheckedOccurrence) -> bool {
-    let role = match occurrence.role {
-        CheckedOccurrenceRole::Declaration => "declaration",
-        CheckedOccurrenceRole::Type => "type",
-        CheckedOccurrenceRole::Expression => "expression",
-        CheckedOccurrenceRole::Anchor => "anchor",
-        CheckedOccurrenceRole::Claim => "claim",
-        CheckedOccurrenceRole::Generated => "generated",
-    };
+    let role = occurrence.role.as_wire();
     origin.role().as_str() == role && origin.ordinal() == occurrence.ordinal
 }
 
