@@ -115,7 +115,7 @@ fn frame_keys<'a>(
     ids: impl Iterator<Item = &'a CheckedNodeId>,
 ) -> std::sync::Arc<std::collections::BTreeMap<CheckedNodeId, filament_exact::NodeKey>> {
     let ids = ids.collect::<Vec<_>>();
-    let keys = match fsl_semantics::check::wire_id::WireGraph::new(ids.iter().copied()) {
+    let keys = match fsl_package::wire_id::WireGraph::new(ids.iter().copied()) {
         Ok(graph) => ids
             .into_iter()
             .cloned()
@@ -268,7 +268,7 @@ pub mod fixture {
                     nodes
                         .iter()
                         .filter_map(|(id, _)| {
-                            fsl_semantics::check::wire_id::structural_key(id)
+                            fsl_package::wire_id::structural_key(id)
                                 .ok()
                                 .map(|key| ((*id).clone(), key))
                         })

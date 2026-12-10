@@ -653,7 +653,7 @@ fn replay_collection_function(
     assert!(matches!(&reference, WitnessValue::Reference { .. }));
 
     let selected_object = || SelectedObject {
-        population: POPULATION_ID.to_owned(),
+        population: fsl_semantics::model::key::PopulationKey::decode(POPULATION_ID.to_owned()),
         key: OBJECT_KEY.to_owned(),
     };
     let environment = write_object_environment(
@@ -663,7 +663,7 @@ fn replay_collection_function(
         },
         &model,
         &[EnvironmentPopulation {
-            population: POPULATION_ID.to_owned(),
+            population: fsl_semantics::model::key::PopulationKey::decode(POPULATION_ID.to_owned()),
             complete: true,
             objects: vec![EnvironmentObject {
                 key: OBJECT_KEY.to_owned(),
@@ -2002,7 +2002,7 @@ fn native_collection_precondition(
     accounting: ScalarLimits,
 ) -> ClauseEvaluation {
     let object = SelectedObject {
-        population: POPULATION_ID.to_owned(),
+        population: fsl_semantics::model::key::PopulationKey::decode(POPULATION_ID.to_owned()),
         key: "collection-subject".to_owned(),
     };
     let fields = json!({

@@ -2281,7 +2281,7 @@ impl Twin {
             invocation: invocation.reference.clone(),
             change: ClaimedChange::FieldWrite {
                 object: SelectedObject {
-                    population: population(),
+                    population: fsl_semantics::model::key::PopulationKey::decode(population()),
                     key: account.to_owned(),
                 },
                 field: field.to_owned(),

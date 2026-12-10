@@ -499,7 +499,7 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
     let document_id = |position: usize| {
         frame
-            .document_value_in_row(position, &nodes[position]["node_id"])
+            .document_value(&nodes[position]["node_id"])
             .expect("document-held identity from the original holding row")
     };
     let case_position = nodes
@@ -516,13 +516,10 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
     let integer_literals: Vec<serde_json::Value> = nodes
         .iter()
         .enumerate()
-        .filter(|(position, node)| {
+        .filter(|(_position, node)| {
             node["node_tag"] == "value"
                 && node["semantic_form"] == "literal"
-                && frame
-                    .document_value_in_row(*position, &node["semantic_type"])
-                    .unwrap()
-                    == integer_type
+                && frame.document_value(&node["semantic_type"]).unwrap() == integer_type
         })
         .take(2)
         .map(|(position, _)| document_id(position))

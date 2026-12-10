@@ -145,7 +145,7 @@ impl<'a> ContractLookup<'a> {
         for entry in source.source_map() {
             sources.entry(&entry.node_id).or_default().push(entry);
         }
-        let source_frame = fsl_semantics::check::wire_id::WireGraph::new(
+        let source_frame = fsl_package::wire_id::WireGraph::new(
             source
                 .resolved_graph()
                 .nodes
@@ -1052,7 +1052,7 @@ fn classify_v2_clause<'a>(
             Some(_)
                 if package
                     .structural_key(clause)
-                    .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
+                    .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
                     .as_ref()
                     != Some(claim.obligation.node()) =>
             {
@@ -2417,7 +2417,7 @@ mod tests {
             .nodes
             .iter()
             .find(|node| {
-                fsl_semantics::check::wire_id::structural_key(&node.node_id)
+                fsl_package::wire_id::structural_key(&node.node_id)
                     .ok()
                     .as_ref()
                     == Some(&located.site.function)

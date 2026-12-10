@@ -37,7 +37,7 @@ fn engine(
         origin,
         modes.iter().map(|mode| {
             (
-                fsl_semantics::check::Capability::from_wire(KIND.label())
+                fsl_semantics::check::capability_from_wire(KIND.label())
                     .expect("Codegen capability is in FSL's vocabulary"),
                 *mode,
             )
@@ -171,7 +171,7 @@ fn with_profile(backend: NegotiationDescriptor, profile: BackendProfile) -> Nego
         .advertises()
         .map(|(kind, mode)| {
             (
-                CapabilityKind::from_label(kind.to_wire())
+                CapabilityKind::from_label(fsl_semantics::check::capability_wire(kind))
                     .expect("the fixture capability is in Codegen's vocabulary"),
                 mode,
             )

@@ -211,7 +211,7 @@ fn validate_v2_run_identity(
         .ok_or(LiveBoundCoverageError::V2IdentityMismatch(
             "clause run has no driven claim",
         ))?;
-    let graph = fsl_semantics::check::wire_id::WireGraph::new(
+    let graph = fsl_package::wire_id::WireGraph::new(
         package
             .resolved_graph()
             .nodes

@@ -258,18 +258,13 @@ fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResul
             })
             .expect("original declared range");
         let bound = frame
-            .document_value_in_row(bound_position, &nodes[bound_position]["node_id"])
+            .document_value(&nodes[bound_position]["node_id"])
             .unwrap();
         let authored = nodes
             .iter()
             .enumerate()
             .filter(|(_, node)| node["body"]["operation"]["identity"] == "filament.op.integer.add")
-            .map(|(position, node)| {
-                (
-                    position,
-                    frame.document_value_in_row(position, node).unwrap(),
-                )
-            })
+            .map(|(position, node)| (position, frame.document_value(node).unwrap()))
             .collect::<Vec<_>>();
         let package_name = wire["name"].as_str().unwrap().to_owned();
         let mut changed = 0;

@@ -15,10 +15,9 @@ use ix_trace_rs::implements;
 
 use filament_contract_model::{
     CheckedCompositeOperandDomain, CheckedCompositeOperandError, CheckedCompositeOperands,
-    CheckedCompositeOperator, CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole,
-    CheckedPackageEvidence, CheckedPackageIncomplete, CheckedPackageReadLimits,
-    CheckedPackageRefusal, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedScalarOperandChild,
-    CheckedSourceRef, ContractSourceKeyV1,
+    CheckedCompositeOperator, CheckedNodeId, CheckedOccurrence, CheckedPackageEvidence,
+    CheckedPackageIncomplete, CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedScalarOperandChild, CheckedSourceRef, ContractSourceKeyV1,
 };
 use filament_exact::{Identifier, Origin, Role};
 use filament_semantic_value::bound::DomainKey;
@@ -515,7 +514,7 @@ pub fn wire_node(
 ) -> Result<filament_exact::NodeKey, CompositeBuildError> {
     let key = ContractSourceKeyV1::from_v2_request(source, node)
         .ok_or(CompositeBuildError::NodeIdentity)?;
-    fsl_semantics::check::wire_id::structural_key(key.structural_key())
+    fsl_package::wire_id::structural_key(key.structural_key())
         .map_err(|_| CompositeBuildError::NodeIdentity)
 }
 

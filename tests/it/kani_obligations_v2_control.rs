@@ -125,7 +125,7 @@ fn bounded_addition(twin: &Twin) -> (CheckedPackageV2, CheckedNodeId) {
             })
             .expect("the amount range");
         let bound = frame
-            .document_value_in_row(bound_position, &nodes[bound_position]["node_id"])
+            .document_value(&nodes[bound_position]["node_id"])
             .unwrap();
         node["semantic_type"] = bound.clone();
         node["body"]["result_type"] = bound;
@@ -155,7 +155,7 @@ pub(crate) fn rewrite_nodes(
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap().clone();
     let package_name = wire["name"].as_str().unwrap().to_owned();
     for (position, node) in nodes.iter().enumerate() {
-        let mut node = frame.document_value_in_row(position, node).unwrap();
+        let mut node = frame.document_value(node).unwrap();
         if !edit(&frame, &nodes, position, &mut node) {
             continue;
         }

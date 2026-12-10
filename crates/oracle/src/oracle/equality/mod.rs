@@ -851,7 +851,7 @@ pub fn generate_composite_equality_oracles(
         ));
     }
     let graph = Graph::new(package);
-    let source_frame = fsl_semantics::check::wire_id::WireGraph::new(
+    let source_frame = fsl_package::wire_id::WireGraph::new(
         source
             .resolved_graph()
             .nodes
@@ -892,7 +892,7 @@ pub fn generate_composite_equality_oracles(
     };
 
     let structural_source_id = |id: &CheckedNodeId| {
-        fsl_semantics::check::wire_id::structural_key(id)
+        fsl_package::wire_id::structural_key(id)
             .ok()
             .and_then(|key| source_keys.get(&key).map(|id| (*id).clone()))
             .ok_or(OracleGenerationError::InvalidPlanState)
@@ -3246,9 +3246,7 @@ mod tests {
         let list_closure =
             resolve_shape_with_context(Some(&context), nodes, &list.node_id).unwrap();
         let list_key = context
-            .composite_declaration(
-                &fsl_semantics::check::wire_id::structural_key(&list.node_id).unwrap(),
-            )
+            .composite_declaration(&fsl_package::wire_id::structural_key(&list.node_id).unwrap())
             .unwrap()
             .key()
             .clone();
@@ -3262,9 +3260,7 @@ mod tests {
         let tree_closure =
             resolve_shape_with_context(Some(&context), nodes, &tree.node_id).unwrap();
         let tree_key = context
-            .composite_declaration(
-                &fsl_semantics::check::wire_id::structural_key(&tree.node_id).unwrap(),
-            )
+            .composite_declaration(&fsl_package::wire_id::structural_key(&tree.node_id).unwrap())
             .unwrap()
             .key()
             .clone();

@@ -22,7 +22,7 @@ use fsl_replay::{
     std001_code, AdmissionFailure, CallSiteRefusal, Certification, ClauseName, Code, DeclineCode,
     DependencyInput, DependencyInputRefusal, DisagreementCause, FieldName, FrameCounterexample,
     Identifier, ImportedFunctionName, IncompleteCause, InconclusiveCause, LibraryName,
-    MalformedTranscript, OperationName, PopulationName, ProofBasis, ProofRefusalCause,
+    MalformedTranscript, OperationName, ProofBasis, ProofRefusalCause,
     QualifiedName, ReplayLimits, ReplayRefusal, ReplayResultVerdict as Verdict,
     ReplayTargetMembers, ReportedInconclusiveCause, ScalarLimits, SourceIdentity,
     StateClauseCounterexample, Std001Code, SuppliedLibrary, TerminalValue, UnavailabilityCause,
@@ -727,7 +727,7 @@ fn for_each_setup_refusal(check: impl Fn(Code, ReplaySettlement<'_>)) {
                 package: package.clone(),
             },
             CallSiteRefusal::UnknownPopulation {
-                selection: PopulationName {
+                selection: fsl_foundation::ident::PopulationRef {
                     model: identifier("m"),
                     population: identifier("p"),
                 },

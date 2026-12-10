@@ -38,7 +38,7 @@ macro_rules! negotiation_descriptor {
             $origin,
             advertised.into_iter().map(|(kind, mode)| {
                 (
-                    fsl_semantics::check::Capability::from_wire(kind.label())
+                    fsl_semantics::check::capability_from_wire(kind.label())
                         .expect("Codegen capability is in FSL's vocabulary"),
                     mode,
                 )

@@ -327,7 +327,7 @@ pub fn clause_obligation(
 ) -> fsl_package::ObligationIdentity {
     let node = package
         .structural_key(clause)
-        .and_then(|id| fsl_semantics::check::wire_id::structural_key(id).ok())
+        .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
         .expect("admitted clause node has a structural key");
     fsl_package::ObligationIdentity::new(node, None, 0)
 }
