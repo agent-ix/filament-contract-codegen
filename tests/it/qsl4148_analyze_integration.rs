@@ -178,7 +178,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use fsl_replay::{CertificateCheckLimits, CheckItem, SmtProofBasis};
 
     let (package, model_documents) = temporal_package();
-    let clause_node = &package.graph().temporal_clauses()[0];
+    let clause_node = &package.checked().temporal_clauses()[0];
     let occurrence =
         OccurrenceKey::new(clause_node.identity().clone(), clause_node.claim().clone());
     let backend = BackendId::new("qsl4148-smt");
@@ -240,6 +240,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     };
     let request = fsl_replay::CertificateRequest {
         subject: checked_model_subject(&subject).expect("the FSL source subject is constructible"),
+        package_provision: Ok(None),
         temporal_clock_selections: &clocks,
         item: CheckItem::Clause { claim: &occurrence },
         smt_encoding: fsl_replay::SmtEncodingLimits::default(),
@@ -377,7 +378,7 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
         .register(descriptor.clone())
         .expect("one registered Codegen backend");
     let requirements = fsl_route::request::items_from_requirements(
-        package.graph().requirements(),
+        package.checker_record().requirements(),
         &registry,
         None,
     );
@@ -490,7 +491,7 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
         .register(descriptor.clone())
         .expect("one registered Codegen backend");
     let requests = fsl_route::request::items_from_requirements(
-        package.graph().requirements(),
+        package.checker_record().requirements(),
         &registry,
         None,
     );

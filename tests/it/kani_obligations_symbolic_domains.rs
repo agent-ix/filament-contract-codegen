@@ -742,7 +742,7 @@ fn replay_collection_function(
         },
     );
     replay(fsl_replay::ReplayJob::new(
-        request,
+        fsl_replay::ReplayRequest::decode(request, ReplayLimits::default()),
         &packages,
         ReplayLimits::default(),
         &mut output_owner,
@@ -2186,7 +2186,8 @@ fn collection_precondition_generated_oracle_agrees_with_native_clause_evaluation
     assert!(
         matches!(
             &incomplete,
-            ClauseEvaluation::Incomplete(ClauseIncomplete::Accounting(_))
+            ClauseEvaluation::Incomplete(cause)
+                if matches!(cause.as_ref(), ClauseIncomplete::Accounting(_))
         ),
         "{incomplete:?}"
     );

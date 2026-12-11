@@ -9,11 +9,12 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
         run_live_v2_numeric_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits, Population,
         V2NumericPolicy, V2SelectedClaimKey,
     };
+    use fsl_replay::ClauseRunReport;
+    use fsl_package::wire_id::WireGraph;
     use fsl_replay::spine::{
-        write_clause_run_result, ClauseDisposition, ClauseRunReport, RunBinding,
+        write_clause_run_result, ClauseDisposition, RunBinding,
     };
     use fsl_replay::SettlementBasis;
-    use fsl_package::wire_id::WireGraph;
     use fsl_replay::{OccurrenceKey, Origin, Role};
 
     let make_wire = |package_id, claim| {
