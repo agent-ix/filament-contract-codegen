@@ -985,7 +985,7 @@ impl ReplayPackage {
             .map_err(SpineReplayError::Identity)?;
         match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
             replay(fsl_replay::ReplayJob::new(
-                request,
+                fsl_replay::ReplayRequest::decode(request, self.inputs.replay_limits),
                 &fsl_model_intake::ModelPackageInput::new(),
                 self.inputs.replay_limits,
                 output_owner,
