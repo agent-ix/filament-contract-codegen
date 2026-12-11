@@ -394,6 +394,23 @@ fn tc_040_a_replay_refusal_carries_its_code() {
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
             if actual_code == refusal.code()
     ));
+
+    let fault = ReplayRefusal::Fault(InternalFault::new("replay", "broken"));
+    assert!(matches!(
+        map_run(&falsified(), Some(ReplaySettlement::Refused(&fault))),
+        TerminalValue::Failed
+    ));
+    let admission_fault = ReplayRefusal::Admission(AdmissionFailure::Fault(InternalFault::new(
+        "admission",
+        "broken",
+    )));
+    assert!(matches!(
+        map_run(
+            &falsified(),
+            Some(ReplaySettlement::Refused(&admission_fault)),
+        ),
+        TerminalValue::Failed
+    ));
 }
 
 /// Every failure this repository raises that carries no FSL catalog code maps to `Failed`, so no

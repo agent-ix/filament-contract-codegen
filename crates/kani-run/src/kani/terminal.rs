@@ -35,9 +35,8 @@ pub enum ReplaySettlement<'a> {
     Reproduced,
     /// The replay settled `Inconclusive`, with FSL's typed cause.
     Disagreement(DisagreementCause),
-    /// FSL's `replay`, `replay_frame` or `replay_state_clause` entry returned a refusal. The
-    /// refusal is read by FSL's own rule ([`TerminalValue::from_replay_refusal`]): a fault is
-    /// `Failed`, any other refusal is `Inconclusive` carrying the refusal's catalog code.
+    /// FSL's `replay`, `replay_frame` or `replay_state_clause` entry returned a refusal. A
+    /// fault is `Failed`; any other refusal is `Inconclusive` carrying its catalog code.
     Refused(&'a ReplayRefusal),
     /// A refusal of the replay setup on data, reached after the run was falsified, that is not a
     /// `ReplayRefusal`: a non-fault `CallSiteRefusal` or a `DependencyLockError::Input`. The code
@@ -438,7 +437,13 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
         ReplaySettlement::Disagreement(cause) => {
             TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause))
         }
-        ReplaySettlement::Refused(refusal) => TerminalValue::from_replay_refusal(refusal),
+        ReplaySettlement::Refused(refusal) => match refusal {
+            ReplayRefusal::Fault(_)
+            | ReplayRefusal::Admission(
+                fsl_semantics_model::model::observation::AdmissionFailure::Fault(_),
+            ) => TerminalValue::Failed,
+            _ => TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code())),
+        },
         ReplaySettlement::SetupRefused(code) => {
             TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(code))
         }

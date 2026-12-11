@@ -93,7 +93,7 @@ pub enum CompositeBuildError {
     /// FSL refused recompilation of the retained source.
     Recompile(Box<AdmittedRefusal>),
     /// FCD package documents could not be admitted for replay.
-    ModelIntake(Box<fsl_model_intake::ModelRefusal>),
+    ModelIntake(Box<fsl_semantics_model::model::normalize::ModelRefusal>),
     /// FSL's public request decoder refused the original wire before recompilation.
     RequestDecode(Box<ReplayRequestRefusal>),
     /// IR refused the recompiled checked package.

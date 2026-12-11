@@ -1,6 +1,7 @@
 //! FCD package-document intake shared by the FSL replay adapters.
 
-use fsl_model_intake::{ModelPackageInput, ModelRefusal};
+use fsl_model_intake::ModelPackageInput;
+use fsl_semantics_model::model::normalize::ModelRefusal;
 
 pub fn package_input<'a>(
     documents: impl IntoIterator<Item = &'a [u8]>,

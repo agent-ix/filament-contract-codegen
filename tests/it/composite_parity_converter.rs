@@ -465,14 +465,14 @@ fn tc_041_f7_compares_verdict_and_pair_count_then_preserves_agreement() {
         panic!("expected F-7 agreement, got {:?}", bound.result());
     };
     assert!(
-        matches!(agreement.claim(), fsl_replay::ScalarClaim::CompositeEquality(claim) if **claim == sent)
+        matches!(agreement.claim(), Some(fsl_replay::ScalarClaim::CompositeEquality(claim)) if **claim == sent)
     );
     assert_eq!(
         agreement.outcome(),
-        &fsl_replay::ScalarOutcome::Equality(EqualityOutcome {
+        Some(&fsl_replay::ScalarOutcome::Equality(EqualityOutcome {
             equal: false,
             pair_count: 2
-        })
+        }))
     );
     crate::assert_terminal_value_eq!(
         bound.terminal_value(),

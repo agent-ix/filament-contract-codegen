@@ -128,7 +128,7 @@ pub enum SpineReplayError {
     /// The FSL executor refused the request before settling a verdict.
     Refused(Box<ReplayRefusal>),
     /// FCD package documents were refused before replay.
-    ModelIntake(Box<fsl_model_intake::ModelRefusal>),
+    ModelIntake(Box<fsl_semantics_model::model::normalize::ModelRefusal>),
     /// A witness-sourced request settled on the input arm.
     WrongArm,
     /// An input-sourced function evaluation returned no Boolean value.
@@ -195,7 +195,7 @@ fn replay_with_intake(
         fsl_model_intake::package_input_from_documents(wire.documents.iter().map(Vec::as_slice))
             .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
     replay(fsl_replay::ReplayJob::new(
-        wire,
+        fsl_replay::ReplayRequest::decode(wire, replay_limits),
         &packages,
         replay_limits,
         output_owner,
@@ -985,7 +985,7 @@ impl ReplayPackage {
             .map_err(SpineReplayError::Identity)?;
         match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
             replay(fsl_replay::ReplayJob::new(
-                request,
+                fsl_replay::ReplayRequest::decode(request, self.inputs.replay_limits),
                 &fsl_model_intake::ModelPackageInput::new(),
                 self.inputs.replay_limits,
                 output_owner,
