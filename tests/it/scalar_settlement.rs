@@ -199,7 +199,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
     let OperatorParityResult::Refused(refusal) = refused.result() else {
         panic!("a changed occurrence is refused: {:?}", refused.result())
     };
-    let expected = TerminalValue::from_replay_refusal(refusal);
+    let expected = TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code()));
     assert!(
         matches!(
             &expected,
