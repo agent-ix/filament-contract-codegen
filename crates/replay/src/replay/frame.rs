@@ -317,7 +317,7 @@ pub enum FrameReplayError {
     /// FSL could not compile the unit or find the operation's frame in it.
     CallSite(Box<CallSiteRefusal>),
     /// FCD package documents were refused before locating or replaying the frame.
-    ModelIntake(Box<fsl_model_intake::ModelRefusal>),
+    ModelIntake(Box<fsl_semantics_model::model::normalize::ModelRefusal>),
     /// A qualified name built from the operation's identifiers is not admitted.
     Name(InvalidQualifiedName),
     /// The harness text would change the witness transcript's field boundaries.

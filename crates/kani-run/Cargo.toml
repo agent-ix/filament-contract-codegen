@@ -13,8 +13,9 @@ ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-r
 filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
 filament-contract-ir = { version = "0.1.6", git = "https://github.com/agent-ix/filament-contract-ir", rev = "ac524cd0665b32931998fb0d90b4e16ac70b36c3" }
 filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-ir", rev = "ac524cd0665b32931998fb0d90b4e16ac70b36c3" }
-fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "272365446fb4309ef492e36e12adb3dbed42abca" }
-fsl-package = { version = "0.2.4", git = "https://github.com/agent-ix/filament-spec-language", rev = "272365446fb4309ef492e36e12adb3dbed42abca" }
+fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "3b4c02aa35e2c9fd94c47baa9e74e1fd63e50edc" }
+fsl-package = { version = "0.2.4", git = "https://github.com/agent-ix/filament-spec-language", rev = "3b4c02aa35e2c9fd94c47baa9e74e1fd63e50edc" }
+fsl-semantics-model = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "3b4c02aa35e2c9fd94c47baa9e74e1fd63e50edc" }
 quote = "1.0"
 rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "process", "time", "pipe", "fs"] }
 serde = { version = "1.0.228", features = ["derive"] }

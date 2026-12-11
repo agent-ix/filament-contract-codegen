@@ -662,7 +662,7 @@ fn charge_request_target(
         charge(owner, occurrence.origin().role().as_str().len())?;
     }
     if let Some(over) = &target.over {
-        charge(owner, over.population.len())?;
+        charge(owner, over.population.as_str().len())?;
         charge(owner, over.key.len())?;
     }
     Ok(())

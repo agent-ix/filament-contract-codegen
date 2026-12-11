@@ -440,7 +440,7 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
         ReplaySettlement::Refused(refusal) => match refusal {
             ReplayRefusal::Fault(_)
             | ReplayRefusal::Admission(
-                fsl_semantics::model::observation::AdmissionFailure::Fault(_),
+                fsl_semantics_model::model::observation::AdmissionFailure::Fault(_),
             ) => TerminalValue::Failed,
             _ => TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code())),
         },
