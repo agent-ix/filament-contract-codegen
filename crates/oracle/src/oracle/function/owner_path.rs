@@ -2,6 +2,7 @@
 //! FR-021: apply a generated body through FSL's retained checked closure.
 
 use fsl_semantics::library::LibraryName;
+use fsl_semantics_model::model::normalize::ModelRefusal;
 use ix_trace_rs::implements;
 
 use filament_codegen_core::core::fsl_replay::{
@@ -109,7 +110,7 @@ pub enum CheckedFunctionError {
     FacadeLookup(CallableLookupRefusal),
     /// FCD package documents were refused before closure acquisition.
     #[error("model package intake refused: {0:?}")]
-    ModelIntake(fsl_model_intake::ModelRefusal),
+    ModelIntake(ModelRefusal),
     /// The selection belongs to a different acquisition.
     #[error(transparent)]
     SelectionRefused(SelectionRefusal),
