@@ -299,7 +299,7 @@ pub struct ConstrainedReplaySettlement<'a> {
 pub fn constrained_terminal_value(
     result: &ConstrainedMethodResult<'_>,
     replay: Option<ConstrainedReplaySettlement<'_>>,
-) -> Result<filament_codegen_core::core::fsl_replay::TerminalValue, ConstrainedBindingRefusal> {
+) -> Result<fsl_replay_base::proof_result::TerminalValue, ConstrainedBindingRefusal> {
     let needs_replay = matches!(
         result.status,
         ConstrainedMethodStatus::Falsified | ConstrainedMethodStatus::EvaluationViolation

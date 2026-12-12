@@ -16,17 +16,17 @@ const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \
 #[test]
 fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
     let compiled = filament_codegen_core::core::fsl_replay::compile_package(
-        filament_codegen_core::core::fsl_replay::CompileRequest::new(
-            filament_codegen_core::core::fsl_replay::CompileUnit {
+        fsl_replay_spine::spine::compile::CompileRequest::new(
+            fsl_replay_spine::spine::compile::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "equality-preparation.native"),
                 package_name: "equality-native-preparation".to_owned(),
                 path: "equality-preparation.native",
                 bytes: SOURCE.as_bytes(),
             },
             &fsl_model_intake::ModelPackageInput::new(),
-            &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
-            filament_codegen_core::core::fsl_replay::StageLimits::default(),
-            filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+            &fsl_replay_spine::spine::DependencyInput::default(),
+            fsl_replay_base::limits::spine_limits::StageLimits::default(),
+            fsl_replay_base::bounds::ReplayLimits::default(),
         ),
     )
     .expect("the public producer issues real component identities");
@@ -71,7 +71,8 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
     };
     let mut builder = SourceBuilder::new(super::MAX_GENERATED_SOURCE_BYTES).unwrap();
     builder.expected_package = Some("equality-native-preparation".into());
-    builder.expected_package_bytes = Some(String::from_utf8(compiled.package().bytes().to_vec()).unwrap());
+    builder.expected_package_bytes =
+        Some(String::from_utf8(compiled.package().bytes().to_vec()).unwrap());
     builder
         .item(
             "component",
@@ -101,7 +102,11 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
     let emitted = fs::read_to_string(&library).unwrap();
     fs::write(&library, format!("{emitted}\n{NATIVE_CHECKS}")).unwrap();
     fs::write(scratch.join("source.native"), SOURCE).unwrap();
-    fs::write(scratch.join("checked-package.json"), compiled.package().bytes()).unwrap();
+    fs::write(
+        scratch.join("checked-package.json"),
+        compiled.package().bytes(),
+    )
+    .unwrap();
     let manifest = format!(
         "{}\n[dev-dependencies]\nfsv-failing-allocator = {{ {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n",
         crate::core::profile::equality_oracle_crate_manifest("equality-native-preparation"),
@@ -171,11 +176,11 @@ const LIMITS: exact::ScalarLimits = exact::ScalarLimits {
 };
 #[test]
 fn preparation_preserves_owner_errors_and_semantics() {
-    let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(filament_codegen_core::core::fsl_replay::CompileRequest::new(filament_codegen_core::core::fsl_replay::CompileUnit {
+    let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(fsl_replay_spine::spine::compile::CompileRequest::new(fsl_replay_spine::spine::compile::CompileUnit {
         source: fsl_foundation::SourceIdentity::new("test", "equality-preparation.native"),
         package_name: "equality-native-preparation".to_owned(), path: "equality-preparation.native",
         bytes: include_bytes!("../source.native"),
-    }, &fsl_model_intake::ModelPackageInput::new(), &filament_codegen_core::core::fsl_replay::DependencyInput::default(), filament_codegen_core::core::fsl_replay::StageLimits::default(), filament_codegen_core::core::fsl_replay::ReplayLimits::default())).unwrap();
+    }, &fsl_model_intake::ModelPackageInput::new(), &fsl_replay_spine::spine::DependencyInput::default(), fsl_replay_base::limits::spine_limits::StageLimits::default(), fsl_replay_base::bounds::ReplayLimits::default())).unwrap();
     let context = compiled.context();
     let direct_environment = sv::TypeEnvironment::default();
     fsv_failing_allocator::arm(0);

@@ -1696,10 +1696,10 @@ mod report_fixture {
 
 #[cfg(test)]
 fn assert_cancelled_terminal(
-    terminal: &filament_codegen_core::core::fsl_replay::TerminalValue,
+    terminal: &fsl_replay_base::proof_result::TerminalValue,
     expected: filament_exact::CancelCause,
 ) {
-    let Some(filament_codegen_core::core::fsl_replay::IncompleteCause::Cancelled { source }) =
+    let Some(fsl_replay_base::proof_result::IncompleteCause::Cancelled { source }) =
         terminal.incomplete_cause()
     else {
         panic!("terminal value retains the cancelled cause");

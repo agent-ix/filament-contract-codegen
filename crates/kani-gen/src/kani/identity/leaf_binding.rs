@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 
 use ix_trace_rs::implements;
 
-use filament_codegen_core::core::fsl_replay::{WitnessField, WitnessSlot, WitnessValue};
 use filament_exact::Integer;
+use fsl_replay_base::witness::value::{WitnessField, WitnessSlot, WitnessValue};
 
 use serde::Serialize;
 

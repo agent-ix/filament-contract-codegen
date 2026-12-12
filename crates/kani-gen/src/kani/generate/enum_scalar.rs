@@ -8,12 +8,12 @@
 //! proof an operand is `from_index(tag, ordered, index, count)` over one symbolic `i64`
 //! constrained to `0..count`; the proof holds no variant list and no heap value.
 
-use filament_codegen_core::core::fsl_replay::AdmittedContext;
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
 use filament_exact::{
     compare_native_enum, ComparisonOperator, EnumMember, EnumShape, IllTypedCause, Meter,
     NativeEnum, NativeEnumRefusal, Outcome,
 };
+use fsl_replay_spine::admitted::AdmittedContext;
 
 use super::{
     outcome::UnsupportedObligation,
@@ -597,14 +597,15 @@ fn render_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_codegen_core::core::fsl_replay::{
-        compile_admitted, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
-    };
+    use filament_codegen_core::core::fsl_replay::compile_admitted;
     use filament_contract_model::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
     };
     use filament_exact::VariantId;
     use fsl_foundation::SourceIdentity;
+    use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
+    use fsl_replay_spine::spine::compile::CompileRequest;
+    use fsl_replay_spine::spine::{compile::CompileUnit, DependencyInput};
     use ix_trace_rs::trace;
 
     const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
@@ -765,7 +766,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     fn corpus() -> (
         CheckedPackageV2,
         filament_codegen_core::core::fsl_replay::EmittedUnit<
-            filament_codegen_core::core::fsl_replay::AdmittedContext,
+            fsl_replay_spine::admitted::AdmittedContext,
         >,
     ) {
         compile(SOURCE, "enum-scalar")
@@ -777,7 +778,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     ) -> (
         CheckedPackageV2,
         filament_codegen_core::core::fsl_replay::EmittedUnit<
-            filament_codegen_core::core::fsl_replay::AdmittedContext,
+            fsl_replay_spine::admitted::AdmittedContext,
         >,
     ) {
         let compiled = compile_admitted(CompileRequest::new(

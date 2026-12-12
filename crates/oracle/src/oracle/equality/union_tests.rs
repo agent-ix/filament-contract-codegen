@@ -9,7 +9,7 @@ use ix_trace_rs::trace;
 
 fn compilation() -> (
     CheckedPackageV2,
-    filament_codegen_core::core::fsl_replay::AdmittedContext,
+    fsl_replay_spine::admitted::AdmittedContext,
 ) {
     let compiled = fixture::compile(fixture::UNION_SOURCE, &Default::default());
     let mut evidence = CheckedPackageEvidence::new();
@@ -26,9 +26,9 @@ fn compilation() -> (
 }
 
 fn declaration<'a>(
-    context: &'a filament_codegen_core::core::fsl_replay::AdmittedContext,
+    context: &'a fsl_replay_spine::admitted::AdmittedContext,
     name: &str,
-) -> &'a filament_codegen_core::core::fsl_replay::AdmittedComposite {
+) -> &'a fsl_replay_spine::admitted::AdmittedComposite {
     context
         .composites()
         .find(|item| {
@@ -42,7 +42,7 @@ fn declaration<'a>(
 
 fn closure(
     package: &CheckedPackageV2,
-    context: &filament_codegen_core::core::fsl_replay::AdmittedContext,
+    context: &fsl_replay_spine::admitted::AdmittedContext,
 ) -> TypeClosure {
     let graph = Graph::from_checked(package);
     let root = declaration(context, "Wrap");
@@ -226,7 +226,7 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
 }
 
 fn lookup_closure(
-    context: &filament_codegen_core::core::fsl_replay::AdmittedContext,
+    context: &fsl_replay_spine::admitted::AdmittedContext,
     node: &CheckedNodeId,
 ) -> TypeClosure {
     TypeClosure {
@@ -329,17 +329,16 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
             declaration: marker.key().to_string()
         })
     );
-    let library = filament_codegen_core::core::fsl_replay::SuppliedLibrary {
+    let library = fsl_replay_spine::spine::SuppliedLibrary {
         identity: "admitted-composites".to_owned(),
         source: fsl_foundation::SourceIdentity::new("test", "admitted-composites.native"),
         path: "admitted-composites.native".to_owned(),
         bytes: fixture::UNION_SOURCE.as_bytes().to_vec(),
     };
-    let dependencies =
-        filament_codegen_core::core::fsl_replay::DependencyInput::new([library]).unwrap();
+    let dependencies = fsl_replay_spine::spine::DependencyInput::new([library]).unwrap();
     let importer = filament_codegen_core::core::fsl_replay::compile_admitted(
-        filament_codegen_core::core::fsl_replay::CompileRequest::new(
-        filament_codegen_core::core::fsl_replay::CompileUnit {
+        fsl_replay_spine::spine::compile::CompileRequest::new(
+        fsl_replay_spine::spine::compile::CompileUnit {
             source: fsl_foundation::SourceIdentity::new("test", "union-importer.native"),
             package_name: "union-importer".to_owned(),
             path: "union-importer.native",

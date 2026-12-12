@@ -10,10 +10,7 @@
 //! no `proof_category` function exists here.
 
 use filament_codegen_core::core::fsl_replay::{
-    CallSiteRefusal, Certification, DeclineCode, DisagreementCause, IncompleteCause,
-    InconclusiveCause, OperatorParityResult, ProofBasis, ProofRefusalCause, Refinement,
-    ReplayRefusal, ReplayResult, StateClauseReplayResult, Std001Code, TerminalValue,
-    UnavailabilityCause, WitnessSettlement,
+    OperatorParityResult, Refinement, ReplayRefusal, StateClauseReplayResult, Std001Code,
 };
 use filament_contract_ir::kani::{
     KaniCancellationSource, KaniOutcome, KaniOutcomeError, KaniOutcomeKind,
@@ -21,6 +18,14 @@ use filament_contract_ir::kani::{
 use filament_exact::CancelCause;
 use filament_semantic_value::catalog::Category;
 use fsl_foundation::Code;
+use fsl_replay_base::{
+    outcome::call_site_refusal::CallSiteRefusal,
+    proof_result::{
+        Certification, DeclineCode, IncompleteCause, InconclusiveCause, ProofBasis,
+        ProofRefusalCause, TerminalValue, UnavailabilityCause,
+    },
+    result::{DisagreementCause, ReplayResult, WitnessSettlement},
+};
 
 use crate::kani::classify::{KaniInconclusiveReason, KaniRunOutcome, ProofStrength};
 use crate::kani::output::report::KaniFailureCause;
@@ -472,10 +477,7 @@ impl KaniExecutionEvidence {
     pub fn cancellation_terminal_value(
         &self,
     ) -> Result<
-        Option<(
-            KaniOutcome,
-            filament_codegen_core::core::fsl_replay::TerminalValue,
-        )>,
+        Option<(KaniOutcome, fsl_replay_base::proof_result::TerminalValue)>,
         TerminalPairError,
     > {
         let KaniRunOutcome::Cancelled { source } = self.outcome else {
