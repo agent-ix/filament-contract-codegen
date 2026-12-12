@@ -25,15 +25,28 @@ use filament_semantic_value::declaration::EqualityOperator;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::bound::ProofBound;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
+use fsl_foundation::QualifiedName;
 use fsl_replay::{
-    compile_admitted, parity_obligation, settle_verified_shadow, AdmittedContext, AdmittedRefusal,
-    BoundEntries, CompileUnit, CompositeEvidence, CompositeIdentity, CompositeParityClaim,
-    DependencyInput, Domain, EmittedUnit, EnvelopeSource, FalsifiedParity, IdentityEncodeError,
-    NoPayload, OperandIdentity, ParityArgument, ParityPreimage, QualifiedName, ReplayRequest,
-    ReplayRequestRefusal, ReplayRequestWire, ReplayTarget, ReplayTargetMembers, RequestTargetWire,
-    VerifiedShadow, VerifiedShadowReport, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+    compile_admitted, parity_obligation, settle_verified_shadow, BoundEntries, CompositeEvidence,
+    CompositeIdentity, CompositeParityClaim, Domain, FalsifiedParity, ReplayRequestWire,
+    VerifiedShadow, VerifiedShadowReport,
 };
 use fsl_replay::{replay_composite_parity, CompositeParityReport};
+use fsl_replay_base::{
+    limits::spine_limits::StageLimits,
+    request::{ReplayRequest, ReplayRequestRefusal},
+    target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
+    witness::{EnvelopeSource, NoPayload, WitnessEnvelope, WitnessPacket, WitnessRefusal},
+};
+use fsl_replay_spine::spine::call_site::value_identity::IdentityEncodeError;
+use fsl_replay_spine::{
+    admitted::{AdmittedContext, AdmittedRefusal},
+    spine::{
+        compile::{CompileRequest, CompileUnit},
+        lifecycle::EmittedUnit,
+        DependencyInput,
+    },
+};
 
 use super::{
     composite::{

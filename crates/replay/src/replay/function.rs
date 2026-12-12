@@ -29,7 +29,9 @@ use fsl_replay_base::{
     bounds::ReplayLimits,
     identity::DeclaredDomain,
     outcome::{call_site_refusal::CallSiteRefusal, front_end_refusal::DependencyInputRefusal},
-    request::{DependencyEntryWire, ReplayPackage},
+    request::{
+        DependencyEntryWire, ReplayPackage as FslReplayPackage, ReplayRequest as FslReplayRequest,
+    },
     result::{DisagreementCause, EvaluatedValue, ReplayResult, WitnessSettlement},
     shared_wire::request_clocks::{InvalidClock, RequestClocks},
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
@@ -209,7 +211,7 @@ fn replay_with_intake(
         fsl_model_intake::package_input_from_documents(wire.documents.iter().map(Vec::as_slice))
             .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
     replay(fsl_replay::ReplayJob::new(
-        ReplayRequest::decode(wire, replay_limits),
+        FslReplayRequest::decode(wire, replay_limits),
         &packages,
         replay_limits,
         output_owner,
@@ -669,7 +671,7 @@ pub struct ReplayPackage {
     selected_dependencies: Vec<DependencyEntryWire>,
     selection: QualifiedName,
     site: CallSite<FunctionSite>,
-    raw_package: ReplayPackage,
+    raw_package: FslReplayPackage,
     /// Each parameter's name and witness entry name, in ascending node id order.
     parameters: Vec<(String, String)>,
     kani_binding: Option<KaniProofBinding>,
@@ -829,8 +831,8 @@ impl ReplayPackage {
                 Ok((name.as_str().to_owned(), entry_name))
             })
             .collect::<Result<Vec<_>, ReplayPackageError>>()?;
-        let raw_package =
-            ReplayPackage::read(&site.package, u64::MAX).map_err(ReplayPackageError::RawPackage)?;
+        let raw_package = FslReplayPackage::read(&site.package, u64::MAX)
+            .map_err(ReplayPackageError::RawPackage)?;
         Ok(Self {
             inputs,
             raw_package,
@@ -993,7 +995,7 @@ impl ReplayPackage {
             .map_err(SpineReplayError::Identity)?;
         match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
             replay(fsl_replay::ReplayJob::new(
-                ReplayRequest::decode(request, self.inputs.replay_limits),
+                FslReplayRequest::decode(request, self.inputs.replay_limits),
                 &fsl_model_intake::ModelPackageInput::new(),
                 self.inputs.replay_limits,
                 output_owner,
