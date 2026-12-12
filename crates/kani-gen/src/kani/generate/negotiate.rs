@@ -1865,6 +1865,9 @@ fn reject_duplicates_and_mixtures(states: &mut [ItemState]) {
 
 #[cfg(test)]
 mod tests {
+    use fsl_foundation::QualifiedName;
+    use fsl_replay_spine::spine::call_site::call_site;
+
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -2228,7 +2231,7 @@ mod tests {
                 assert!(source.contains(&original));
                 source = source.replace(&original, &distinct);
             }
-            let located = filament_codegen_core::core::fsl_replay::call_site(
+            let located = call_site(
                 &fsl_cst::ParserContext::new(),
                 fsl_foundation::SourceIdentity::new("agent-ix", "test:state-frame-twin"),
                 fsl_replay_spine::spine::call_site::CallSiteUnit::new(
@@ -2373,12 +2376,12 @@ mod tests {
          model Bank = \"test/bank\";\n\
          predicate inspect using v (input: Bank::Account): Boolean {{ {body} }}\n"
         );
-        let selection = filament_codegen_core::core::fsl_replay::QualifiedName::new(vec![
+        let selection = QualifiedName::new(vec![
             filament_exact::Identifier::new("inspect").unwrap(),
         ])
         .unwrap();
         let package_name = format!("ir276-collection-request-{quantifiers}");
-        let located = filament_codegen_core::core::fsl_replay::call_site(
+        let located = call_site(
             &fsl_cst::ParserContext::new(),
             fsl_foundation::SourceIdentity::new("agent-ix", package_name.as_str()),
             fsl_replay_spine::spine::call_site::CallSiteUnit::new(

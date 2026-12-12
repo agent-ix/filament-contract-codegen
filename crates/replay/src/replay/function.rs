@@ -23,7 +23,7 @@ use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
     decode_replay_request, replay, witness_entry_name, ReplayRefusal, ReplayRequestWire,
-    StateEnvironment, ValueParitySite, Witness, WitnessArmResult,
+    StateEnvironment, Witness, WitnessArmResult,
 };
 use fsl_replay_base::{
     bounds::ReplayLimits,
@@ -39,7 +39,7 @@ use fsl_replay_base::{
     },
 };
 use fsl_replay_spine::spine::{
-    call_site::{CallSite, CallSiteUnit, FunctionSite},
+    call_site::{CallSite, CallSiteUnit, FunctionSite, ValueParitySite},
     DependencyInput, SuppliedLibrary,
 };
 use ix_trace_rs::implements;

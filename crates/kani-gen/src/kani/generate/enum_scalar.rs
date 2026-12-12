@@ -765,7 +765,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     /// The compiled corpus: its checked package and the admitted compilation.
     fn corpus() -> (
         CheckedPackageV2,
-        filament_codegen_core::core::fsl_replay::EmittedUnit<
+        fsl_replay_spine::spine::lifecycle::EmittedUnit<
             fsl_replay_spine::admitted::AdmittedContext,
         >,
     ) {
@@ -777,7 +777,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         name: &str,
     ) -> (
         CheckedPackageV2,
-        filament_codegen_core::core::fsl_replay::EmittedUnit<
+        fsl_replay_spine::spine::lifecycle::EmittedUnit<
             fsl_replay_spine::admitted::AdmittedContext,
         >,
     ) {

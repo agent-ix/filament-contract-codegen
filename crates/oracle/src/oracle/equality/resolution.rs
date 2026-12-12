@@ -31,7 +31,7 @@ enum Frame {
     FinishUnion {
         id: CheckedNodeId,
         key: NodeKey,
-        members: Vec<filament_codegen_core::core::fsl_replay::AdmittedUnionMember>,
+        members: Vec<fsl_replay_spine::admitted::AdmittedUnionMember>,
     },
     FinishTuple {
         id: CheckedNodeId,
