@@ -752,6 +752,7 @@ name = "filament-codegen-routed"
 version = "0.1.2"
 dependencies = [
  "filament-canonical",
+ "filament-checked",
  "filament-codegen-core",
  "filament-codegen-kani-gen",
  "filament-codegen-kani-run",
