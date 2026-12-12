@@ -606,8 +606,11 @@ fn tc_035_frame_replay_cross_checks_the_minted_identity() {
         invocation["identity"],
         json!({"authority": "test", "identity": "twin-invocation"})
     );
-    ReplayRequest::decode(replay.wire.clone(), ReplayLimits::default())
-        .expect("FSL admits the frame request without function invocation references");
+    fsl_replay_certificate_check::request::decoder::decode(
+        replay.wire.clone(),
+        ReplayLimits::default(),
+    )
+    .expect("FSL admits the frame request without function invocation references");
     for (source, expected_pointer) in [
         (false, "/replay/invocation"),
         (true, "/replay/source/invocation"),
@@ -618,7 +621,10 @@ fn tc_035_frame_replay_cross_checks_the_minted_identity() {
         } else {
             wire.invocation = Some(crate::test_invocation_ref());
         }
-        let refusal = match ReplayRequest::decode(wire, ReplayLimits::default()) {
+        let refusal = match fsl_replay_certificate_check::request::decoder::decode(
+            wire,
+            ReplayLimits::default(),
+        ) {
             Err(refusal) => refusal,
             Ok(_) => panic!("a frame request must refuse {expected_pointer}"),
         };

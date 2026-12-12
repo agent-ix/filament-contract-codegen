@@ -179,13 +179,13 @@ impl<'a> GraphReplayInputs<'a> {
 
     /// Test seam: a witness no playback produced, to reach the snapshot paths a Kani run does not
     /// (the reverse direction and a non-unique end).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_witness(&mut self, witness: GraphWitness) {
         self.witness = Some(witness);
     }
 
     /// Test seam: as [`Self::with_witness`], for a witness of the field `name` of `declaration`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_field_witness(
         &mut self,
         witness: GraphWitness,

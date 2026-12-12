@@ -9,7 +9,7 @@ publish = false
 workspace = true
 
 [features]
-test-support = []
+test-support = ["filament-codegen-core/test-support", "filament-codegen-kani-gen/test-support"]
 
 [dependencies]
 fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "3997421d40a3942bd63683aa96f9298ae1764d1f" }

@@ -51,6 +51,8 @@ pub use filament_codegen_core::publication;
 /// Kani harness generation, execution, and output reading.
 pub mod kani {
     pub use filament_codegen_kani_gen::kani::{abi, census, generate, identity, tractability};
+    #[cfg(any(test, feature = "test-support"))]
+    pub use filament_codegen_kani_run::kani::test_support;
     pub use filament_codegen_kani_run::kani::{classify, output, run, terminal};
 }
 // The oracle subsystem and its canonical operation catalog path.

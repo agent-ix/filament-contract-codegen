@@ -40,7 +40,7 @@ mod render;
 mod spec;
 
 // The private libtest fixture returns the existing sealed output, never a HarnessSpec.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn unsatisfiable_harness_for_test() -> crate::kani::identity::KaniScalarObligationHarness {
     render::tests::unsatisfiable_harness()
 }

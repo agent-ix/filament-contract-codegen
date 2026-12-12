@@ -240,8 +240,11 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
     let replay = fixture.built(&twin, CLAUSE, &[0]);
     assert!(replay.wire.invocation.is_none());
     assert!(replay.wire.source_invocation.is_none());
-    ReplayRequest::decode(replay.wire.clone(), ReplayLimits::default())
-        .expect("FSL admits the state-clause request without function invocation references");
+    fsl_replay_certificate_check::request::decoder::decode(
+        replay.wire.clone(),
+        ReplayLimits::default(),
+    )
+    .expect("FSL admits the state-clause request without function invocation references");
     for (source, expected_pointer) in [
         (false, "/replay/invocation"),
         (true, "/replay/source/invocation"),
@@ -252,7 +255,10 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
         } else {
             wire.invocation = Some(crate::test_invocation_ref());
         }
-        let refusal = match ReplayRequest::decode(wire, ReplayLimits::default()) {
+        let refusal = match fsl_replay_certificate_check::request::decoder::decode(
+            wire,
+            ReplayLimits::default(),
+        ) {
             Err(refusal) => refusal,
             Ok(_) => panic!("a state-clause request must refuse {expected_pointer}"),
         };

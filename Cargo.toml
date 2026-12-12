@@ -14,7 +14,13 @@ repository = "https://github.com/agent-ix/filament-contract-codegen"
 members = ["process-runner", "crates/core", "crates/oracle", "crates/strategy", "crates/kani-gen", "crates/kani-run", "crates/replay", "crates/routed"]
 
 [features]
-test-support = ["filament-contract-model/test-support"]
+test-support = [
+    "filament-contract-model/test-support",
+    "filament-codegen-core/test-support",
+    "filament-codegen-kani-gen/test-support",
+    "filament-codegen-kani-run/test-support",
+    "filament-codegen-replay/test-support",
+]
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
@@ -79,6 +85,11 @@ sha2 = "0.10.9"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
+filament-codegen-core = { path = "crates/core", features = ["test-support"] }
+filament-codegen-kani-gen = { path = "crates/kani-gen", features = ["test-support"] }
+filament-codegen-kani-run = { path = "crates/kani-run", features = ["test-support"] }
+filament-codegen-replay = { path = "crates/replay", features = ["test-support"] }
+fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "3997421d40a3942bd63683aa96f9298ae1764d1f" }
 arch-lint = { git = "https://github.com/agent-ix/filament-spec-language", rev = "3997421d40a3942bd63683aa96f9298ae1764d1f" }
 # The temporal formula ids fsl-eval's traits take; the same revision as filament-eval.
 filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "532da20abfdef4f4e0a2e498ba28d279de87bbb4" }

@@ -1248,7 +1248,10 @@ fn tc_035_public_function_domain_boundaries_stop_before_replay() {
             |wire| {
                 calls += 1;
                 fsl_replay::replay(fsl_replay::ReplayJob::new(
-                    fsl_replay::ReplayRequest::decode(wire, ReplayLimits::default()),
+                    fsl_replay_certificate_check::request::decoder::decode(
+                        wire,
+                        ReplayLimits::default(),
+                    ),
                     &crate::empty_model_packages(),
                     ReplayLimits::default(),
                     &mut output_owner(),

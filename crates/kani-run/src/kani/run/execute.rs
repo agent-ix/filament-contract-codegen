@@ -1661,7 +1661,7 @@ fn read_file(tool: KaniTool, path: &Path) -> Result<Vec<u8>, KaniToolError> {
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod report_fixture {
     use super::*;
 
@@ -2081,7 +2081,7 @@ pub mod refinement;
 #[cfg(test)]
 mod two_phase_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod batch_tests {
     use filament_contract_ir::kani::KaniOutcomeKind;
     use ix_trace_rs::trace;
