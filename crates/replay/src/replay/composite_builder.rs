@@ -25,15 +25,28 @@ use filament_semantic_value::declaration::EqualityOperator;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::bound::ProofBound;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
+use fsl_foundation::QualifiedName;
 use fsl_replay::{
-    compile_admitted, parity_obligation, settle_verified_shadow, AdmittedContext, AdmittedRefusal,
-    BoundEntries, CompileUnit, CompositeEvidence, CompositeIdentity, CompositeParityClaim,
-    DependencyInput, Domain, EmittedUnit, EnvelopeSource, FalsifiedParity, IdentityEncodeError,
-    NoPayload, OperandIdentity, ParityArgument, ParityPreimage, QualifiedName, ReplayRequest,
-    ReplayRequestRefusal, ReplayRequestWire, ReplayTarget, ReplayTargetMembers, RequestTargetWire,
-    VerifiedShadow, VerifiedShadowReport, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+    compile_admitted, decode_replay_request, parity_obligation, settle_verified_shadow,
+    BoundEntries, CompositeEvidence, CompositeIdentity, CompositeParityClaim, Domain,
+    FalsifiedParity, OperandIdentity, ParityArgument, ParityPreimage, ReplayRequestWire,
+    VerifiedShadow, VerifiedShadowReport,
 };
 use fsl_replay::{replay_composite_parity, CompositeParityReport};
+use fsl_replay_base::{
+    request::ReplayRequestRefusal,
+    target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
+    witness::{EnvelopeSource, NoPayload, WitnessEnvelope, WitnessPacket, WitnessRefusal},
+};
+use fsl_replay_spine::spine::call_site::value_identity::IdentityEncodeError;
+use fsl_replay_spine::{
+    admitted::{AdmittedContext, AdmittedRefusal},
+    spine::{
+        compile::{CompileRequest, CompileUnit},
+        lifecycle::EmittedUnit,
+        DependencyInput,
+    },
+};
 
 use super::{
     composite::{
@@ -267,7 +280,7 @@ impl OriginalCompositeEqContext {
     #[allow(clippy::result_large_err)]
     pub fn new(
         original: CheckedPackageV2,
-        raw_package: fsl_replay::ReplayPackage,
+        raw_package: fsl_replay_base::request::ReplayPackage,
         original_source: &LockedSource,
         inputs: ReplayInputs,
         function: &str,
@@ -534,7 +547,7 @@ mod admitted_failure_tests {
     #[trace("FR-018-AC-35", "TC-029")]
     #[test]
     fn boundary_mapping_retains_a_genuine_malformed_source_package_refusal() {
-        let cause = compile_admitted(fsl_replay::CompileRequest::new(
+        let cause = compile_admitted(CompileRequest::new(
             CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "invalid.native"),
                 package_name: "invalid".to_owned(),
@@ -543,8 +556,8 @@ mod admitted_failure_tests {
             },
             &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
-            fsl_replay::StageLimits::default(),
-            fsl_replay::ReplayLimits::default(),
+            fsl_replay_base::limits::spine_limits::StageLimits::default(),
+            fsl_replay_base::bounds::ReplayLimits::default(),
         ))
         .expect_err("malformed source cannot produce an admitted context");
         assert!(matches!(cause, AdmittedRefusal::Package(_)));
@@ -581,7 +594,7 @@ pub struct OriginalCompositeEqRequest {
     claim: CompositeParityClaim,
     operands: CheckedCompositeOperands,
     preimage: ParityPreimage,
-    replay_limits: fsl_replay::ReplayLimits,
+    replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
 
 impl fmt::Debug for OriginalCompositeEqRequest {
@@ -617,7 +630,7 @@ impl OriginalCompositeEqRequest {
     }
 
     /// The replay-input limits the request is sent under.
-    pub fn replay_limits(&self) -> fsl_replay::ReplayLimits {
+    pub fn replay_limits(&self) -> fsl_replay_base::bounds::ReplayLimits {
         self.replay_limits
     }
 
@@ -756,7 +769,7 @@ impl OriginalCompositeEqReport {
 #[derive(Debug)]
 pub struct OriginalReplayContext {
     pub original: std::sync::Arc<CheckedPackageV2>,
-    pub raw_package: fsl_replay::ReplayPackage,
+    pub raw_package: fsl_replay_base::request::ReplayPackage,
     pub inputs: std::sync::Arc<ReplayInputs>,
     pub dependencies: DependencyInput,
     pub selection: QualifiedName,
@@ -766,7 +779,7 @@ pub struct OriginalReplayContext {
 impl OriginalReplayContext {
     pub fn new(
         original: CheckedPackageV2,
-        raw_package: fsl_replay::ReplayPackage,
+        raw_package: fsl_replay_base::request::ReplayPackage,
         original_source: &LockedSource,
         inputs: ReplayInputs,
         function: &str,
@@ -828,9 +841,9 @@ impl OriginalReplayContext {
         &self,
         wire: &ReplayRequestWire,
     ) -> Result<EmittedUnit<AdmittedContext>, CompositeBuildError> {
-        let request = ReplayRequest::decode(wire.clone(), self.inputs.replay_limits)
+        let request = decode_replay_request(wire.clone(), self.inputs.replay_limits)
             .map_err(|cause| CompositeBuildError::RequestDecode(Box::new(cause)))?;
-        let compiled = compile_admitted(fsl_replay::CompileRequest::new(
+        let compiled = compile_admitted(CompileRequest::new(
             CompileUnit {
                 source: self.inputs.source.source_identity(),
                 package_name: self.original.name().to_owned(),

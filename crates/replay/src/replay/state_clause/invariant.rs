@@ -13,11 +13,16 @@ use ix_trace_rs::implements;
 
 use filament_canonical::FixedShape;
 use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
+use fsl_foundation::QualifiedName;
 use fsl_package::ObligationIdentity;
-use fsl_replay::{
-    ClauseName, EnvelopeSource, QualifiedName, ReplayPackage, ReplaySource, ReplayTargetMembers,
-    RequestTargetWire, StateClauseCounterexample, WitnessPacket, WitnessValue,
+use fsl_replay_base::outcome::call_site_refusal::ClauseName;
+use fsl_replay_base::witness::StateClauseCounterexample;
+use fsl_replay_base::{
+    request::ReplayPackage,
+    target::{ReplayTargetMembers, RequestTargetWire},
+    witness::{EnvelopeSource, ReplaySource, WitnessPacket, WitnessValue},
 };
+use fsl_replay_spine::spine::call_site::CallSiteUnit;
 use fsl_semantics::model::observation::{
     AnchorKind, ClauseSelectionInput, SelectedAnchor, SelectedObject,
 };
@@ -369,7 +374,7 @@ impl StateClauseReplay {
         let located = crate::call_site_context()
             .call_site(
                 run.source.source_identity(),
-                fsl_replay::CallSiteUnit::new(
+                CallSiteUnit::new(
                     package.name().to_owned(),
                     &run.source.identity,
                     &run.source.bytes,

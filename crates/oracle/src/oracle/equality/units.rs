@@ -1,7 +1,7 @@
 //! Attach the original admitted owner's unit metadata to a checked environment.
 
-use filament_codegen_core::core::fsl_replay::AdmittedContext;
 use filament_semantic_value::declaration::TypeEnvironment;
+use fsl_replay_spine::admitted::AdmittedContext;
 
 /// Call after package/context validation and nominal closure reconstruction.
 /// A missing context preserves the caller's existing context-free environment;
@@ -19,12 +19,15 @@ pub(super) fn attach_owner_units(
 #[cfg(test)]
 mod tests {
     use super::attach_owner_units;
-    use filament_codegen_core::core::fsl_replay::{
-        compile_admitted, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
-    };
+    use filament_codegen_core::core::fsl_replay::compile_admitted;
     use filament_exact::{Integer, Quantity, Rational, ValueType};
     use filament_semantic_value::declaration::TypeEnvironment;
     use fsl_foundation::SourceIdentity;
+    use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
+    use fsl_replay_spine::spine::{
+        compile::{CompileRequest, CompileUnit},
+        DependencyInput,
+    };
     use ix_trace_rs::trace;
 
     #[trace("TC-029", "FR-018-AC-45")]

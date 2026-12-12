@@ -8,8 +8,12 @@ use fsl_foundation::budget::OutputAdmission;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
     Domain, NativeOutcome, OperandIdentity, OperatorClaim, OperatorIdentity, OperatorParityReport,
-    ParityArgument, ParityPreimage, ReplayLimits, ReplayRequestWire, ReplaySource,
-    RequestTargetWire, ScalarOperand, ScalarOperation,
+    ParityArgument, ParityPreimage, ReplayRequestWire, ScalarOperand, ScalarOperation,
+};
+use fsl_replay_base::{
+    bounds::ReplayLimits,
+    target::RequestTargetWire,
+    witness::{QuantityMagnitude, ReplaySource, WitnessSlot},
 };
 use ix_trace_rs::implements;
 
@@ -49,7 +53,7 @@ pub enum ScalarBuildError {
     /// refusal's cause and, like the absent capability itself, yields no terminal record.
     UnavailableFamily(Box<ScalarBuildError>),
     /// The FSL-owned structural mint refused the original claim.
-    Identity(fsl_replay::IdentityEncodeError),
+    Identity(fsl_replay_spine::spine::call_site::value_identity::IdentityEncodeError),
     /// This generated family has no integer operator-parity observation route.
     Operation,
     /// The driver's authenticated execution assertion differs from the original staged context.
@@ -76,7 +80,7 @@ impl OriginalScalarContext {
     /// Refuses absent source/function or inconsistent original dependency context.
     pub fn new(
         original: CheckedPackageV2,
-        raw_package: fsl_replay::ReplayPackage,
+        raw_package: fsl_replay_base::request::ReplayPackage,
         original_source: &LockedSource,
         inputs: ReplayInputs,
         function: &str,
@@ -640,7 +644,7 @@ fn charge_wire(
 
 #[implements("FR-032-AC-20")]
 fn charge_request_target(
-    target: &fsl_replay::RequestTargetWire,
+    target: &fsl_replay_base::target::RequestTargetWire,
     owner: &mut OutputAdmission,
 ) -> Result<(), ContextComparisonRefusal> {
     charge(owner, std::mem::size_of_val(target))?;
@@ -670,7 +674,7 @@ fn charge_request_target(
 
 #[implements("FR-032-AC-20")]
 fn charge_qualified_name(
-    name: &fsl_replay::QualifiedName,
+    name: &fsl_foundation::QualifiedName,
     owner: &mut OutputAdmission,
 ) -> Result<(), ContextComparisonRefusal> {
     charge(owner, name.segments().len())?;
@@ -832,11 +836,11 @@ fn charge_replay_source(
 
 #[implements("FR-032-AC-20")]
 fn charge_witness_value(
-    value: &fsl_replay::WitnessValue,
+    value: &fsl_replay_base::witness::WitnessValue,
     owner: &mut OutputAdmission,
     depth: usize,
 ) -> Result<(), ContextComparisonRefusal> {
-    use fsl_replay::WitnessValue;
+    use fsl_replay_base::witness::WitnessValue;
     if depth >= MAX_CONTEXT_COMPARISON_NESTING {
         return Err(ContextComparisonRefusal::NestingLimit {
             maximum: MAX_CONTEXT_COMPARISON_NESTING,
@@ -903,7 +907,7 @@ fn charge_witness_value(
             charge(owner, fields.len())?;
             for field in fields {
                 charge(owner, field.name.len())?;
-                if let fsl_replay::WitnessSlot::Present(inner) = &field.slot {
+                if let WitnessSlot::Present(inner) = &field.slot {
                     charge_witness_value(inner, owner, depth + 1)?;
                 }
             }
@@ -953,18 +957,18 @@ fn charge_witness_value(
 
 #[implements("FR-032-AC-20")]
 fn charge_quantity_magnitude(
-    magnitude: &fsl_replay::QuantityMagnitude,
+    magnitude: &QuantityMagnitude,
     owner: &mut OutputAdmission,
 ) -> Result<(), ContextComparisonRefusal> {
     match magnitude {
-        fsl_replay::QuantityMagnitude::Rational {
+        QuantityMagnitude::Rational {
             numerator,
             denominator,
         } => {
             charge_integer(numerator, owner)?;
             charge_integer(denominator, owner)
         }
-        fsl_replay::QuantityMagnitude::Decimal { coefficient, scale } => {
+        QuantityMagnitude::Decimal { coefficient, scale } => {
             charge_integer(coefficient, owner)?;
             charge_integer(scale, owner)
         }
@@ -1036,7 +1040,7 @@ mod context_comparison_tests {
     };
     use filament_exact::{NodeKey, PathSegment};
     use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure, OutputAdmissionLimits};
-    use fsl_replay::WitnessValue;
+    use fsl_replay_base::witness::WitnessValue;
     use ix_trace_rs::trace;
 
     fn owner(work_units: u64) -> OutputAdmission {

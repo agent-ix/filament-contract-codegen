@@ -1865,6 +1865,9 @@ fn reject_duplicates_and_mixtures(states: &mut [ItemState]) {
 
 #[cfg(test)]
 mod tests {
+    use fsl_foundation::QualifiedName;
+    use fsl_replay_spine::spine::call_site::call_site;
+
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -2228,21 +2231,21 @@ mod tests {
                 assert!(source.contains(&original));
                 source = source.replace(&original, &distinct);
             }
-            let located = filament_codegen_core::core::fsl_replay::call_site(
+            let located = call_site(
                 &fsl_cst::ParserContext::new(),
                 fsl_foundation::SourceIdentity::new("agent-ix", "test:state-frame-twin"),
-                filament_codegen_core::core::fsl_replay::CallSiteUnit::new(
+                fsl_replay_spine::spine::call_site::CallSiteUnit::new(
                     "state-frame-twin".to_owned(),
                     "test:state-frame-twin",
                     source.as_bytes(),
                 ),
                 &fsl_model_intake::package_input([twin.domain.as_slice()])
                     .expect("twin domain package is valid"),
-                &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
+                &fsl_replay_spine::spine::DependencyInput::default(),
                 &filament_codegen_core::core::fsl_replay::function::ReplayClocks::default()
                     .request(("agent-ix".to_owned(), "test:state-frame-twin".to_owned()))
                     .expect("empty clock rows are well formed"),
-                &filament_codegen_core::core::fsl_replay::ClauseName(
+                &fsl_replay_base::outcome::call_site_refusal::ClauseName(
                     filament_exact::Identifier::new(&names[0]).unwrap(),
                 ),
             )
@@ -2373,22 +2376,22 @@ mod tests {
          model Bank = \"test/bank\";\n\
          predicate inspect using v (input: Bank::Account): Boolean {{ {body} }}\n"
         );
-        let selection = filament_codegen_core::core::fsl_replay::QualifiedName::new(vec![
+        let selection = QualifiedName::new(vec![
             filament_exact::Identifier::new("inspect").unwrap(),
         ])
         .unwrap();
         let package_name = format!("ir276-collection-request-{quantifiers}");
-        let located = filament_codegen_core::core::fsl_replay::call_site(
+        let located = call_site(
             &fsl_cst::ParserContext::new(),
             fsl_foundation::SourceIdentity::new("agent-ix", package_name.as_str()),
-            filament_codegen_core::core::fsl_replay::CallSiteUnit::new(
+            fsl_replay_spine::spine::call_site::CallSiteUnit::new(
                 package_name.clone(),
                 package_name.as_str(),
                 source.as_bytes(),
             ),
             &fsl_model_intake::package_input([domain.as_slice()])
                 .expect("the authored domain package is valid"),
-            &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
+            &fsl_replay_spine::spine::DependencyInput::default(),
             &filament_codegen_core::core::fsl_replay::function::ReplayClocks::default()
                 .request(("agent-ix".to_owned(), package_name.clone()))
                 .expect("empty clock rows are well formed"),

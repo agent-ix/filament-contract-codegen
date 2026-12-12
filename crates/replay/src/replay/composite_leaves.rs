@@ -8,7 +8,7 @@
 //! entry only for a leaf that is drawn. The identity's leaf bindings are checked first; no
 //! playback is read through a schema that fails the check.
 
-use fsl_replay::WitnessValue;
+use fsl_replay_base::witness::WitnessValue;
 
 use crate::{
     kani::{

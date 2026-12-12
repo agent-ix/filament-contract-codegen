@@ -21,14 +21,21 @@ use std::{collections::BTreeMap, fmt};
 use filament_contract_model::{CheckedPackageLockV2, CheckedPackageV2, ContractSourceV1};
 use filament_exact::NodeKey;
 use filament_semantic_value::provenance::OccurrenceKey;
+use fsl_foundation::{InvalidQualifiedName, QualifiedName};
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
-    replay_frame, CallSiteRefusal, ClaimedChange, EnvelopeSource, FrameCounterexample,
-    FrameOperation, FrameReplayResult, InvalidQualifiedName, MalformedTranscript, OperationName,
-    OperationSite, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayRequestWire, ReplaySource,
-    ReplayTargetMembers, RequestTargetWire, WitnessEnvelope, WitnessPacket, WitnessRefusal,
-    WitnessValue,
+    decode_replay_request, replay_frame, FrameReplayResult, ReplayRefusal, ReplayRequestWire,
 };
+use fsl_replay_base::{
+    bounds::ReplayLimits,
+    outcome::call_site_refusal::{CallSiteRefusal, OperationName},
+    target::{FrameOperation, ReplayTargetMembers, RequestTargetWire},
+    witness::{
+        ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript, ReplaySource,
+        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+    },
+};
+use fsl_replay_spine::spine::call_site::OperationSite;
 use fsl_semantics::model::observation::DocumentRef;
 use serde::Deserialize;
 
@@ -778,7 +785,7 @@ impl FrameReplay {
         let located = crate::call_site_context()
             .call_site(
                 run.source.source_identity(),
-                fsl_replay::CallSiteUnit::new(
+                fsl_replay_spine::spine::call_site::CallSiteUnit::new(
                     run.package_name.clone(),
                     &run.source.identity,
                     &run.source.bytes,
@@ -792,7 +799,7 @@ impl FrameReplay {
         let keys = crate::core::ir::node_key::producer_node_keys(&located.package);
         let located_identity: LocatedPackageIdentity = serde_json::from_slice(&located.package)
             .map_err(|_| FrameReplayError::SelectedTarget(SelectedTargetMember::Package))?;
-        let raw_package = fsl_replay::ReplayPackage::read(&located.package, u64::MAX)
+        let raw_package = fsl_replay_base::request::ReplayPackage::read(&located.package, u64::MAX)
             .map_err(FrameReplayError::RawPackage)?;
         let site = located.site;
         let selected_target = selected_target.ok_or(FrameReplayError::SelectedTarget(
@@ -855,7 +862,7 @@ impl FrameReplay {
         // FSL admits the request's wire shape before the pre-state tie. The tie locates its
         // documents by their declared identities; replay later performs FSL's document checks.
         let unranged = harness.unranged.clone();
-        ReplayRequest::decode(
+        decode_replay_request(
             request(ReplaySource::Witness(witness.clone())),
             replay_limits,
         )

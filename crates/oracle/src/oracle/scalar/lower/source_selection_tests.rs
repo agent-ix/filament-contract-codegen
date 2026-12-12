@@ -11,9 +11,7 @@ use crate::core::contract_package::{
     PackageItems,
 };
 use crate::oracle::claim::ClaimDisposition;
-use filament_codegen_core::core::fsl_replay::{
-    compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
-};
+use filament_codegen_core::core::fsl_replay::compile_package;
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSemanticNodeV2,
@@ -21,6 +19,11 @@ use filament_contract_model::{
     ContractPackageV1, ContractPackageWireV1,
 };
 use fsl_foundation::SourceIdentity;
+use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
+use fsl_replay_spine::spine::{
+    compile::{CompileRequest, CompileUnit},
+    DependencyInput,
+};
 use ix_trace_rs::trace;
 
 fn application_identity(node: &CheckedSemanticNodeV2) -> Option<&str> {

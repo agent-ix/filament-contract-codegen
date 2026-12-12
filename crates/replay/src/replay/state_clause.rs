@@ -34,13 +34,23 @@ use filament_exact::Integer;
 use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::catalog::InternalFault;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
+use fsl_foundation::{InvalidQualifiedName, QualifiedName};
 use fsl_replay::{
-    derive_state_clause_witness, replay_state_clause, CallSiteRefusal, ClauseName, DeclaredDomain,
-    DerivationRefusal, EnvelopeSource, InvalidQualifiedName, MalformedTranscript, OperationName,
-    QualifiedName, ReplayRefusal, ReplayRequestWire, ReplaySource, ReplayTargetMembers,
-    RequestTargetWire, SeparatingWitnessRecord, StateClauseCounterexample, StateClauseReplayResult,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+    derive_state_clause_witness, replay_state_clause, DerivationRefusal, ReplayRefusal,
+    ReplayRequestWire, StateClauseReplayResult,
 };
+use fsl_replay_base::{
+    identity::DeclaredDomain,
+    outcome::call_site_refusal::{CallSiteRefusal, ClauseName, OperationName},
+    result::SeparatingWitnessRecord,
+    result::SeparationRefusal,
+    target::{ReplayTargetMembers, RequestTargetWire},
+    witness::{
+        EnvelopeSource, MalformedTranscript, ReplaySource, StateClauseCounterexample,
+        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+    },
+};
+use fsl_replay_spine::spine::call_site::CallSiteUnit;
 use fsl_semantics::model::observation::{ClauseSelectionInput, DocumentRef};
 use serde::{Deserialize, Serialize};
 
@@ -478,7 +488,7 @@ pub struct StateClauseReplay {
     /// The envelope's members. `clause_node` and `occurrence_key` are the `ClauseSite`'s.
     pub packet: WitnessPacket<StateClauseCounterexample>,
     /// The caller's configured replay reader bound.
-    replay_limits: fsl_replay::ReplayLimits,
+    replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
 
 impl StateClauseReplayInputs<'_> {
@@ -611,7 +621,7 @@ impl StateClauseReplayInputs<'_> {
 
 impl StateClauseReplay {
     /// The caller's reader bound used to admit this request and envelope.
-    pub fn replay_limits(&self) -> fsl_replay::ReplayLimits {
+    pub fn replay_limits(&self) -> fsl_replay_base::bounds::ReplayLimits {
         self.replay_limits
     }
 
@@ -652,7 +662,7 @@ impl StateClauseReplay {
         let located = crate::call_site_context()
             .call_site(
                 run.source.source_identity(),
-                fsl_replay::CallSiteUnit::new(
+                CallSiteUnit::new(
                     package.name().to_owned(),
                     &run.source.identity,
                     &run.source.bytes,
@@ -663,7 +673,7 @@ impl StateClauseReplay {
                 &clause,
             )
             .map_err(StateClauseReplayError::CallSite)?;
-        let raw_package = fsl_replay::ReplayPackage::read(&located.package, u64::MAX)
+        let raw_package = fsl_replay_base::request::ReplayPackage::read(&located.package, u64::MAX)
             .map_err(StateClauseReplayError::RawPackage)?;
         let site = located.site;
         if package
@@ -1302,7 +1312,7 @@ fn operation_declaration(
 mod tests {
     use super::*;
     use filament_semantic_value::location::{ExpressionLocation, ExpressionOwner};
-    use fsl_replay::SeparationRefusal;
+    use fsl_replay_base::result::SeparationRefusal;
     use ix_trace_rs::trace;
 
     /// A document whose members are in non-sorted source order, whose text holds characters JSON
