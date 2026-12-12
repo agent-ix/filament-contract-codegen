@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use ix_trace_rs::implements;
 
 use filament_exact::Integer;
-use fsl_replay_base::witness::value::{WitnessField, WitnessSlot, WitnessValue};
+use fsl_replay_base::witness::{WitnessField, WitnessSlot, WitnessValue};
 
 use serde::Serialize;
 

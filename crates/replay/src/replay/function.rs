@@ -34,8 +34,8 @@ use fsl_replay_base::{
     shared_wire::request_clocks::{InvalidClock, RequestClocks},
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
     witness::{
-        value::WitnessValue, CanonicalAssignment, EnvelopeSource, MalformedTranscript, NoPayload,
-        ReplaySource, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+        CanonicalAssignment, EnvelopeSource, MalformedTranscript, NoPayload, ReplaySource,
+        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
     },
 };
 use fsl_replay_spine::spine::{

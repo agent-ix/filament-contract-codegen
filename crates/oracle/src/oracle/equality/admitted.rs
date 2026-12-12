@@ -4,9 +4,7 @@ use super::{CompositeEqualityRefusal, ItemCheckError, OracleGenerationError, Typ
 use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm};
 use filament_exact::{EnumShape, NodeKey, ValueType};
 use filament_semantic_value::enumeration::EnumDeclaration;
-use fsl_replay_spine::admitted::{
-    AdmittedComposite, AdmittedCompositeForm, AdmittedContext, AdmittedLookupRefusal,
-};
+use fsl_replay_spine::admitted::{AdmittedCompositeForm, AdmittedContext, AdmittedLookupRefusal};
 
 /// Authenticated enum shape and its wire lookup recipe, retained for generation.
 #[derive(Clone)]

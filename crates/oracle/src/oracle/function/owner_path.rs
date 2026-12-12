@@ -22,7 +22,7 @@ use fsl_replay_spine::{
         NestedCallSiteRefusal, NominalDeclaration, NominalDeclarationMember,
         NominalDeclarationRefusal, SelectionRefusal,
     },
-    spine::{compile::CompileUnit, DependencyInput, SuppliedLibrary},
+    spine::{compile::CompileUnit, DependencyInput},
 };
 
 use super::ExactFunctionRefusal;

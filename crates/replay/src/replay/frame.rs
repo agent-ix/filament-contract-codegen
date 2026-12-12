@@ -30,8 +30,8 @@ use fsl_replay_base::{
     request::ReplayRequest,
     target::{FrameOperation, ReplayTargetMembers, RequestTargetWire},
     witness::{
-        value::WitnessValue, ClaimedChange, EnvelopeSource, FrameCounterexample,
-        MalformedTranscript, ReplaySource, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+        ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript, ReplaySource,
+        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
     },
 };
 use fsl_replay_spine::spine::call_site::OperationSite;

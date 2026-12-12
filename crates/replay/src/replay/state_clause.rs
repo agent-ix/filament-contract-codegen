@@ -46,8 +46,8 @@ use fsl_replay_base::{
     result::SeparationRefusal,
     target::{ReplayTargetMembers, RequestTargetWire},
     witness::{
-        value::WitnessValue, EnvelopeSource, MalformedTranscript, ReplaySource,
-        StateClauseCounterexample, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+        EnvelopeSource, MalformedTranscript, ReplaySource, StateClauseCounterexample,
+        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
     },
 };
 use fsl_replay_spine::spine::call_site::CallSiteUnit;

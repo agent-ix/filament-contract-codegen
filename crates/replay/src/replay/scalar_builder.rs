@@ -13,10 +13,7 @@ use fsl_replay::{
 use fsl_replay_base::{
     bounds::ReplayLimits,
     target::RequestTargetWire,
-    witness::{
-        value::{QuantityMagnitude, WitnessSlot},
-        ReplaySource,
-    },
+    witness::{QuantityMagnitude, ReplaySource, WitnessSlot},
 };
 use ix_trace_rs::implements;
 
@@ -839,11 +836,11 @@ fn charge_replay_source(
 
 #[implements("FR-032-AC-20")]
 fn charge_witness_value(
-    value: &fsl_replay_base::witness::value::WitnessValue,
+    value: &fsl_replay_base::witness::WitnessValue,
     owner: &mut OutputAdmission,
     depth: usize,
 ) -> Result<(), ContextComparisonRefusal> {
-    use fsl_replay_base::witness::value::WitnessValue;
+    use fsl_replay_base::witness::WitnessValue;
     if depth >= MAX_CONTEXT_COMPARISON_NESTING {
         return Err(ContextComparisonRefusal::NestingLimit {
             maximum: MAX_CONTEXT_COMPARISON_NESTING,
@@ -1043,7 +1040,7 @@ mod context_comparison_tests {
     };
     use filament_exact::{NodeKey, PathSegment};
     use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure, OutputAdmissionLimits};
-    use fsl_replay_base::witness::value::WitnessValue;
+    use fsl_replay_base::witness::WitnessValue;
     use ix_trace_rs::trace;
 
     fn owner(work_units: u64) -> OutputAdmission {

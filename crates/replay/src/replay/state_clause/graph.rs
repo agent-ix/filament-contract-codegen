@@ -28,7 +28,7 @@ use fsl_replay_base::witness::StateClauseCounterexample;
 use fsl_replay_base::{
     request::ReplayPackage,
     target::{ReplayTargetMembers, RequestTargetWire},
-    witness::{value::WitnessValue, EnvelopeSource, ReplaySource, WitnessPacket},
+    witness::{EnvelopeSource, ReplaySource, WitnessPacket, WitnessValue},
 };
 use fsl_replay_spine::spine::call_site::CallSiteUnit;
 use fsl_semantics::model::observation::{

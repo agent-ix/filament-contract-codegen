@@ -31,7 +31,7 @@ use fsl_replay::{
     CompositeEvidence, CompositeIdentity, EqualityOutcome, FalsifiedParity,
     NativeParityObservation, Refinement, VerifiedShadow,
 };
-use fsl_replay_base::{proof_result::TerminalValue, witness::value::WitnessValue};
+use fsl_replay_base::{proof_result::TerminalValue, witness::WitnessValue};
 
 use super::{
     composite_artifact::AuthenticatedCompositeArtifact,
