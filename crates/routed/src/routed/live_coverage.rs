@@ -13,9 +13,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use filament_codegen_core::core::fsl_replay::{
-    read_native_run_result_bounded, NativeRunLimits, NativeRunReadError, NativeRunResult,
-};
 use filament_codegen_core::publication::publish::write_bundle_atomic;
 use filament_codegen_strategy::strategy::{
     numeric::{
@@ -26,6 +23,9 @@ use filament_codegen_strategy::strategy::{
     selected_claim::V2SelectedClaimKey,
 };
 use filament_contract_model::CheckedPackageV2;
+use fsl_replay_spine::spine::native_result::{
+    read_native_run_result_bounded, NativeRunLimits, NativeRunReadError, NativeRunResult,
+};
 use ix_trace_rs::implements;
 use serde_json::Value;
 

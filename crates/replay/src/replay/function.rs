@@ -18,15 +18,29 @@ use filament_semantic_value::{
 };
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::node_wire::NodeWireError;
+use fsl_foundation::QualifiedName;
 use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
-    replay, witness_entry_name, CallSite, CallSiteRefusal, CanonicalAssignment, DeclaredDomain,
-    DependencyEntryWire, DependencyInput, DependencyInputRefusal, DisagreementCause,
-    EnvelopeSource, FunctionSite, MalformedTranscript, NoPayload, QualifiedName, ReplayLimits,
-    ReplayRefusal, ReplayRequestWire, ReplayResult, ReplaySource, ReplayTarget, RequestTargetWire,
-    StateEnvironment, SuppliedLibrary, ValueParitySite, Witness, WitnessArmResult, WitnessEnvelope,
-    WitnessPacket, WitnessRefusal, WitnessSettlement, WitnessValue,
+    replay, witness_entry_name, ReplayRefusal, ReplayRequestWire, StateEnvironment,
+    ValueParitySite, Witness, WitnessArmResult,
+};
+use fsl_replay_base::{
+    bounds::ReplayLimits,
+    identity::DeclaredDomain,
+    outcome::{call_site_refusal::CallSiteRefusal, front_end_refusal::DependencyInputRefusal},
+    request::{DependencyEntryWire, ReplayPackage},
+    result::{DisagreementCause, EvaluatedValue, ReplayResult, WitnessSettlement},
+    shared_wire::request_clocks::{InvalidClock, RequestClocks},
+    target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
+    witness::{
+        value::WitnessValue, CanonicalAssignment, EnvelopeSource, MalformedTranscript, NoPayload,
+        ReplaySource, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+    },
+};
+use fsl_replay_spine::spine::{
+    call_site::{CallSite, CallSiteUnit, FunctionSite},
+    DependencyInput, SuppliedLibrary,
 };
 use ix_trace_rs::implements;
 
@@ -195,7 +209,7 @@ fn replay_with_intake(
         fsl_model_intake::package_input_from_documents(wire.documents.iter().map(Vec::as_slice))
             .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
     replay(fsl_replay::ReplayJob::new(
-        fsl_replay::ReplayRequest::decode(wire, replay_limits),
+        ReplayRequest::decode(wire, replay_limits),
         &packages,
         replay_limits,
         output_owner,
@@ -457,8 +471,8 @@ impl ReplayClocks {
     pub fn request(
         &self,
         program_source: (String, String),
-    ) -> Result<fsl_replay::RequestClocks, DependencyLockError> {
-        fsl_replay::RequestClocks::for_replay(
+    ) -> Result<RequestClocks, DependencyLockError> {
+        RequestClocks::for_replay(
             program_source,
             self.program.clone(),
             self.dependencies.clone(),
@@ -476,7 +490,7 @@ pub enum DependencyLockError {
     /// [`ReplayPackageError::CallSite`].
     Input(DependencyInputRefusal),
     /// A clock row the proving package recorded is no well-formed clock configuration (FR-016-AC-31).
-    Clock(fsl_replay::InvalidClock),
+    Clock(InvalidClock),
 }
 
 impl fmt::Display for DependencyLockError {
@@ -533,9 +547,7 @@ impl ReplayInputs {
     /// The lock with its dependencies in the ascending identity order the request carries, and the
     /// dependency input the same selections make. FSL's `DependencyInput::new` refuses an empty,
     /// repeated or shared-owner selection; this adapter checks none of those itself.
-    pub fn admit(
-        mut self,
-    ) -> Result<(Self, DependencyInput, fsl_replay::RequestClocks), DependencyLockError> {
+    pub fn admit(mut self) -> Result<(Self, DependencyInput, RequestClocks), DependencyLockError> {
         self.dependencies
             .sort_by(|left, right| left.identity.cmp(&right.identity));
         let libraries = self
@@ -559,7 +571,7 @@ impl ReplayInputs {
     #[implements("FR-024-AC-79")]
     pub fn wire(
         &self,
-        package: fsl_replay::ReplayPackage,
+        package: ReplayPackage,
         replay_target: RequestTargetWire,
         source: ReplaySource,
         obligation_identity: ObligationIdentity,
@@ -657,7 +669,7 @@ pub struct ReplayPackage {
     selected_dependencies: Vec<DependencyEntryWire>,
     selection: QualifiedName,
     site: CallSite<FunctionSite>,
-    raw_package: fsl_replay::ReplayPackage,
+    raw_package: ReplayPackage,
     /// Each parameter's name and witness entry name, in ascending node id order.
     parameters: Vec<(String, String)>,
     kani_binding: Option<KaniProofBinding>,
@@ -789,11 +801,7 @@ impl ReplayPackage {
         let site = crate::call_site_context()
             .call_site(
                 source.source_identity(),
-                fsl_replay::CallSiteUnit::new(
-                    inputs.package_name.clone(),
-                    &source.identity,
-                    &source.bytes,
-                ),
+                CallSiteUnit::new(inputs.package_name.clone(), &source.identity, &source.bytes),
                 &packages,
                 &dependency_input,
                 &clocks,
@@ -821,8 +829,8 @@ impl ReplayPackage {
                 Ok((name.as_str().to_owned(), entry_name))
             })
             .collect::<Result<Vec<_>, ReplayPackageError>>()?;
-        let raw_package = fsl_replay::ReplayPackage::read(&site.package, u64::MAX)
-            .map_err(ReplayPackageError::RawPackage)?;
+        let raw_package =
+            ReplayPackage::read(&site.package, u64::MAX).map_err(ReplayPackageError::RawPackage)?;
         Ok(Self {
             inputs,
             raw_package,
@@ -985,14 +993,14 @@ impl ReplayPackage {
             .map_err(SpineReplayError::Identity)?;
         match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
             replay(fsl_replay::ReplayJob::new(
-                fsl_replay::ReplayRequest::decode(request, self.inputs.replay_limits),
+                ReplayRequest::decode(request, self.inputs.replay_limits),
                 &fsl_model_intake::ModelPackageInput::new(),
                 self.inputs.replay_limits,
                 output_owner,
             ))
         })? {
             ReplayResult::Input(result) => match result.value() {
-                Some(fsl_replay::EvaluatedValue::Boolean(value)) => Ok(value),
+                Some(EvaluatedValue::Boolean(value)) => Ok(value),
                 None => Err(SpineReplayError::NoInputValue),
             },
             ReplayResult::Witness(_)
@@ -1050,7 +1058,7 @@ impl ReplayPackage {
             replay_with_intake(request, self.inputs.replay_limits, output_owner)
         })? {
             ReplayResult::Input(result) => match result.value() {
-                Some(fsl_replay::EvaluatedValue::Boolean(value)) => Ok(value),
+                Some(EvaluatedValue::Boolean(value)) => Ok(value),
                 _ => Err(SpineReplayError::NoInputValue),
             },
             ReplayResult::Witness(_)
@@ -1355,7 +1363,7 @@ fn function_packet(
         obligation_identity: Some(claim.obligation),
         occurrence_key: Some(claim.occurrence),
         clause_node: Some(claim.subject),
-        replay_target: fsl_replay::ReplayTargetMembers::function(package.selection.clone()),
+        replay_target: ReplayTargetMembers::function(package.selection.clone()),
         profile_selections: Some(Vec::new()),
         run_limits: Some(package.inputs.accounting_limits),
         declared_domains: Some(declared_domains),
@@ -1601,7 +1609,7 @@ fn compile_corpus_fsl_package(
     function_observation: FunctionSourceObservation,
 ) -> Result<ReplayPackage, ReplayPackageError> {
     use filament_exact::ScalarLimits;
-    use fsl_replay::ReplayLimits;
+    use fsl_replay_base::bounds::ReplayLimits;
     use std::collections::BTreeMap;
 
     // The producer imports the dependency under this library name in its FSL source.
