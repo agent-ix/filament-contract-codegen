@@ -27,14 +27,14 @@ use fsl_foundation::bound::ProofBound;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use fsl_foundation::QualifiedName;
 use fsl_replay::{
-    compile_admitted, parity_obligation, settle_verified_shadow, BoundEntries, CompositeEvidence,
-    CompositeIdentity, CompositeParityClaim, Domain, FalsifiedParity, ReplayRequestWire,
+    compile_admitted, decode_replay_request, parity_obligation, settle_verified_shadow,
+    BoundEntries, CompositeEvidence, CompositeIdentity, CompositeParityClaim, Domain,
+    FalsifiedParity, OperandIdentity, ParityArgument, ParityPreimage, ReplayRequestWire,
     VerifiedShadow, VerifiedShadowReport,
 };
 use fsl_replay::{replay_composite_parity, CompositeParityReport};
 use fsl_replay_base::{
-    limits::spine_limits::StageLimits,
-    request::{ReplayRequest, ReplayRequestRefusal},
+    request::ReplayRequestRefusal,
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
     witness::{EnvelopeSource, NoPayload, WitnessEnvelope, WitnessPacket, WitnessRefusal},
 };
@@ -556,7 +556,7 @@ mod admitted_failure_tests {
             },
             &fsl_model_intake::ModelPackageInput::new(),
             &DependencyInput::default(),
-            StageLimits::default(),
+            fsl_replay_base::limits::spine_limits::StageLimits::default(),
             fsl_replay_base::bounds::ReplayLimits::default(),
         ))
         .expect_err("malformed source cannot produce an admitted context");
@@ -841,7 +841,7 @@ impl OriginalReplayContext {
         &self,
         wire: &ReplayRequestWire,
     ) -> Result<EmittedUnit<AdmittedContext>, CompositeBuildError> {
-        let request = ReplayRequest::decode(wire.clone(), self.inputs.replay_limits)
+        let request = decode_replay_request(wire.clone(), self.inputs.replay_limits)
             .map_err(|cause| CompositeBuildError::RequestDecode(Box::new(cause)))?;
         let compiled = compile_admitted(CompileRequest::new(
             CompileUnit {

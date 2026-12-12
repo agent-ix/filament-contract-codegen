@@ -22,16 +22,14 @@ use fsl_foundation::QualifiedName;
 use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 use fsl_replay::{
-    replay, witness_entry_name, ReplayRefusal, ReplayRequestWire, StateEnvironment,
-    ValueParitySite, Witness, WitnessArmResult,
+    decode_replay_request, replay, witness_entry_name, ReplayRefusal, ReplayRequestWire,
+    StateEnvironment, ValueParitySite, Witness, WitnessArmResult,
 };
 use fsl_replay_base::{
     bounds::ReplayLimits,
     identity::DeclaredDomain,
     outcome::{call_site_refusal::CallSiteRefusal, front_end_refusal::DependencyInputRefusal},
-    request::{
-        DependencyEntryWire, ReplayPackage as FslReplayPackage, ReplayRequest as FslReplayRequest,
-    },
+    request::{DependencyEntryWire, ReplayPackage as FslReplayPackage},
     result::{DisagreementCause, EvaluatedValue, ReplayResult, WitnessSettlement},
     shared_wire::request_clocks::{InvalidClock, RequestClocks},
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
@@ -211,7 +209,7 @@ fn replay_with_intake(
         fsl_model_intake::package_input_from_documents(wire.documents.iter().map(Vec::as_slice))
             .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
     replay(fsl_replay::ReplayJob::new(
-        FslReplayRequest::decode(wire, replay_limits),
+        decode_replay_request(wire, replay_limits),
         &packages,
         replay_limits,
         output_owner,
@@ -573,7 +571,7 @@ impl ReplayInputs {
     #[implements("FR-024-AC-79")]
     pub fn wire(
         &self,
-        package: ReplayPackage,
+        package: FslReplayPackage,
         replay_target: RequestTargetWire,
         source: ReplaySource,
         obligation_identity: ObligationIdentity,
@@ -995,7 +993,7 @@ impl ReplayPackage {
             .map_err(SpineReplayError::Identity)?;
         match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
             replay(fsl_replay::ReplayJob::new(
-                FslReplayRequest::decode(request, self.inputs.replay_limits),
+                decode_replay_request(request, self.inputs.replay_limits),
                 &fsl_model_intake::ModelPackageInput::new(),
                 self.inputs.replay_limits,
                 output_owner,
@@ -2061,7 +2059,7 @@ mod tests {
     use filament_exact::PathSegment;
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_replay::{
-        NoPayload, ReplayRequest, ReplayRequestRefusal, ReplayTargetMembers, WitnessPacket,
+        NoPayload, ReplayRequestRefusal, ReplayTargetMembers, WitnessPacket,
     };
     use ix_trace_rs::trace;
 
@@ -2342,7 +2340,7 @@ mod tests {
             request.source_invocation.as_ref(),
             Some(&package.inputs.invocation)
         );
-        let readback = ReplayRequest::decode(request, package.inputs.replay_limits)
+        let readback = decode_replay_request(request, package.inputs.replay_limits)
             .expect("FSL reads the packet-backed request");
         assert_eq!(
             readback
@@ -2503,7 +2501,7 @@ mod tests {
         assert_eq!(wire.backend, generator.as_str());
         assert!(wire.declared_domains.is_empty());
         assert!(!package.inputs.declared_domains.is_empty());
-        let readback = ReplayRequest::decode(wire.clone(), package.inputs.replay_limits)
+        let readback = decode_replay_request(wire.clone(), package.inputs.replay_limits)
             .expect("FSL reads the packet-backed value request");
         assert_eq!(
             readback
@@ -2559,7 +2557,7 @@ mod tests {
             .with_numeric_magnitude_bits(defaults.numeric_magnitude_bits() + 3);
         let (package, wire) = request_with(Some(selected));
         assert_eq!(wire.supplied_limits, Some(selected));
-        let readback = ReplayRequest::decode(wire, package.inputs.replay_limits)
+        let readback = decode_replay_request(wire, package.inputs.replay_limits)
             .expect("FSL reads the complete supplied limits");
         assert_eq!(readback.supplied_limits(), selected);
     }
@@ -2737,7 +2735,7 @@ mod tests {
             request.source_invocation.as_ref(),
             Some(&package.inputs.invocation)
         );
-        ReplayRequest::decode(request, package.inputs.replay_limits)
+        decode_replay_request(request, package.inputs.replay_limits)
             .expect("FSL admits the input request with its selected invocation");
     }
 
@@ -2760,7 +2758,7 @@ mod tests {
             if drop_bytes {
                 missing.byte_provision.clear();
             }
-            let refusal = ReplayRequest::decode(missing, package.inputs.replay_limits)
+            let refusal = decode_replay_request(missing, package.inputs.replay_limits)
                 .expect_err("missing occurrence must refuse before replay");
             assert!(matches!(
                 &refusal,

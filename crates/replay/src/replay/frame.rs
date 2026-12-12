@@ -23,11 +23,12 @@ use filament_exact::NodeKey;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::{InvalidQualifiedName, QualifiedName};
 use fsl_package::ObligationIdentity;
-use fsl_replay::{replay_frame, FrameReplayResult, ReplayRefusal, ReplayRequestWire};
+use fsl_replay::{
+    decode_replay_request, replay_frame, FrameReplayResult, ReplayRefusal, ReplayRequestWire,
+};
 use fsl_replay_base::{
     bounds::ReplayLimits,
     outcome::call_site_refusal::{CallSiteRefusal, OperationName},
-    request::ReplayRequest,
     target::{FrameOperation, ReplayTargetMembers, RequestTargetWire},
     witness::{
         ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript, ReplaySource,
@@ -861,7 +862,7 @@ impl FrameReplay {
         // FSL admits the request's wire shape before the pre-state tie. The tie locates its
         // documents by their declared identities; replay later performs FSL's document checks.
         let unranged = harness.unranged.clone();
-        ReplayRequest::decode(
+        decode_replay_request(
             request(ReplaySource::Witness(witness.clone())),
             replay_limits,
         )
