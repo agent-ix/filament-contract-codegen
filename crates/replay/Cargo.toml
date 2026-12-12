@@ -28,3 +28,6 @@ sha2 = "0.10.9"
 filament-codegen-core = { path = "../core" }
 filament-codegen-kani-gen = { path = "../kani-gen" }
 filament-codegen-kani-run = { path = "../kani-run" }
+
+[dev-dependencies]
+filament-codegen-kani-gen = { path = "../kani-gen", features = ["test-support"] }

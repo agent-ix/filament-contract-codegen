@@ -1453,8 +1453,8 @@ impl BoundedCorpusReplay for BoundedCorpusCase {
             &self.artifacts.fsl_source,
             &self.artifacts.fsl_dependency,
             unbounded_decode_limits(),
-            crate::test_invocation_ref(),
-            tests::test_function_observation(&crate::test_invocation_ref()),
+            tests::test_invocation_ref(),
+            tests::test_function_observation(&tests::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         if !package.source_matches(self.artifacts.fsl_source.contents.as_bytes()) {
@@ -1480,8 +1480,8 @@ impl BoundedCorpusReplay for BoundedCorpusCase {
             &self.artifacts.fsl_source,
             &self.artifacts.fsl_dependency,
             unbounded_decode_limits(),
-            crate::test_invocation_ref(),
-            tests::test_function_observation(&crate::test_invocation_ref()),
+            tests::test_invocation_ref(),
+            tests::test_function_observation(&tests::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let identity = package
@@ -1491,8 +1491,8 @@ impl BoundedCorpusReplay for BoundedCorpusCase {
             &other.artifacts.fsl_source,
             &other.artifacts.fsl_dependency,
             unbounded_decode_limits(),
-            crate::test_invocation_ref(),
-            tests::test_function_observation(&crate::test_invocation_ref()),
+            tests::test_invocation_ref(),
+            tests::test_function_observation(&tests::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         Ok(!identity.matches_package(&other))
@@ -1510,8 +1510,8 @@ impl BoundedCorpusReplay for BoundedCorpusCase {
             &self.artifacts.fsl_source,
             &self.artifacts.fsl_dependency,
             unbounded_decode_limits(),
-            crate::test_invocation_ref(),
-            tests::test_function_observation(&crate::test_invocation_ref()),
+            tests::test_invocation_ref(),
+            tests::test_function_observation(&tests::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let identity = package
@@ -1521,8 +1521,8 @@ impl BoundedCorpusReplay for BoundedCorpusCase {
             &other.artifacts.fsl_source,
             &other.artifacts.fsl_dependency,
             unbounded_decode_limits(),
-            crate::test_invocation_ref(),
-            tests::test_function_observation(&crate::test_invocation_ref()),
+            tests::test_invocation_ref(),
+            tests::test_function_observation(&tests::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         replay_harness_counterexample(&identity, playback, &other, &mut test_output_owner())
@@ -1546,8 +1546,8 @@ impl BoundedCorpusReplay for BoundedCorpusCase {
             &self.artifacts.fsl_source,
             &self.artifacts.fsl_dependency,
             unbounded_decode_limits(),
-            crate::test_invocation_ref(),
-            tests::test_function_observation(&crate::test_invocation_ref()),
+            tests::test_invocation_ref(),
+            tests::test_function_observation(&tests::test_invocation_ref()),
         )
         .map_err(BoundedCorpusReplayError::Package)?;
         let Ok(harness) = crate::core::identity::HarnessSymbol::try_from("another_harness") else {
@@ -2048,7 +2048,7 @@ fn verdict_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kani::generate::corpus::bounded_kani_corpus::tests::false_cases;
+    use crate::kani::generate::corpus::bounded_kani_corpus::test_support::false_cases;
     use crate::kani::output::playback::parse_assertion_playback;
     use crate::kani::{
         abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType},
@@ -2058,10 +2058,17 @@ mod tests {
     use filament_exact::NodeKey;
     use filament_exact::PathSegment;
     use filament_semantic_value::provenance::OccurrenceKey;
-    use fsl_replay::{
-        NoPayload, ReplayRequestRefusal, ReplayTargetMembers, WitnessPacket,
-    };
+    use fsl_replay::{NoPayload, ReplayRequestRefusal, ReplayTargetMembers, WitnessPacket};
     use ix_trace_rs::trace;
+
+    pub(super) fn test_invocation_ref() -> InvocationDocumentRef {
+        InvocationDocumentRef {
+            authority: "agent-ix".to_owned(),
+            identity: "test:invocation-document".to_owned(),
+            revision_namespace: "test".to_owned(),
+            revision: "fixture-1".to_owned(),
+        }
+    }
 
     const UNIT: &str = "language \"ix:native\" edition \"1-draft\";\n\
         profile v = \"filament.value.complete/v1\";\n\
@@ -2174,8 +2181,8 @@ mod tests {
                 values: 1024,
             },
             package_name: package_name.to_owned(),
-            invocation: crate::test_invocation_ref(),
-            function_observation: Some(test_function_observation(&crate::test_invocation_ref())),
+            invocation: test_invocation_ref(),
+            function_observation: Some(test_function_observation(&test_invocation_ref())),
             source: LockedSource {
                 authority: "agent-ix".to_owned(),
                 identity: "unit".to_owned(),
