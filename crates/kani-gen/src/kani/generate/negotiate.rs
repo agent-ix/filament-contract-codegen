@@ -2231,7 +2231,7 @@ mod tests {
                 assert!(source.contains(&original));
                 source = source.replace(&original, &distinct);
             }
-            let located = call_site(
+            let located = call_site::<fsl_package::UseEmissionBudget, _>(
                 &fsl_cst::ParserContext::new(),
                 fsl_foundation::SourceIdentity::new("agent-ix", "test:state-frame-twin"),
                 fsl_replay_spine::spine::call_site::CallSiteUnit::new(
@@ -2381,7 +2381,7 @@ mod tests {
         ])
         .unwrap();
         let package_name = format!("ir276-collection-request-{quantifiers}");
-        let located = call_site(
+        let located = call_site::<fsl_package::UseEmissionBudget, _>(
             &fsl_cst::ParserContext::new(),
             fsl_foundation::SourceIdentity::new("agent-ix", package_name.as_str()),
             fsl_replay_spine::spine::call_site::CallSiteUnit::new(

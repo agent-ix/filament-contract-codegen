@@ -182,7 +182,9 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     let occurrence =
         OccurrenceKey::new(clause_node.identity().clone(), clause_node.claim().clone());
     let backend = BackendId::new("qsl4148-smt");
-    let clocks = fsl_replay_spine::spine::request_model_selections(&package)
+    let clocks = fsl_replay_spine::spine::request_model_selections::<
+        fsl_package::UseEmissionBudget,
+    >(&package)
         .expect("the source temporal clock selection resolves");
     let initial_ref = fsl_semantics::model::observation::DocumentRef {
         authority: "test".to_owned(),

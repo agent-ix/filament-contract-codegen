@@ -798,7 +798,7 @@ pub mod test_support {
         ResourceBounds, SemanticFamily,
     };
 
-    type Fixture = (
+    pub(super) type Fixture = (
         KaniProfile,
         DispatchIndex,
         filament_contract_ir::kani::ValidatedFiniteInput,
@@ -933,7 +933,7 @@ pub mod tests {
     use filament_contract_model::std001_code;
     use ix_trace_rs::trace;
 
-    use super::test_support::false_cases;
+    use super::test_support::{false_cases, Fixture};
     use super::{
         generate_bounded_kani_corpus_case, BoundedCorpusRequest, CorpusProofDependencyGraph,
         EmittedCorpusIdentities, GraphRequest, ProofReadiness, CORPUS_PROOF_GRAPH_SCHEMA,

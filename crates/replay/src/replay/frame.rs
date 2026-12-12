@@ -783,7 +783,7 @@ impl FrameReplay {
         )
         .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
         let located = crate::call_site_context()
-            .call_site(
+            .call_site::<fsl_package::UseEmissionBudget, _>(
                 run.source.source_identity(),
                 fsl_replay_spine::spine::call_site::CallSiteUnit::new(
                     run.package_name.clone(),

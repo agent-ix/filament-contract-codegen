@@ -347,7 +347,7 @@ impl TemporalRequestFixture {
         let admitted = spine::select(&parsed, &packages, limits.model, &cancel)
             .expect("the FSL model package admits")
             .into_value();
-        let checked = spine::check(
+        let checked = spine::check::<fsl_package::UseEmissionBudget>(
             spine::CheckSubject {
                 parsed: &parsed,
                 execution_points: None,
