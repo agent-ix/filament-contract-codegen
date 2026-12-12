@@ -9,7 +9,7 @@ use crate::oracle::operator_catalog::{
 };
 use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::{
     core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES},
     kani::abi::{adapter_options, witness_options},
@@ -1122,7 +1122,7 @@ fn render_boolean_implies(
 
 // Deliberately false claim built before the normal renderer seals its output. The embedded
 // generated oracle and its package remain intact; only the independently asserted bound differs.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn false_bound_harness_for_test(
     original: &KaniScalarObligationHarness,
     artifacts: &[Artifact],

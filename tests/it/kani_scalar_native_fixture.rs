@@ -7,6 +7,7 @@ use super::{
     RoutedRequirement,
 };
 use super::{package, proof_ceilings_with_wall_clock};
+use crate::negotiation_descriptor;
 use filament_contract_codegen::generate_routed_native;
 use filament_contract_model::{
     CheckedPackageReadLimits, ContractDependencies, ContractPackageReadResult,

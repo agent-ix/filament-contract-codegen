@@ -10,7 +10,10 @@ use filament_exact::ScalarLimits;
 use fsl_eval::simulation::model::ExpansionLimits;
 use fsl_foundation::budget::OutputAdmissionLimits;
 use fsl_model_intake::ModelPackageInput;
-use fsl_replay::spine::{self, DependencyInput, ParseRequest};
+use fsl_replay::{
+    settle::TerminalRecordCrossCheck,
+    spine::{self, DependencyInput, ParseRequest},
+};
 use fsl_replay::{
     BackendId, CertificateCheckLimits, CertificateRequest, CheckItem, CheckedSubject, DomainKey,
     DomainKind, FiniteBound, ProofBound, ProofFormat, RefutedQuery, RequestIndex,
@@ -361,7 +364,7 @@ impl TemporalRequestFixture {
         })
         .to_string()
         .into_bytes();
-        let [clause] = checked.package().graph().temporal_clauses() else {
+        let [clause] = checked.package().checked().temporal_clauses() else {
             panic!("the fixture contains one temporal clause")
         };
         let claim = fsl_replay::node_occurrence(clause);
@@ -444,6 +447,7 @@ impl TemporalRequestFixture {
     ) -> CertificateRequest<'a> {
         CertificateRequest {
             subject,
+            package_provision: Ok(None),
             temporal_clock_selections: &[],
             item,
             smt_encoding: SmtEncodingLimits::default(),

@@ -46,7 +46,7 @@ pub fn unsatisfiable_harness_for_test() -> crate::kani::identity::KaniScalarObli
 }
 
 // A false-bound paired-run control uses the same renderer and origin sealing as production.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn false_bound_harness_for_test(
     original: &crate::kani::identity::KaniScalarObligationHarness,
     artifacts: &[crate::core::artifact::Artifact],

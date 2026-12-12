@@ -138,14 +138,16 @@ fn native_fixture() -> Fixture {
         0,
         node_id,
         Candidate::new(fsl_foundation::BackendId::new("kani")),
-        &NegotiationDescriptor {
-            identity: "kani".to_owned(),
-            advertised: Vec::new(),
-            origin: ProviderOrigin::Linked,
-            profile: Default::default(),
-            domains: None,
-            bounds: None,
-        },
+        &NegotiationDescriptor::from(
+            fsl_route::BackendDescriptor::new(
+                fsl_route::Candidate::new(fsl_foundation::BackendId::new("kani")),
+                ProviderOrigin::Linked,
+                [],
+                None,
+                None,
+            )
+            .expect("empty linked Kani descriptor is valid"),
+        ),
     )
     .expect("linked Kani route")
     .with_scalar_selection(&admitted, selection)

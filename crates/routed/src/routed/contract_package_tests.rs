@@ -3852,13 +3852,22 @@ mod tests {
             &fsl_eval::value::S6aRewardEvaluator,
         )
         .expect("the temporal package checks");
+        let declaration_start = source.find("temporal Safe").expect("temporal declaration");
+        let declaration_end = source[declaration_start..]
+            .find('\n')
+            .map_or(source.len(), |offset| declaration_start + offset);
+        let declaration_span = fsl_foundation::Span {
+            start: declaration_start,
+            end: declaration_end,
+        };
         let clocks = graph
+            .checked()
             .temporal_clauses()
             .iter()
-            .map(|temporal| {
-                fsl_package::TemporalClockSelection::new(
+            .map(|_| {
+                fsl_package::temporal_clock_selection(
                     graph.source().clone(),
-                    temporal.clause().span(),
+                    declaration_span,
                     filament_contract_model::ClockConfiguration::EventPosition {
                         sequence_authority: "order-events".into(),
                     },

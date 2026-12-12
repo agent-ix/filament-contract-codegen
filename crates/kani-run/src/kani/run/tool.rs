@@ -114,7 +114,7 @@ impl KaniInstallation {
         &self.scalar_native_launcher
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_scalar_native_launcher(mut self, launcher: PathBuf) -> Self {
         self.scalar_native_launcher = launcher;
         self

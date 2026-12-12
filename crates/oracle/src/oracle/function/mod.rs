@@ -1550,7 +1550,7 @@ struct IndexedNodeId(CheckedNodeId);
 
 impl Ord for IndexedNodeId {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         FUNCTION_PREFLIGHT_KEY_COMPARISONS.with(|count| count.set(count.get() + 1));
         self.0.cmp(&other.0)
     }
@@ -1600,7 +1600,7 @@ impl<'a> FunctionPreflightGraph<'a> {
         let nodes = nodes
             .iter()
             .map(|node| {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 FUNCTION_PREFLIGHT_GRAPH_VISITS.with(|count| count.set(count.get() + 1));
                 (IndexedNodeId(node.node_id.clone()), node)
             })
@@ -1613,10 +1613,10 @@ impl<'a> FunctionPreflightGraph<'a> {
 
     /// Resolve one node from the view's admitted package graph.
     pub fn get(&self, node_id: &CheckedNodeId) -> Option<&'a CheckedSemanticNodeV2> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let before = FUNCTION_PREFLIGHT_KEY_COMPARISONS.with(std::cell::Cell::get);
         let found = self.nodes.get(&IndexedNodeId(node_id.clone())).copied();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK.with(|work| {
             work.borrow_mut()
                 .push(FUNCTION_PREFLIGHT_KEY_COMPARISONS.with(std::cell::Cell::get) - before);
@@ -2154,7 +2154,7 @@ pub fn binding_value<'a>(body: &'a CheckedTerm, name: &str) -> Option<&'a Checke
         })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn reference_node_id<'a>(
     term: &CheckedTerm,
     mut nodes: impl Iterator<Item = &'a CheckedSemanticNodeV2>,
@@ -2167,7 +2167,7 @@ pub fn reference_node_id<'a>(
         .map(|node| &node.node_id)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static FUNCTION_PREFLIGHT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FUNCTION_PREFLIGHT_INDICES: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -2176,22 +2176,22 @@ thread_local! {
     static FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn take_function_preflight_reads() -> usize {
     FUNCTION_PREFLIGHT_READS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn take_function_preflight_indices() -> Vec<usize> {
     FUNCTION_PREFLIGHT_INDICES.with(|indices| std::mem::take(&mut *indices.borrow_mut()))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn take_function_preflight_graph_visits() -> usize {
     FUNCTION_PREFLIGHT_GRAPH_VISITS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn take_function_preflight_graph_lookup_work() -> Vec<usize> {
     FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK.with(|work| std::mem::take(&mut *work.borrow_mut()))
 }
@@ -2336,7 +2336,7 @@ pub fn checked_integer_function_application_is_supported_with_graph(
             let Some(bytes) = lowered.package.canonical_bytes() else {
                 return Ok(false);
             };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             FUNCTION_PREFLIGHT_READS.with(|count| count.set(count.get() + 1));
             owned_contract = match ContractPackageWireV1::read(
                 bytes,

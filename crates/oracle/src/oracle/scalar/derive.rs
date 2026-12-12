@@ -332,7 +332,7 @@ fn derive_exact_scalar_items_from_records(
     records: &[CompleteLoweringRecordV2],
 ) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
     let graph = Graph::from_checked_with_node_visit(package, || {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         SCALAR_DERIVE_GRAPH_VISITS.with(|count| count.set(count.get() + 1));
     });
     node_ids
@@ -347,12 +347,12 @@ fn derive_exact_scalar_items_from_records(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static SCALAR_DERIVE_GRAPH_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn take_scalar_derive_graph_visits() -> usize {
     SCALAR_DERIVE_GRAPH_VISITS.with(|count| count.replace(0))
 }

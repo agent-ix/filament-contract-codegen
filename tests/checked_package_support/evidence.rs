@@ -24,7 +24,7 @@ struct PublishedDefinition {
 
 /// Hold only published typed extension definitions whose full refs the fixture selected.
 /// A wire selection alone supplies neither a definition nor a supported capability.
-pub(crate) fn retain_selected_extensions(
+pub fn retain_selected_extensions(
     fspec: &Path,
     wire: &Value,
     evidence: &mut CheckedPackageEvidence,
@@ -56,7 +56,7 @@ pub(crate) fn retain_selected_extensions(
 /// (a path under `fixtures/`), so the reader can resolve the fixture's selected model owner.
 /// A fixture with no published pairing needs no document and retains none.
 #[allow(dead_code)] // Each test binary including this module uses a different subset.
-pub(crate) fn retain_selected_document(
+pub fn retain_selected_document(
     fspec: &Path,
     fixture: &str,
     evidence: &mut CheckedPackageEvidence,
