@@ -1699,7 +1699,7 @@ fn assert_cancelled_terminal(
     terminal: &fsl_replay_base::proof_result::TerminalValue,
     expected: filament_exact::CancelCause,
 ) {
-    let Some(fsl_replay_base::proof_result::IncompleteCause::Cancelled { source }) =
+    let Some(fsl_replay_base::result::terminal_data::IncompleteCause::Cancelled { source }) =
         terminal.incomplete_cause()
     else {
         panic!("terminal value retains the cancelled cause");
