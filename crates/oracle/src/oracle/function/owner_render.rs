@@ -169,12 +169,12 @@ impl PreparedFunction {
     #[cfg(not(kani))]
     fn new(
         declaring_package: &CheckedPackageV2,
-        acquired: &fsl_replay_spine::application::CheckedClosureCompilation,
-        selection: &fsl_replay_spine::application::CallableSelection,
+        acquired: &fsl_replay_engine::application::CheckedClosureCompilation,
+        selection: &fsl_replay_engine::application::CallableSelection,
         resources: &filament_contract_codegen::CheckedFunctionResources,
         location: sv::location::ExpressionLocation,
     ) -> Result<Self, CheckedFunctionError> {
-        use fsl_replay_spine::application::{NominalDeclarationForm as Form, NominalDeclarationMember as Member};
+        use fsl_replay_engine::application::{NominalDeclarationForm as Form, NominalDeclarationMember as Member};
         use sv::declaration::TypeEnvironment;
         let owner = filament_contract_codegen::checked_function_declarations(declaring_package, acquired, selection)?;
         #[allow(unused_mut)]

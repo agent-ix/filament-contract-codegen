@@ -42,12 +42,11 @@ use fsl_replay::{
 use fsl_replay_base::{
     identity::DeclaredDomain,
     outcome::call_site_refusal::{CallSiteRefusal, ClauseName, OperationName},
-    result::SeparatingWitnessRecord,
-    result::SeparationRefusal,
+    result::{ReplaySource, SeparatingWitnessRecord, StateClauseCounterexample},
     target::{ReplayTargetMembers, RequestTargetWire},
     witness::{
-        EnvelopeSource, MalformedTranscript, ReplaySource, StateClauseCounterexample,
-        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+        EnvelopeSource, MalformedTranscript, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+        WitnessValue,
     },
 };
 use fsl_replay_spine::spine::call_site::CallSiteUnit;

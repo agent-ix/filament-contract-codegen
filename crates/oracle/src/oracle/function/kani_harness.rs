@@ -11,7 +11,7 @@ use filament_contract_model::{
     CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
 };
 use filament_exact::Presence;
-use fsl_replay_spine::application::NominalDeclaration;
+use fsl_replay_engine::application::NominalDeclaration;
 
 use super::kani_descriptor::{node_key, value_type};
 use super::owner_path::{
@@ -133,7 +133,7 @@ fn types(values: &[filament_exact::ValueType]) -> Result<String, OracleGeneratio
 /// One reachable declaration as a literal descriptor: key, qualified name, form, members and
 /// the final `node()` key `seal_union_verified` needs.
 fn declaration_descriptor(view: &NominalDeclaration) -> Result<String, OracleGenerationError> {
-    use fsl_replay_spine::application::{
+    use fsl_replay_engine::application::{
         NominalDeclarationForm as Form, NominalDeclarationMember as Member,
     };
     let mut members = Vec::with_capacity(view.members().len());
