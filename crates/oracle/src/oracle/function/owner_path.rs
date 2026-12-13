@@ -13,15 +13,15 @@ use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation};
 use filament_exact::{Meter, NodeKey, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_foundation::SourceIdentity;
+use fsl_replay_engine::application::{
+    ApplicationBeginRefusal, ApplicationEnvironment, CallableLookupRefusal, CallableSelection,
+    CheckedClosureCompilation, ClosureOwnerRefusal, NestedCallOccurrence, NestedCallSite,
+    NestedCallSiteRefusal, NominalDeclaration, NominalDeclarationMember,
+    NominalDeclarationRefusal, SelectionRefusal,
+};
 use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
 use fsl_replay_spine::{
     admitted::AdmittedRefusal,
-    application::{
-        ApplicationBeginRefusal, ApplicationEnvironment, CallableLookupRefusal, CallableSelection,
-        CheckedClosureCompilation, ClosureOwnerRefusal, NestedCallOccurrence, NestedCallSite,
-        NestedCallSiteRefusal, NominalDeclaration, NominalDeclarationMember,
-        NominalDeclarationRefusal, SelectionRefusal,
-    },
     spine::{compile::CompileUnit, DependencyInput},
 };
 
@@ -535,7 +535,7 @@ pub fn checked_composite_declarations(
     use filament_semantic_value::declaration::{
         CompositeDeclaration, CompositeShape, FieldDeclaration, UnionMemberDeclaration,
     };
-    use fsl_replay_spine::application::NominalDeclarationForm as Form;
+    use fsl_replay_engine::application::NominalDeclarationForm as Form;
     let mut declarations = Vec::with_capacity(owner.len());
     for view in owner {
         let shape = match view.form() {

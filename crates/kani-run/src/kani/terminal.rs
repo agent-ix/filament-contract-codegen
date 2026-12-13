@@ -21,10 +21,10 @@ use fsl_foundation::Code;
 use fsl_replay_base::{
     outcome::call_site_refusal::CallSiteRefusal,
     proof_result::{
-        Certification, DeclineCode, IncompleteCause, InconclusiveCause, ProofBasis,
-        ProofRefusalCause, TerminalValue, UnavailabilityCause,
+        Certification, DeclineCode, InconclusiveCause, ProofBasis, ProofRefusalCause,
+        TerminalValue, UnavailabilityCause,
     },
-    result::{DisagreementCause, ReplayResult, WitnessSettlement},
+    result::{terminal_data::IncompleteCause, DisagreementCause, ReplayResult, WitnessSettlement},
 };
 
 use crate::kani::classify::{KaniInconclusiveReason, KaniRunOutcome, ProofStrength};

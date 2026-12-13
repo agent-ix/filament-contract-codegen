@@ -24,11 +24,11 @@ use filament_exact::Origin;
 use fsl_foundation::QualifiedName;
 use fsl_package::ObligationIdentity;
 use fsl_replay_base::outcome::call_site_refusal::ClauseName;
-use fsl_replay_base::witness::StateClauseCounterexample;
 use fsl_replay_base::{
     request::ReplayPackage,
+    result::{ReplaySource, StateClauseCounterexample},
     target::{ReplayTargetMembers, RequestTargetWire},
-    witness::{EnvelopeSource, ReplaySource, WitnessPacket, WitnessValue},
+    witness::{EnvelopeSource, WitnessPacket, WitnessValue},
 };
 use fsl_replay_spine::spine::call_site::CallSiteUnit;
 use fsl_semantics::model::observation::{

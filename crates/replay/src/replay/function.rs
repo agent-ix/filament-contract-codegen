@@ -30,12 +30,12 @@ use fsl_replay_base::{
     identity::DeclaredDomain,
     outcome::{call_site_refusal::CallSiteRefusal, front_end_refusal::DependencyInputRefusal},
     request::{DependencyEntryWire, ReplayPackage as FslReplayPackage},
-    result::{DisagreementCause, EvaluatedValue, ReplayResult, WitnessSettlement},
+    result::{DisagreementCause, EvaluatedValue, ReplayResult, ReplaySource, WitnessSettlement},
     shared_wire::request_clocks::{InvalidClock, RequestClocks},
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
     witness::{
-        CanonicalAssignment, EnvelopeSource, MalformedTranscript, NoPayload, ReplaySource,
-        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+        CanonicalAssignment, EnvelopeSource, MalformedTranscript, NoPayload, WitnessEnvelope,
+        WitnessPacket, WitnessRefusal, WitnessValue,
     },
 };
 use fsl_replay_spine::spine::{

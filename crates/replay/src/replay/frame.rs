@@ -21,7 +21,7 @@ use std::{collections::BTreeMap, fmt};
 use filament_contract_model::{CheckedPackageLockV2, CheckedPackageV2, ContractSourceV1};
 use filament_exact::NodeKey;
 use filament_semantic_value::provenance::OccurrenceKey;
-use fsl_foundation::{InvalidQualifiedName, QualifiedName};
+use fsl_foundation::InvalidQualifiedName;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
     decode_replay_request, replay_frame, FrameReplayResult, ReplayRefusal, ReplayRequestWire,
@@ -29,9 +29,10 @@ use fsl_replay::{
 use fsl_replay_base::{
     bounds::ReplayLimits,
     outcome::call_site_refusal::{CallSiteRefusal, OperationName},
+    result::ReplaySource,
     target::{FrameOperation, ReplayTargetMembers, RequestTargetWire},
     witness::{
-        ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript, ReplaySource,
+        ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript,
         WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
     },
 };

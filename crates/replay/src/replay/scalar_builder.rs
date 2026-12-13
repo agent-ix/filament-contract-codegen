@@ -12,8 +12,9 @@ use fsl_replay::{
 };
 use fsl_replay_base::{
     bounds::ReplayLimits,
+    result::ReplaySource,
     target::RequestTargetWire,
-    witness::{QuantityMagnitude, ReplaySource, WitnessSlot},
+    witness::{QuantityMagnitude, WitnessSlot},
 };
 use ix_trace_rs::implements;
 
