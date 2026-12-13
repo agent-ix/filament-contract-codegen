@@ -1384,13 +1384,13 @@ fn seal_snapshot(root: &Path) -> Result<(), KaniScalarNativeError> {
 }
 
 /// The actual native result and the exact staged package paths and bytes that produced it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub type StagedNativeObservation = (Outcome<Integer>, Vec<(String, Vec<u8>)>);
 
 /// Stage the request's package, build its native observer and invoke the staged oracle once,
 /// without a Kani proof (IR-631: the observation of a falsified artifact). Returns the actual
 /// typed result and the exact package paths and bytes that were staged and executed.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn observe_staged_native_for_test(
     request: &KaniScalarNativeRequest<'_>,
 ) -> Result<StagedNativeObservation, KaniScalarNativeError> {
@@ -1416,7 +1416,7 @@ pub fn observe_staged_native_for_test(
 }
 
 // This control never constructs proof evidence or a paired receipt.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     use std::process::Command;
     validate_request(request).unwrap();

@@ -31,7 +31,7 @@ enum Frame {
     FinishUnion {
         id: CheckedNodeId,
         key: NodeKey,
-        members: Vec<filament_codegen_core::core::fsl_replay::AdmittedUnionMember>,
+        members: Vec<fsl_replay_spine::admitted::AdmittedUnionMember>,
     },
     FinishTuple {
         id: CheckedNodeId,
@@ -136,7 +136,7 @@ fn collection_parts<Body: GraphBody>(
 
 /// Resolve a root within the item's shared closure and work counter.
 pub(super) fn resolve_type<Body: GraphBody>(
-    admitted: Option<&filament_codegen_core::core::fsl_replay::AdmittedContext>,
+    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
     bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
     closure: &mut TypeClosure,

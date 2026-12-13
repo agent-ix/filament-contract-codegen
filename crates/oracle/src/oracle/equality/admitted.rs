@@ -1,12 +1,10 @@
 //! Consume the public replay facade's checker-issued nominal identities.
 
 use super::{CompositeEqualityRefusal, ItemCheckError, OracleGenerationError, TypeClosure};
-use filament_codegen_core::core::fsl_replay::{
-    AdmittedCompositeForm, AdmittedContext, AdmittedLookupRefusal,
-};
 use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm};
 use filament_exact::{EnumShape, NodeKey, ValueType};
 use filament_semantic_value::enumeration::EnumDeclaration;
+use fsl_replay_spine::admitted::{AdmittedCompositeForm, AdmittedContext, AdmittedLookupRefusal};
 
 /// Authenticated enum shape and its wire lookup recipe, retained for generation.
 #[derive(Clone)]
@@ -142,7 +140,7 @@ pub(super) struct CompositeBinding {
     pub node: CheckedNodeId,
     pub qualified: Vec<String>,
     pub form: AdmittedCompositeForm,
-    pub declaration: filament_codegen_core::core::fsl_replay::AdmittedComposite,
+    pub declaration: fsl_replay_spine::admitted::AdmittedComposite,
 }
 
 pub(super) fn composite_lookup_refusal(cause: AdmittedLookupRefusal) -> CompositeEqualityRefusal {

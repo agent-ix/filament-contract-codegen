@@ -37,7 +37,7 @@ pub mod source_map;
 pub mod requirement;
 
 // Target-owned scratch allocation shared by subsystem unit tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 pub mod composite_authority;

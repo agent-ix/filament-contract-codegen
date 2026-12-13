@@ -762,7 +762,7 @@ fn assume(body: &mut Vec<Statement>, condition: String) -> Result<(), Unsupporte
 /// original package, rendered by the production renderer with only the population maximum and the
 /// edge upper bound replaced. Storage extents and draw ranges follow the replaced bounds; nothing
 /// else about the claim or its identity input changes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn render_with_bounds(
     request: &KaniObligationRequest<'_>,
     package: &CheckedPackageV2,

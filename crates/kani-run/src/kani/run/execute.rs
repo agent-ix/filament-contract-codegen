@@ -1661,7 +1661,7 @@ fn read_file(tool: KaniTool, path: &Path) -> Result<Vec<u8>, KaniToolError> {
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod report_fixture {
     use super::*;
 
@@ -1696,10 +1696,10 @@ mod report_fixture {
 
 #[cfg(test)]
 fn assert_cancelled_terminal(
-    terminal: &filament_codegen_core::core::fsl_replay::TerminalValue,
+    terminal: &fsl_replay_base::proof_result::TerminalValue,
     expected: filament_exact::CancelCause,
 ) {
-    let Some(filament_codegen_core::core::fsl_replay::IncompleteCause::Cancelled { source }) =
+    let Some(fsl_replay_base::proof_result::IncompleteCause::Cancelled { source }) =
         terminal.incomplete_cause()
     else {
         panic!("terminal value retains the cancelled cause");
@@ -2081,7 +2081,7 @@ pub mod refinement;
 #[cfg(test)]
 mod two_phase_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod batch_tests {
     use filament_contract_ir::kani::KaniOutcomeKind;
     use ix_trace_rs::trace;

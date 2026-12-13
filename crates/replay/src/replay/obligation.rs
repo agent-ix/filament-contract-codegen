@@ -8,7 +8,7 @@ use std::fmt;
 use filament_exact::{Identifier, NodeKey};
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_package::ObligationIdentity;
-use fsl_replay::OperationSite;
+use fsl_replay_spine::spine::call_site::OperationSite;
 
 use crate::kani::{
     abi::KaniPrimitiveType,

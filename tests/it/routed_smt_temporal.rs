@@ -6,17 +6,40 @@ use std::{
     time::Duration,
 };
 
-use filament_exact::ScalarLimits;
-use fsl_eval::simulation::model::ExpansionLimits;
-use fsl_foundation::budget::OutputAdmissionLimits;
-use fsl_model_intake::ModelPackageInput;
-use fsl_replay::spine::{self, DependencyInput, ParseRequest};
-use fsl_replay::{
-    BackendId, CertificateCheckLimits, CertificateRequest, CheckItem, CheckedSubject, DomainKey,
-    DomainKind, FiniteBound, ProofBound, ProofFormat, RefutedQuery, RequestIndex,
-    SmtEncodingLimits, SmtProofOutcome, SpineLimits, SubjectBinding, SubjectPackage,
-    SubjectRunLimits, TerminalRecord, TerminalValue,
+use filament_checked::key::DeclarationKey;
+use filament_exact::{Cancel, NodeKey, PathSegment, ScalarLimits};
+use filament_semantic_value::bound::DomainKey;
+use fsl_eval::{
+    simulation::model::ExpansionLimits,
+    smt::{SmtEncodingLimits, SmtQueryKind},
 };
+use fsl_foundation::{
+    backend::BackendId,
+    bound::{DomainKind, FiniteBound, ProofBound},
+    budget::OutputAdmissionLimits,
+    request_index::RequestIndex,
+    source::SourceIdentity,
+};
+use fsl_model_intake::ModelPackageInput;
+use fsl_replay::{encode_smt_query, settle::TerminalRecordCrossCheck};
+use fsl_replay_base::{
+    certificate::{
+        closure::vocabulary::CertificateRequest,
+        subject::vocabulary::{CheckedSubject, SubjectBinding, SubjectPackage, SubjectRunLimits},
+    },
+    limits::{spine_limits::SpineLimits, CertificateCheckLimits},
+    model_check::{identity::node_occurrence, item::CheckItem},
+    proof_result::{
+        certificate_rule::CertificateRule, Certification, CrossCheck, CrossCheckRun,
+        CrossCheckVerdict, InconclusiveCause, ProofBasis, RecordedWarningView, TerminalRecord,
+        TerminalValue,
+    },
+};
+use fsl_replay_certificate_check::certificate::{
+    settlement::ModelCheckSettlementError,
+    smt::{ProofFormat, RefutedQuery, SmtProofBasis, SmtProofCertificate, SmtProofOutcome},
+};
+use fsl_replay_spine::spine::{self, DependencyInput, ParseRequest};
 use ix_trace_rs::trace;
 
 use super::{
@@ -33,7 +56,7 @@ fn output_owner() -> OutputAdmission {
     })
 }
 
-fn assert_uncertified_proof(actual: &TerminalValue, expected_basis: fsl_replay::ProofBasis) {
+fn assert_uncertified_proof(actual: &TerminalValue, expected_basis: ProofBasis) {
     assert_eq!(
         actual.category(),
         filament_semantic_value::catalog::Category::Success
@@ -41,7 +64,7 @@ fn assert_uncertified_proof(actual: &TerminalValue, expected_basis: fsl_replay::
     assert_eq!(actual.proof_basis(), Some(&expected_basis));
     assert_eq!(
         actual.certification(),
-        Some(fsl_replay::Certification::Uncertified)
+        Some(Certification::Uncertified)
     );
 }
 
@@ -51,7 +74,7 @@ fn assert_same_proof(actual: &TerminalValue, expected: &TerminalValue) {
     assert_eq!(actual.certification(), expected.certification());
 }
 
-fn query(kind: fsl_replay::SmtQueryKind, response: &[u8]) -> TemporalProofQuery {
+fn query(kind: SmtQueryKind, response: &[u8]) -> TemporalProofQuery {
     TemporalProofQuery::new(
         kind,
         NonZeroU64::MIN,
@@ -83,16 +106,16 @@ fn query(kind: fsl_replay::SmtQueryKind, response: &[u8]) -> TemporalProofQuery 
 #[trace("TC-041", "FR-030-AC-19", "FR-045-AC-3", "FR-290-AC-21")]
 #[test]
 fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
-    let kind = fsl_replay::SmtQueryKind::Unrolling { depth: 3 };
+    let kind = SmtQueryKind::Unrolling { depth: 3 };
     let query = query(kind, b"unsat\n");
     let query_bytes = query.query_bytes().to_vec();
     let outcome = SmtProofOutcome {
-        basis: fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        basis: SmtProofBasis::BoundedComplete { depth: 3 },
         certificate: None,
     };
     let stop = fsl_eval::simulation::ExpansionStop::allocation(113);
     let cross_check = super::super::z3::Z3CrossCheckResult {
-        run: fsl_replay::CrossCheckRun::Absent {
+        run: CrossCheckRun::Absent {
             tool: "z3".to_owned(),
         },
         queries: Vec::new(),
@@ -102,7 +125,7 @@ fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
         outcome.clone(),
         vec![query],
         cross_check,
-        Err(fsl_replay::ModelCheckSettlementError::NativeConstruction(
+        Err(ModelCheckSettlementError::NativeConstruction(
             stop,
         )),
     )
@@ -123,7 +146,7 @@ fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
     assert_eq!(queries[0].query_bytes(), query_bytes);
     assert_eq!(
         cross_check.run,
-        fsl_replay::CrossCheckRun::Absent {
+        CrossCheckRun::Absent {
             tool: "z3".to_owned()
         }
     );
@@ -132,20 +155,20 @@ fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
 #[trace("TC-041", "FR-030-AC-19", "FSpec-FR-127-AC-14")]
 #[test]
 fn bounded_complete_outcome_keeps_fsl_query_and_captured_proof() {
-    let kind = fsl_replay::SmtQueryKind::Unrolling { depth: 3 };
+    let kind = SmtQueryKind::Unrolling { depth: 3 };
     let query_bytes = b"(query unrolling)";
     let proof_bytes = b"(step t0 (cl) :rule hole)";
     let run = query(kind, b"unsat\n((step t0 (cl) :rule hole))\n");
     let outcome = map_proof_outcome(
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 3 },
         &[run],
     )
     .expect("a completed Unsat proof maps to an FSL proof outcome");
     assert_eq!(
         outcome,
-        fsl_replay::SmtProofOutcome {
-            basis: fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
-            certificate: Some(fsl_replay::SmtProofCertificate::BoundedComplete {
+        SmtProofOutcome {
+            basis: SmtProofBasis::BoundedComplete { depth: 3 },
+            certificate: Some(SmtProofCertificate::BoundedComplete {
                 format: ProofFormat::Alethe,
                 unrolling: RefutedQuery {
                     query: query_bytes.to_vec(),
@@ -159,18 +182,18 @@ fn bounded_complete_outcome_keeps_fsl_query_and_captured_proof() {
 #[trace("TC-041", "FR-030-AC-19", "FSpec-FR-127-AC-14")]
 #[test]
 fn induction_requires_both_unsat_query_roles_and_preserves_order() {
-    let basis = fsl_replay::SmtProofBasis::Inductive { depth: 1 };
+    let basis = SmtProofBasis::Inductive { depth: 1 };
     let base = query(
-        fsl_replay::SmtQueryKind::InductionBase { depth: 1 },
+        SmtQueryKind::InductionBase { depth: 1 },
         b"unsat\n((step base-proof (cl) :rule hole))\n",
     );
     let step = query(
-        fsl_replay::SmtQueryKind::InductionStep { depth: 1 },
+        SmtQueryKind::InductionStep { depth: 1 },
         b"unsat\n((step step-proof (cl) :rule hole))\n",
     );
     let outcome =
         map_proof_outcome(basis, &[base, step]).expect("the base and step proofs map together");
-    let Some(fsl_replay::SmtProofCertificate::Inductive { base, step, .. }) = outcome.certificate
+    let Some(SmtProofCertificate::Inductive { base, step, .. }) = outcome.certificate
     else {
         panic!("induction must retain both proof parts");
     };
@@ -180,11 +203,11 @@ fn induction_requires_both_unsat_query_roles_and_preserves_order() {
     assert!(step.proof.starts_with(b"(step step-proof"));
 
     let base = query(
-        fsl_replay::SmtQueryKind::InductionBase { depth: 1 },
+        SmtQueryKind::InductionBase { depth: 1 },
         b"unsat\n((step base-proof (cl) :rule hole))\n",
     );
     let step_sat = query(
-        fsl_replay::SmtQueryKind::InductionStep { depth: 1 },
+        SmtQueryKind::InductionStep { depth: 1 },
         b"sat\n",
     );
     assert!(map_proof_outcome(basis, &[base, step_sat]).is_none());
@@ -193,10 +216,10 @@ fn induction_requires_both_unsat_query_roles_and_preserves_order() {
 #[trace("TC-041", "FR-030-AC-19", "FSpec-FR-127-AC-14")]
 #[test]
 fn proof_mode_without_certificate_maps_to_uncertified_outcome() {
-    let kind = fsl_replay::SmtQueryKind::Unrolling { depth: 3 };
+    let kind = SmtQueryKind::Unrolling { depth: 3 };
     let run = query(kind, b"unsat\n");
     let outcome = map_proof_outcome(
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 3 },
         &[run],
     )
     .expect("a completed Unsat response remains an FSL outcome");
@@ -205,7 +228,7 @@ fn proof_mode_without_certificate_maps_to_uncertified_outcome() {
     let malformed = query(kind, b"unsat\n((step t0 (cl) :rule hole))\n(extra)\n");
     assert_eq!(malformed.status(), SolverStatus::MalformedResponse);
     assert!(map_proof_outcome(
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 3 },
         &[malformed]
     )
     .is_none());
@@ -214,8 +237,8 @@ fn proof_mode_without_certificate_maps_to_uncertified_outcome() {
 struct TemporalRequestFixture {
     checked: spine::CheckedUnit,
     packages: ModelPackageInput,
-    snapshots: BTreeMap<fsl_replay::DocumentRef, Vec<u8>>,
-    initial: Vec<fsl_replay::DocumentRef>,
+    snapshots: BTreeMap<fsl_semantics::model::observation::DocumentRef, Vec<u8>>,
+    initial: Vec<fsl_semantics::model::observation::DocumentRef>,
     claim: filament_semantic_value::provenance::OccurrenceKey,
 }
 
@@ -305,8 +328,8 @@ impl TemporalRequestFixture {
                    always[0,3] holds(true)\n\
                  }}\n"
         );
-        let source_identity = fsl_replay::SourceIdentity::new("test", "temporal-smt");
-        let cancel = fsl_replay::Cancel::new();
+        let source_identity = SourceIdentity::new("test", "temporal-smt");
+        let cancel = Cancel::new();
         let limits = SpineLimits::default();
         let parsed = spine::parse(
             &ParseRequest {
@@ -324,7 +347,7 @@ impl TemporalRequestFixture {
         let admitted = spine::select(&parsed, &packages, limits.model, &cancel)
             .expect("the FSL model package admits")
             .into_value();
-        let checked = spine::check(
+        let checked = spine::check::<fsl_package::UseEmissionBudget>(
             spine::CheckSubject {
                 parsed: &parsed,
                 execution_points: None,
@@ -339,7 +362,7 @@ impl TemporalRequestFixture {
         )
         .expect("the FSL temporal item checks")
         .into_value();
-        let initial_ref = fsl_replay::DocumentRef {
+        let initial_ref = fsl_semantics::model::observation::DocumentRef {
             authority: "test".to_owned(),
             identity: "s0".to_owned(),
         };
@@ -361,10 +384,10 @@ impl TemporalRequestFixture {
         })
         .to_string()
         .into_bytes();
-        let [clause] = checked.package().graph().temporal_clauses() else {
+        let [clause] = checked.package().checked().temporal_clauses() else {
             panic!("the fixture contains one temporal clause")
         };
-        let claim = fsl_replay::node_occurrence(clause);
+        let claim = node_occurrence(clause);
         Self {
             checked,
             packages,
@@ -385,7 +408,7 @@ impl TemporalRequestFixture {
                 snapshots: &self.snapshots,
                 initial: self.initial.clone(),
                 universes: vec![fsl_eval::simulation::model::PopulationUniverse {
-                    population: fsl_replay::DeclarationKey {
+                    population: DeclarationKey {
                         package: "test/temporal-smt".to_owned(),
                         node: "ix://test/temporal-smt/gadgets".to_owned(),
                     },
@@ -415,12 +438,12 @@ impl TemporalRequestFixture {
             },
             proof_bounds: vec![ProofBound::new(
                 DomainKey::Node {
-                    node: fsl_replay::NodeKey::new(
+                    node: NodeKey::new(
                         "test/temporal-smt",
                         vec![
-                            fsl_replay::PathSegment::Text("relation".to_owned()),
-                            fsl_replay::PathSegment::Text("population".to_owned()),
-                            fsl_replay::PathSegment::Text(
+                            PathSegment::Text("relation".to_owned()),
+                            PathSegment::Text("population".to_owned()),
+                            PathSegment::Text(
                                 "ix://test/temporal-smt/gadgets".to_owned(),
                             ),
                         ],
@@ -444,6 +467,7 @@ impl TemporalRequestFixture {
     ) -> CertificateRequest<'a> {
         CertificateRequest {
             subject,
+            package_provision: Ok(None),
             temporal_clock_selections: &[],
             item,
             smt_encoding: SmtEncodingLimits::default(),
@@ -495,23 +519,23 @@ fn completed_process(request: ProcessRequest, stdout: &[u8]) -> ProcessRun {
 fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proof() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request();
-    let expected_query = fsl_replay::encode_smt_query(
+    let expected_query = encode_smt_query(
         &request.subject,
         request.item,
-        fsl_replay::SmtQueryKind::Unrolling { depth: 3 },
+        SmtQueryKind::Unrolling { depth: 3 },
         &request.smt_encoding,
     )
     .expect("the FSL clause has a canonical temporal query");
     let result = run_and_settle_temporal_smt_proof(
         &request,
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 3 },
         PathBuf::from("/bin/sh").as_path(),
         &fake_solver_script("unsat\\n"),
         None,
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &fsl_replay::Cancel::new(),
+        &Cancel::new(),
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {
@@ -520,7 +544,7 @@ fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proo
     assert_eq!(settlement.queries.len(), 1);
     assert_eq!(
         settlement.queries[0].kind(),
-        fsl_replay::SmtQueryKind::Unrolling { depth: 3 }
+        SmtQueryKind::Unrolling { depth: 3 }
     );
     assert!(settlement
         .queries
@@ -534,11 +558,11 @@ fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proo
     );
     assert!(matches!(
         settlement.fsl_settlement.cross_check(),
-        Some(fsl_replay::CrossCheckRun::Absent { tool }) if tool == "z3"
+        Some(CrossCheckRun::Absent { tool }) if tool == "z3"
     ));
     assert_uncertified_proof(
         settlement.terminal(),
-        fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
+        ProofBasis::BoundedComplete { depth: 3 },
     );
 }
 
@@ -547,10 +571,10 @@ fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proo
 fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request();
-    let expected_query = fsl_replay::encode_smt_query(
+    let expected_query = encode_smt_query(
         &request.subject,
         request.item,
-        fsl_replay::SmtQueryKind::Unrolling { depth: 3 },
+        SmtQueryKind::Unrolling { depth: 3 },
         &request.smt_encoding,
     )
     .expect("the FSL clause has a canonical temporal query");
@@ -558,14 +582,14 @@ fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
     limits.memory_bytes = Some(NonZeroU64::new(1024).expect("positive memory cap"));
     let result = super::run_and_settle_temporal_smt_proof_with(
         &request,
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 3 },
         PathBuf::from("/test/cvc5").as_path(),
         &[],
         None,
         limits,
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &fsl_replay::Cancel::new(),
+        &Cancel::new(),
         |process_request| {
             Ok(ProcessRun {
                 executable: process_request.executable,
@@ -595,7 +619,7 @@ fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
     assert!(queries[0].proof_bytes().is_none());
     assert_eq!(
         cross_check.run,
-        fsl_replay::CrossCheckRun::Absent {
+        CrossCheckRun::Absent {
             tool: "z3".to_owned()
         }
     );
@@ -615,14 +639,14 @@ fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
     let mut invocations = Vec::new();
     let result = super::run_and_settle_temporal_smt_proof_with(
         &request,
-        fsl_replay::SmtProofBasis::Inductive { depth: 1 },
+        SmtProofBasis::Inductive { depth: 1 },
         PathBuf::from("/test/cvc5").as_path(),
         &[],
         Some(&z3_selection),
         limits,
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &fsl_replay::Cancel::new(),
+        &Cancel::new(),
         |process_request| {
             invocations.push((
                 process_request.executable.clone(),
@@ -658,8 +682,8 @@ fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
     }));
     assert!(matches!(
         settlement.cross_check.run,
-        fsl_replay::CrossCheckRun::Ran(fsl_replay::CrossCheck {
-            verdict: fsl_replay::CrossCheckVerdict::Proved,
+        CrossCheckRun::Ran(CrossCheck {
+            verdict: CrossCheckVerdict::Proved,
             ..
         })
     ));
@@ -669,7 +693,7 @@ fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
     );
     assert_uncertified_proof(
         settlement.terminal(),
-        fsl_replay::ProofBasis::Inductive { depth: 1 },
+        ProofBasis::Inductive { depth: 1 },
     );
     assert_eq!(invocations.len(), 4);
     for (index, (cvc5, z3)) in settlement
@@ -701,19 +725,19 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
     };
 
     for (z3_output, expected_verdict) in [
-        (b"unsat\n".as_slice(), fsl_replay::CrossCheckVerdict::Proved),
-        (b"sat\n".as_slice(), fsl_replay::CrossCheckVerdict::Refuted),
+        (b"unsat\n".as_slice(), CrossCheckVerdict::Proved),
+        (b"sat\n".as_slice(), CrossCheckVerdict::Refuted),
     ] {
         let result = super::run_and_settle_temporal_smt_proof_with(
             &request,
-            fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            SmtProofBasis::BoundedComplete { depth: 3 },
             PathBuf::from("/test/cvc5").as_path(),
             &[],
             Some(&z3_selection),
             process_limits(),
             &CertificateCheckLimits::default(),
             &mut output_owner(),
-            &fsl_replay::Cancel::new(),
+            &Cancel::new(),
             |request| {
                 let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
                     z3_output
@@ -729,7 +753,7 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         };
         assert!(matches!(
             &settlement.cross_check.run,
-            fsl_replay::CrossCheckRun::Ran(check)
+            CrossCheckRun::Ran(check)
                 if check.tool == "z3" && check.verdict == expected_verdict
         ));
         assert_eq!(
@@ -744,21 +768,21 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         )
         .expect("FSL's FR-290 table settles the cross-check beside its proof");
         match expected_verdict {
-            fsl_replay::CrossCheckVerdict::Proved => assert_uncertified_proof(
+            CrossCheckVerdict::Proved => assert_uncertified_proof(
                 record.value(),
-                fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
+                ProofBasis::BoundedComplete { depth: 3 },
             ),
-            fsl_replay::CrossCheckVerdict::Refuted => assert!(matches!(
+            CrossCheckVerdict::Refuted => assert!(matches!(
                 record.value(),
                 TerminalValue::Inconclusive(
-                    fsl_replay::InconclusiveCause::CrossCheckDisagreement {
+                    InconclusiveCause::CrossCheckDisagreement {
                         tool,
-                        primary: fsl_replay::CrossCheckVerdict::Proved,
-                        cross_check: fsl_replay::CrossCheckVerdict::Refuted,
+                        primary: CrossCheckVerdict::Proved,
+                        cross_check: CrossCheckVerdict::Refuted,
                     }
                 ) if tool == "z3"
             )),
-            fsl_replay::CrossCheckVerdict::Inconclusive => {
+            CrossCheckVerdict::Inconclusive => {
                 panic!("the table has no inconclusive Z3 response")
             }
         }
@@ -766,14 +790,14 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
 
     let result = super::run_and_settle_temporal_smt_proof_with(
         &request,
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 3 },
         PathBuf::from("/test/cvc5").as_path(),
         &[],
         None,
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &fsl_replay::Cancel::new(),
+        &Cancel::new(),
         |request| Ok(completed_process(request, b"unsat\n")),
     )
     .expect("the missing optional Z3 input remains a settled proof");
@@ -782,7 +806,7 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
     };
     assert_eq!(
         settlement.cross_check.run,
-        fsl_replay::CrossCheckRun::Absent {
+        CrossCheckRun::Absent {
             tool: "z3".to_owned()
         }
     );
@@ -798,11 +822,11 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
     .expect("FSL preserves the proof when its optional cross-check is absent");
     assert!(matches!(
         record.cross_check_warning(),
-        Some(fsl_replay::RecordedWarningView::CrossCheckAbsent { tool }) if tool == "z3"
+        Some(RecordedWarningView::CrossCheckAbsent { tool }) if tool == "z3"
     ));
     assert_uncertified_proof(
         record.value(),
-        fsl_replay::ProofBasis::BoundedComplete { depth: 3 },
+        ProofBasis::BoundedComplete { depth: 3 },
     );
 }
 
@@ -825,18 +849,18 @@ fn temporal_route_certificate_rejection_survives_z3_agreement_and_disagreement()
         (
             b"sat\n".as_slice(),
             SolverStatus::Sat,
-            fsl_replay::CrossCheckVerdict::Refuted,
+            CrossCheckVerdict::Refuted,
         ),
         (
             b"unsat\n".as_slice(),
             SolverStatus::Unsat,
-            fsl_replay::CrossCheckVerdict::Proved,
+            CrossCheckVerdict::Proved,
         ),
     ];
     for (z3_stdout, expected_status, expected_verdict) in z3_cases {
         let result = super::run_and_settle_temporal_smt_proof_with(
             &request,
-            fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+            SmtProofBasis::BoundedComplete { depth: 3 },
             PathBuf::from("/test/cvc5").as_path(),
             &[
                 OsString::from("--dump-proofs"),
@@ -846,7 +870,7 @@ fn temporal_route_certificate_rejection_survives_z3_agreement_and_disagreement()
             process_limits(),
             &CertificateCheckLimits::default(),
             &mut output_owner(),
-            &fsl_replay::Cancel::new(),
+            &Cancel::new(),
             |request| {
                 let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
                     z3_stdout
@@ -865,14 +889,14 @@ fn temporal_route_certificate_rejection_survives_z3_agreement_and_disagreement()
         assert_eq!(settlement.queries[0].status(), SolverStatus::Unsat);
         assert!(matches!(
             settlement.terminal(),
-            &TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
-                rule: fsl_replay::CertificateRule::NotRefutation,
+            &TerminalValue::Inconclusive(InconclusiveCause::CertificateRejected {
+                rule: CertificateRule::NotRefutation,
                 ..
             })
         ));
         assert!(matches!(
             &settlement.cross_check.run,
-            fsl_replay::CrossCheckRun::Ran(check)
+            CrossCheckRun::Ran(check)
                 if check.verdict == expected_verdict
         ));
         assert_eq!(settlement.cross_check.queries.len(), 1);
@@ -895,14 +919,14 @@ fn temporal_sat_without_model_replay_remains_nonproof_evidence() {
     };
     let result = super::run_and_settle_temporal_smt_proof_with(
         &request,
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 3 },
         PathBuf::from("/test/cvc5").as_path(),
         &[],
         Some(&z3_selection),
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &fsl_replay::Cancel::new(),
+        &Cancel::new(),
         |request| {
             let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
                 b"sat\n".as_slice()
@@ -926,8 +950,8 @@ fn temporal_sat_without_model_replay_remains_nonproof_evidence() {
     assert_eq!(queries[0].status(), SolverStatus::Sat);
     assert!(matches!(
         cross_check.run,
-        fsl_replay::CrossCheckRun::Ran(check)
-            if check.verdict == fsl_replay::CrossCheckVerdict::Refuted
+        CrossCheckRun::Ran(check)
+            if check.verdict == CrossCheckVerdict::Refuted
     ));
 }
 
@@ -936,23 +960,23 @@ fn temporal_sat_without_model_replay_remains_nonproof_evidence() {
 fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request_with_item(fixture.subject(), CheckItem::DeadlockFreedom);
-    let expected_query = fsl_replay::encode_smt_query(
+    let expected_query = encode_smt_query(
         &request.subject,
         request.item,
-        fsl_replay::SmtQueryKind::InductionBase { depth: 1 },
+        SmtQueryKind::InductionBase { depth: 1 },
         &request.smt_encoding,
     )
     .expect("the bounded FSL clause has a canonical query");
     let result = run_and_settle_temporal_smt_proof(
         &request,
-        fsl_replay::SmtProofBasis::Inductive { depth: 1 },
+        SmtProofBasis::Inductive { depth: 1 },
         PathBuf::from("/bin/sh").as_path(),
         &fake_solver_script("unsat\\n"),
         None,
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &fsl_replay::Cancel::new(),
+        &Cancel::new(),
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {
@@ -964,7 +988,7 @@ fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified(
     assert!(settlement.outcome.certificate.is_none());
     assert_uncertified_proof(
         settlement.terminal(),
-        fsl_replay::ProofBasis::Inductive { depth: 1 },
+        ProofBasis::Inductive { depth: 1 },
     );
 }
 
@@ -975,14 +999,14 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
     let request = fixture.request();
     let result = run_and_settle_temporal_smt_proof(
         &request,
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 3 },
         PathBuf::from("/bin/sh").as_path(),
         &fake_solver_script("unsat\\n((step t0 (cl (= x x)) :rule poly_simp))\\n"),
         None,
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &fsl_replay::Cancel::new(),
+        &Cancel::new(),
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {
@@ -995,13 +1019,13 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         .all(|query| query.proof_bytes().is_some()));
     assert!(matches!(
         settlement.terminal(),
-        &TerminalValue::Inconclusive(fsl_replay::InconclusiveCause::CertificateRejected {
-            rule: fsl_replay::CertificateRule::NotRefutation,
+        &TerminalValue::Inconclusive(InconclusiveCause::CertificateRejected {
+            rule: CertificateRule::NotRefutation,
             ..
         })
     ));
     assert_eq!(
         settlement.outcome.basis,
-        fsl_replay::SmtProofBasis::BoundedComplete { depth: 3 }
+        SmtProofBasis::BoundedComplete { depth: 3 }
     );
 }

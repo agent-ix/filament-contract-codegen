@@ -29,8 +29,9 @@ use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound};
 use fsl_foundation::budget::OutputAdmission;
 use fsl_replay::{
     CompositeEvidence, CompositeIdentity, EqualityOutcome, FalsifiedParity,
-    NativeParityObservation, Refinement, TerminalValue, VerifiedShadow, WitnessValue,
+    NativeParityObservation, Refinement, VerifiedShadow,
 };
+use fsl_replay_base::{proof_result::TerminalValue, witness::WitnessValue};
 
 use super::{
     composite_artifact::AuthenticatedCompositeArtifact,

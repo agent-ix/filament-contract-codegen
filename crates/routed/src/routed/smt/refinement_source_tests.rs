@@ -16,7 +16,7 @@ use crate::replay::{
 };
 use filament_exact::NodeKey;
 use filament_exact::{Cancel, ScalarLimits};
-use fsl_foundation::SourceIdentity;
+use fsl_foundation::{ident::PopulationName, SourceIdentity};
 use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -228,7 +228,7 @@ fn with_source_request<T>(
             vec![initial],
             vec![RefinementUniverse::for_population(
                 package,
-                "objects",
+                &PopulationName::decode("objects".to_owned()),
                 vec!["only".to_owned()],
             )],
             1_000_000,

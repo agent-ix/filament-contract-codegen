@@ -1214,8 +1214,11 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
         packet.occurrence_key.as_ref()
     );
     assert_eq!(request.wire().backend, packet.backend.as_deref().unwrap());
-    let readback = ReplayRequest::decode(request.wire().clone(), ReplayLimits::default())
-        .expect("the packet-backed request has a typed FSL readback");
+    let readback = fsl_replay_certificate_check::request::decoder::decode(
+        request.wire().clone(),
+        ReplayLimits::default(),
+    )
+    .expect("the packet-backed request has a typed FSL readback");
     assert_eq!(
         readback
             .replay_target()
@@ -1396,8 +1399,11 @@ fn tc_035_original_composite_packets_bind_distinct_real_occurrences() {
                 100_000,
             )
             .expect("the matching independently produced packet is accepted");
-        let readback = ReplayRequest::decode(request.wire().clone(), ReplayLimits::default())
-            .expect("FSL reads the packet-backed occurrence");
+        let readback = fsl_replay_certificate_check::request::decoder::decode(
+            request.wire().clone(),
+            ReplayLimits::default(),
+        )
+        .expect("FSL reads the packet-backed occurrence");
         assert_eq!(
             readback
                 .replay_target()

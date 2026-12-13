@@ -5,9 +5,10 @@
 // Implements: FR-033-AC-9, FR-029-AC-28
 
 use fsl_replay::{
-    CompositeIdentity, CompositeParityReport, CompositeParityResult, TerminalValue,
-    VerifiedShadowReport, VerifiedShadowResult,
+    CompositeIdentity, CompositeParityReport, CompositeParityResult, VerifiedShadowReport,
+    VerifiedShadowResult,
 };
+use fsl_replay_base::proof_result::TerminalValue;
 
 /// A composite report could not be tied to the claim actually sent to FSL.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

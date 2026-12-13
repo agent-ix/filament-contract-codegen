@@ -9,16 +9,18 @@ use ix_trace_rs::implements;
 #[cfg(test)]
 extern crate self as filament_contract_codegen;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "../tests/common/empty_model_packages.rs"]
-mod model_packages_support;
+/// Shared package-input fixture helpers for unit and downstream test-support builds.
+pub mod model_packages_support;
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use model_packages_support::empty_model_packages;
+#[cfg(any(test, feature = "test-support"))]
+pub use model_packages_support::empty_model_packages;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "../tests/checked_package_support/evidence.rs"]
-pub(crate) mod checked_package_evidence;
+/// Checked-package evidence fixtures for unit and downstream test-support builds.
+pub mod checked_package_evidence;
 
 // Private integration control needs internal generation and execution in the library test binary.
 #[cfg(test)]
@@ -49,6 +51,8 @@ pub use filament_codegen_core::publication;
 /// Kani harness generation, execution, and output reading.
 pub mod kani {
     pub use filament_codegen_kani_gen::kani::{abi, census, generate, identity, tractability};
+    #[cfg(any(test, feature = "test-support"))]
+    pub use filament_codegen_kani_run::kani::test_support;
     pub use filament_codegen_kani_run::kani::{classify, output, run, terminal};
 }
 // The oracle subsystem and its canonical operation catalog path.
@@ -64,8 +68,8 @@ pub use routed::smt;
 // One caller-owned default parser context for this process entry point.
 
 /// Returns the explicit four-label invocation reference shared by test fixtures.
-#[cfg(test)]
-pub(crate) fn test_invocation_ref() -> crate::replay::InvocationDocumentRef {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_invocation_ref() -> crate::replay::InvocationDocumentRef {
     crate::replay::InvocationDocumentRef {
         authority: "agent-ix".to_owned(),
         identity: "test:invocation-document".to_owned(),
@@ -75,8 +79,8 @@ pub(crate) fn test_invocation_ref() -> crate::replay::InvocationDocumentRef {
 }
 
 /// Builds the invocation and pre-snapshot inputs used by function replay unit fixtures.
-#[cfg(test)]
-pub(crate) fn function_source_observation(
+#[cfg(any(test, feature = "test-support"))]
+pub fn function_source_observation(
     invocation: &crate::replay::InvocationDocumentRef,
     identity: filament_semantic_value::value_path::ObservationIdentity,
 ) -> FunctionSourceObservation {

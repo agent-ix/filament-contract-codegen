@@ -34,7 +34,7 @@ mod collection_operation;
 
 use std::collections::BTreeSet;
 
-use fsl_replay::WitnessValue;
+use fsl_replay_base::witness::WitnessValue;
 
 use crate::kani::{
     abi::{KaniBindingRole, KaniPrimitiveType},

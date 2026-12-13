@@ -742,7 +742,10 @@ fn replay_collection_function(
         },
     );
     replay(fsl_replay::ReplayJob::new(
-        fsl_replay::ReplayRequest::decode(request, ReplayLimits::default()),
+        fsl_replay_certificate_check::request::decoder::decode(
+            request,
+            ReplayLimits::default(),
+        ),
         &packages,
         ReplayLimits::default(),
         &mut output_owner,

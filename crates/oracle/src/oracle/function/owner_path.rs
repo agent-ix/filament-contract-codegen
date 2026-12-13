@@ -5,13 +5,7 @@ use fsl_semantics::library::LibraryName;
 use fsl_semantics_model::model::normalize::ModelRefusal;
 use ix_trace_rs::implements;
 
-use filament_codegen_core::core::fsl_replay::{
-    acquire_checked_closure, AdmittedRefusal, ApplicationBeginRefusal, ApplicationEnvironment,
-    CallableLookupRefusal, CallableSelection, CheckedClosureCompilation, ClosureOwnerRefusal,
-    CompileUnit, DependencyInput, NestedCallOccurrence, NestedCallSite, NestedCallSiteRefusal,
-    NominalDeclaration, NominalDeclarationMember, NominalDeclarationRefusal, ReplayLimits,
-    SelectionRefusal, StageLimits,
-};
+use filament_codegen_core::core::fsl_replay::acquire_checked_closure;
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageV2, ContractSourceKeyV1,
 };
@@ -19,6 +13,17 @@ use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation};
 use filament_exact::{Meter, NodeKey, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_foundation::SourceIdentity;
+use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
+use fsl_replay_spine::{
+    admitted::AdmittedRefusal,
+    application::{
+        ApplicationBeginRefusal, ApplicationEnvironment, CallableLookupRefusal, CallableSelection,
+        CheckedClosureCompilation, ClosureOwnerRefusal, NestedCallOccurrence, NestedCallSite,
+        NestedCallSiteRefusal, NominalDeclaration, NominalDeclarationMember,
+        NominalDeclarationRefusal, SelectionRefusal,
+    },
+    spine::{compile::CompileUnit, DependencyInput},
+};
 
 use super::ExactFunctionRefusal;
 
@@ -527,10 +532,10 @@ pub fn acquire_checked_source(
 pub fn checked_composite_declarations(
     owner: &[NominalDeclaration],
 ) -> Result<Vec<filament_semantic_value::declaration::CompositeDeclaration>, CheckedFunctionError> {
-    use filament_codegen_core::core::fsl_replay::NominalDeclarationForm as Form;
     use filament_semantic_value::declaration::{
         CompositeDeclaration, CompositeShape, FieldDeclaration, UnionMemberDeclaration,
     };
+    use fsl_replay_spine::application::NominalDeclarationForm as Form;
     let mut declarations = Vec::with_capacity(owner.len());
     for view in owner {
         let shape = match view.form() {
@@ -649,17 +654,17 @@ mod tests {
     #[test]
     fn package_bytes_carry_requirement_items_and_equal_the_fsl_closure_bytes() {
         let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
-            filament_codegen_core::core::fsl_replay::CompileRequest::new(
-            filament_codegen_core::core::fsl_replay::CompileUnit {
+            fsl_replay_spine::spine::compile::CompileRequest::new(
+            fsl_replay_spine::spine::compile::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "bytes.native"),
                 package_name: "bytes".to_owned(),
                 path: "bytes.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction t using v(x: Int[0, 9]): Int[0, 10] pure { x + 1 }\n",
             },
             &fsl_model_intake::ModelPackageInput::new(),
-            &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
-            filament_codegen_core::core::fsl_replay::StageLimits::default(),
-            filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+            &fsl_replay_spine::spine::DependencyInput::default(),
+            fsl_replay_base::limits::spine_limits::StageLimits::default(),
+            fsl_replay_base::bounds::ReplayLimits::default(),
             )
         )
         .expect("the one-operation package compiles");
@@ -826,14 +831,13 @@ mod tests {
             "import \"test/function-library\" as lib;\n",
             "function caller using v(x: Integer): Integer pure { lib::imported(x) }\n",
         );
-        let dependencies =
-            DependencyInput::new([filament_codegen_core::core::fsl_replay::SuppliedLibrary {
-                identity: "test/function-library".to_owned(),
-                source: library_source,
-                path: "function-library.native".to_owned(),
-                bytes: LIBRARY_SOURCE.as_bytes().to_vec(),
-            }])
-            .expect("one authentic supplied library");
+        let dependencies = DependencyInput::new([fsl_replay_spine::spine::SuppliedLibrary {
+            identity: "test/function-library".to_owned(),
+            source: library_source,
+            path: "function-library.native".to_owned(),
+            bytes: LIBRARY_SOURCE.as_bytes().to_vec(),
+        }])
+        .expect("one authentic supplied library");
         let unit_compiled = acquire_checked_closure(
             CompileUnit {
                 source: identity(),

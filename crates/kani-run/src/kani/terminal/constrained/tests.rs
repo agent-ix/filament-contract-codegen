@@ -197,8 +197,10 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     assert!(
         matches!(
             &*compile,
-            filament_codegen_core::core::fsl_replay::CallSiteRefusal::Compile { code, message, .. }
-                if *code == fsl_foundation::Code::UndefinedExpression
+            fsl_replay_base::outcome::call_site_refusal::CallSiteRefusal::Compile {
+                code, message, ..
+            }
+                if code == fsl_foundation::Code::UndefinedExpression
                     && message.contains("unproved-nonzero")
         ),
         "{compile:?}"

@@ -1,10 +1,10 @@
 use super::*;
 use crate::oracle::function::owner_path::{CheckedFunctionErrorCode, CheckedFunctionResources};
-use filament_codegen_core::core::fsl_replay::{
-    acquire_checked_closure, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
-};
+use filament_codegen_core::core::fsl_replay::acquire_checked_closure;
 use filament_contract_model::{CheckedPackageLimit, CheckedPackageReadLimits};
 use fsl_foundation::SourceIdentity;
+use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
+use fsl_replay_spine::spine::{compile::CompileUnit, DependencyInput};
 use ix_trace_rs::trace;
 
 const SAME: &str = concat!(

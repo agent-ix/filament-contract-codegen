@@ -182,7 +182,9 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     let occurrence =
         OccurrenceKey::new(clause_node.identity().clone(), clause_node.claim().clone());
     let backend = BackendId::new("qsl4148-smt");
-    let clocks = fsl_replay::RequestClocks::model_selections(&package)
+    let clocks = fsl_replay_spine::spine::request_model_selections::<
+        fsl_package::UseEmissionBudget,
+    >(&package)
         .expect("the source temporal clock selection resolves");
     let initial_ref = fsl_semantics::model::observation::DocumentRef {
         authority: "test".to_owned(),
@@ -435,8 +437,10 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
     );
 
     let occurrence = division.occurrence().clone();
-    let target = ValueTarget::select(&package, "quotient", &occurrence)
-        .expect("the fixture has a selectable value target that would run if admitted");
+    let target = fsl_analyze::value_check::NativeValueTarget::new(
+        ValueTarget::select(&package, "quotient", &occurrence)
+            .expect("the fixture has a selectable value target that would run if admitted"),
+    );
     let item = value_item(
         RequestIndex::new(0),
         &package,
@@ -528,8 +532,10 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
     ));
 
     let occurrence = request.occurrence().clone();
-    let target = ValueTarget::select(&package, "IsAtLeastOne", &occurrence)
-        .expect("the package selects the same value occurrence");
+    let target = fsl_analyze::value_check::NativeValueTarget::new(
+        ValueTarget::select(&package, "IsAtLeastOne", &occurrence)
+            .expect("the package selects the same value occurrence"),
+    );
     let outcome = fsl_analyze::value_check::check_value(
         &ValueRequest {
             target,

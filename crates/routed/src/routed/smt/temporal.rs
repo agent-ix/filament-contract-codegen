@@ -10,14 +10,17 @@ use std::{
 };
 
 use filament_exact::Cancel;
-use fsl_foundation::budget::OutputAdmission;
-use ix_trace_rs::implements;
-
-use crate::replay::{
-    CertificateCheckLimits, CertificateRequest, ProofFormat, RefutedQuery, SmtProofBasis,
-    SmtProofCertificate, SmtProofOutcome, SmtQueryKind, TerminalValue,
-};
 use filament_process_runner::process::ProcessError;
+use fsl_eval::smt::SmtQueryKind;
+use fsl_foundation::budget::OutputAdmission;
+use fsl_replay_base::{
+    certificate::closure::vocabulary::CertificateRequest, limits::CertificateCheckLimits,
+    proof_result::TerminalValue,
+};
+use fsl_replay_certificate_check::certificate::smt::{
+    ProofFormat, RefutedQuery, SmtProofBasis, SmtProofCertificate, SmtProofOutcome,
+};
+use ix_trace_rs::implements;
 
 use super::{
     captured_alethe_proof, next_attempt, parse_solver_status, ProcessLimits, ProcessOutcome,

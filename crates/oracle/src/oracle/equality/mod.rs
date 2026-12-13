@@ -803,7 +803,7 @@ pub fn encode_original_package(
 pub fn generate_composite_equality_oracles(
     package: &ContractPackageV1,
     original: Option<&CheckedPackageV2>,
-    admitted: Option<&filament_codegen_core::core::fsl_replay::AdmittedContext>,
+    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     requested: &[ContractRequestPosition],
     positions: &[usize],
     items: &[CompositeEqualityItem],
@@ -1330,7 +1330,7 @@ impl From<OracleGenerationError> for ItemCheckError {
 }
 
 fn check_item<Body: GraphBody>(
-    admitted: Option<&filament_codegen_core::core::fsl_replay::AdmittedContext>,
+    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
     bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
     node: &CheckedSemanticNodeV2<Body>,
@@ -1447,7 +1447,7 @@ fn check_item<Body: GraphBody>(
 }
 
 fn admit_environment(
-    admitted: Option<&filament_codegen_core::core::fsl_replay::AdmittedContext>,
+    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     composites: Vec<CompositeDeclaration>,
     bindings: &BTreeMap<NodeKey, admitted::CompositeBinding>,
 ) -> Result<TypeEnvironment, ItemCheckError> {
@@ -1676,7 +1676,7 @@ fn is_option_node<Body>(node: &CheckedSemanticNodeV2<Body>) -> bool {
 /// Resolve `type_id` to a `ValueType`, registering every reachable
 /// nominal composite declaration into `closure`.
 fn resolve_type<Body: GraphBody>(
-    admitted: Option<&filament_codegen_core::core::fsl_replay::AdmittedContext>,
+    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
     bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
     closure: &mut TypeClosure,
@@ -1692,7 +1692,7 @@ fn resolve_type<Body: GraphBody>(
 /// nodes that bound it for this reference (every one over the scalar, or the one the member
 /// names); `type_id` is the member's type node, for refusals.
 fn resolve_scalar<Body: GraphBody>(
-    admitted: Option<&filament_codegen_core::core::fsl_replay::AdmittedContext>,
+    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
     closure: &mut TypeClosure,
     bounds: &[&CheckedSemanticNodeV2<Body>],
@@ -1995,7 +1995,7 @@ fn render_item(generated: &CheckedItem) -> Result<RenderedItem, RenderError> {
     };
     let mut union_seals = String::new();
     for (key, binding) in &generated.composite_bindings {
-        if binding.form == filament_codegen_core::core::fsl_replay::AdmittedCompositeForm::Union {
+        if binding.form == fsl_replay_spine::admitted::AdmittedCompositeForm::Union {
             let handle = render_composite_key(key, &generated.composite_bindings)?;
             let declaration = render_checked_node_id(&binding.node)
                 .ok_or(OracleGenerationError::InvalidPlanState)?;
@@ -2604,13 +2604,13 @@ fn render_composite_key(
         .collect::<Vec<_>>()
         .join(", ");
     let form = match binding.form {
-        filament_codegen_core::core::fsl_replay::AdmittedCompositeForm::Record => {
+        fsl_replay_spine::admitted::AdmittedCompositeForm::Record => {
             "fsl_replay/*cg-boundary*/::AdmittedCompositeForm::Record"
         }
-        filament_codegen_core::core::fsl_replay::AdmittedCompositeForm::Tuple => {
+        fsl_replay_spine::admitted::AdmittedCompositeForm::Tuple => {
             "fsl_replay/*cg-boundary*/::AdmittedCompositeForm::Tuple"
         }
-        filament_codegen_core::core::fsl_replay::AdmittedCompositeForm::Union => {
+        fsl_replay_spine::admitted::AdmittedCompositeForm::Union => {
             "fsl_replay/*cg-boundary*/::AdmittedCompositeForm::Union"
         }
     };
@@ -2671,17 +2671,17 @@ mod tests {
     #[test]
     fn original_package_encoding_equals_the_admitted_context_with_requirement_items() {
         let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
-            filament_codegen_core::core::fsl_replay::CompileRequest::new(
-            filament_codegen_core::core::fsl_replay::CompileUnit {
+            fsl_replay_spine::spine::compile::CompileRequest::new(
+            fsl_replay_spine::spine::compile::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "one-scalar.native"),
                 package_name: "one-scalar".to_owned(),
                 path: "one-scalar.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction t using v(x: Int[0, 9]): Int[0, 10] pure { x + 1 }\n",
             },
             &fsl_model_intake::ModelPackageInput::new(),
-            &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
-            filament_codegen_core::core::fsl_replay::StageLimits::default(),
-            filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+            &fsl_replay_spine::spine::DependencyInput::default(),
+            fsl_replay_base::limits::spine_limits::StageLimits::default(),
+            fsl_replay_base::bounds::ReplayLimits::default(),
             )
         )
         .expect("the one-operation package compiles");
@@ -2838,11 +2838,11 @@ mod tests {
 
     fn recursive_fixture() -> &'static (
         CheckedPackageV2,
-        filament_codegen_core::core::fsl_replay::AdmittedContext,
+        fsl_replay_spine::admitted::AdmittedContext,
     ) {
         static FIXTURE: std::sync::OnceLock<(
             CheckedPackageV2,
-            filament_codegen_core::core::fsl_replay::AdmittedContext,
+            fsl_replay_spine::admitted::AdmittedContext,
         )> = std::sync::OnceLock::new();
         FIXTURE.get_or_init(fsl_recursive_admission)
     }
@@ -2850,22 +2850,22 @@ mod tests {
     /// Compile the recursive FSpec forms through FSL's public facade and read its package.
     fn fsl_recursive_admission() -> (
         CheckedPackageV2,
-        filament_codegen_core::core::fsl_replay::AdmittedContext,
+        fsl_replay_spine::admitted::AdmittedContext,
     ) {
-        use filament_codegen_core::core::fsl_replay::{
-            compile_admitted, CompileRequest, DependencyInput, ReplayLimits, StageLimits,
-        };
+        use filament_codegen_core::core::fsl_replay::compile_admitted;
         use filament_contract_model::{
             CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
         };
         use fsl_foundation::SourceIdentity;
+        use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
+        use fsl_replay_spine::spine::{compile::CompileRequest, DependencyInput};
 
         let source = concat!(
             include_str!("../../../../../tests/composite_equality_support/recursive.native"),
             "\nfunction integer_same using v(a: Integer,b: Integer): Boolean pure { a = b }\n"
         );
         let compiled = compile_admitted(CompileRequest::new(
-            filament_codegen_core::core::fsl_replay::CompileUnit {
+            fsl_replay_spine::spine::compile::CompileUnit {
                 source: SourceIdentity::new("a", "u"),
                 package_name: "recursive".to_owned(),
                 path: "recursive.native",
@@ -2941,17 +2941,17 @@ mod tests {
             "function f using v(a: Pair,b: Pair): Boolean pure { a = b }\n",
         );
         let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
-            filament_codegen_core::core::fsl_replay::CompileRequest::new(
-                filament_codegen_core::core::fsl_replay::CompileUnit {
+            fsl_replay_spine::spine::compile::CompileRequest::new(
+                fsl_replay_spine::spine::compile::CompileUnit {
                     source: fsl_foundation::SourceIdentity::new("test", "numeric-member.native"),
                     package_name: "numeric-member".to_owned(),
                     path: "numeric-member.native",
                     bytes: source.as_bytes(),
                 },
                 &fsl_model_intake::ModelPackageInput::new(),
-                &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
-                filament_codegen_core::core::fsl_replay::StageLimits::default(),
-                filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+                &fsl_replay_spine::spine::DependencyInput::default(),
+                fsl_replay_base::limits::spine_limits::StageLimits::default(),
+                fsl_replay_base::bounds::ReplayLimits::default(),
             ),
         )
         .expect("the unchanged original numeric member source compiles");
@@ -3294,17 +3294,17 @@ mod tests {
     ) -> (
         String,
         CheckedPackageV2,
-        filament_codegen_core::core::fsl_replay::AdmittedContext,
+        fsl_replay_spine::admitted::AdmittedContext,
         Vec<CheckedNodeId>,
         CheckedNodeId,
     ) {
-        use filament_codegen_core::core::fsl_replay::{
-            compile_admitted, CompileRequest, DependencyInput, ReplayLimits, StageLimits,
-        };
+        use filament_codegen_core::core::fsl_replay::compile_admitted;
         use filament_contract_model::{
             CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult,
         };
         use fsl_foundation::SourceIdentity;
+        use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
+        use fsl_replay_spine::spine::{compile::CompileRequest, DependencyInput};
         let mut source = String::from(
             "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n",
         );
@@ -3348,7 +3348,7 @@ mod tests {
             "genuine large fixture records={records}; optional={optional}; source_bytes={source_bytes}; token_bound={token_bound}; syntax_nodes={syntax_nodes}"
         );
         let admitted = compile_admitted(CompileRequest::new(
-            filament_codegen_core::core::fsl_replay::CompileUnit {
+            fsl_replay_spine::spine::compile::CompileUnit {
                 source: SourceIdentity::new("test", "deep.native"),
                 package_name: "deep".to_owned(),
                 path: "deep.native",
@@ -3463,7 +3463,7 @@ mod tests {
     }
 
     fn resolve_shape_with_context(
-        context: Option<&filament_codegen_core::core::fsl_replay::AdmittedContext>,
+        context: Option<&fsl_replay_spine::admitted::AdmittedContext>,
         nodes: &[FixtureNode],
         type_id: &CheckedNodeId,
     ) -> Result<TypeClosure, CompositeEqualityRefusal> {
@@ -3498,7 +3498,7 @@ mod tests {
     }
 
     fn check_component_items_with_context(
-        context: Option<&filament_codegen_core::core::fsl_replay::AdmittedContext>,
+        context: Option<&fsl_replay_spine::admitted::AdmittedContext>,
         mut nodes: Vec<FixtureNode>,
         operands: &[(EqualityOperandDescriptor, EqualityOperandDescriptor)],
         limits: CompositeEqualityLimits,
@@ -4280,26 +4280,26 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
 fn deep_matches_shallow() {
     let source = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/deep.native"));
     let admitted = filament_codegen_core::core::fsl_replay::compile_admitted(
-        filament_codegen_core::core::fsl_replay::CompileUnit {
+        fsl_replay_spine::spine::compile::CompileUnit {
             source: fsl_foundation::SourceIdentity::new("test", "deep.native"),
             package_name: "deep".to_owned(),
             path: "deep.native",
             bytes: source,
         },
-        [], &filament_codegen_core::core::fsl_replay::DependencyInput::default(),
+        [], &fsl_replay_spine::spine::DependencyInput::default(),
         {
             let bytes = u64::try_from(source.len()).expect("finite retained source bytes");
             let tokens = bytes.checked_add(1).expect("finite byte-derived token allowance plus EOF");
             let nodes = (__RECORDS___u64).checked_mul(8).and_then(|n| n.checked_add(32))
                 .expect("finite fixed-record grammar node allowance");
-            filament_codegen_core::core::fsl_replay::StageLimits::default()
+            fsl_replay_base::limits::spine_limits::StageLimits::default()
                 .with_named("emit.output_bytes", __OUTPUT_BYTES___u64)
                 .and_then(|limits| limits.with_named("s1.input_bytes", bytes))
                 .and_then(|limits| limits.with_named("s1.tokens", tokens))
                 .and_then(|limits| limits.with_named("s1.nodes", nodes))
                 .expect("public fixed-fixture intake settings")
         },
-        filament_codegen_core::core::fsl_replay::ReplayLimits::default().with_input_bytes(u64::try_from(source.len()).unwrap()),
+        fsl_replay_base::bounds::ReplayLimits::default().with_input_bytes(u64::try_from(source.len()).unwrap()),
     ).expect("same retained source must admit independently");
     assert_eq!(
         EXPECTED_PACKAGE_BYTES,
@@ -4926,15 +4926,15 @@ fn deep_matches_shallow() {
         let requests = [request('1'), request('2')];
         let mut claims = vec![generated_claim('1'), generated_claim('2')];
         let admitted = filament_codegen_core::core::fsl_replay::compile_admitted(
-            filament_codegen_core::core::fsl_replay::CompileRequest::new(
-            filament_codegen_core::core::fsl_replay::CompileUnit {
+            fsl_replay_spine::spine::compile::CompileRequest::new(
+            fsl_replay_spine::spine::compile::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "render-boundary.native"),
                 package_name: "render-boundary".to_owned(),
                 path: "render-boundary.native",
                 bytes: b"language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ndimension Length;\nunit m : Length = rational(1, 1);\nfunction same using v(a: Quantity<m>, b: Quantity<m>): Boolean pure { a = b }\n",
             },
-            &fsl_model_intake::ModelPackageInput::new(), &filament_codegen_core::core::fsl_replay::DependencyInput::default(), filament_codegen_core::core::fsl_replay::StageLimits::default(),
-            filament_codegen_core::core::fsl_replay::ReplayLimits::default(),
+            &fsl_model_intake::ModelPackageInput::new(), &fsl_replay_spine::spine::DependencyInput::default(), fsl_replay_base::limits::spine_limits::StageLimits::default(),
+            fsl_replay_base::bounds::ReplayLimits::default(),
         )).expect("the render boundary has a genuine owner-admitted quantity unit");
         let package = admitted.context().package_name().as_str();
         for claim in &mut claims {

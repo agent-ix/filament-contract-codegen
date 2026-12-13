@@ -784,25 +784,21 @@ fn render_artifacts(
     })
 }
 
-#[cfg(test)]
-pub mod tests {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    use super::{
+        generate_bounded_kani_corpus_case, BoundedCorpusRequest, EmittedCorpusIdentities,
+        GraphRequest,
+    };
+    use crate::kani::{census::ProofDependencyRequest, identity::ProofCeilings};
     use filament_contract_ir::kani::{
         CapabilityDisposition, CapabilityEntry, DispatchIndex, FiniteInput, FiniteObject,
-        FiniteReference, KaniOutcomeKind, KaniProfile, ModuleDescriptor, PopulationCompleteness,
-        ProfileSelection, ResourceBounds, SemanticFamily,
+        FiniteReference, KaniProfile, ModuleDescriptor, PopulationCompleteness, ProfileSelection,
+        ResourceBounds, SemanticFamily,
     };
-    use filament_contract_model::std001_code;
-    use ix_trace_rs::trace;
 
-    use super::{
-        generate_bounded_kani_corpus_case, BoundedCorpusRequest, CorpusProofDependencyGraph,
-        EmittedCorpusIdentities, GraphRequest, ProofReadiness, CORPUS_PROOF_GRAPH_SCHEMA,
-    };
-    use crate::kani::census::{ProofDependencyKind, ProofDependencyRequest, ProofDependencyState};
-
-    type InputEdit = Box<dyn Fn(&mut FiniteInput)>;
-
-    type Fixture = (
+    pub(super) type Fixture = (
         KaniProfile,
         DispatchIndex,
         filament_contract_ir::kani::ValidatedFiniteInput,
@@ -823,6 +819,128 @@ pub mod tests {
             })
             .collect()
     }
+
+    fn fixture() -> Fixture {
+        fixture_with(|_| {}, |_| {})
+    }
+
+    fn fixture_with(
+        edit_selection: impl FnOnce(&mut ProfileSelection),
+        edit_input: impl FnOnce(&mut FiniteInput),
+    ) -> Fixture {
+        let mut selection = ProfileSelection {
+            profile: "kani-bounded/1".to_owned(),
+            revision: "r1".to_owned(),
+            abi_revision: "abi".to_owned(),
+        };
+        edit_selection(&mut selection);
+        let profile = KaniProfile::new(
+            selection.clone(),
+            vec![CapabilityEntry {
+                construct: "finite-reference-graph".to_owned(),
+                disposition: CapabilityDisposition::Supported {
+                    module: "graphs".to_owned(),
+                },
+            }],
+        )
+        .unwrap();
+        let dispatch = DispatchIndex::new(vec![ModuleDescriptor {
+            module_id: "graphs".to_owned(),
+            family: SemanticFamily::ObjectsReferencesGraphs,
+            abi_revision: "abi".to_owned(),
+            constructs: vec!["finite-reference-graph".to_owned()],
+        }])
+        .unwrap();
+        let mut input = FiniteInput {
+            model_id: "model".to_owned(),
+            source_id: "source".to_owned(),
+            profile: selection,
+            completeness: PopulationCompleteness::Complete,
+            bounds: ResourceBounds {
+                max_objects: 2,
+                max_references: 1,
+                max_input_bytes: 2,
+            },
+            input_bytes: 1,
+            objects: vec![
+                FiniteObject {
+                    identity: "a".to_owned(),
+                    type_id: "node".to_owned(),
+                    snapshot_id: "s".to_owned(),
+                },
+                FiniteObject {
+                    identity: "b".to_owned(),
+                    type_id: "node".to_owned(),
+                    snapshot_id: "s".to_owned(),
+                },
+            ],
+            references: vec![FiniteReference {
+                source_id: "a".to_owned(),
+                field_id: "next".to_owned(),
+                target_id: "b".to_owned(),
+            }],
+        };
+        edit_input(&mut input);
+        let input = input.validate().unwrap();
+        (profile, dispatch, input)
+    }
+
+    fn emit(
+        fixture: &Fixture,
+        request: BoundedCorpusRequest,
+        dependencies: &[ProofDependencyRequest<'_>],
+        emitted: &mut EmittedCorpusIdentities,
+    ) -> Result<super::BoundedCorpusCase, super::CorpusGenerationError> {
+        let (profile, dispatch, input) = fixture;
+        generate_bounded_kani_corpus_case(
+            ProofCeilings {
+                memory_bytes: std::num::NonZeroU64::new(128 * 1024 * 1024).unwrap(),
+                wall_clock: std::time::Duration::from_secs(30),
+            },
+            profile,
+            dispatch,
+            input,
+            request,
+            dependencies,
+            emitted,
+        )
+    }
+
+    fn reach(
+        source_id: &str,
+        start_id: &str,
+        target_id: &str,
+        field_id: &str,
+        max_expansions: usize,
+    ) -> BoundedCorpusRequest {
+        BoundedCorpusRequest::Graph(GraphRequest {
+            source_id: source_id.to_owned(),
+            start_id: start_id.to_owned(),
+            target_id: target_id.to_owned(),
+            field_id: field_id.to_owned(),
+            max_expansions,
+        })
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use filament_contract_ir::kani::{
+        CapabilityDisposition, CapabilityEntry, DispatchIndex, FiniteInput, FiniteObject,
+        FiniteReference, KaniOutcomeKind, KaniProfile, ModuleDescriptor, PopulationCompleteness,
+        ProfileSelection, ResourceBounds, SemanticFamily,
+    };
+    use filament_contract_model::std001_code;
+    use ix_trace_rs::trace;
+
+    use super::test_support::{false_cases, Fixture};
+    use super::{
+        generate_bounded_kani_corpus_case, BoundedCorpusRequest, CorpusProofDependencyGraph,
+        EmittedCorpusIdentities, GraphRequest, ProofReadiness, CORPUS_PROOF_GRAPH_SCHEMA,
+    };
+    use crate::kani::census::{ProofDependencyKind, ProofDependencyRequest, ProofDependencyState};
+
+    type InputEdit = Box<dyn Fn(&mut FiniteInput)>;
 
     /// The finite corpus request remains a closed graph-only family after collection retirement.
     #[trace("FR-015-AC-110", "TC-023")]

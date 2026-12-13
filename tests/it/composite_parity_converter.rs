@@ -15,8 +15,8 @@ use fsl_replay::{
     EqualityOutcome, FalsifiedParity, Identifier, InconclusiveCause, Integer,
     NativeParityObservation, NodeKey, OccurrenceKey, Origin, ProofBasis, Refinement, ReplayLimits,
     ReplayRefusal, ReplayRequest, ReplayRequestRefusal, ReplayRequestWire, ReplaySource,
-    RequestTargetWire, Role, ScalarLimits, StateEnvironment, TerminalValue, VerifiedShadow,
-    VerifiedShadowResult, WitnessValue,
+    RequestTargetWire, Role, ScalarAgreementView, ScalarLimits, StateEnvironment, TerminalValue,
+    VerifiedShadow, VerifiedShadowResult, WitnessValue,
 };
 use ix_trace_rs::trace;
 
@@ -594,7 +594,7 @@ fn assert_input_bytes_bound(refusal: &ReplayRefusal, terminal: TerminalValue) {
 fn tc_041_bound_prepare_refusal_precedes_disagreed() {
     let fixture = public_composite_fixture();
     let wire = fixture.wire;
-    ReplayRequest::decode(wire.clone(), ReplayLimits::default())
+    fsl_replay_certificate_check::request::decoder::decode(wire.clone(), ReplayLimits::default())
         .expect("the wire request itself is valid at the caller's ordinary limit");
     let claim = fixture.claim;
     let mut evidence = falsified_evidence();
