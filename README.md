@@ -18,10 +18,6 @@ is replayed through FSL to confirm the violation.
   <img alt="One checked contract package goes into filament-contract-codegen and fans out into four generated outputs: Rust oracles, property tests, Kani proofs and evidence records. A counterexample from a Kani run is replayed natively through FSL, and the result is either a reproduced violation or an evidence failure." src="docs/images/hero-light.svg">
 </picture>
 
-> **Status: public prerelease.** The public API is not stable, `Cargo.toml`
-> sets `publish = false`, and nothing here is a release approval. Expect
-> breaking changes.
-
 A clause that codegen cannot lower becomes a typed refusal in the claim map. A
 counterexample that FSL cannot reproduce is reported as an evidence failure.
 
@@ -68,11 +64,11 @@ case: a healthy twin does not reproduce the violation, so FSL settles
 | Output | Entry points | What you get |
 | --- | --- | --- |
 | Rust oracles | `generate_exact_scalar_oracles`, `generate_composite_equality_oracles`, `generate_exact_function_oracles` | A small Rust crate (`Cargo.toml`, `src/lib.rs`) that computes each contract operation exactly, plus a claim map saying which clause each function came from or why it was refused. |
-| Property tests | `generate_tristate_harness`, `generate_bound_strategy`, `generate_enum_strategy`, `generate_i64_strategy` | Proptest strategies and a harness that records every case as accepted, rejected by the precondition, or discarded, with the accounting kept. |
+| Property tests | `generate_v2_numeric_strategy`, `compute_census`, `render_population` | Proptest strategies and a harness that records every case as accepted, rejected by the precondition, or discarded, with the accounting kept. |
 | Kani proofs | `negotiate_kani_obligations`, `generate_state_frame_obligations`, `generate_bounded_kani_corpus_case` | Kani harnesses with explicit bounds and typed per-obligation dispositions. |
 | Running Kani | `execute_kani_obligation`, `execute_kani_obligations`, `classify_kani_run` | The run's outcome, classified (see below). |
 | Replay | `decode_falsification`, `replay_falsification`, `replay_counterexample` | A Kani counterexample decoded and re-run in FSL. |
-| Evidence | `analyze_bound_coverage`, `parse_llvm_coverage`, `classify_clause` | Observations of which bounded cases and clauses a test run reached. |
+| Evidence | `analyze_v2_llvm_coverage`, `run_live_v2_numeric_coverage`, `parse_llvm_coverage`, `classify_clause` | Observations of which bounded cases and clauses a test run reached. |
 | Routing | `negotiate_contract_package`, `generate_routed` | Settles which backend takes each item of a package, then generates for it. |
 | Publishing | `write_bundle_atomic` | Writes a generated bundle to disk all at once or not at all. |
 
@@ -119,18 +115,13 @@ It depends on [filament-contract-ir](https://github.com/agent-ix/filament-contra
 [filament-exact](https://github.com/agent-ix/filament-exact),
 [filament-canonical](https://github.com/agent-ix/filament-canonical) (identity
 encoding), and
-[filament-spec-language](https://github.com/agent-ix/filament-spec-language) for one
-crate only, `fsl-replay`. Its tests also use
+[filament-spec-language](https://github.com/agent-ix/filament-spec-language)
+through its `fsl-*` crates, all at one FSL revision: the `fsl-replay` facade for
+replay, plus `fsl-package`, `fsl-analyze`, `fsl-route` and other `fsl-*` crates.
+Its tests also use
 [filament-verification-contracts](https://github.com/agent-ix/filament-verification-contracts).
 It is used by [filament-driver](https://github.com/agent-ix/filament-driver) and
 [filament-integration](https://github.com/agent-ix/filament-integration).
-
-## Dependency versions
-
-Before the alpha cut, pin each Agent IX Git dependency to a full commit revision
-from `main`. Package-manager pins are also allowed where published. At the cut,
-per-crate release tags become the supported form. Existing tags remain and may
-lag `main`; check the latest tag before choosing one.
 
 ## Building and testing
 
