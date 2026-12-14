@@ -11,6 +11,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
+#[cfg(test)]
+use crate::implements_deserialize;
+
 /// The most bytes one stream's excerpt keeps.
 const EXCERPT_LIMIT: usize = 8192;
 

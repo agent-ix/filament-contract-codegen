@@ -13,6 +13,24 @@ repository = "https://github.com/agent-ix/filament-contract-codegen"
 [workspace]
 members = ["process-runner", "crates/core", "crates/oracle", "crates/strategy", "crates/kani-gen", "crates/kani-run", "crates/replay", "crates/routed"]
 
+[workspace.dependencies]
+filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
+filament-codegen-core = { path = "crates/core" }
+filament-codegen-kani-gen = { path = "crates/kani-gen" }
+filament-codegen-kani-run = { path = "crates/kani-run" }
+filament-codegen-replay = { path = "crates/replay" }
+filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-ir", rev = "d5da7359dd0a1ba37658c351474f144eddc7cfde" }
+filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
+filament-verification-contracts = { version = "0.2.1", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "ed348066f72daa4ab05582b7ee71fafa4c59fb77" }
+fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+fsl-model-intake = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+fsl-replay = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+fsl-semantics-model = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+proptest = { version = "1.5.0", default-features = false, features = ["std"] }
+
 [features]
 test-support = [
     "filament-contract-model/test-support",

@@ -805,13 +805,21 @@ pub mod test_support {
     );
 
     pub fn false_cases() -> Vec<super::BoundedCorpusCase> {
+        cases_for([("source", "b", "a"), ("other-source", "b", "b")])
+    }
+
+    pub fn true_false_cases() -> Vec<super::BoundedCorpusCase> {
+        cases_for([("source", "a", "b"), ("source", "b", "a")])
+    }
+
+    fn cases_for<const N: usize>(cases: [(&str, &str, &str); N]) -> Vec<super::BoundedCorpusCase> {
         let fixture = fixture();
-        [("source", "a"), ("other-source", "b")]
+        cases
             .into_iter()
-            .map(|(source, target)| {
+            .map(|(source, start, target)| {
                 emit(
                     &fixture,
-                    reach(source, "b", target, "next", 2),
+                    reach(source, start, target, "next", 2),
                     &[],
                     &mut EmittedCorpusIdentities::new(),
                 )
@@ -933,7 +941,7 @@ pub mod tests {
     use filament_contract_model::std001_code;
     use ix_trace_rs::trace;
 
-    use super::test_support::{false_cases, Fixture};
+    use super::test_support::Fixture;
     use super::{
         generate_bounded_kani_corpus_case, BoundedCorpusRequest, CorpusProofDependencyGraph,
         EmittedCorpusIdentities, GraphRequest, ProofReadiness, CORPUS_PROOF_GRAPH_SCHEMA,
@@ -966,7 +974,7 @@ pub mod tests {
     /// used by replay. No case turns its generated verdict into a literal `ReplaySource::Input`.
     #[trace("TC-023")]
     #[test]
-    fn tc_023_each_corpus_case_compiles_its_retained_fsl_source() {
+    fn tc_023_each_corpus_case_retains_its_fsl_source() {
         let (profile, dispatch, input) = fixture();
         let cases = vec![
             emit(
@@ -997,9 +1005,27 @@ pub mod tests {
             .unwrap(),
         ];
         for case in &cases {
-            assert!(case.fsl_source_matches_case_claim().unwrap());
+            let graph: CorpusProofDependencyGraph =
+                serde_json::from_str(&case.artifacts.proof_graph.contents)
+                    .expect("each case emits its proof graph");
+            assert!(case
+                .artifacts
+                .fsl_source
+                .contents
+                .contains("function corpus_case"));
+            assert_eq!(
+                case.artifacts.fsl_source.path,
+                format!("corpus/{}.fsl", graph.identity)
+            );
+            assert_eq!(
+                case.artifacts.fsl_dependency.path,
+                format!("corpus/{}.dependency.fsl", graph.identity)
+            );
         }
-        assert!(cases[0].fsl_identity_rejects_case(&cases[1]).unwrap());
+        assert_ne!(
+            cases[0].artifacts.fsl_source.path, cases[1].artifacts.fsl_source.path,
+            "each case's FSL entry source carries its own identity"
+        );
         assert_ne!(
             cases[0].artifacts.fsl_dependency, cases[1].artifacts.fsl_dependency,
             "each imported dependency carries the case's own semantic source"

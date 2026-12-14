@@ -595,17 +595,17 @@ mod real_capture {
         ($name:literal) => {
             Capture {
                 report: include_str!(concat!(
-                    "../../../../tests/fixtures/kani-report",
+                    "../../../../tests/fixtures/kani-report/",
                     $name,
                     ".json"
                 )),
                 stdout: include_str!(concat!(
-                    "../../../../tests/fixtures/kani-report",
+                    "../../../../tests/fixtures/kani-report/",
                     $name,
                     ".stdout"
                 )),
                 exited_successfully: include_str!(concat!(
-                    "../../../../tests/fixtures/kani-report",
+                    "../../../../tests/fixtures/kani-report/",
                     $name,
                     ".exit"
                 ))

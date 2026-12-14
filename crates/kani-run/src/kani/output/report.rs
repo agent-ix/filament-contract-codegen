@@ -18,6 +18,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+use crate::implements_deserialize;
+
 use super::diagnostics::{redact_text, KnownDirectories};
 
 /// The report schema version this module reads (`metadata.version`).

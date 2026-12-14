@@ -2242,7 +2242,7 @@ mod tests {
                 &fsl_model_intake::package_input([twin.domain.as_slice()])
                     .expect("twin domain package is valid"),
                 &fsl_replay_spine::spine::DependencyInput::default(),
-                &filament_codegen_core::core::fsl_replay::function::ReplayClocks::default()
+                &filament_codegen_replay::replay::function::ReplayClocks::default()
                     .request(("agent-ix".to_owned(), "test:state-frame-twin".to_owned()))
                     .expect("empty clock rows are well formed"),
                 &fsl_replay_base::outcome::call_site_refusal::ClauseName(
@@ -2392,7 +2392,7 @@ mod tests {
             &fsl_model_intake::package_input([domain.as_slice()])
                 .expect("the authored domain package is valid"),
             &fsl_replay_spine::spine::DependencyInput::default(),
-            &filament_codegen_core::core::fsl_replay::function::ReplayClocks::default()
+            &filament_codegen_replay::replay::function::ReplayClocks::default()
                 .request(("agent-ix".to_owned(), package_name.clone()))
                 .expect("empty clock rows are well formed"),
             &selection,

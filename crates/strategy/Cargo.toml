@@ -15,3 +15,15 @@ serde_json = "1.0.151"
 syn = { version = "2.0.119", features = ["full", "visit"] }
 filament-codegen-core = { path = "../core" }
 filament-codegen-oracle = { path = "../oracle" }
+
+[dev-dependencies]
+filament-codegen-kani-gen.workspace = true
+filament-codegen-kani-run.workspace = true
+filament-codegen-replay = { workspace = true, features = ["fixture-api"] }
+filament-exact.workspace = true
+fsl-foundation.workspace = true
+fsl-package.workspace = true
+fsl-replay.workspace = true
+fsl-cst.workspace = true
+fsl-model-intake.workspace = true
+fsl-semantics.workspace = true
