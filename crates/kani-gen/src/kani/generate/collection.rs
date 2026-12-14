@@ -280,6 +280,9 @@ pub(super) fn lower_collection_operation(
     clause_id: &CheckedNodeId,
     obligation: &crate::kani::identity::V2ClauseObligationClaim,
 ) -> Result<LoweredCollectionClaim, CollectionDomainRefusal> {
+    if crate::core::ir::frame::is_imported_operation_clause(graph.package, clause_id) {
+        return Err(CollectionDomainRefusal::UnsupportedShape);
+    }
     let claim = graph
         .index
         .node(clause_id)

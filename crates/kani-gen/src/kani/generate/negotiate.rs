@@ -1060,6 +1060,11 @@ fn classify_v2_clause<'a>(
                     node_id: clause.clone(),
                 })
             }
+            Some(_) if crate::core::ir::frame::is_imported_operation_clause(package, clause) => {
+                Outcome::Unsupported(UnsupportedObligation::V2ClauseConditionNotRendered {
+                    node_id: clause.clone(),
+                })
+            }
             Some(kind) => match lower_v2_clause(view, clause, kind, claim, route, decider) {
                 Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
                 Err(reason) if !native => {
@@ -2376,10 +2381,8 @@ mod tests {
          model Bank = \"test/bank\";\n\
          predicate inspect using v (input: Bank::Account): Boolean {{ {body} }}\n"
         );
-        let selection = QualifiedName::new(vec![
-            filament_exact::Identifier::new("inspect").unwrap(),
-        ])
-        .unwrap();
+        let selection =
+            QualifiedName::new(vec![filament_exact::Identifier::new("inspect").unwrap()]).unwrap();
         let package_name = format!("ir276-collection-request-{quantifiers}");
         let located = call_site::<fsl_package::UseEmissionBudget, _>(
             &fsl_cst::ParserContext::new(),

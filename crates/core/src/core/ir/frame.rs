@@ -4,11 +4,25 @@
 //! Typed access to admitted state-frame graph nodes and operation payloads.
 
 use filament_contract_model::{
-    CheckedNodeId, CheckedNodeKind, CheckedTerm, LiteralKind, StateForm,
+    CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm, LiteralKind, StateForm,
 };
+use ix_trace_rs::implements;
 
 use super::checked_term::{aggregate_members, bound_members, literal, reference};
 use super::clause::ClauseGraphView;
+
+/// Whether an admitted state clause belongs to an imported model-operation clause list.
+///
+/// Operation-clause consumers share this check so imported clauses cannot be treated as ordinary
+/// local clauses by one reader while another refuses them.
+#[implements("FSpec-FR-341-AC-21")]
+pub fn is_imported_operation_clause(package: &CheckedPackageV2, clause: &CheckedNodeId) -> bool {
+    matches!(
+        package.term(clause),
+        Some(CheckedTerm::Application { operation, .. })
+            if operation.imported_operation_clause().ok().flatten().is_some()
+    )
+}
 
 /// A graph node's checked shape, independent of its body representation.
 pub struct NodeShape<'a> {

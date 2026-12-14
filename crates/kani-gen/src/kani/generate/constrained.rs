@@ -289,6 +289,9 @@ pub(super) fn lower(
             {
                 continue;
             }
+            if crate::core::ir::frame::is_imported_operation_clause(package, &node.node_id) {
+                return Err(R::Condition);
+            }
             if body.execution_point.is_some() {
                 return Err(R::Condition);
             }

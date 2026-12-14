@@ -649,6 +649,59 @@ fn operation_clause_graph_claims_settle_unsupported_with_no_harness() {
         .contains("start == target"));
 }
 
+/// Graph location errors remain prior to the imported-operation refusal.
+#[trace("FR-015-AC-107", "FSpec-FR-341-AC-21")]
+#[test]
+fn imported_operation_graph_claim_missing_path_is_located_first() {
+    let package = crate::kani_collection_operation::package_with_imported_operation_clause("");
+    let clause = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find_map(|node| match package.term(&node.node_id) {
+            Some(CheckedTerm::Application { operation, .. })
+                if operation.imported_operation_clause().ok().flatten()
+                    == Some(filament_contract_model::CheckedImportedOperationClause {
+                        position: 0,
+                    }) =>
+            {
+                Some(node.node_id.clone())
+            }
+            _ => None,
+        })
+        .expect("checked package has an imported operation clause");
+    let occurrence = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.node_id == clause)
+        .and_then(|node| node.occurrences.first())
+        .expect("the imported operation clause has a checked occurrence");
+    let path = [usize::MAX];
+    let item = ObligationItem::GraphClaim {
+        package: &package,
+        node_id: &clause,
+        occurrence,
+        argument_path: &path,
+    };
+    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
+        ceilings: ceilings(),
+        items: std::slice::from_ref(&item),
+        subject_path: "crate::graph_subject",
+        unwind: 8,
+    })
+    .expect("valid graph request");
+    assert!(matches!(
+        &outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::GraphClaimNotRendered {
+                reason: GraphUnsupportedReason::MissingClaim,
+                ..
+            }
+        }
+    ));
+}
+
 /// The recorded components of an identity other than the package lock, so a variant that also
 /// changes the package cannot hide a component that failed to change.
 fn components(
