@@ -1457,3 +1457,51 @@ fn nested_sequences_stay_refused_ahead_of_any_record_comparison() {
         Some(Reason::UnsupportedFieldType)
     );
 }
+
+/// Trace: FSpec-FR-341-AC-21.
+#[test]
+fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
+    let mut doc = document();
+    let object = doc["types"]
+        .as_array_mut()
+        .expect("domain types")
+        .iter_mut()
+        .find(|ty| ty["identity"] == OBJECT)
+        .expect("Node model type");
+    object["clauses"] = json!([{
+        "identity": format!("{OBJECT}/ImportedReady"),
+        "language": "filament",
+        "clauseId": "ImportedReady",
+        "text": "self.m_count >= 2",
+        "origin": origin(&format!("{OBJECT}/ImportedReady"))
+    }]);
+    object["operations"][0]["pre"] = json!(["ImportedReady"]);
+
+    let package = fixture(
+        &doc,
+        "pre LocalReady using v on M::Node::step { self.m_count <= 1 }",
+    );
+    let imported = clauses(&package)
+        .into_iter()
+        .find(|clause| {
+            matches!(package.term(clause), Some(CheckedTerm::Application { operation, .. })
+                if operation.imported_operation_clause().ok().flatten().is_some())
+        })
+        .expect("checked package contains its imported operation clause");
+    let body = package.term(&imported).expect("imported clause body");
+    assert!(matches!(
+        body,
+        CheckedTerm::Application { operation, .. }
+            if operation.state_clause_kind().ok().flatten()
+                == Some(filament_contract_model::StateClauseKind::Precondition)
+    ));
+
+    let outcome = negotiate(&package, &[imported]);
+    let [record] = outcome.records() else {
+        panic!("one imported operation clause must be accounted");
+    };
+    assert!(
+        matches!(record.disposition, ObligationDisposition::Unsupported { .. }),
+        "imported operation clause was generated as a local obligation: {outcome:?}"
+    );
+}
