@@ -12,14 +12,14 @@ workspace = true
 test-support = ["filament-codegen-core/test-support", "filament-codegen-kani-gen/test-support"]
 
 [dependencies]
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
 ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
 filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
 filament-contract-ir = { version = "0.1.6", git = "https://github.com/agent-ix/filament-contract-ir", rev = "d5da7359dd0a1ba37658c351474f144eddc7cfde" }
 filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-ir", rev = "d5da7359dd0a1ba37658c351474f144eddc7cfde" }
-fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-semantics-model = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
+fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
+fsl-semantics-model = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
 quote = "1.0"
 rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "process", "time", "pipe", "fs"] }
 serde = { version = "1.0.228", features = ["derive"] }
