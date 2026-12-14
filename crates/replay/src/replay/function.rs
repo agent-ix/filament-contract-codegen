@@ -2061,6 +2061,22 @@ mod tests {
     use fsl_replay::{NoPayload, ReplayRequestRefusal, ReplayTargetMembers, WitnessPacket};
     use ix_trace_rs::trace;
 
+    /// Each emitted corpus case compiles and evaluates its own retained FSL source, and its
+    /// compiled package identity rejects the other case.
+    #[trace("TC-023")]
+    #[test]
+    fn tc_023_each_corpus_case_compiles_result_and_identity() {
+        let cases = false_cases();
+        for case in &cases {
+            assert!(case
+                .fsl_source_matches_case_claim()
+                .expect("the case FSL source compiles and evaluates"));
+        }
+        assert!(cases[0]
+            .fsl_identity_rejects_case(&cases[1])
+            .expect("both FSL packages compile"));
+    }
+
     pub(super) fn test_invocation_ref() -> InvocationDocumentRef {
         InvocationDocumentRef {
             authority: "agent-ix".to_owned(),
