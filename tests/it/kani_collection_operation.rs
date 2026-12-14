@@ -1567,7 +1567,13 @@ fn constrained_method_refuses_imported_operation_preconditions() {
     let initial = std::collections::BTreeMap::from([
         ("a_unread".to_owned(), SnapshotValue::boolean(false)),
         ("m_count".to_owned(), SnapshotValue::integer("0")),
-        ("z_items".to_owned(), SnapshotValue::sequence(Vec::new())),
+        (
+            "z_items".to_owned(),
+            SnapshotValue::collection(
+                fsl_semantics::model::clock_reference::identity::CollectionKind::OrderedSet,
+                Vec::new(),
+            ),
+        ),
     ]);
     let operations = [ConstrainedOperationBinding {
         declaring_node: &context,
