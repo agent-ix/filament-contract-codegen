@@ -7,6 +7,8 @@
 //! seeded with this crate's `Cargo.lock` resolves each first-party crate once and at the locked
 //! commit, with no branch resolved at generation or test time.
 
+use ix_trace_rs::implements;
+
 // `RUNTIME_`, `EXACT_`, `SEMANTIC_VALUE_`, `MODEL_`, `EVAL_`, `TRACE_`, `FSL_REPLAY_`,
 // `FSL_REPLAY_ENGINE_` and `FSL_PACKAGE_DEPENDENCY_SOURCE`: the `git` and `rev` (or `tag`) keys of
 // each dependency table.
@@ -32,6 +34,7 @@ pub fn oracle_crate_manifest(crate_name: &str) -> String {
 /// `filament-contract-codegen` line stays `branch = "main"`: this crate has no usable release tag
 /// (its only tag, v0.1.0, predates the revisions `Cargo.toml` pins) and every test replaces the line with a `path`
 /// dependency on the checkout under test, so no emitted crate resolves CG main at test time.
+#[implements("FR-021-AC-32")]
 pub fn function_oracle_crate_manifest(crate_name: &str) -> String {
     format!(
         concat!(
