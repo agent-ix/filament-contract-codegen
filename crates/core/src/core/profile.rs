@@ -7,8 +7,11 @@
 //! seeded with this crate's `Cargo.lock` resolves each first-party crate once and at the locked
 //! commit, with no branch resolved at generation or test time.
 
-// `RUNTIME_`, `EXACT_`, `SEMANTIC_VALUE_`, `MODEL_`, `EVAL_`, `TRACE_`, `FSL_REPLAY_` and
-// `FSL_PACKAGE_DEPENDENCY_SOURCE`: the `git` and `rev` (or `tag`) keys of each dependency table.
+use ix_trace_rs::implements;
+
+// `RUNTIME_`, `EXACT_`, `SEMANTIC_VALUE_`, `MODEL_`, `EVAL_`, `TRACE_`, `FSL_REPLAY_`,
+// `FSL_REPLAY_ENGINE_` and `FSL_PACKAGE_DEPENDENCY_SOURCE`: the `git` and `rev` (or `tag`) keys of
+// each dependency table.
 // Public so a scratch crate that compiles generated code names each crate the same way and cannot
 // drift from the emitter.
 include!(concat!(env!("OUT_DIR"), "/dependency_sources.rs"));
@@ -31,9 +34,27 @@ pub fn oracle_crate_manifest(crate_name: &str) -> String {
 /// `filament-contract-codegen` line stays `branch = "main"`: this crate has no usable release tag
 /// (its only tag, v0.1.0, predates the revisions `Cargo.toml` pins) and every test replaces the line with a `path`
 /// dependency on the checkout under test, so no emitted crate resolves CG main at test time.
+#[implements("FR-021-AC-32")]
 pub fn function_oracle_crate_manifest(crate_name: &str) -> String {
     format!(
-        "[package]\nname = \"{crate_name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"src/lib.rs\"\n\n[dependencies]\nfilament-contract-codegen = {{ git = \"https://github.com/agent-ix/filament-contract-codegen\", branch = \"main\" }}\nfilament-contract-model = {{ {MODEL_DEPENDENCY_SOURCE} }}\nfsl-replay = {{ {FSL_REPLAY_DEPENDENCY_SOURCE} }}\nfsl-package = {{ {FSL_PACKAGE_DEPENDENCY_SOURCE} }}\nfilament-eval = {{ {EVAL_DEPENDENCY_SOURCE} }}\nfilament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\nfilament-semantic-value = {{ {SEMANTIC_VALUE_DEPENDENCY_SOURCE} }}\n\n[lints.rust]\nunsafe_code = \"forbid\"\n\n{ORACLE_KANI_METADATA}[workspace]\n"
+        concat!(
+            "[package]\nname = \"{crate_name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"src/lib.rs\"\n\n[dependencies]\n",
+            "filament-contract-codegen = {{ git = \"https://github.com/agent-ix/filament-contract-codegen\", branch = \"main\" }}\n",
+            "filament-contract-model = {{ {MODEL_DEPENDENCY_SOURCE} }}\nfsl-replay = {{ {FSL_REPLAY_DEPENDENCY_SOURCE} }}\n",
+            "fsl-package = {{ {FSL_PACKAGE_DEPENDENCY_SOURCE} }}\nfilament-eval = {{ {EVAL_DEPENDENCY_SOURCE} }}\n",
+            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\nfsl-replay-engine = {{ {FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE} }}\n",
+            "filament-semantic-value = {{ {SEMANTIC_VALUE_DEPENDENCY_SOURCE} }}\n\n[lints.rust]\nunsafe_code = \"forbid\"\n\n",
+            "{ORACLE_KANI_METADATA}[workspace]\n"
+        ),
+        crate_name = crate_name,
+        MODEL_DEPENDENCY_SOURCE = MODEL_DEPENDENCY_SOURCE,
+        FSL_REPLAY_DEPENDENCY_SOURCE = FSL_REPLAY_DEPENDENCY_SOURCE,
+        FSL_PACKAGE_DEPENDENCY_SOURCE = FSL_PACKAGE_DEPENDENCY_SOURCE,
+        EVAL_DEPENDENCY_SOURCE = EVAL_DEPENDENCY_SOURCE,
+        EXACT_DEPENDENCY_SOURCE = EXACT_DEPENDENCY_SOURCE,
+        FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE = FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE,
+        SEMANTIC_VALUE_DEPENDENCY_SOURCE = SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+        ORACLE_KANI_METADATA = ORACLE_KANI_METADATA,
     )
 }
 
@@ -59,7 +80,8 @@ mod tests {
     use super::{
         equality_oracle_crate_manifest, function_oracle_crate_manifest, oracle_crate_manifest,
         scalar_observer_manifest, EXACT_DEPENDENCY_SOURCE, FSL_PACKAGE_DEPENDENCY_SOURCE,
-        FSL_REPLAY_DEPENDENCY_SOURCE, RUNTIME_DEPENDENCY_SOURCE,
+        FSL_REPLAY_DEPENDENCY_SOURCE, FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE,
+        RUNTIME_DEPENDENCY_SOURCE,
     };
     use ix_trace_rs::trace;
 
@@ -137,9 +159,13 @@ mod tests {
             "filament-eval",
             "filament-exact",
             "filament-semantic-value",
+            "fsl-replay-engine",
         ] {
             assert!(function.contains(&format!("{dependency} = {{ git = ")));
         }
+        assert!(function.contains(&format!(
+            "fsl-replay-engine = {{ {FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE} }}"
+        )));
         assert!(!function.contains("filament-contract-runtime"));
         // Only this crate itself is named by branch: it has no release tag to name.
         for line in function.lines().filter(|line| line.contains("branch =")) {
