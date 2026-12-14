@@ -262,6 +262,9 @@ pub(super) fn lower(
         if operation.state_clause_kind().ok().flatten() != Some(StateClauseKind::Precondition) {
             continue;
         }
+        if crate::core::ir::frame::is_imported_operation_clause(package, &node.node_id) {
+            return Err(R::Condition);
+        }
         let [_, CheckedTerm::Reference { target: anchor }, _] = arguments.as_slice() else {
             return Err(R::Condition);
         };

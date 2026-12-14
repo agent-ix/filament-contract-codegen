@@ -214,6 +214,9 @@ pub(super) fn lower_graph(
     if !is_state_clause {
         return Err(missing());
     }
+    if crate::core::ir::frame::is_imported_operation_clause(package, clause) {
+        return Err(Reason::OperationClauseNotSupported.into());
+    }
     let Some(CheckedTerm::Application {
         arguments: clause_arguments,
         ..

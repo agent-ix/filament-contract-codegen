@@ -595,6 +595,15 @@ impl KaniForm {
                 request_index,
                 node_id,
             } => {
+                if crate::core::ir::frame::is_imported_operation_clause(package, node_id) {
+                    return Err(Box::new(Cause::KaniFormRefused {
+                        form: identity,
+                        refusal: crate::kani::generate::outcome::UnsupportedObligation::V2ClauseConditionNotRendered {
+                            node_id: node_id.clone(),
+                        },
+                        backend: backend.identity().to_owned(),
+                    }));
+                }
                 use crate::kani::generate::negotiate::ScalarFormAssessment;
                 match crate::kani::generate::negotiate::classify_scalar_form(
                     package,
@@ -665,6 +674,15 @@ impl KaniForm {
                 subject_path,
             } => {
                 use crate::kani::generate::outcome::StateFrameRole;
+                if crate::core::ir::frame::is_imported_operation_clause(package, clause) {
+                    return Err(Box::new(Cause::KaniStateFrameRefused {
+                        form: identity,
+                        refusal: crate::kani::generate::outcome::StateFrameRefusal::ConditionNotSupported {
+                            at: clause.clone(),
+                        },
+                        backend: backend.identity().to_owned(),
+                    }));
+                }
                 let actual_clause = lookups
                     .checked_node(package, clause)
                     .and_then(|_| checked_state_clause_role(package, clause));

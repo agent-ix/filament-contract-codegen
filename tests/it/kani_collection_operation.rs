@@ -1485,7 +1485,8 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
         .into_iter()
         .find(|clause| {
             matches!(package.term(clause), Some(CheckedTerm::Application { operation, .. })
-                if operation.imported_operation_clause().ok().flatten().is_some())
+                if operation.imported_operation_clause().ok().flatten()
+                    == Some(filament_contract_model::CheckedImportedOperationClause { position: 0 }))
         })
         .expect("checked package contains its imported operation clause");
     let body = package.term(&imported).expect("imported clause body");
@@ -1500,8 +1501,31 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
     let [record] = outcome.records() else {
         panic!("one imported operation clause must be accounted");
     };
-    assert!(
-        matches!(record.disposition, ObligationDisposition::Unsupported { .. }),
-        "imported operation clause was generated as a local obligation: {outcome:?}"
-    );
+    assert!(matches!(
+        record.disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id }
+        } if node_id == imported
+    ), "imported operation clause was generated as a local obligation: {outcome:?}");
+
+    let state_fields = ["m_count"];
+    let frame_request = filament_contract_codegen::StateFrameRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            Duration::from_secs(600),
+        ),
+        package: &package,
+        clause: &imported,
+        state_path: "crate::State",
+        state_fields: &state_fields,
+        subject_path: "crate::subject",
+        unwind: 4,
+    };
+    assert!(matches!(
+        filament_contract_codegen::generate_state_frame_obligations(
+            &frame_request,
+            crate::common::state_frame_identities::roles(),
+        ),
+        Err(filament_contract_codegen::StateFrameRefusal::ConditionNotSupported { at })
+            if at == imported
+    ));
 }

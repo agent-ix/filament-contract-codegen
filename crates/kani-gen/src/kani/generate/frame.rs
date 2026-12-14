@@ -404,6 +404,11 @@ struct Prepared<'g> {
 
 fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFrameRefusal> {
     validate_request(request)?;
+    if crate::core::ir::frame::is_imported_operation_clause(request.package, request.clause) {
+        return Err(StateFrameRefusal::ConditionNotSupported {
+            at: request.clause.clone(),
+        });
+    }
     let graph = ClauseGraphView::new(request.package);
     lower_clause(request)?;
     let shape = ClauseShape::read(&graph, request.clause)?;
