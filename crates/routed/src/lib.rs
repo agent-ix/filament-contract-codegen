@@ -69,16 +69,6 @@ pub(crate) fn empty_model_packages() -> fsl_model_intake::ModelPackageInput {
 }
 
 #[cfg(test)]
-pub(crate) fn test_invocation_ref() -> replay::InvocationDocumentRef {
-    replay::InvocationDocumentRef {
-        authority: "agent-ix".to_owned(),
-        identity: "test:invocation-document".to_owned(),
-        revision_namespace: "test".to_owned(),
-        revision: "fixture-1".to_owned(),
-    }
-}
-
-#[cfg(test)]
 pub(crate) fn function_source_observation(
     invocation: &replay::InvocationDocumentRef,
     identity: filament_semantic_value::value_path::ObservationIdentity,

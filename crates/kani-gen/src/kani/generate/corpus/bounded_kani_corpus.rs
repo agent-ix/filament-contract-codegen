@@ -805,13 +805,21 @@ pub mod test_support {
     );
 
     pub fn false_cases() -> Vec<super::BoundedCorpusCase> {
+        cases_for([("source", "b", "a"), ("other-source", "b", "b")])
+    }
+
+    pub fn true_false_cases() -> Vec<super::BoundedCorpusCase> {
+        cases_for([("source", "a", "b"), ("source", "b", "a")])
+    }
+
+    fn cases_for<const N: usize>(cases: [(&str, &str, &str); N]) -> Vec<super::BoundedCorpusCase> {
         let fixture = fixture();
-        [("source", "a"), ("other-source", "b")]
+        cases
             .into_iter()
-            .map(|(source, target)| {
+            .map(|(source, start, target)| {
                 emit(
                     &fixture,
-                    reach(source, "b", target, "next", 2),
+                    reach(source, start, target, "next", 2),
                     &[],
                     &mut EmittedCorpusIdentities::new(),
                 )
@@ -1015,8 +1023,7 @@ pub mod tests {
             );
         }
         assert_ne!(
-            cases[0].artifacts.fsl_source.path,
-            cases[1].artifacts.fsl_source.path,
+            cases[0].artifacts.fsl_source.path, cases[1].artifacts.fsl_source.path,
             "each case's FSL entry source carries its own identity"
         );
         assert_ne!(

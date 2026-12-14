@@ -1,5 +1,7 @@
 //! Native replay subsystem.
 #![forbid(unsafe_code)]
+#[cfg(test)]
+extern crate self as filament_codegen_replay;
 #[path = "replay/mod.rs"]
 pub mod replay;
 

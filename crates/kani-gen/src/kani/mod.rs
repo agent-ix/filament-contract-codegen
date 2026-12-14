@@ -5,5 +5,5 @@ pub mod generate;
 pub mod identity;
 pub mod tractability;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

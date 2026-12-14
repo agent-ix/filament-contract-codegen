@@ -59,6 +59,10 @@ use crate::{
 use crate::replay::witness::unbounded_decode_limits;
 
 #[cfg(test)]
+#[path = "../../../../tests/common/test_invocation.rs"]
+mod test_invocation;
+
+#[cfg(test)]
 fn test_output_owner() -> OutputAdmission {
     OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
         work_units: 1_000_000,
@@ -2048,7 +2052,9 @@ fn verdict_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kani::generate::corpus::bounded_kani_corpus::test_support::false_cases;
+    use crate::kani::generate::corpus::bounded_kani_corpus::test_support::{
+        false_cases, true_false_cases,
+    };
     use crate::kani::output::playback::parse_assertion_playback;
     use crate::kani::{
         abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType},
@@ -2066,25 +2072,25 @@ mod tests {
     #[trace("TC-023")]
     #[test]
     fn tc_023_each_corpus_case_compiles_result_and_identity() {
-        let cases = false_cases();
-        for case in &cases {
-            assert!(case
-                .fsl_source_matches_case_claim()
-                .expect("the case FSL source compiles and evaluates"));
+        let cases = true_false_cases();
+        for (case, expected) in cases.iter().zip([true, false]) {
+            assert_eq!(
+                case.expectation.expected_assertion_holds(),
+                expected,
+                "fixture has the expected semantic polarity"
+            );
+            assert!(
+                case.fsl_source_matches_case_claim()
+                    .expect("the case FSL source compiles and evaluates"),
+                "FSL result matches the expected semantic polarity"
+            );
         }
         assert!(cases[0]
             .fsl_identity_rejects_case(&cases[1])
             .expect("both FSL packages compile"));
     }
 
-    pub(super) fn test_invocation_ref() -> InvocationDocumentRef {
-        InvocationDocumentRef {
-            authority: "agent-ix".to_owned(),
-            identity: "test:invocation-document".to_owned(),
-            revision_namespace: "test".to_owned(),
-            revision: "fixture-1".to_owned(),
-        }
-    }
+    pub(super) use super::test_invocation::test_invocation_ref;
 
     const UNIT: &str = "language \"ix:native\" edition \"1-draft\";\n\
         profile v = \"filament.value.complete/v1\";\n\
