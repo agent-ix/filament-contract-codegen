@@ -1458,9 +1458,7 @@ fn nested_sequences_stay_refused_ahead_of_any_record_comparison() {
     );
 }
 
-/// Trace: FSpec-FR-341-AC-21.
-#[test]
-fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
+fn package_with_imported_operation_clause(preconditions: &str) -> CheckedPackageV2 {
     let mut doc = document();
     let object = doc["types"]
         .as_array_mut()
@@ -1476,9 +1474,13 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
         "origin": origin(&format!("{OBJECT}/ImportedReady"))
     }]);
     object["operations"][0]["pre"] = json!(["ImportedReady"]);
+    fixture(&doc, preconditions)
+}
 
-    let package = fixture(
-        &doc,
+/// Trace: FSpec-FR-341-AC-21.
+#[test]
+fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
+    let package = package_with_imported_operation_clause(
         "pre LocalReady using v on M::Node::step { self.m_count <= 1 }",
     );
     let imported = clauses(&package)
@@ -1531,4 +1533,94 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
         Err(filament_contract_codegen::StateFrameRefusal::ConditionNotSupported { at })
             if at == imported
     ));
+}
+
+/// Trace: FSpec-FR-341-AC-21.
+#[test]
+fn constrained_method_refuses_imported_operation_preconditions() {
+    use filament_contract_codegen::{
+        ConstrainedClauseSelection, ConstrainedMethodRequest, ConstrainedOperationBinding,
+    };
+    use fsl_replay::SnapshotValue;
+
+    let package = package_with_imported_operation_clause(
+        "invariant Safe using v on M::Node at current { self.m_count >= 0 }",
+    );
+    let clause = |kind| {
+        clauses(&package)
+            .into_iter()
+            .find(|id| {
+                matches!(package.term(id), Some(CheckedTerm::Application { operation, .. })
+                    if operation.state_clause_kind().ok().flatten() == Some(kind))
+            })
+            .unwrap_or_else(|| panic!("missing {kind:?} clause"))
+    };
+    let safety = clause(filament_contract_model::StateClauseKind::Invariant);
+    let context = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "object_type")
+        .expect("selected model object")
+        .node_id
+        .clone();
+    let initial = std::collections::BTreeMap::from([
+        ("a_unread".to_owned(), SnapshotValue::boolean(false)),
+        ("m_count".to_owned(), SnapshotValue::integer("0")),
+        ("z_items".to_owned(), SnapshotValue::sequence(Vec::new())),
+    ]);
+    let operations = [ConstrainedOperationBinding {
+        declaring_node: &context,
+        name: "step",
+        subject_path: "crate::subject::step",
+    }];
+    let request = ConstrainedMethodRequest {
+        safety: ConstrainedClauseSelection {
+            package: &package,
+            clause: &safety,
+        },
+        constraint: None,
+        context: &context,
+        initial: &initial,
+        operations: &operations,
+        maximum_steps: 1,
+        evaluator_limits: filament_exact::ScalarLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+            work_units: u64::MAX,
+            result_units: u64::MAX,
+            projection_bytes: u64::MAX,
+        },
+        census_work: 100_000,
+    };
+    let item = ObligationItem::ConstrainedMethod { request: &request };
+    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            Duration::from_secs(600),
+        ),
+        items: std::slice::from_ref(&item),
+        subject_path: "crate::subject",
+        unwind: 8,
+    })
+    .expect("valid constrained request");
+    let [record] = outcome.records() else {
+        panic!("one constrained method must be accounted");
+    };
+    assert!(
+        matches!(
+            &record.disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::ConstrainedMethod {
+                    reason: filament_contract_codegen::ConstrainedMethodRefusal::Condition
+                }
+            }
+        ),
+        "constrained method treated imported requires as local: {outcome:?}"
+    );
 }
