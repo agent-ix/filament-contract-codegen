@@ -17,13 +17,13 @@ filament-codegen-core = { path = "../core" }
 filament-codegen-oracle = { path = "../oracle" }
 
 [dev-dependencies]
-filament-codegen-kani-gen = { path = "../kani-gen" }
-filament-codegen-kani-run = { path = "../kani-run" }
-filament-codegen-replay = { path = "../replay", features = ["fixture-api"] }
-filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
-fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-replay = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-model-intake = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
+filament-codegen-kani-gen.workspace = true
+filament-codegen-kani-run.workspace = true
+filament-codegen-replay = { workspace = true, features = ["fixture-api"] }
+filament-exact.workspace = true
+fsl-foundation.workspace = true
+fsl-package.workspace = true
+fsl-replay.workspace = true
+fsl-cst.workspace = true
+fsl-model-intake.workspace = true
+fsl-semantics.workspace = true

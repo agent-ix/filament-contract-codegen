@@ -32,11 +32,11 @@ filament-codegen-core = { path = "../core" }
 filament-codegen-oracle = { path = "../oracle" }
 
 [dev-dependencies]
-filament-codegen-replay = { path = "../replay", features = ["fixture-api"] }
-filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6" }
-fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-fsl-replay = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4b9b23b4b3340afc1e008f055e76a88ffb55c865" }
-filament-codegen-core = { path = "../core", features = ["test-support"] }
-proptest = { version = "1.5.0", default-features = false, features = ["std"] }
+filament-codegen-replay = { workspace = true, features = ["fixture-api"] }
+filament-exact.workspace = true
+fsl-foundation.workspace = true
+fsl-cst.workspace = true
+fsl-package.workspace = true
+fsl-replay.workspace = true
+filament-codegen-core = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
