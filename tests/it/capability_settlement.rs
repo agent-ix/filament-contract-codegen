@@ -2561,6 +2561,66 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
     ));
 }
 
+/// Trace: FSpec-FR-341-AC-21.
+#[trace("FSpec-FR-341-AC-21")]
+#[test]
+fn routed_state_frame_refuses_imported_operation_clause() {
+    use filament_contract_codegen::KaniObligationRole;
+    use filament_contract_model::CheckedImportedOperationClause;
+    use std::sync::Arc;
+
+    let package = Arc::new(
+        crate::kani_collection_operation::package_with_imported_operation_clause(
+            "pre LocalReady using v on M::Node::step { self.m_count <= 1 }",
+        ),
+    );
+    let clause = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find_map(|node| match &node.body {
+            CheckedTerm::Application { operation, .. }
+                if operation.imported_operation_clause().ok().flatten()
+                    == Some(CheckedImportedOperationClause { position: 0 }) =>
+            {
+                Some(node.node_id.clone())
+            }
+            _ => None,
+        })
+        .expect("checked package has an imported operation clause");
+    let backend = BackendKind::Kani.identity().to_owned();
+    let mut request = item(
+        RequestedKind::Known(CapabilityKind::OperationContract),
+        Candidates::Set(vec![candidate(&backend)]),
+    );
+    request.kani_form = Some(KaniForm::V2StateFrame {
+        package,
+        clause: clause.clone(),
+        role: KaniObligationRole::Precondition,
+        state_path: "crate::subject::Node".to_owned(),
+        state_fields: vec!["m_count".to_owned()],
+        subject_path: "crate::subject::step".to_owned(),
+    });
+
+    let settlement = settle_one(
+        vec![kani(vec![(
+            CapabilityKind::OperationContract,
+            Mode::Bounded,
+        )])],
+        request,
+    );
+    assert!(matches!(
+        settlement.disposition,
+        SettlementDisposition::Unsupported {
+            cause: Cause::KaniStateFrameRefused {
+                refusal: filament_contract_codegen::StateFrameRefusal::ConditionNotSupported { at },
+                backend: received,
+                ..
+            }
+        } if at == clause && received == backend
+    ));
+}
+
 /// State-frame refusals retain the checked operation identity and selected harness role.
 #[trace("FR-019-AC-25", "FR-019-AC-27", "FR-019-AC-30", "FR-019-AC-33")]
 #[test]

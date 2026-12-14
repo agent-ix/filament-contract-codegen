@@ -1458,7 +1458,7 @@ fn nested_sequences_stay_refused_ahead_of_any_record_comparison() {
     );
 }
 
-fn package_with_imported_operation_clause(preconditions: &str) -> CheckedPackageV2 {
+pub(crate) fn package_with_imported_operation_clause(preconditions: &str) -> CheckedPackageV2 {
     let mut doc = document();
     let object = doc["types"]
         .as_array_mut()
