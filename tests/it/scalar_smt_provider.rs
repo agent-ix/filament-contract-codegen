@@ -250,6 +250,7 @@ fn scalar_provider_descriptor() -> NegotiationDescriptor {
     descriptor_from_manifest(
         Candidate::new(BackendId::new(SCALAR_BACKEND)),
         ProviderOrigin::Linked,
+        fsl_route::ProviderParty::FirstParty,
         [(Some("value-validity"), Some("unbounded"))],
         ManifestMembers {
             domains: Some(&["integer"]),
@@ -269,6 +270,7 @@ fn broad_scalar_test_descriptor() -> NegotiationDescriptor {
     descriptor_from_manifest(
         Candidate::new(BackendId::new(SCALAR_BACKEND)),
         ProviderOrigin::Linked,
+        fsl_route::ProviderParty::FirstParty,
         [(Some("value-validity"), Some("unbounded"))],
         ManifestMembers {
             domains: None,
@@ -1107,6 +1109,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarAssociationProbe {
             .map(|item| {
                 fsl_analyze::provider::ProviderAnswer::new(
                     item.index(),
+                    item.kind(),
                     fsl_analyze::provider::ProviderVerdict::Unknown,
                 )
                 .expect("the authenticated request index creates an answer")

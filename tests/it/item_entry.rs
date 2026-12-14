@@ -35,6 +35,7 @@ fn engine(
     let backend = fsl_route::BackendDescriptor::new(
         fsl_route::Candidate::new(fsl_foundation::BackendId::new(identity)),
         origin,
+        fsl_route::ProviderParty::FirstParty,
         modes.iter().map(|mode| {
             (
                 fsl_semantics::check::capability_from_wire(KIND.label())
@@ -102,6 +103,7 @@ fn negotiation_descriptor_wraps_the_shared_registry_descriptor() {
     let backend = fsl_route::descriptor_from_manifest(
         fsl_route::Candidate::new(fsl_foundation::BackendId::new("en-1")),
         ProviderOrigin::Process,
+        fsl_route::ProviderParty::FirstParty,
         [(Some("temporal-satisfaction"), Some("unbounded"))],
         fsl_route::ManifestMembers {
             fairness_kinds: Some(fsl_route::FairnessKindsMember::List(&[])),
@@ -473,6 +475,7 @@ fn probabilistic_items_name_one_advertised_evidence_kind() {
     let backend = fsl_route::descriptor_from_manifest(
         fsl_route::Candidate::new(fsl_foundation::BackendId::new("en-1")),
         ProviderOrigin::Linked,
+        fsl_route::ProviderParty::FirstParty,
         [(Some("probabilistic-satisfaction"), Some("unbounded"))],
         fsl_route::ManifestMembers {
             domains: None,

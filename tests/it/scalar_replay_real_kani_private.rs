@@ -142,6 +142,7 @@ fn native_fixture() -> Fixture {
             fsl_route::BackendDescriptor::new(
                 fsl_route::Candidate::new(fsl_foundation::BackendId::new("kani")),
                 ProviderOrigin::Linked,
+                fsl_route::ProviderParty::FirstParty,
                 [],
                 None,
                 None,

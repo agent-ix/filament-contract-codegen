@@ -309,6 +309,7 @@ fn descriptor() -> BackendDescriptor {
     fsl_route::descriptor_from_manifest(
         Candidate::new(BackendId::new(BACKEND)),
         ProviderOrigin::Linked,
+        fsl_route::ProviderParty::FirstParty,
         [(Some("value-validity"), Some("bounded"))],
         ManifestMembers {
             domains: Some(&["integer"]),
@@ -336,12 +337,12 @@ impl fsl_analyze::provider::ExternalProvider for CountingValueProvider {
     > {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(request
-            .targets()
+            .items()
             .iter()
-            .enumerate()
-            .map(|(position, _)| {
+            .map(|item| {
                 fsl_analyze::provider::ProviderAnswer::new(
-                    fsl_foundation::RequestIndex::new(position),
+                    item.index(),
+                    item.kind(),
                     fsl_analyze::provider::ProviderVerdict::Unknown,
                 )
                 .expect("an ordinary verdict answer is well formed")
@@ -354,6 +355,7 @@ fn external_provider_descriptor() -> BackendDescriptor {
     fsl_route::descriptor_from_manifest(
         Candidate::new(BackendId::new(BACKEND)),
         ProviderOrigin::Linked,
+        fsl_route::ProviderParty::FirstParty,
         [
             (Some("value-validity"), Some("bounded")),
             (Some("value-validity"), Some("unbounded")),
@@ -572,8 +574,8 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
         Ok(request
             .targets()
             .iter()
-            .enumerate()
-            .map(|(position, target)| {
+            .zip(request.items())
+            .map(|(target, item)| {
                 let fsl_analyze::provider::ProviderTarget::Value(target) = target else {
                     panic!("the source and package routes select one value target");
                 };
@@ -595,7 +597,8 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
                     other => panic!("unexpected bounded result: {other:?}"),
                 };
                 fsl_analyze::provider::ProviderAnswer::new(
-                    fsl_foundation::RequestIndex::new(position),
+                    item.index(),
+                    item.kind(),
                     verdict,
                 )
                 .expect("an ordinary verdict answer is well formed")
