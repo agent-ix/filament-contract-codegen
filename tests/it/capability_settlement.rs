@@ -78,6 +78,7 @@ fn descriptor(
     let backend = fsl_route::BackendDescriptor::new(
         Candidate::new(fsl_foundation::BackendId::new(identity)),
         origin,
+        fsl_route::ProviderParty::FirstParty,
         advertised.into_iter().map(|(kind, mode)| {
             (
                 fsl_semantics::check::capability_from_wire(kind.label())
@@ -103,6 +104,7 @@ fn replace_backend(
     descriptor.backend = fsl_route::BackendDescriptor::new(
         Candidate::new(fsl_foundation::BackendId::new(identity)),
         origin,
+        fsl_route::ProviderParty::FirstParty,
         descriptor.backend.advertises(),
         domains,
         Some(descriptor.backend.evidence_kinds().clone()),
