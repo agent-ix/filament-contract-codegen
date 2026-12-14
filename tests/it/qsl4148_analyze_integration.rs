@@ -209,7 +209,6 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         simulation: fsl_eval::simulation::model::ModelSimulationRequest {
             input: fsl_eval::simulation::model::ModelCheckInput::source(&package),
             packages: &model_documents,
-            normalization: fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
             snapshots: &snapshots,
             initial: vec![initial_ref],
             universes: vec![fsl_eval::simulation::model::PopulationUniverse {
@@ -219,24 +218,28 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
                 },
                 keys: vec!["cell-1".to_owned()],
             }],
-            observation: fsl_semantics::model::observation::ObservationLimits::default(),
-            expansion: fsl_eval::simulation::model::ExpansionLimits {
-                max_candidates: 100,
+            limits: fsl_eval::simulation::model::SubjectRunLimits {
+                normalization: fsl_semantics::model::accounting::ModelNormalizationLimits::default(
+                ),
+                observation: fsl_semantics::model::observation::ObservationLimits::default(),
+                expansion: fsl_eval::simulation::model::ExpansionLimits {
+                    max_candidates: 100,
+                },
+                meter: ScalarLimits {
+                    integer_bits: 1 << 20,
+                    decimal_digits: 1 << 20,
+                    scale_expansion: 1 << 20,
+                    text_input_bytes: 1 << 20,
+                    text_scalars: 1 << 20,
+                    normalized_scalars: 1 << 20,
+                    unit_edges: 1 << 20,
+                    value_occurrences: 1 << 20,
+                    work_units: 1 << 30,
+                    result_units: 1 << 30,
+                    projection_bytes: u64::MAX,
+                },
+                emit: fsl_package::EmitLimits::fixture(),
             },
-            meter: ScalarLimits {
-                integer_bits: 1 << 20,
-                decimal_digits: 1 << 20,
-                scale_expansion: 1 << 20,
-                text_input_bytes: 1 << 20,
-                text_scalars: 1 << 20,
-                normalized_scalars: 1 << 20,
-                unit_edges: 1 << 20,
-                value_occurrences: 1 << 20,
-                work_units: 1 << 30,
-                result_units: 1 << 30,
-                projection_bytes: u64::MAX,
-            },
-            emit: fsl_package::EmitLimits::fixture(),
         },
         proof_bounds: Vec::new(),
     };
