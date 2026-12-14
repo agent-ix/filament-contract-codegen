@@ -1569,10 +1569,7 @@ fn constrained_method_refuses_imported_operation_preconditions() {
         ("m_count".to_owned(), SnapshotValue::integer("0")),
         (
             "z_items".to_owned(),
-            SnapshotValue::collection(
-                fsl_semantics::model::clock_reference::identity::CollectionKind::OrderedSet,
-                Vec::new(),
-            ),
+            SnapshotValue::collection(filament_exact::CollectionKind::OrderedSet, Vec::new()),
         ),
     ]);
     let operations = [ConstrainedOperationBinding {
