@@ -21,7 +21,7 @@ use fsl_foundation::{
     source::SourceIdentity,
 };
 use fsl_model_intake::ModelPackageInput;
-use fsl_replay::{encode_smt_query, settle::TerminalRecordCrossCheck};
+use fsl_replay::{encode_smt_query, settle::TerminalRecordCrossCheck, TerminalRecord};
 use fsl_replay_base::{
     certificate::{
         closure::vocabulary::CertificateRequest,
@@ -31,8 +31,7 @@ use fsl_replay_base::{
     model_check::{identity::node_occurrence, item::CheckItem},
     proof_result::{
         certificate_rule::CertificateRule, Certification, CrossCheck, CrossCheckRun,
-        CrossCheckVerdict, InconclusiveCause, ProofBasis, RecordedWarningView, TerminalRecord,
-        TerminalValue,
+        CrossCheckVerdict, InconclusiveCause, ProofBasis, RecordedWarningView, TerminalValue,
     },
 };
 use fsl_replay_certificate_check::certificate::{
@@ -762,7 +761,7 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
             Some(&settlement.cross_check.run)
         );
         assert_same_proof(settlement.terminal(), settlement.fsl_settlement.value());
-        let record = TerminalRecord::from_smt_settlement(
+        let record = <TerminalRecord as TerminalRecordCrossCheck>::from_smt_settlement(
             RequestIndex::new(0),
             BackendId::new("cvc5"),
             settlement.fsl_settlement,
@@ -815,7 +814,7 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         settlement.fsl_settlement.cross_check(),
         Some(&settlement.cross_check.run)
     );
-    let record = TerminalRecord::from_smt_settlement(
+    let record = <TerminalRecord as TerminalRecordCrossCheck>::from_smt_settlement(
         RequestIndex::new(0),
         BackendId::new("cvc5"),
         settlement.fsl_settlement,

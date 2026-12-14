@@ -205,23 +205,32 @@ pub mod proof_ceilings;
 pub struct Probe<T>(pub std::marker::PhantomData<T>);
 
 pub trait Yes {
-    fn implements_deserialize(&self) -> bool;
+    fn implements_deserialize(self) -> bool;
 }
 
-impl<T: serde::de::DeserializeOwned> Yes for Probe<T> {
-    fn implements_deserialize(&self) -> bool {
+impl<T: serde::de::DeserializeOwned> Yes for &&Probe<T> {
+    fn implements_deserialize(self) -> bool {
         true
     }
 }
 
 pub trait No {
-    fn implements_deserialize(&self) -> bool;
+    fn implements_deserialize(self) -> bool;
 }
 
 impl<T> No for &Probe<T> {
-    fn implements_deserialize(&self) -> bool {
+    fn implements_deserialize(self) -> bool {
         false
     }
+}
+
+#[macro_export]
+macro_rules! implements_deserialize {
+    ($type:ty) => {{
+        #[allow(unused_imports)]
+        use $crate::kani::test_support::{No as _, Probe, Yes as _};
+        (&&Probe::<$type>(std::marker::PhantomData)).implements_deserialize()
+    }};
 }
 
 /// Literal source and identity for runner-only host checks; no generator is invoked.

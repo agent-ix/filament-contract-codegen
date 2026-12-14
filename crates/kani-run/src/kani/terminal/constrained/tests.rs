@@ -200,7 +200,7 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
             fsl_replay_base::outcome::call_site_refusal::CallSiteRefusal::Compile {
                 code, message, ..
             }
-                if code == fsl_foundation::Code::UndefinedExpression
+                if *code == fsl_foundation::Code::UndefinedExpression
                     && message.contains("unproved-nonzero")
         ),
         "{compile:?}"

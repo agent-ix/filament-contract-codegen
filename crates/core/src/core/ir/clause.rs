@@ -787,7 +787,7 @@ pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<Cl
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "clause_control_fixture.rs"]
 pub mod control_fixture;
 #[cfg(test)]
