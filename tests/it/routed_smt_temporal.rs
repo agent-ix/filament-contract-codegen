@@ -25,7 +25,7 @@ use fsl_replay::{encode_smt_query, settle::TerminalRecordCrossCheck};
 use fsl_replay_base::{
     certificate::{
         closure::vocabulary::CertificateRequest,
-        subject::vocabulary::{CheckedSubject, SubjectBinding, SubjectPackage, SubjectRunLimits},
+        subject::vocabulary::{CheckedSubject, SubjectBinding, SubjectPackage},
     },
     limits::{spine_limits::SpineLimits, CertificateCheckLimits},
     model_check::{identity::node_occurrence, item::CheckItem},
@@ -407,6 +407,7 @@ impl TemporalRequestFixture {
                 packages: &self.packages,
                 snapshots: &self.snapshots,
                 initial: self.initial.clone(),
+                universe_selectors: Vec::new(),
                 universes: vec![fsl_eval::simulation::model::PopulationUniverse {
                     population: DeclarationKey {
                         package: "test/temporal-smt".to_owned(),
@@ -415,7 +416,7 @@ impl TemporalRequestFixture {
                     keys: vec!["g".to_owned()],
                 }],
             },
-            limits: SubjectRunLimits {
+            limits: fsl_eval::simulation::model::SubjectRunLimits {
                 normalization: Default::default(),
                 observation: Default::default(),
                 expansion: ExpansionLimits {
