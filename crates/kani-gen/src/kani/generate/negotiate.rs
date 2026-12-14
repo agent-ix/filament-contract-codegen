@@ -1044,11 +1044,6 @@ fn classify_v2_clause<'a>(
             })
         }
         Some(_) => match kind {
-            Some(_) if crate::core::ir::frame::is_imported_operation_clause(package, clause) => {
-                Outcome::Unsupported(UnsupportedObligation::V2ClauseConditionNotRendered {
-                    node_id: clause.clone(),
-                })
-            }
             // The binding of the claim's NodeKey to the clause node (FR-015-AC-135) precedes
             // lowering and every record comparison (FR-015-AC-136). The spec fixes only that
             // order; running before a lowering or collection-domain refusal is also pinned by
@@ -1062,6 +1057,11 @@ fn classify_v2_clause<'a>(
                     != Some(claim.obligation.node()) =>
             {
                 Outcome::Unsupported(UnsupportedObligation::V2ClauseNodeKeyMismatch {
+                    node_id: clause.clone(),
+                })
+            }
+            Some(_) if crate::core::ir::frame::is_imported_operation_clause(package, clause) => {
+                Outcome::Unsupported(UnsupportedObligation::V2ClauseConditionNotRendered {
                     node_id: clause.clone(),
                 })
             }

@@ -214,9 +214,6 @@ pub(super) fn lower_graph(
     if !is_state_clause {
         return Err(missing());
     }
-    if crate::core::ir::frame::is_imported_operation_clause(package, clause) {
-        return Err(Reason::OperationClauseNotSupported.into());
-    }
     let Some(CheckedTerm::Application {
         arguments: clause_arguments,
         ..
@@ -250,6 +247,9 @@ pub(super) fn lower_graph(
         return Err(missing());
     }
     let kind = graph_kind(package, clause).ok_or(Reason::UnsupportedClaimShape)?;
+    if crate::core::ir::frame::is_imported_operation_clause(package, clause) {
+        return Err(Reason::OperationClauseNotSupported.into());
+    }
     // A precondition or postcondition graph claim has no defined harness: the generated body
     // never calls the subject, assumes no sibling preconditions and has no totality or
     // satisfiability split, so a verdict over it would mean nothing for the operation.
