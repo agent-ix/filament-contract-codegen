@@ -14,6 +14,7 @@ test-support = [
     "filament-codegen-kani-gen/test-support",
     "filament-codegen-kani-run/test-support",
 ]
+fixture-api = []
 
 [dependencies]
 fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }

@@ -10,7 +10,7 @@ build = "../../build.rs"
 workspace = true
 
 [features]
-test-support = []
+test-support = ["dep:fsl-model-intake"]
 
 [dependencies]
 ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
@@ -21,6 +21,7 @@ fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-s
 fsl-replay = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191"}
 fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191" }
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
+fsl-model-intake = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "564077e8aeb1c63993b2b40624bf539e1ddc6191", optional = true }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.151"
 syn = { version = "2.0.119", features = ["full", "visit"] }
