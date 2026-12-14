@@ -1497,15 +1497,15 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
                 == Some(filament_contract_model::StateClauseKind::Precondition)
     ));
 
-    let outcome = negotiate(&package, &[imported]);
+    let outcome = negotiate(&package, std::slice::from_ref(&imported));
     let [record] = outcome.records() else {
         panic!("one imported operation clause must be accounted");
     };
     assert!(matches!(
-        record.disposition,
+        &record.disposition,
         ObligationDisposition::Unsupported {
             reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id }
-        } if node_id == imported
+        } if node_id == &imported
     ), "imported operation clause was generated as a local obligation: {outcome:?}");
 
     let state_fields = ["m_count"];
