@@ -1501,12 +1501,15 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
     let [record] = outcome.records() else {
         panic!("one imported operation clause must be accounted");
     };
-    assert!(matches!(
-        &record.disposition,
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id }
-        } if node_id == &imported
-    ), "imported operation clause was generated as a local obligation: {outcome:?}");
+    assert!(
+        matches!(
+            &record.disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id }
+            } if node_id == &imported
+        ),
+        "imported operation clause was generated as a local obligation: {outcome:?}"
+    );
 
     let state_fields = ["m_count"];
     let frame_request = filament_contract_codegen::StateFrameRequest {

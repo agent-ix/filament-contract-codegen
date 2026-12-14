@@ -2381,10 +2381,8 @@ mod tests {
          model Bank = \"test/bank\";\n\
          predicate inspect using v (input: Bank::Account): Boolean {{ {body} }}\n"
         );
-        let selection = QualifiedName::new(vec![
-            filament_exact::Identifier::new("inspect").unwrap(),
-        ])
-        .unwrap();
+        let selection =
+            QualifiedName::new(vec![filament_exact::Identifier::new("inspect").unwrap()]).unwrap();
         let package_name = format!("ir276-collection-request-{quantifiers}");
         let located = call_site::<fsl_package::UseEmissionBudget, _>(
             &fsl_cst::ParserContext::new(),
