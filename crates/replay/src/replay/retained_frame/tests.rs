@@ -1,14 +1,53 @@
-//! Component controls; these do not claim independent frame selection or backend evidence.
+//! Component and native frame-dispatch controls.
+
+use std::cell::Cell;
 
 use super::*;
-use filament_exact::{NodeKey, PathSegment};
+use filament_exact::{Identifier, NodeKey, PathSegment};
+use fsl_foundation::Setting;
+use fsl_replay::{
+    CallSiteUnit, DeclarationKey, DependencyInput, DocumentRef, OperationName, RequestClocks,
+    SelectedObject, SourceIdentity,
+};
 use fsl_replay_base::{
     identity::ProfileSelection,
     request::{ReplayPackage, StateEnvironment},
     target::RequestTargetWire,
-    witness::{CanonicalAssignment, WitnessValue},
+    witness::{CanonicalAssignment, ClaimedChange, WitnessValue},
 };
+use fsl_semantics::model::key::PopulationKey;
 use ix_trace_rs::trace;
+use serde_json::json;
+
+thread_local! {
+    static FINAL_CANCEL: Cell<Option<CancelCause>> = const { Cell::new(None) };
+    static DISPATCHES: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn before_final_poll(cancel: &Cancel) {
+    if let Some(cause) = FINAL_CANCEL.take() {
+        assert_eq!(cancel.cause(), None);
+        cancel.cancel(cause);
+    }
+}
+
+pub(super) fn record_dispatch() {
+    DISPATCHES.set(DISPATCHES.get() + 1);
+}
+
+fn observed_read(
+    request: ReplayRequestWire,
+    packet: WitnessPacket<FrameCounterexample>,
+    caller: &CallerLimits,
+    cancel: &Cancel,
+    at_final_poll: Option<CancelCause>,
+) -> (Result<FrameReplayResult, RetainedFrameReplayError>, usize) {
+    FINAL_CANCEL.set(at_final_poll);
+    DISPATCHES.set(0);
+    let result = replay_retained_frame(request, packet, caller, cancel);
+    FINAL_CANCEL.take();
+    (result, DISPATCHES.take())
+}
 
 fn node(name: &str) -> NodeKey {
     NodeKey::new(
@@ -251,4 +290,184 @@ fn equal_raw_budgets_cannot_launder_an_above_grant_replacement() {
         .insert("accounting.work_units".to_owned(), 4);
     admit_budgets(&request, &caller, &Cancel::new()).unwrap();
     assert_eq!(request.accounting_limits.work_units, 4);
+}
+
+#[test]
+fn retained_frame_observation_grant_precedes_native_dispatch() {
+    let (request, packet) = native_pair();
+    let mut caller = CallerLimits::default();
+    let setting = Setting::ObservationInputBytes;
+    let default = setting.default_bound().unwrap();
+    caller.observation.document_bytes = 0;
+
+    let mut explicit = request.clone();
+    explicit
+        .stage_limits
+        .insert(setting.name().to_owned(), default);
+    for wire in [request.clone(), explicit] {
+        let (result, dispatches) =
+            observed_read(wire, packet.clone(), &caller, &Cancel::new(), None);
+        assert!(
+            matches!(result, Err(RetainedFrameReplayError::Budget { setting: name, requested, granted: 0 })
+            if name == setting.name() && requested == default)
+        );
+        assert_eq!(dispatches, 0);
+    }
+
+    let mut collision = packet.clone();
+    collision.run_limits.as_mut().unwrap().work_units -= 1;
+    let (result, dispatches) =
+        observed_read(request.clone(), collision, &caller, &Cancel::new(), None);
+    assert!(matches!(
+        result,
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::Accounting
+        ))
+    ));
+    assert_eq!(dispatches, 0);
+
+    caller.observation.document_bytes = default;
+    caller.format.output_bytes = 0;
+    let (result, dispatches) = observed_read(request, packet, &caller, &Cancel::new(), None);
+    result.expect("the native frame settles at the exact observation grant");
+    assert_eq!(dispatches, 1);
+}
+
+#[test]
+fn retained_frame_final_poll_stops_the_original_cancel_before_dispatch() {
+    let (request, packet) = native_pair();
+    let caller = CallerLimits::default();
+    for cause in [CancelCause::Requested, CancelCause::Deadline] {
+        let cancel = Cancel::new();
+        let (result, dispatches) = observed_read(
+            request.clone(),
+            packet.clone(),
+            &caller,
+            &cancel,
+            Some(cause),
+        );
+        assert_eq!(cancel.cause(), Some(cause));
+        assert!(
+            matches!(result, Err(RetainedFrameReplayError::Cancelled(found)) if found == cause)
+        );
+        assert_eq!(dispatches, 0);
+    }
+
+    let (result, dispatches) = observed_read(request, packet, &caller, &Cancel::new(), None);
+    result.expect("the same uncancelled frame settles through the native executor");
+    assert_eq!(dispatches, 1);
+}
+
+// Compile a small native operation and let FSL supply all selected identities. The before/after
+// observations describe the same object; the creation claim therefore does not reproduce.
+fn native_pair() -> (ReplayRequestWire, WitnessPacket<FrameCounterexample>) {
+    const MODEL: &str = "test/frame-boundary";
+    const OBJECT: &str = "ix://test/frame-boundary/Cell";
+    const POPULATION: &str = "ix://test/frame-boundary/cells";
+    const SOURCE: &[u8] = b"language \"ix:native\" edition \"1-draft\";\n\
+        profile v = \"filament.model.complete/v1\";\n\
+        model M = \"test/frame-boundary\";\n\
+        pre Guard using v on M::Cell::step { true }\n";
+
+    let bytes = |value: serde_json::Value| value.to_string().into_bytes();
+    let provenance = json!({"source": {"sourceIdentity": "ix://test/frame-boundary/spec",
+        "path": "model.fspec", "startLine": 1, "startColumn": 1}});
+    let construct = |name, meaning| {
+        json!({"kind": {"module": MODEL, "name": name},
+        "moduleVersion": "1.0.0", "construct": {"identity": "none", "shape": "record",
+        "members": {}, "meaning": meaning}})
+    };
+    let model = bytes(json!({
+        "contractVersion": "2.0.0", "canonicalization": {"algorithm": "rfc8785-v1"},
+        "source": {"identity": "ix://test/frame-boundary/spec", "version": "1.0.0", "dialect": "spec-bundle"},
+        "package": {"identity": MODEL, "version": "1.0.0", "mappingVersions": [], "profileVersions": []},
+        "occurrences": [], "extensions": [],
+        "constructs": [
+            construct("object_type", "filament.meaning.model.object-type/v1"),
+            construct("population", "filament.meaning.model.population/v1")
+        ],
+        "types": [{"identity": OBJECT, "displayName": "Cell",
+            "kind": {"module": MODEL, "name": "object_type"}, "roles": [], "origin": provenance,
+            "constraints": [], "extensions": [], "unknownPolicy": "reject", "supertypes": [],
+            "fields": [], "operations": [{"identity": "ix://test/frame-boundary/Cell/step",
+                "name": "step", "params": [], "pre": [], "post": [], "origin": provenance,
+                "frame": {"modifies": [], "creates": [], "deletes": []}}]}],
+        "populations": [{"identity": POPULATION, "displayName": "cells",
+            "kind": {"module": MODEL, "name": "population"}, "members": [OBJECT],
+            "extent": "closed", "origin": provenance}]
+    }));
+    let packages = fsl_model_intake::package_input([model.as_slice()]).unwrap();
+    let operation = OperationName {
+        model: Identifier::new("M").unwrap(),
+        object: Identifier::new("Cell").unwrap(),
+        operation: Identifier::new("step").unwrap(),
+    };
+    let located = crate::call_site_context()
+        .call_site::<fsl_package::UseEmissionBudget, _>(
+            SourceIdentity::new("test", "frame-source"),
+            CallSiteUnit::new("frame-boundary", "frame-source", SOURCE),
+            &packages,
+            &DependencyInput::default(),
+            &RequestClocks::default(),
+            &operation,
+        )
+        .unwrap();
+    let label = |identity| json!({"authority": "test", "identity": identity});
+    let snapshot = |observation| {
+        bytes(json!({"format": "filament.state.snapshot/v1",
+        "identity": label(observation), "observation": observation, "model": {"identity": MODEL},
+        "populations": [{"population": POPULATION, "complete": true,
+            "objects": [{"key": "cell", "type": OBJECT, "fields": {}}]}]}))
+    };
+    let invocation = bytes(
+        json!({"format": "filament.state.invocation/v1", "identity": label("call"),
+        "model": {"identity": MODEL}, "context": OBJECT, "operation": "step",
+        "self": {"population": POPULATION, "key": "cell"}, "pre": {"identity": label("pre")},
+        "post": {"identity": label("post")}, "parameters": {}, "result": null,
+        "created": [], "deleted": []}),
+    );
+
+    let site = located.site;
+    let mut request = request();
+    request.package =
+        ReplayPackage::read(&located.package, CallerLimits::default().replay.input_bytes).unwrap();
+    request.profile_selections.clear();
+    request.replay_target = RequestTargetWire::frame_operation(site.frame_operation.clone());
+    request.source = ReplaySource::Input(vec![]);
+    request.obligation_identity = site.obligation_identity().clone();
+    request.backend = "fixture".to_owned();
+    request.byte_provision = vec![(
+        "test".to_owned(),
+        "frame-source".to_owned(),
+        SOURCE.to_vec(),
+    )];
+    request.documents = vec![model, invocation, snapshot("pre"), snapshot("post")];
+    let packet = WitnessPacket {
+        obligation_identity: Some(request.obligation_identity.clone()),
+        occurrence_key: Some(site.frame_occurrence.clone()),
+        clause_node: Some(site.frame.clone()),
+        replay_target: request.replay_target.members.clone(),
+        trace_position: Some(None),
+        family_payload: Some(FrameCounterexample {
+            anchor: site.anchor,
+            frame: site.frame,
+            occurrence: site.frame_occurrence,
+            invocation: DocumentRef {
+                authority: "test".to_owned(),
+                identity: "call".to_owned(),
+            },
+            change: ClaimedChange::Created {
+                object: SelectedObject {
+                    population: PopulationKey::decode(POPULATION.to_owned()),
+                    key: "extra".to_owned(),
+                },
+                type_name: DeclarationKey {
+                    package: MODEL.to_owned(),
+                    node: OBJECT.to_owned(),
+                },
+            },
+        }),
+        ..metadata_packet(&request)
+    };
+    (request, packet)
 }

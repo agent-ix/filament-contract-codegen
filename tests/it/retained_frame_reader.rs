@@ -654,6 +654,19 @@ fn retained_reader_forwards_exact_owner_byte_bound_and_original_cancel_causes() 
     }
 }
 
+#[test]
+fn retained_reader_checks_the_twin_pairs_omitted_observation_limit() {
+    let pair = pair(false);
+    let setting = fsl_foundation::Setting::ObservationInputBytes;
+    assert!(!pair.wire.stage_limits.contains_key(setting.name()));
+    let mut caller = CallerLimits::default();
+    caller.observation.document_bytes = 0;
+    assert!(
+        matches!(read(pair, &caller), Err(Error::Budget { setting: name, requested, granted: 0 })
+        if name == setting.name() && Some(requested) == setting.default_bound())
+    );
+}
+
 fn original_reader_boundary_pair() -> (FrameReplay, u64) {
     let mut original = pair(false);
     let limit = original.wire.stage_limits["s1.input_bytes"];

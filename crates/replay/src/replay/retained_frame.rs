@@ -8,7 +8,7 @@ use fsl_replay::{
 };
 use fsl_replay_base::{
     identity::{DeclaredDomain, ProfileSelection},
-    limits::AccountingLimits,
+    limits::{spine_limits::is_replay_wire_stage_setting, AccountingLimits},
     result::ReplaySource,
     target::ReplayTarget,
     witness::{
@@ -123,7 +123,11 @@ pub fn replay_retained_frame(
     compare_pair(prepared.request(), &envelope, prepared.site(), cancel)?;
     admit_budgets(prepared.request(), caller, cancel)?;
     let models = prepared.into_model_inputs();
+    #[cfg(test)]
+    tests::before_final_poll(cancel);
     poll(cancel)?;
+    #[cfg(test)]
+    tests::record_dispatch();
     replay_frame(request, &models, &envelope, caller.replay)
         .map_err(|refusal| RetainedFrameReplayError::Native(Box::new(refusal)))
 }
@@ -280,7 +284,7 @@ fn same_rows<T: PartialEq>(
     Ok(())
 }
 
-/// Admit requested settings and both raw/effective accounting without mutation.
+/// Admit requested and defaulted frame settings and raw/effective accounting without mutation.
 #[implements("FR-024-AC-83")]
 fn admit_budgets(
     request: &ReplayRequestWire,
@@ -315,6 +319,26 @@ fn admit_budgets(
                 .find_map(|(key, value)| (*key == setting).then_some(*value))
                 .ok_or_else(|| RetainedFrameReplayError::Setting(setting.name().to_owned()))?;
             budget(setting.name(), requested, granted)?;
+        }
+    }
+    // Native frame execution recompiles with the spine limits and admits observations with
+    // the observation limits. Its reader ceiling comes directly from the caller.
+    let defaults = CallerLimits::default();
+    for (setting, requested) in defaults
+        .spine
+        .bounds()
+        .into_iter()
+        .chain(defaults.observation.bounds())
+        .filter(|(setting, _)| is_replay_wire_stage_setting(*setting))
+    {
+        poll(cancel)?;
+        let name = setting.name();
+        if !request.stage_limits.contains_key(name) {
+            let granted = stage_grants
+                .iter()
+                .find_map(|(key, value)| (*key == setting).then_some(*value))
+                .ok_or_else(|| RetainedFrameReplayError::Setting(name.to_owned()))?;
+            budget(name, requested, granted)?;
         }
     }
     poll(cancel)
