@@ -1154,6 +1154,53 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
     struct Scan {
         allowed: bool,
     }
+    impl Scan {
+        fn package_path(&mut self, segments: &[String]) {
+            if segments.iter().any(|segment| segment == "ReplayPackage") {
+                self.allowed &= segments == ["fsl_replay", "ReplayPackage"]
+                    || segments == ["fsl_replay_base", "request", "ReplayPackage"];
+            }
+        }
+
+        fn macro_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            use proc_macro2::TokenTree;
+
+            let tokens = tokens.into_iter().collect::<Vec<_>>();
+            for (at, token) in tokens.iter().enumerate() {
+                match token {
+                    TokenTree::Group(group) => self.macro_tokens(group.stream()),
+                    TokenTree::Ident(ident) if ident.unraw() == "ReplayPackage" => {
+                        let mut segments = vec![ident.unraw().to_string()];
+                        let mut start = at;
+                        while start >= 3 {
+                            let [TokenTree::Ident(prefix), TokenTree::Punct(first), TokenTree::Punct(second)] =
+                                &tokens[start - 3..start]
+                            else {
+                                break;
+                            };
+                            if first.as_char() != ':' || second.as_char() != ':' {
+                                break;
+                            }
+                            segments.push(prefix.unraw().to_string());
+                            start -= 3;
+                        }
+                        segments.reverse();
+                        self.package_path(&segments);
+                    }
+                    TokenTree::Ident(ident) => {
+                        // Explicit namespace declarations/aliases in a macro must not hide a
+                        // shadow. Namespace references are followed by a path separator.
+                        let followed_by_path = matches!(tokens.get(at + 1), Some(TokenTree::Punct(first)) if first.as_char() == ':')
+                            && matches!(tokens.get(at + 2), Some(TokenTree::Punct(second)) if second.as_char() == ':');
+                        if !followed_by_path {
+                            self.visit_ident(ident);
+                        }
+                    }
+                    TokenTree::Literal(_) | TokenTree::Punct(_) => {}
+                }
+            }
+        }
+    }
     impl<'ast> Visit<'ast> for Scan {
         fn visit_path(&mut self, path: &'ast syn::Path) {
             let segments = path
@@ -1161,10 +1208,7 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
                 .iter()
                 .map(|segment| segment.ident.unraw().to_string())
                 .collect::<Vec<_>>();
-            if segments.iter().any(|segment| segment == "ReplayPackage") {
-                self.allowed &= segments == ["fsl_replay", "ReplayPackage"]
-                    || segments == ["fsl_replay_base", "request", "ReplayPackage"];
-            }
+            self.package_path(&segments);
             // Path roots are references, not declarations. Still inspect generic arguments,
             // including nested package types, without mistaking crate roots for local bindings.
             for segment in &path.segments {
@@ -1179,9 +1223,17 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
             self.allowed &= ident != "fsl_replay" && ident != "fsl_replay_base";
         }
 
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.visit_path(&mac.path);
+            self.macro_tokens(mac.tokens.clone());
+        }
+
         fn visit_use_tree(&mut self, tree: &'ast syn::UseTree) {
             match tree {
-                syn::UseTree::Path(path) => self.visit_use_tree(&path.tree),
+                syn::UseTree::Path(path) => {
+                    self.allowed &= path.ident.unraw() != "ReplayPackage";
+                    self.visit_use_tree(&path.tree);
+                }
                 syn::UseTree::Group(group) => {
                     for tree in &group.items {
                         self.visit_use_tree(tree);
@@ -1221,6 +1273,8 @@ fn scalar_identity_scan_rejects_forbidden_types_and_retired_methods() {
         "struct Probe { raw:fsl_replay::ReplayPackage }",
         "struct Probe { raw: fsl_replay_base::request::ReplayPackage }",
         "struct Probe { raw: fsl_replay_base :: request :: ReplayPackage }",
+        "fn probe() { let _ = vec![None::<fsl_replay::ReplayPackage>]; }",
+        "fn probe() { let _ = vec![(None::<fsl_replay_base :: request :: ReplayPackage>, [None::<fsl_replay::ReplayPackage>])]; }",
         "fn settlement() {} fn settled() {}",
     ] {
         assert!(scalar_identity_source_is_allowed(source), "{source}");
@@ -1240,7 +1294,11 @@ fn scalar_identity_scan_rejects_forbidden_types_and_retired_methods() {
         "fn probe() { use crate::replay::{function as fsl_replay_base}; let _: Option<fsl_replay_base::request::ReplayPackage> = None; }",
         "mod fsl_replay {} struct Probe { raw: fsl_replay::ReplayPackage }",
         "use crate::replay::function::ReplayPackage;",
+        "use crate::replay::function::ReplayPackage::{self as Local};",
         "use crate::replay::function::*;",
+        "fn probe() { let _ = vec![None::<crate::replay::function::ReplayPackage>]; }",
+        "fn probe() { let _ = vec![(Some([None::<crate::replay::function::ReplayPackage>]))]; }",
+        "fn probe() { let _ = vec![None::<shadow:: fsl_replay_base::request::ReplayPackage>]; }",
         "fn settle() {}",
     ] {
         assert!(!scalar_identity_source_is_allowed(source), "{source}");
