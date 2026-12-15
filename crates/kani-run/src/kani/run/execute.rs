@@ -2272,6 +2272,7 @@ pub mod batch_tests {
     }
 
     /// A sealed V2 clause harness whose artifact is a small module, with the given wall clock.
+    #[cfg(all(test, target_os = "linux"))]
     fn playback_harness(wall_clock: Duration) -> KaniV2ClauseObligationHarness {
         let mut identity = runner_precondition_fixture("forall").identity;
         identity.ceilings =
@@ -2290,6 +2291,7 @@ pub mod batch_tests {
         )
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     fn playback_request<'a>(
         stand_in: &'a StandIn,
         harness: &'a KaniV2ClauseObligationHarness,
