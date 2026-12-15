@@ -6,7 +6,7 @@
 //! selection, finite input, and declared proof-dependency census. A non-success outcome returns before any role is
 //! emitted.
 
-use std::{collections::BTreeSet, fmt::Write as _};
+use std::{collections::BTreeSet, error::Error, fmt, fmt::Write as _};
 
 use filament_canonical::FixedShape;
 use filament_contract_ir::kani::{
@@ -157,39 +157,69 @@ impl CorpusRenderError {
     }
 }
 
-/// A corpus generation refusal and the typed cause when rendering itself failed.
-#[derive(Debug, thiserror::Error)]
-#[error("bounded corpus generation refused: {outcome:?}")]
-pub struct CorpusGenerationError {
+/// A corpus generation refusal and its typed cause, when one exists.
+pub struct CorpusGenerationError(CorpusFailure);
+
+enum CorpusFailure {
+    Plain(KaniOutcome),
+    Sourced(Box<SourcedOutcome<dyn Error + Send + Sync>>),
+}
+
+// Keep ordinary refusals inline. With a cause, the outcome shares the
+// cause's one allocation. Only the final field is type-erased.
+struct SourcedOutcome<E: ?Sized> {
     outcome: KaniOutcome,
-    #[source]
-    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    source: E,
 }
 
 impl CorpusGenerationError {
     /// The unchanged machine-readable refusal outcome.
     #[must_use]
     pub const fn outcome(&self) -> &KaniOutcome {
-        &self.outcome
+        match &self.0 {
+            CorpusFailure::Plain(outcome) => outcome,
+            CorpusFailure::Sourced(failure) => &failure.outcome,
+        }
     }
 
     fn with_source<E>(outcome: KaniOutcome, source: E) -> Self
     where
-        E: std::error::Error + Send + Sync + 'static,
+        E: Error + Send + Sync + 'static,
     {
-        Self {
+        Self(CorpusFailure::Sourced(Box::new(SourcedOutcome {
             outcome,
-            source: Some(Box::new(source)),
-        }
+            source,
+        })))
     }
 }
 
 impl From<KaniOutcome> for CorpusGenerationError {
     fn from(outcome: KaniOutcome) -> Self {
-        Self {
-            outcome,
-            source: None,
+        Self(CorpusFailure::Plain(outcome))
+    }
+}
+
+impl Error for CorpusGenerationError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match &self.0 {
+            CorpusFailure::Plain(_) => None,
+            CorpusFailure::Sourced(failure) => Some(&failure.source),
         }
+    }
+}
+
+impl fmt::Debug for CorpusGenerationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CorpusGenerationError")
+            .field("outcome", self.outcome())
+            .field("source", &self.source())
+            .finish()
+    }
+}
+
+impl fmt::Display for CorpusGenerationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "bounded corpus generation refused: {:?}", self.outcome())
     }
 }
 
@@ -199,14 +229,14 @@ fn corpus_render_refusal(
     request_source_id: &str,
     revision: &str,
 ) -> CorpusGenerationError {
-    CorpusGenerationError {
-        outcome: KaniOutcome::refused(
+    CorpusGenerationError::with_source(
+        KaniOutcome::refused(
             std001_code!("kani_corpus_serialization_failed"),
             request_source_id,
             revision,
         ),
-        source: Some(Box::new(source)),
-    }
+        source,
+    )
 }
 
 /// Registry of the corpus case identities emitted into one output tree.
@@ -1178,6 +1208,10 @@ pub mod tests {
             rendering.expect_err("real artifact rendering retains its serialization refusal");
         assert!(refusal.to_string().contains("exceeds the artifact ceiling"));
         let generation = super::corpus_render_refusal(refusal, "corpus_proof", "r1");
+        assert_eq!(generation.outcome().kind(), KaniOutcomeKind::Refused);
+        assert_eq!(generation.outcome().source_id(), "corpus_proof");
+        assert_eq!(generation.outcome().context(), "r1");
+        assert_eq!(generation.outcome().boolean_claim(), None);
         assert_eq!(
             generation.outcome().code(),
             std001_code!("kani_corpus_serialization_failed")
@@ -1470,7 +1504,7 @@ pub mod tests {
     /// A finite input validated under another profile selection than the profile passed in is
     /// refused as `InvalidInput` `kani_profile_input_mismatch`, naming the request's source and
     /// the profile's own revision, before any artifact is emitted and without claiming an identity.
-    #[trace("TC-023")]
+    #[trace("TC-023", "FR-015-AC-124")]
     #[test]
     fn tc_023_an_input_for_another_profile_selection_is_refused_before_any_artifact() {
         let (profile, dispatch, _) = fixture();
@@ -1494,6 +1528,7 @@ pub mod tests {
         );
         assert_eq!(error.outcome().source_id(), "mismatched-profile");
         assert_eq!(error.outcome().context(), "r1");
+        assert!(std::error::Error::source(&error).is_none());
         assert!(
             emitted.0.is_empty(),
             "the refused case must claim no identity in the registry"
@@ -1602,7 +1637,7 @@ pub mod tests {
 
     /// An over-bound canonical preimage returns the typed input
     /// refusal before lowering or claiming a registry identity; a valid retry still admits.
-    #[trace("TC-023", "NFR-005-AC-1")]
+    #[trace("TC-023", "NFR-005-AC-1", "FR-015-AC-124")]
     #[test]
     fn tc_023_unencodable_case_identity_refuses_without_claiming() {
         let fixture = fixture();
@@ -1620,7 +1655,9 @@ pub mod tests {
             refusal.outcome().code(),
             std001_code!("kani_corpus_identity_unencodable")
         );
-        assert!(std::error::Error::source(&refusal).is_some());
+        assert!(std::error::Error::source(&refusal)
+            .expect("the preimage refusal retains its typed cause")
+            .is::<super::DigestError>());
         assert!(emitted.0.is_empty());
         emit(
             &fixture,
