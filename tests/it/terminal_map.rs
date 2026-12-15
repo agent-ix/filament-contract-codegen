@@ -1672,6 +1672,9 @@ fn assert_settlement_row(evidence: &KaniExecutionEvidence, settlement: ReplaySet
                 DisagreementCause::HybridTrace(_) => {
                     panic!("unexpected hybrid trace disagreement cause")
                 }
+                DisagreementCause::Failure { .. } => {
+                    panic!("unexpected refinement failure disagreement cause")
+                }
             }
         }
         ReplaySettlement::Reproduced => assert!(matches!(

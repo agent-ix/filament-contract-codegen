@@ -109,7 +109,11 @@ impl<'a> From<&'a StateClauseReplayResult> for ReplaySettlement<'a> {
                     (
                         WitnessSettlement::Inconclusive,
                         _,
-                        Some(DisagreementCause::Witness { .. } | DisagreementCause::HybridTrace(_)),
+                        Some(
+                            DisagreementCause::Witness { .. }
+                            | DisagreementCause::HybridTrace(_)
+                            | DisagreementCause::Failure { .. },
+                        ),
                     ) => Self::CgDefect,
                     (WitnessSettlement::Inconclusive, _, None)
                     | (WitnessSettlement::ReproducedWithEvaluatedWitness, _, _) => Self::CgDefect,
