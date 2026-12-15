@@ -91,14 +91,17 @@ fn launch_observer_keeps_original_binary_bytes_and_one_group_event() {
         entry("b::check", "Success", &[PASSED]),
     ]);
     let (stand_in, observer) = observed(
-        StandIn::replaying("capture-originals", Some(&report), "", 0),
+        batch_tests::no_verdict_diagnostics::printing(
+            "capture-originals",
+            Some(&report),
+            "",
+            "",
+            0,
+        ),
         None,
     );
-    fs::write(
-        stand_in.directory.join("console"),
-        b"original\0stdout\xff\n",
-    )
-    .unwrap();
+    fs::write(stand_in.directory.join("stdout"), b"original\0stdout\xff\n").unwrap();
+    fs::write(stand_in.directory.join("stderr"), b"original\0stderr\xfe\n").unwrap();
     stand_in.containing(&[&harnesses[0], &harnesses[1]]);
     let requests: Vec<_> = harnesses.iter().map(|h| stand_in.request(h, T)).collect();
     let result = execute_kani_obligations(&requests).unwrap();
@@ -117,7 +120,10 @@ fn launch_observer_keeps_original_binary_bytes_and_one_group_event() {
         event.stdout.as_deref(),
         Some(b"original\0stdout\xff\n".as_slice())
     );
-    assert_eq!(event.stderr.as_deref(), Some(b"".as_slice()));
+    assert_eq!(
+        event.stderr.as_deref(),
+        Some(b"original\0stderr\xfe\n".as_slice())
+    );
     assert_eq!(event.report, Ok(Some(report)));
     assert_eq!(event.selections, ["a::check", "b::check"]);
     assert_eq!(event.arguments, stand_in.calls()[0]);

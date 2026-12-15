@@ -5006,7 +5006,7 @@ printf '%s' "$!" > "$CALLS.child"
 
         /// A stand-in that exports `report` (when given), prints `stdout` and `stderr` apart and
         /// exits with `exit`.
-        fn printing(
+        pub(in crate::kani::run::execute) fn printing(
             name: &str,
             report: Option<&[u8]>,
             stdout: &str,

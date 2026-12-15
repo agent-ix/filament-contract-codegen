@@ -370,6 +370,9 @@ impl KaniScalarNativeError {
                 | KaniExecutionRefusal::OutputOverLimit { .. }
                 | KaniExecutionRefusal::PlaybackForNonMember { .. } => CompletionRefusal,
                 KaniExecutionRefusal::Tool(_)
+                | KaniExecutionRefusal::Capture { .. }
+                | KaniExecutionRefusal::CaptureRefused { .. }
+                | KaniExecutionRefusal::CaptureStopped { .. }
                 | KaniExecutionRefusal::BatchTimedOut { .. }
                 | KaniExecutionRefusal::BatchCancelled { .. }
                 | KaniExecutionRefusal::OutputUnread { .. }
