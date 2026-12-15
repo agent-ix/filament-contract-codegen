@@ -12,7 +12,7 @@ use filament_exact::ComparisonOperator;
 use filament_specification::{ACME_COLORS_COMPARISON_SOURCE, ACME_COLORS_DOMAIN_PACKAGE};
 use ix_trace_rs::trace;
 
-#[trace("FR-049-AC-1", "FR-018-AC-33")]
+#[trace("FR-018-AC-33")]
 #[test]
 fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
     use filament_contract_codegen::{
