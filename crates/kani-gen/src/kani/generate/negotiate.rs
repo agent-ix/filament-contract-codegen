@@ -284,6 +284,7 @@ fn checked_lookup<'a, 'lookup>(
 
 /// Reuse admitted scalar graph lookups within one borrowed package instance. The cache key
 /// keeps same-name packages with different locks or graphs separate.
+#[derive(Default)]
 pub struct ScalarFormLookups<'a> {
     checked:
         BTreeMap<*const CheckedPackageV2, BTreeMap<&'a CheckedNodeId, &'a CheckedSemanticNodeV2>>,
@@ -291,11 +292,9 @@ pub struct ScalarFormLookups<'a> {
 }
 
 impl<'a> ScalarFormLookups<'a> {
+    /// Start with no checked graph or contract entries.
     pub fn new() -> Self {
-        Self {
-            checked: BTreeMap::new(),
-            contract: BTreeMap::new(),
-        }
+        Self::default()
     }
 
     fn checked_node(
