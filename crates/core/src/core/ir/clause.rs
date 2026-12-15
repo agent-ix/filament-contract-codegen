@@ -232,15 +232,14 @@ pub struct ClauseCondition {
 }
 
 /// First occurrence of each checked graph node, retained for repeated clause lookups.
+#[derive(Default)]
 pub struct ClauseNodeIndex<'a> {
     nodes: BTreeMap<&'a CheckedNodeId, &'a CheckedSemanticNodeV2>,
 }
 
 impl<'a> ClauseNodeIndex<'a> {
     pub fn new() -> Self {
-        Self {
-            nodes: BTreeMap::new(),
-        }
+        Self::default()
     }
 
     /// Keep the first node for a duplicate identity.

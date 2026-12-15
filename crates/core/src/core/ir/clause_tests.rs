@@ -2,6 +2,18 @@ use super::control_fixture::{function_application, package, read_node, scalar_ty
 use super::*;
 use ix_trace_rs::trace;
 
+#[test]
+fn clause_node_index_default_starts_empty() {
+    let id: CheckedNodeId = serde_json::from_value(serde_json::json!({
+        "package": "default-test",
+        "path": ["node"],
+        "ordinal": 0,
+    }))
+    .expect("checked node identity");
+    assert_eq!(ClauseNodeIndex::default().node(&id), None);
+    assert_eq!(ClauseNodeIndex::new().node(&id), None);
+}
+
 fn reader<'a, 'view>(
     package: &'a CheckedPackageV2,
     nodes: &'view ClauseGraphView<'a>,
