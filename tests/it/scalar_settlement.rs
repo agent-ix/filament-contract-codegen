@@ -1138,7 +1138,7 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
     let start = lib
         .find("pub use replay::scalar_builder::{")
         .expect("scalar re-exports");
-    let reexports = &lib[start..start + lib[start..].find("};").unwrap()];
+    let reexports = &lib[start..start + lib[start..].find("};").unwrap() + 2];
     for (name, text) in [
         ("scalar_builder.rs", builder.as_str()),
         ("lib.rs re-exports", reexports),
@@ -1148,20 +1148,64 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
 }
 
 fn scalar_identity_source_is_allowed(text: &str) -> bool {
-    !text.contains("KaniObligationIdentity")
-        && text.match_indices("ReplayPackage").all(|(at, _)| {
-            // Both exact paths are public FSL owners at the pinned revision. A suffix of a
-            // shadow module or lookalike crate must not authorize CG's package type.
-            ["fsl_replay::", "fsl_replay_base::request::"]
+    use syn::visit::Visit;
+
+    struct Scan {
+        allowed: bool,
+    }
+    impl<'ast> Visit<'ast> for Scan {
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            let segments = path
+                .segments
                 .iter()
-                .any(|prefix| {
-                    text[..at].strip_suffix(prefix).is_some_and(|before| {
-                        before.chars().next_back().is_none_or(|last| {
-                            !last.is_ascii_alphanumeric() && last != '_' && last != ':'
-                        })
-                    })
-                })
-        })
+                .map(|segment| segment.ident.to_string())
+                .collect::<Vec<_>>();
+            if segments.iter().any(|segment| segment == "ReplayPackage") {
+                self.allowed &= segments == ["fsl_replay", "ReplayPackage"]
+                    || segments == ["fsl_replay_base", "request", "ReplayPackage"];
+            }
+            // Path roots are references, not declarations. Still inspect generic arguments,
+            // including nested package types, without mistaking crate roots for local bindings.
+            for segment in &path.segments {
+                self.visit_path_arguments(&segment.arguments);
+            }
+        }
+
+        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+            // Conservatively prohibit local bindings of the two trusted namespace names;
+            // otherwise a valid-looking qualified path could resolve to CG's package instead.
+            self.allowed &= ident != "fsl_replay" && ident != "fsl_replay_base";
+        }
+
+        fn visit_use_tree(&mut self, tree: &'ast syn::UseTree) {
+            match tree {
+                syn::UseTree::Path(path) => self.visit_use_tree(&path.tree),
+                syn::UseTree::Group(group) => {
+                    for tree in &group.items {
+                        self.visit_use_tree(tree);
+                    }
+                }
+                syn::UseTree::Name(name) => {
+                    self.visit_ident(&name.ident);
+                    self.allowed &= name.ident != "ReplayPackage";
+                }
+                syn::UseTree::Rename(rename) => {
+                    self.visit_ident(&rename.rename);
+                    self.allowed &= rename.ident != "ReplayPackage";
+                }
+                // An unenumerated import could hide a namespace shadow or the CG type.
+                syn::UseTree::Glob(_) => self.allowed = false,
+            }
+        }
+    }
+
+    let Ok(file) = syn::parse_file(text) else {
+        return false;
+    };
+    let mut scan = Scan { allowed: true };
+    scan.visit_file(&file);
+    scan.allowed
+        && !text.contains("KaniObligationIdentity")
         && text.match_indices("settle").all(|(at, _)| {
             text[at..].starts_with("settlement") || text[at..].starts_with("settled")
         })
@@ -1171,21 +1215,29 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
 #[test]
 fn scalar_identity_scan_rejects_forbidden_types_and_retired_methods() {
     for source in [
-        "raw: fsl_replay::ReplayPackage",
-        "raw: fsl_replay_base::request::ReplayPackage",
+        "struct Probe { raw: fsl_replay::ReplayPackage }",
+        "struct Probe { raw:fsl_replay::ReplayPackage }",
+        "struct Probe { raw: fsl_replay_base::request::ReplayPackage }",
+        "struct Probe { raw: fsl_replay_base :: request :: ReplayPackage }",
         "fn settlement() {} fn settled() {}",
     ] {
         assert!(scalar_identity_source_is_allowed(source), "{source}");
     }
     for source in [
-        "raw: ReplayPackage",
-        "raw: crate::replay::function::ReplayPackage",
-        "raw: shadow::fsl_replay::ReplayPackage",
-        "raw: shadow::fsl_replay_base::request::ReplayPackage",
-        "raw: fake_fsl_replay::ReplayPackage",
-        "raw: fake_fsl_replay_base::request::ReplayPackage",
-        "raw: fsl_replay_base::other::ReplayPackage",
-        "identity: KaniObligationIdentity",
+        "struct Probe { raw: ReplayPackage }",
+        "struct Probe { raw: crate::replay::function::ReplayPackage }",
+        "struct Probe { raw: shadow::fsl_replay::ReplayPackage }",
+        "struct Probe { raw: shadow::fsl_replay_base::request::ReplayPackage }",
+        "struct Probe { raw: shadow:: fsl_replay_base::request::ReplayPackage }",
+        "struct Probe { raw: fake_fsl_replay::ReplayPackage }",
+        "struct Probe { raw: fake_fsl_replay_base::request::ReplayPackage }",
+        "struct Probe { raw: fsl_replay_base::other::ReplayPackage }",
+        "struct Probe { identity: KaniObligationIdentity }",
+        "fn probe() { use crate::replay::function as fsl_replay; let _: Option<fsl_replay::ReplayPackage> = None; }",
+        "fn probe() { use crate::replay::{function as fsl_replay_base}; let _: Option<fsl_replay_base::request::ReplayPackage> = None; }",
+        "mod fsl_replay {} struct Probe { raw: fsl_replay::ReplayPackage }",
+        "use crate::replay::function::ReplayPackage;",
+        "use crate::replay::function::*;",
         "fn settle() {}",
     ] {
         assert!(!scalar_identity_source_is_allowed(source), "{source}");
