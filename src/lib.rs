@@ -658,6 +658,9 @@ pub use replay::function::{
     ReplayPackageError, ReplayParameter, ReplayVerdict, SpineReplayError,
 };
 pub use replay::obligation::ObligationIdentityError;
+pub use replay::retained_frame::{
+    replay_retained_frame, RetainedFrameMember, RetainedFrameReplayError,
+};
 pub use replay::scalar::{
     decode_enum_falsification, decode_float_falsification, decode_scalar_falsification,
     EnumWitness, FloatWitness, SCALAR_PLAYBACK_BYTES,

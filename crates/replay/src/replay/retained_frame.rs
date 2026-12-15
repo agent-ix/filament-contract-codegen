@@ -1,18 +1,19 @@
 //! Admission of an independently selected retained frame request/envelope pair.
 
-use std::collections::BTreeSet;
-
 use filament_exact::{Cancel, CancelCause, ScalarLimits};
 use fsl_foundation::{SettingLimits, SettingName};
-use fsl_replay::{CallerLimits, ReplayRefusal, ReplayRequestWire};
-#[cfg(test)]
-use fsl_replay_base::witness::WitnessPacket;
+use fsl_replay::{
+    prepare_frame_replay_selection, replay_frame, CallerLimits, FrameReplayPreparationRefusal,
+    FrameReplayResult, ReplayRefusal, ReplayRequestWire,
+};
 use fsl_replay_base::{
     identity::{DeclaredDomain, ProfileSelection},
     limits::AccountingLimits,
     result::ReplaySource,
     target::ReplayTarget,
-    witness::{EnvelopeSource, FrameCounterexample, WitnessEnvelope},
+    witness::{
+        EnvelopeSource, FrameCounterexample, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+    },
 };
 use fsl_replay_spine::spine::call_site::OperationSite;
 use ix_trace_rs::implements;
@@ -26,7 +27,6 @@ pub enum RetainedFrameMember {
     EnvelopeTarget,
     Clause,
     EnvelopeOccurrence,
-    Payload,
     Anchor,
     Frame,
     PayloadOccurrence,
@@ -51,20 +51,10 @@ pub enum RetainedFrameReplayError {
     },
     /// An unrecognized request setting cannot select a grant.
     Setting(String),
-    /// Repeated source-keyed provision identity, including identical bytes.
-    DuplicateProvision { authority: String, identity: String },
-    /// Repeated state-document identity, including identical bytes.
-    DuplicateState { authority: String, identity: String },
-    /// Repeated native package identity, independent of outer source labels.
-    DuplicatePackage(String),
-    /// A source-keyed state document disagrees with its original labels.
-    StateLabels { authority: String, identity: String },
-    /// A recognized provision row has no identical document-channel entry.
-    DocumentChannel { authority: String, identity: String },
-    /// A neutral package document has no original identity.
-    PackageIdentity,
-    /// The native model input reader's complete refusal.
-    ModelIntake(Box<fsl_semantics_model::model::normalize::ModelRefusal>),
+    /// The original request-only owner's complete preparation or association refusal.
+    Preparation(Box<FrameReplayPreparationRefusal>),
+    /// The original native envelope reader's complete refusal.
+    Envelope(WitnessRefusal),
     /// The native frame executor's complete refusal.
     Native(Box<ReplayRefusal>),
     /// The operation-local cancellation cause.
@@ -79,8 +69,59 @@ impl std::fmt::Display for RetainedFrameReplayError {
 
 impl std::error::Error for RetainedFrameReplayError {}
 
+impl RetainedFrameReplayError {
+    /// Original native refusal, including one retained by request-only preparation.
+    pub fn native_refusal(&self) -> Option<&ReplayRefusal> {
+        match self {
+            Self::Native(refusal) => Some(refusal),
+            Self::Preparation(refusal) => match refusal.as_ref() {
+                FrameReplayPreparationRefusal::Native(refusal) => Some(refusal),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Complete preparation refusal for typed selection, association and cancellation handling.
+    pub fn preparation_refusal(&self) -> Option<&FrameReplayPreparationRefusal> {
+        match self {
+            Self::Preparation(refusal) => Some(refusal),
+            _ => None,
+        }
+    }
+}
+
+/// Replay an original retained request/envelope pair with independently prepared R authority.
+///
+/// Native preparation borrows R unchanged under the caller's ceilings and token. Literal
+/// association and metadata comparison precedes requested-budget admission. The owner transfers
+/// its neutral models before the original request is moved into the single native dispatch.
+///
+/// # Errors
+/// Original native preparation/envelope/execution refusal, typed pair collision or requested
+/// limit denial, or the supplied operation's cancellation cause. No producer context is rebuilt.
+pub fn replay_retained_frame(
+    request: ReplayRequestWire,
+    packet: WitnessPacket<FrameCounterexample>,
+    caller: &CallerLimits,
+    cancel: &Cancel,
+) -> Result<FrameReplayResult, RetainedFrameReplayError> {
+    poll(cancel)?;
+    let prepared = prepare_frame_replay_selection(&request, caller, cancel)
+        .map_err(|refusal| RetainedFrameReplayError::Preparation(Box::new(refusal)))?;
+    let envelope = WitnessEnvelope::reconstruct(packet, caller.replay)
+        .map_err(RetainedFrameReplayError::Envelope)?;
+    compare_pair(prepared.request(), &envelope, prepared.site(), cancel)?;
+    admit_budgets(prepared.request(), caller, cancel)?;
+    let models = prepared.into_model_inputs();
+    poll(cancel)?;
+    replay_frame(request, &models, &envelope, caller.replay)
+        .map_err(|refusal| RetainedFrameReplayError::Native(Box::new(refusal)))
+}
+
 #[implements("FR-024-AC-83")]
 fn poll(cancel: &Cancel) -> Result<(), RetainedFrameReplayError> {
+    cancel.poll();
     match cancel.cause() {
         Some(cause) => Err(RetainedFrameReplayError::Cancelled(cause)),
         None => Ok(()),
@@ -281,84 +322,6 @@ fn budget(name: &str, requested: u64, granted: u64) -> Result<(), RetainedFrameR
     } else {
         Ok(())
     }
-}
-
-/// Preserve identity domains and laziness using neutral native document intake.
-#[implements("FR-024-AC-82", "FR-024-AC-83")]
-fn admit_documents(
-    request: &ReplayRequestWire,
-    caller: &CallerLimits,
-    cancel: &Cancel,
-) -> Result<fsl_model_intake::ModelPackageInput, RetainedFrameReplayError> {
-    use fsl_semantics::model::observation::{document_format, document_reference};
-    let mut outer = BTreeSet::new();
-    for (authority, identity, bytes) in &request.byte_provision {
-        poll(cancel)?;
-        budget(
-            "replay.input_bytes",
-            bytes.len() as u64,
-            caller.replay.input_bytes,
-        )?;
-        if !outer.insert((authority.as_str(), identity.as_str())) {
-            return Err(RetainedFrameReplayError::DuplicateProvision {
-                authority: authority.clone(),
-                identity: identity.clone(),
-            });
-        }
-        if document_format(bytes).is_some() {
-            if let Some(reference) = document_reference(bytes) {
-                if reference.authority != *authority || reference.identity != *identity {
-                    return Err(RetainedFrameReplayError::StateLabels {
-                        authority: authority.clone(),
-                        identity: identity.clone(),
-                    });
-                }
-            }
-            if !request.documents.iter().any(|document| document == bytes) {
-                return Err(RetainedFrameReplayError::DocumentChannel {
-                    authority: authority.clone(),
-                    identity: identity.clone(),
-                });
-            }
-        }
-    }
-    let mut states = BTreeSet::new();
-    let mut models = fsl_model_intake::ModelPackageInput::new();
-    for bytes in &request.documents {
-        poll(cancel)?;
-        budget(
-            "replay.input_bytes",
-            bytes.len() as u64,
-            caller.replay.input_bytes,
-        )?;
-        if document_format(bytes).is_some() {
-            if let Some(reference) = document_reference(bytes) {
-                if !states.insert((reference.authority.clone(), reference.identity.clone())) {
-                    return Err(RetainedFrameReplayError::DuplicateState {
-                        authority: reference.authority,
-                        identity: reference.identity,
-                    });
-                }
-            }
-            // A malformed recognized state document remains on its native channel.
-            // Native admission diagnoses a selected missing/malformed observation.
-            continue;
-        }
-        let document = fsl_model_intake::parse_neutral_document(bytes)
-            .map_err(|cause| RetainedFrameReplayError::ModelIntake(Box::new(cause)))?;
-        let identity = document
-            .tree()
-            .get("package")
-            .and_then(|package| package.get("identity"))
-            .and_then(serde_json::Value::as_str)
-            .ok_or(RetainedFrameReplayError::PackageIdentity)?
-            .to_owned();
-        models
-            .insert(identity, document, bytes.len() as u64)
-            .map_err(|cause| RetainedFrameReplayError::DuplicatePackage(cause.0))?;
-    }
-    poll(cancel)?;
-    Ok(models)
 }
 
 #[cfg(test)]
