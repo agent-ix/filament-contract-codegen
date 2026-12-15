@@ -702,7 +702,7 @@ mod tests {
             evidence.support_feature("filament.value.complete/v1");
             if let Some(document) = &model_document {
                 evidence
-                    .insert_domain_package_document(MODEL, document)
+                    .insert_domain_package_document(MODEL, document.as_slice())
                     .expect("retain the original owner-produced model evidence");
             }
             let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
