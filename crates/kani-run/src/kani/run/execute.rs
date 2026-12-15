@@ -45,6 +45,7 @@ use crate::kani::{
         },
     },
     run::{
+        capture::{KaniLaunchCapture, KaniLaunchPhase as Phase},
         harness::{HarnessView, KaniExecutableHarness},
         launch::{
             run_bounded_launcher, BoundedLaunch, CaptureStream, CapturedStreams, LaunchOutcome,
@@ -138,6 +139,29 @@ pub enum KaniExecutionRefusal {
     },
     /// The installed backend could not be located or started.
     Tool(KaniToolError),
+    /// Optional original-launch persistence failed before classification.
+    Capture {
+        /// The synchronous persistence failure.
+        error: std::io::Error,
+    },
+    /// Persistence failed beside an original bounded refusal; neither failure is discarded.
+    CaptureRefused {
+        /// The original typed refusal, retaining its stable code and metadata.
+        refusal: Box<KaniExecutionRefusal>,
+        /// The separate synchronous persistence failure.
+        error: std::io::Error,
+    },
+    /// Persistence failed beside a single-run cancellation or timeout, with no success evidence.
+    CaptureStopped {
+        /// The original typed stopped outcome; never a backend classification.
+        outcome: KaniRunOutcome,
+        /// The original environment memory observation.
+        memory: MemoryObservation,
+        /// The original applied ceilings.
+        applied_ceilings: crate::kani::identity::ProofCeilings,
+        /// The separate synchronous persistence failure.
+        error: std::io::Error,
+    },
     /// The crate's `src/lib.rs` does not contain the harness source.
     HarnessNotInCrate {
         /// The generated artifact path.
@@ -225,14 +249,19 @@ impl KaniExecutionRefusal {
     /// [`OUTPUT_UNREAD_CODE`]. The other refusals are told apart by their variant. A refused
     /// witness phase has the code of the refusal it wraps.
     #[must_use]
+    #[implements("FR-017-AC-69")]
     pub fn code(&self) -> Option<&'static str> {
         match self {
-            Self::WitnessPhaseRefused { refusal, .. } => refusal.code(),
+            Self::WitnessPhaseRefused { refusal, .. } | Self::CaptureRefused { refusal, .. } => {
+                refusal.code()
+            }
             Self::OutputOverLimit { .. } => Some(OUTPUT_OVER_LIMIT_CODE),
             Self::OutputUnread { .. } => Some(OUTPUT_UNREAD_CODE),
             Self::WrongMethodExecutionRoute
             | Self::BatchCancelled { .. }
             | Self::Tool(_)
+            | Self::Capture { .. }
+            | Self::CaptureStopped { .. }
             | Self::HarnessNotInCrate { .. }
             | Self::HarnessProvenanceMismatch { .. }
             | Self::BoundTotalityAssertionMismatch { .. }
@@ -247,6 +276,7 @@ impl KaniExecutionRefusal {
 }
 
 impl fmt::Display for KaniExecutionRefusal {
+    #[implements("FR-017-AC-69")]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongMethodExecutionRoute => formatter.write_str(
@@ -257,6 +287,15 @@ impl fmt::Display for KaniExecutionRefusal {
                 "the {members}-harness group was cancelled by {source:?}"
             ),
             Self::Tool(error) => write!(formatter, "{error}"),
+            Self::Capture { error } => write!(formatter, "original launch capture failed: {error}"),
+            Self::CaptureRefused { refusal, error } => write!(
+                formatter,
+                "{refusal}; original launch capture also failed: {error}"
+            ),
+            Self::CaptureStopped { outcome, error, .. } => write!(
+                formatter,
+                "original launch stopped as {outcome:?}; capture also failed: {error}"
+            ),
             Self::HarnessNotInCrate { harness_path } => {
                 write!(formatter, "the crate does not contain {harness_path}")
             }
@@ -863,15 +902,6 @@ fn directories_of<'a>(request: &'a KaniExecutionRequest<'_>) -> KnownDirectories
     }
 }
 
-/// Which launch of a two-phase run (FR-017-AC-63) an execution step is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Phase {
-    /// The launch under the identity's proof option vector.
-    Proof,
-    /// The launch under the identity's witness option vector.
-    Witness,
-}
-
 impl HarnessView<'_> {
     fn phase_options(&self, phase: Phase) -> &[String] {
         match phase {
@@ -980,6 +1010,7 @@ fn run_single(
 }
 
 /// One launch of one harness under the options of `phase`.
+#[implements("FR-017-AC-69")]
 fn run_phase_single(
     request: &KaniExecutionRequest<'_>,
     phase: Phase,
@@ -996,6 +1027,27 @@ fn run_phase_single(
         NonZeroUsize::MIN,
     )?;
     let report = take_report(&launch.outcome, &report_path);
+    let capture_error = launch.launcher.and_then(|launcher_pid| {
+        request
+            .installation
+            .observe(KaniLaunchCapture {
+                launcher_pid,
+                phase,
+                launcher: &request.installation.launcher,
+                crate_directory: request.crate_directory,
+                target_directory: request.target_directory,
+                arguments: &arguments,
+                selections: std::slice::from_ref(&request.harness.view().selection),
+                outcome: &launch.outcome,
+                report: report.as_ref().map(|bytes| bytes.as_deref()),
+                applied_ceilings: applied,
+                memory: &launch.memory,
+            })
+            .err()
+    });
+    if let Some(error) = capture_error {
+        return Err(capture_collision(error, launch, report, applied, None));
+    }
     finish_single(request, arguments, launch.outcome, report?, totality_line).map(|reported| {
         let versions = KaniToolVersions::of(request.installation, request.cancel);
         reported.with_launch(launch.memory, applied, versions)
@@ -1321,6 +1373,7 @@ fn batch_launch_command(
 }
 
 /// The run of a group of more than one harness, in one process.
+#[implements("FR-017-AC-69")]
 fn run_group(
     group: &[(usize, &KaniExecutionRequest<'_>)],
     phase: Phase,
@@ -1344,6 +1397,33 @@ fn run_group(
         count,
     )?;
     let report = take_report(&launch.outcome, &report_path);
+    let capture_error = launch.launcher.and_then(|launcher_pid| {
+        first
+            .installation
+            .observe(KaniLaunchCapture {
+                launcher_pid,
+                phase,
+                launcher: &first.installation.launcher,
+                crate_directory: first.crate_directory,
+                target_directory: first.target_directory,
+                arguments: &arguments,
+                selections: &selections,
+                outcome: &launch.outcome,
+                report: report.as_ref().map(|bytes| bytes.as_deref()),
+                applied_ceilings: applied,
+                memory: &launch.memory,
+            })
+            .err()
+    });
+    if let Some(error) = capture_error {
+        return Err(capture_collision(
+            error,
+            launch,
+            report,
+            applied,
+            Some((group.len(), first.harness.view().ceilings.wall_clock)),
+        ));
+    }
     let (exited_successfully, exit_code, streams) = match settle(launch.outcome)? {
         Concluded::Completed {
             exited_successfully,
@@ -1379,6 +1459,58 @@ fn run_group(
             .map(|run| run.with_launch(launch.memory.clone(), applied, versions.clone()))
             .collect()
     })
+}
+
+/// Retain both a persistence failure and any already-observed bounded refusal or stop.
+#[implements("FR-017-AC-69")]
+fn capture_collision(
+    error: std::io::Error,
+    launch: BoundedLaunch,
+    report: Result<Option<Vec<u8>>, KaniReportRefusal>,
+    applied: crate::kani::identity::ProofCeilings,
+    group: Option<(usize, Duration)>,
+) -> KaniExecutionRefusal {
+    if let Err(refusal) = report {
+        return capture_refused(error, KaniExecutionRefusal::Report(refusal));
+    }
+    let outcome = match settle(launch.outcome) {
+        Err(refusal) => return capture_refused(error, refusal),
+        Ok(Concluded::Completed { .. }) => return KaniExecutionRefusal::Capture { error },
+        Ok(Concluded::Cancelled { source }) => {
+            if let Some((members, _)) = group {
+                return capture_refused(
+                    error,
+                    KaniExecutionRefusal::BatchCancelled { source, members },
+                );
+            }
+            KaniRunOutcome::Cancelled { source }
+        }
+        Ok(Concluded::TimedOut) => {
+            if let Some((members, timeout)) = group {
+                return capture_refused(
+                    error,
+                    KaniExecutionRefusal::BatchTimedOut { members, timeout },
+                );
+            }
+            KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::TimedOut,
+            }
+        }
+    };
+    KaniExecutionRefusal::CaptureStopped {
+        outcome,
+        memory: launch.memory,
+        applied_ceilings: applied,
+        error,
+    }
+}
+
+#[implements("FR-017-AC-69")]
+fn capture_refused(error: std::io::Error, refusal: KaniExecutionRefusal) -> KaniExecutionRefusal {
+    KaniExecutionRefusal::CaptureRefused {
+        refusal: Box::new(refusal),
+        error,
+    }
 }
 
 /// Interpret only a completed group's report and console; no resource-enforcement claim.
@@ -2079,6 +2211,8 @@ mod tests {
 pub mod refinement;
 
 #[cfg(test)]
+mod capture_tests;
+#[cfg(test)]
 mod two_phase_tests;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2754,7 +2888,7 @@ exit 0
         }
 
         /// Persist the actual harness source that the public execution entry authenticates.
-        fn containing(&self, harnesses: &[&StateFrameHarness]) {
+        pub(super) fn containing(&self, harnesses: &[&StateFrameHarness]) {
             let source = harnesses
                 .iter()
                 .map(|harness| harness.rust.contents.as_str())
@@ -2764,20 +2898,25 @@ exit 0
         }
 
         /// A stand-in running `body` after its prologue.
-        fn running(name: &str, body: &str) -> Self {
+        pub(super) fn running(name: &str, body: &str) -> Self {
             let stand_in = Self::scaffold(name);
             stand_in.install(body);
             stand_in
         }
 
         /// A stand-in that verifies every harness it is asked for.
-        fn verifying(name: &str) -> Self {
+        pub(super) fn verifying(name: &str) -> Self {
             Self::running(name, VERIFY_EVERY_HARNESS)
         }
 
         /// A stand-in that exports `report` (when given), prints `console` and exits with the
         /// status `exit`.
-        fn replaying(name: &str, report: Option<&[u8]>, console: &str, exit: i32) -> Self {
+        pub(super) fn replaying(
+            name: &str,
+            report: Option<&[u8]>,
+            console: &str,
+            exit: i32,
+        ) -> Self {
             let stand_in = Self::scaffold(name);
             let mut body = String::new();
             if let Some(report) = report {
@@ -2795,7 +2934,7 @@ exit 0
         /// A stand-in that answers a launch whose vector holds `concrete-playback` (the witness
         /// phase) with `witness` and every other launch with `proof`, each a report (when given),
         /// a console and an exit status.
-        fn replaying_phases(
+        pub(super) fn replaying_phases(
             name: &str,
             proof: (Option<&[u8]>, &str, i32),
             witness: (Option<&[u8]>, &str, i32),
@@ -3513,7 +3652,7 @@ exec sleep 45
         }
     }
 
-    const CANCELLATION_BARRIER: &str = r#"printf '%s' "$$" > "$CALLS.child"
+    pub(super) const CANCELLATION_BARRIER: &str = r#"printf '%s' "$$" > "$CALLS.child"
 printf 'ready' > "$CALLS.ready"
 exec sleep 45
 "#;
@@ -3521,7 +3660,7 @@ exec sleep 45
     /// Run `run` while the stand-in backend is alive, record both `causes` in order from the
     /// caller's side once it reports ready, and return the run's result after the backend has
     /// been torn down.
-    fn cancel_running<R: Send + std::fmt::Debug>(
+    pub(super) fn cancel_running<R: Send + std::fmt::Debug>(
         stand_in: &StandIn,
         cancel: &Cancel,
         causes: [filament_exact::CancelCause; 2],
@@ -4869,7 +5008,7 @@ printf '%s' "$!" > "$CALLS.child"
 
         /// A stand-in that exports `report` (when given), prints `stdout` and `stderr` apart and
         /// exits with `exit`.
-        fn printing(
+        pub(in crate::kani::run::execute) fn printing(
             name: &str,
             report: Option<&[u8]>,
             stdout: &str,

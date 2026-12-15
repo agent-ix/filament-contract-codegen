@@ -195,6 +195,8 @@ pub(super) fn run_launcher(
 
 /// A bounded launch together with the peak memory the environment provided for it.
 pub struct BoundedLaunch {
+    /// The actual launcher PID, or none when deadline/cancellation stopped before spawn.
+    pub launcher: Option<u32>,
     /// The bounded process outcome.
     pub outcome: LaunchOutcome,
     /// Peak memory supplied by the launch environment.
@@ -309,6 +311,7 @@ pub(super) fn run_bounded_process_internal(
 }
 
 /// Run a backend within `wall_clock`, retaining the peak memory the environment provides.
+#[implements("FR-017-AC-69")]
 pub fn run_bounded_launcher(
     command: Command,
     wall_clock: Duration,
@@ -333,6 +336,7 @@ pub fn run_bounded_launcher(
         None => MemoryObservation::default(),
     };
     Ok(BoundedLaunch {
+        launcher: run.launcher,
         outcome: run.outcome,
         memory,
     })

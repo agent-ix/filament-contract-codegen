@@ -1,4 +1,6 @@
 // One execution: the request, refusal and evidence types and `execute_kani_obligation`.
+/// Borrowed original launch observations for optional durable evidence capture.
+pub mod capture;
 pub mod execute;
 // The harness of any kind this crate can run.
 pub mod harness;

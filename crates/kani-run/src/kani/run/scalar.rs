@@ -13,6 +13,7 @@ use filament_exact::{
     ChargePoint, Incomplete, Integer, IntegerInterval, LimitKind, Outcome, Refusal, ScalarLimits,
     Undefined,
 };
+use ix_trace_rs::implements;
 use semver::Version;
 
 use crate::{
@@ -348,6 +349,7 @@ impl KaniScalarNativeError {
 
     /// Classify the carried outcome or nested refusal without changing evidence.
     #[must_use]
+    #[implements("FR-017-AC-69")]
     pub fn class(&self) -> KaniScalarNativeErrorClass {
         use KaniScalarNativeErrorClass::{CompletionRefusal, EnvironmentFault};
         match self {
@@ -370,6 +372,9 @@ impl KaniScalarNativeError {
                 | KaniExecutionRefusal::OutputOverLimit { .. }
                 | KaniExecutionRefusal::PlaybackForNonMember { .. } => CompletionRefusal,
                 KaniExecutionRefusal::Tool(_)
+                | KaniExecutionRefusal::Capture { .. }
+                | KaniExecutionRefusal::CaptureRefused { .. }
+                | KaniExecutionRefusal::CaptureStopped { .. }
                 | KaniExecutionRefusal::BatchTimedOut { .. }
                 | KaniExecutionRefusal::BatchCancelled { .. }
                 | KaniExecutionRefusal::OutputUnread { .. }
@@ -2279,6 +2284,10 @@ mod tests {
             KaniExecutionRefusal::WrongMethodExecutionRoute => (R, None),
             KaniExecutionRefusal::BatchCancelled { .. } => (F, None),
             KaniExecutionRefusal::Tool(_) => (F, None),
+            KaniExecutionRefusal::Capture { .. } | KaniExecutionRefusal::CaptureStopped { .. } => {
+                (F, None)
+            }
+            KaniExecutionRefusal::CaptureRefused { refusal, .. } => (F, expected_nested(refusal).1),
             KaniExecutionRefusal::HarnessNotInCrate { .. } => (R, None),
             KaniExecutionRefusal::HarnessProvenanceMismatch { .. } => (R, None),
             KaniExecutionRefusal::ConcretePlaybackUnsupportedHarness { .. } => (R, None),
@@ -2490,7 +2499,7 @@ mod tests {
         }
     }
 
-    #[trace("FR-017-AC-42", "FR-017-AC-44")]
+    #[trace("FR-017-AC-42", "FR-017-AC-44", "FR-017-AC-69")]
     #[test]
     fn frozen_nested_refusal_table_preserves_nested_output_codes() {
         use crate::kani::{
@@ -2501,6 +2510,35 @@ mod tests {
             },
         };
         let refusals = [
+            KaniExecutionRefusal::Capture {
+                error: std::io::Error::other("capture table"),
+            },
+            KaniExecutionRefusal::CaptureStopped {
+                outcome: KaniRunOutcome::Cancelled {
+                    source: filament_contract_ir::kani::KaniCancellationSource::Requested,
+                },
+                memory: crate::kani::run::memory::MemoryObservation::default(),
+                applied_ceilings: crate::kani::identity::ProofCeilings {
+                    memory_bytes: std::num::NonZeroU64::MIN,
+                    wall_clock: std::time::Duration::from_secs(1),
+                },
+                error: std::io::Error::other("capture table"),
+            },
+            KaniExecutionRefusal::CaptureRefused {
+                refusal: Box::new(KaniExecutionRefusal::OutputOverLimit {
+                    stream: CaptureStream::Stdout,
+                    limit: 1,
+                    harnesses: 1,
+                }),
+                error: std::io::Error::other("capture table"),
+            },
+            KaniExecutionRefusal::CaptureRefused {
+                refusal: Box::new(KaniExecutionRefusal::OutputUnread {
+                    stream: CaptureStream::Stderr,
+                    detail: "table".into(),
+                }),
+                error: std::io::Error::other("capture table"),
+            },
             KaniExecutionRefusal::HarnessNotInCrate {
                 harness_path: "table".into(),
             },

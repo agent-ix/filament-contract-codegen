@@ -6,8 +6,12 @@
 use ix_trace_rs::implements;
 
 // Integration fixture modules name this crate as an external dependency.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 extern crate self as filament_contract_codegen;
+
+#[cfg(any(test, feature = "test-support"))]
+/// Shared native frame capture recipe; enables no backend or production generation route.
+pub mod state_frame_capture_support;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "../tests/common/empty_model_packages.rs"]
@@ -654,6 +658,9 @@ pub use replay::function::{
     ReplayPackageError, ReplayParameter, ReplayVerdict, SpineReplayError,
 };
 pub use replay::obligation::ObligationIdentityError;
+pub use replay::retained_frame::{
+    replay_retained_frame, RetainedFrameMember, RetainedFrameReplayError,
+};
 pub use replay::scalar::{
     decode_enum_falsification, decode_float_falsification, decode_scalar_falsification,
     EnumWitness, FloatWitness, SCALAR_PLAYBACK_BYTES,
