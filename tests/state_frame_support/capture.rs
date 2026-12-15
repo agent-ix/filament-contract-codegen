@@ -29,7 +29,14 @@ impl std::fmt::Display for NativeFrameCaptureError {
     }
 }
 
-impl std::error::Error for NativeFrameCaptureError {}
+impl std::error::Error for NativeFrameCaptureError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Producer(refusal) => Some(refusal.as_ref()),
+            Self::Playback(_) | Self::DrawShape => None,
+        }
+    }
+}
 
 /// Generate the original forbidden frame harness, retaining caller ceilings and unwind four.
 #[implements("FR-017-AC-70")]
