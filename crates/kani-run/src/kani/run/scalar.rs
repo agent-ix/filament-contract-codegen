@@ -13,6 +13,7 @@ use filament_exact::{
     ChargePoint, Incomplete, Integer, IntegerInterval, LimitKind, Outcome, Refusal, ScalarLimits,
     Undefined,
 };
+use ix_trace_rs::implements;
 use semver::Version;
 
 use crate::{
@@ -348,6 +349,7 @@ impl KaniScalarNativeError {
 
     /// Classify the carried outcome or nested refusal without changing evidence.
     #[must_use]
+    #[implements("FR-017-AC-69")]
     pub fn class(&self) -> KaniScalarNativeErrorClass {
         use KaniScalarNativeErrorClass::{CompletionRefusal, EnvironmentFault};
         match self {
