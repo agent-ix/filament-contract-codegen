@@ -2,7 +2,7 @@
 //! The canonical bytes of an admitted checked package, as FSL's admitted closure carries them.
 
 use filament_contract_model::{
-    encode_checked_package_v2_with_path_condition_frames, CheckedPackageSidecarsRef,
+    encode_checked_package_v2_with_type_invariant_forms, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, ProtocolCorrelationProvenance,
 };
 
@@ -11,7 +11,8 @@ use filament_contract_model::{
 pub struct EncodingFailed;
 
 /// Re-encode `original` with every sidecar its admitted closure carries: the checked-term data,
-/// claim names, temporal rows, `requirement_items`, the protocol correlation rows and the shared path-condition frames. Leaving one
+/// claim names, temporal rows, `requirement_items`, protocol correlation rows, shared path-condition
+/// frames and the optional type-invariant forms. Leaving one
 /// out makes the bytes differ from the owner's whenever the package has such records.
 pub fn encode_original_package_bytes(
     original: &CheckedPackageV2,
@@ -27,7 +28,7 @@ pub fn encode_original_package_bytes(
     };
     let requirement_items = original.requirement_items();
     let path_condition_frames = original.path_condition_frames();
-    encode_checked_package_v2_with_path_condition_frames(
+    encode_checked_package_v2_with_type_invariant_forms(
         original.name(),
         original.lock(),
         &original.graph().to_owned_wire(),
@@ -47,6 +48,7 @@ pub fn encode_original_package_bytes(
         (!requirement_items.is_empty()).then_some(requirement_items),
         correlation_rows.as_deref(),
         (!path_condition_frames.is_empty()).then_some(path_condition_frames),
+        original.type_invariant_form_rows(),
         original.capability_report(),
         original.diagnostics(),
         filament_canonical::Limits::new(u64::MAX),

@@ -13,13 +13,13 @@ use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation};
 use filament_exact::{Meter, NodeKey, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_foundation::SourceIdentity;
+use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
 use fsl_replay_engine::application::{
     ApplicationBeginRefusal, ApplicationEnvironment, CallableLookupRefusal, CallableSelection,
     CheckedClosureCompilation, ClosureOwnerRefusal, NestedCallOccurrence, NestedCallSite,
-    NestedCallSiteRefusal, NominalDeclaration, NominalDeclarationMember,
-    NominalDeclarationRefusal, SelectionRefusal,
+    NestedCallSiteRefusal, NominalDeclaration, NominalDeclarationMember, NominalDeclarationRefusal,
+    SelectionRefusal,
 };
-use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
 use fsl_replay_spine::{
     admitted::AdmittedRefusal,
     spine::{compile::CompileUnit, DependencyInput},
@@ -647,6 +647,103 @@ mod tests {
     use filament_semantic_value::location::ExpressionLocation as Location;
     use ix_trace_rs::trace;
     use std::sync::Arc;
+
+    #[trace("FR-018-AC-33", "FR-021-AC-36")]
+    #[test]
+    fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
+        const MODEL: &str = "test/original-encoding";
+        for slot in ["absent", "empty", "populated"] {
+            let mut packages = fsl_model_intake::ModelPackageInput::new();
+            let mut model_document = None;
+            let model_selection = if slot == "absent" {
+                String::new()
+            } else {
+                let invariant = if slot == "populated" {
+                    "invariant NonNegative { self.amount >= 0 };"
+                } else {
+                    ""
+                };
+                let model = format!(
+                    "language \"ix:native\" edition \"1-draft\";\n\
+                     domain \"{MODEL}\";\n\
+                     record Money {{ amount: Integer; {invariant} }}\n"
+                );
+                packages = fsl_model_intake::package_input([model.as_bytes()])
+                    .expect("the original model unit compiles");
+                model_document = Some(
+                    serde_json::to_vec(packages.get(MODEL).expect("compiled model").tree())
+                        .expect("the owner-produced model document serializes"),
+                );
+                format!("model M = \"{MODEL}\";\n")
+            };
+            let source = format!(
+                "language \"ix:native\" edition \"1-draft\";\n\
+                 profile v = \"filament.value.complete/v1\";\n\
+                 {model_selection}\
+                 function keep using v(x: Integer): Integer pure {{ x }}\n"
+            );
+            let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
+                fsl_replay_spine::spine::compile::CompileRequest::new(
+                    fsl_replay_spine::spine::compile::CompileUnit {
+                        source: fsl_foundation::SourceIdentity::new("test", "original-encoding"),
+                        package_name: "original-encoding".to_owned(),
+                        path: "original-encoding.native",
+                        bytes: source.as_bytes(),
+                    },
+                    &packages,
+                    &DependencyInput::default(),
+                    StageLimits::default(),
+                    ReplayLimits::default(),
+                ),
+            )
+            .expect("the original source compiles with its selected model");
+            let mut evidence = CheckedPackageEvidence::new();
+            evidence.support_feature("filament.value.complete/v1");
+            if let Some(document) = &model_document {
+                evidence
+                    .insert_domain_package_document(MODEL, document)
+                    .expect("retain the original owner-produced model evidence");
+            }
+            let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
+                compiled.package().bytes(),
+                CheckedPackageReadLimits::bounded(),
+                &evidence,
+            ) else {
+                panic!("the {slot} source emission must genuinely admit");
+            };
+            match (slot, package.type_invariant_form_rows()) {
+                ("absent", None) => {}
+                ("empty", Some(rows)) => assert!(rows.is_empty()),
+                ("populated", Some(rows)) => {
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].clause.as_ref(), "NonNegative");
+                }
+                _ => panic!("the {slot} case did not establish its original carrier state"),
+            }
+            let core = crate::core::ir::original_encoding::encode_original_package_bytes(&package)
+                .expect("the original package encodes");
+            let equality = crate::oracle::equality::encode_original_package(&package)
+                .expect("the equality wrapper encodes the original package");
+            let function = package_bytes(&package).expect("the function wrapper encodes");
+            for bytes in [core.as_slice(), equality.as_bytes(), function.as_slice()] {
+                assert_eq!(bytes, compiled.package().bytes(), "the {slot} owner bytes");
+                assert_eq!(
+                    bytes,
+                    compiled.context().package_bytes(),
+                    "the {slot} context"
+                );
+            }
+            let CheckedPackageV2ReadResult::Admitted(readback) =
+                CheckedPackageV2::read(&core, CheckedPackageReadLimits::bounded(), &evidence)
+            else {
+                panic!("the original {slot} re-encoding must admit");
+            };
+            assert_eq!(
+                readback.graph().to_owned_wire(),
+                package.graph().to_owned_wire()
+            );
+        }
+    }
 
     /// The owner-path identity comparison reads FSLs closure bytes, which carry the packages
     /// `requirement_items`; `package_bytes` must be the one canonical re-encoding that carries them
