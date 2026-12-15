@@ -2,13 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use filament_exact::{Cancel, CancelCause};
+use filament_exact::{Cancel, CancelCause, ScalarLimits};
 use fsl_foundation::{SettingLimits, SettingName};
 use fsl_replay::{CallerLimits, ReplayRefusal, ReplayRequestWire};
+#[cfg(test)]
+use fsl_replay_base::witness::WitnessPacket;
 use fsl_replay_base::{
+    identity::{DeclaredDomain, ProfileSelection},
     limits::AccountingLimits,
     result::ReplaySource,
-    witness::{EnvelopeSource, FrameCounterexample, WitnessPacket},
+    target::ReplayTarget,
+    witness::{EnvelopeSource, FrameCounterexample, WitnessEnvelope},
 };
 use fsl_replay_spine::spine::call_site::OperationSite;
 use ix_trace_rs::implements;
@@ -94,7 +98,7 @@ fn same(admitted: bool, member: RetainedFrameMember) -> Result<(), RetainedFrame
 #[implements("FR-024-AC-81")]
 fn compare_pair(
     request: &ReplayRequestWire,
-    packet: &WitnessPacket<FrameCounterexample>,
+    envelope: &WitnessEnvelope<FrameCounterexample>,
     selected: &OperationSite,
     cancel: &Cancel,
 ) -> Result<(), RetainedFrameReplayError> {
@@ -116,32 +120,39 @@ fn compare_pair(
         M::RequestObligation,
     )?;
     same(
-        packet.obligation_identity.as_ref() == Some(selected.obligation_identity()),
+        &envelope.obligation_identity() == selected.obligation_identity(),
         M::EnvelopeObligation,
     )?;
-    same(packet.replay_target == target.members, M::EnvelopeTarget)?;
     same(
-        packet.clause_node.as_ref() == Some(&selected.frame),
-        M::Clause,
+        matches!(envelope.replay_target(), ReplayTarget::FrameOperation(operation)
+            if operation == &selected.frame_operation),
+        M::EnvelopeTarget,
     )?;
+    same(envelope.clause_node() == &selected.frame, M::Clause)?;
     same(
-        packet.occurrence_key.as_ref() == Some(&selected.frame_occurrence),
+        envelope.occurrence_key() == &selected.frame_occurrence,
         M::EnvelopeOccurrence,
     )?;
-    let payload = packet
-        .family_payload
-        .as_ref()
-        .ok_or(RetainedFrameReplayError::Collision(M::Payload))?;
+    let payload = envelope.family_payload();
     same(payload.anchor == selected.anchor, M::Anchor)?;
     same(payload.frame == selected.frame, M::Frame)?;
     same(
         payload.occurrence == selected.frame_occurrence,
         M::PayloadOccurrence,
     )?;
-    same(packet.trace_position == Some(None), M::TracePosition)?;
-    compare_metadata(request, packet, cancel)
+    same(envelope.trace_position().is_none(), M::TracePosition)?;
+    compare_metadata_values(
+        request,
+        envelope.profile_selections(),
+        envelope.run_limits(),
+        envelope.declared_domains(),
+        envelope.backend().as_str(),
+        envelope.source(),
+        cancel,
+    )
 }
 
+#[cfg(test)]
 #[implements("FR-024-AC-81")]
 fn compare_metadata(
     request: &ReplayRequestWire,
@@ -149,32 +160,52 @@ fn compare_metadata(
     cancel: &Cancel,
 ) -> Result<(), RetainedFrameReplayError> {
     use RetainedFrameMember as M;
+    let missing = RetainedFrameReplayError::Collision;
+    compare_metadata_values(
+        request,
+        packet
+            .profile_selections
+            .as_deref()
+            .ok_or_else(|| missing(M::Profiles))?,
+        packet.run_limits.ok_or_else(|| missing(M::Accounting))?,
+        packet
+            .declared_domains
+            .as_deref()
+            .ok_or_else(|| missing(M::Domains))?,
+        packet
+            .backend
+            .as_deref()
+            .ok_or_else(|| missing(M::Backend))?,
+        packet.source.as_ref().ok_or_else(|| missing(M::Source))?,
+        cancel,
+    )
+}
+
+fn compare_metadata_values(
+    request: &ReplayRequestWire,
+    profiles: &[ProfileSelection],
+    accounting: ScalarLimits,
+    domains: &[DeclaredDomain],
+    backend: &str,
+    source: &EnvelopeSource,
+    cancel: &Cancel,
+) -> Result<(), RetainedFrameReplayError> {
+    use RetainedFrameMember as M;
     poll(cancel)?;
-    same(
-        packet.run_limits == Some(request.accounting_limits),
-        M::Accounting,
-    )?;
-    same(
-        packet.backend.as_ref() == Some(&request.backend),
-        M::Backend,
-    )?;
+    same(accounting == request.accounting_limits, M::Accounting)?;
+    same(backend == request.backend, M::Backend)?;
     same_rows(
         &request.profile_selections,
-        packet.profile_selections.as_deref(),
+        Some(profiles),
         M::Profiles,
         cancel,
     )?;
-    same_rows(
-        &request.declared_domains,
-        packet.declared_domains.as_deref(),
-        M::Domains,
-        cancel,
-    )?;
-    match (&request.source, packet.source.as_ref()) {
-        (ReplaySource::Witness(left), Some(EnvelopeSource::Witness(right))) => {
+    same_rows(&request.declared_domains, Some(domains), M::Domains, cancel)?;
+    match (&request.source, source) {
+        (ReplaySource::Witness(left), EnvelopeSource::Witness(right)) => {
             same(left.transcript() == right.transcript(), M::Source)?;
         }
-        (ReplaySource::Input(left), Some(EnvelopeSource::Input(right))) => {
+        (ReplaySource::Input(left), EnvelopeSource::Input(right)) => {
             same_rows(left, Some(right), M::Source, cancel)?;
         }
         _ => return Err(RetainedFrameReplayError::Collision(M::Source)),
