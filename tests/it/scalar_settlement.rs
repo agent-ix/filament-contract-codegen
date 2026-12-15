@@ -1148,6 +1148,7 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
 }
 
 fn scalar_identity_source_is_allowed(text: &str) -> bool {
+    use syn::ext::IdentExt;
     use syn::visit::Visit;
 
     struct Scan {
@@ -1158,7 +1159,7 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
             let segments = path
                 .segments
                 .iter()
-                .map(|segment| segment.ident.to_string())
+                .map(|segment| segment.ident.unraw().to_string())
                 .collect::<Vec<_>>();
             if segments.iter().any(|segment| segment == "ReplayPackage") {
                 self.allowed &= segments == ["fsl_replay", "ReplayPackage"]
@@ -1174,6 +1175,7 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
         fn visit_ident(&mut self, ident: &'ast syn::Ident) {
             // Conservatively prohibit local bindings of the two trusted namespace names;
             // otherwise a valid-looking qualified path could resolve to CG's package instead.
+            let ident = ident.unraw();
             self.allowed &= ident != "fsl_replay" && ident != "fsl_replay_base";
         }
 
@@ -1187,11 +1189,11 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
                 }
                 syn::UseTree::Name(name) => {
                     self.visit_ident(&name.ident);
-                    self.allowed &= name.ident != "ReplayPackage";
+                    self.allowed &= name.ident.unraw() != "ReplayPackage";
                 }
                 syn::UseTree::Rename(rename) => {
                     self.visit_ident(&rename.rename);
-                    self.allowed &= rename.ident != "ReplayPackage";
+                    self.allowed &= rename.ident.unraw() != "ReplayPackage";
                 }
                 // An unenumerated import could hide a namespace shadow or the CG type.
                 syn::UseTree::Glob(_) => self.allowed = false,
@@ -1234,6 +1236,7 @@ fn scalar_identity_scan_rejects_forbidden_types_and_retired_methods() {
         "struct Probe { raw: fsl_replay_base::other::ReplayPackage }",
         "struct Probe { identity: KaniObligationIdentity }",
         "fn probe() { use crate::replay::function as fsl_replay; let _: Option<fsl_replay::ReplayPackage> = None; }",
+        "fn probe() { use crate::replay::function as r#fsl_replay; let _: Option<fsl_replay::ReplayPackage> = None; }",
         "fn probe() { use crate::replay::{function as fsl_replay_base}; let _: Option<fsl_replay_base::request::ReplayPackage> = None; }",
         "mod fsl_replay {} struct Probe { raw: fsl_replay::ReplayPackage }",
         "use crate::replay::function::ReplayPackage;",
