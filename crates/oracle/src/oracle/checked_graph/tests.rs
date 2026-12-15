@@ -141,7 +141,7 @@ fn assert_associations(source: &CheckedPackageV2, package: &ContractPackageV1) {
     }
 
     assert!(
-        graph.len() > 0,
+        !graph.is_empty(),
         "lowering must represent genuine source nodes"
     );
     assert_eq!(graph.len(), package.wire().semantic_graph.nodes.len());

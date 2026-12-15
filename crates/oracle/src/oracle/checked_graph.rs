@@ -171,6 +171,11 @@ impl<'a, Body: GraphBody> CheckedGraph<'a, Body> {
         self.ordered.len()
     }
 
+    /// Whether this graph represents no nodes.
+    pub fn is_empty(&self) -> bool {
+        self.ordered.is_empty()
+    }
+
     /// Arguments in the admitted application's original source order.
     pub fn arguments(&self, key: &CheckedNodeId) -> Option<&'a [CheckedTerm]> {
         match self.term(key)? {

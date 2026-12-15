@@ -159,6 +159,10 @@ impl CheckedFunctionError {
 
     /// Convert a post-acquisition failure into the claim-map's stable serializable refusal.
     /// Acquisition and malformed admitted IR identities retain their own typed boundaries.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+    )]
     pub fn into_claim_refusal(self) -> Result<ExactFunctionRefusal, Self> {
         match self {
             Self::OwnerIdentityMismatch => Ok(ExactFunctionRefusal::OwnerIdentityMismatch),
@@ -272,6 +276,10 @@ fn map_begin_refusal(cause: ApplicationBeginRefusal) -> ExactFunctionRefusal {
 }
 
 /// Resolve an IR node in its admitted source graph, without inventing an identity.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 #[implements("FR-039-AC-13")]
 pub fn checked_function_key(
     package: &CheckedPackageV2,
@@ -283,6 +291,10 @@ pub fn checked_function_key(
         .map_err(|_| CheckedFunctionError::InvalidIdentity)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 fn owner_name(package: &CheckedPackageV2) -> Result<LibraryName, CheckedFunctionError> {
     LibraryName::new(package.name()).map_err(|_| CheckedFunctionError::InvalidIdentity)
 }
@@ -291,12 +303,20 @@ fn owner_name(package: &CheckedPackageV2) -> Result<LibraryName, CheckedFunction
 /// equality oracle compares an owner context against, including the requirement items and the
 /// protocol correlation rows an admitted package holds.
 #[implements("FR-021-AC-36")]
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 fn package_bytes(package: &CheckedPackageV2) -> Result<Vec<u8>, CheckedFunctionError> {
     crate::core::ir::original_encoding::encode_original_package_bytes(package)
         .map_err(|_| CheckedFunctionError::PackageEncoding)
 }
 
 /// Select a callable only after binding complete unit and owner contents to this acquisition.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 pub fn select_checked_callable(
     admitted_unit: &CheckedPackageV2,
     declaring_package: &CheckedPackageV2,
@@ -331,6 +351,10 @@ pub fn select_checked_callable(
     Ok(selection)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 fn validate_selected_callable(
     owner: &LibraryName,
     function: &filament_exact::NodeKey,
@@ -350,6 +374,10 @@ fn validate_selected_callable(
 ///
 /// Refuses an invalid owner or node identity, a missing or ambiguous source
 /// occurrence, or FSL's typed refusal for a call outside the selected body.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 pub fn selected_nested_call_site(
     declaring_package: &CheckedPackageV2,
     call: &CheckedNodeId,
@@ -406,6 +434,10 @@ pub fn selected_nested_call_site(
 ///
 /// # Errors
 /// Returns FSL's typed owner refusal if a reachable declaration is unavailable.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 pub fn checked_function_declarations(
     declaring_package: &CheckedPackageV2,
     acquired: &CheckedClosureCompilation,
@@ -502,6 +534,10 @@ pub fn checked_function_declarations(
 
 /// Acquire the checked closure of `source` for the admitted unit, through FSL's genuine
 /// acquisition. Application and the Kani-harness entry share this one call.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 pub fn acquire_checked_source(
     admitted_unit: &CheckedPackageV2,
     source: &CheckedFunctionSource<'_>,
@@ -530,6 +566,10 @@ pub fn acquire_checked_source(
 ///
 /// # Errors
 /// Returns [`CheckedFunctionError::InvalidIdentity`] for such a malformed view.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 pub fn checked_composite_declarations(
     owner: &[NominalDeclaration],
 ) -> Result<Vec<filament_semantic_value::declaration::CompositeDeclaration>, CheckedFunctionError> {
@@ -543,7 +583,12 @@ pub fn checked_composite_declarations(
             Form::Record => CompositeShape::Record(
                 view.members()
                     .iter()
-                    .map(|member| match member {
+                    .map(
+                        #[expect(
+                            clippy::result_large_err,
+                            reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+                        )]
+                        |member| match member {
                         NominalDeclarationMember::RecordField {
                             identifier,
                             value_type,
@@ -560,7 +605,12 @@ pub fn checked_composite_declarations(
             Form::Tuple => CompositeShape::Tuple(
                 view.members()
                     .iter()
-                    .map(|member| match member {
+                    .map(
+                        #[expect(
+                            clippy::result_large_err,
+                            reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+                        )]
+                        |member| match member {
                         NominalDeclarationMember::TuplePosition { value_type, .. } => {
                             Ok(value_type.clone())
                         }
@@ -571,7 +621,12 @@ pub fn checked_composite_declarations(
             Form::Union => CompositeShape::Union(
                 view.members()
                     .iter()
-                    .map(|member| match member {
+                    .map(
+                        #[expect(
+                            clippy::result_large_err,
+                            reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+                        )]
+                        |member| match member {
                         NominalDeclarationMember::UnionMember {
                             member, payload, ..
                         } => Ok(UnionMemberDeclaration::resolved(
@@ -599,6 +654,10 @@ pub fn checked_composite_declarations(
 
 /// Acquire one genuine checked closure, bind a generated body, and run its selected callable.
 /// The returned inner `CallFailure` is the leaf's terminal result, never a CG reinterpretation.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+)]
 pub fn apply_checked_function<Factory, Build>(
     source: CheckedFunctionSource<'_>,
     admitted_unit: &CheckedPackageV2,
@@ -1078,6 +1137,10 @@ mod tests {
             vec![value],
             ObjectClosure::default(),
             &mut meter,
+            #[expect(
+                clippy::result_large_err,
+                reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+            )]
             |_, _, _| Ok(EchoFactory),
         )
         .expect("same source and admitted identities")
@@ -1117,6 +1180,10 @@ mod tests {
             vec![Value::Integer(Integer::from(6_u64))],
             ObjectClosure::default(),
             &mut meter,
+            #[expect(
+                clippy::result_large_err,
+                reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+            )]
             |handle, selection, _| {
                 assert_eq!(
                     selection.owner_package_name(),
@@ -1320,6 +1387,10 @@ mod tests {
                 argument(),
                 ObjectClosure::default(),
                 &mut baseline_meter,
+                #[expect(
+                    clippy::result_large_err,
+                    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+                )]
                 |_, _, _| Ok(EchoFactory),
             )
             .expect("root selection and registration")
@@ -1336,6 +1407,10 @@ mod tests {
                 argument(),
                 ObjectClosure::default(),
                 &mut full_meter,
+                #[expect(
+                    clippy::result_large_err,
+                    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+                )]
                 |handle, caller_selection, _| {
                     let callee_selection =
                         select_checked_callable(&unit, &library, &callee, handle)?;
@@ -1370,6 +1445,10 @@ mod tests {
                 argument(),
                 ObjectClosure::default(),
                 &mut limited_meter,
+                #[expect(
+                    clippy::result_large_err,
+                    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+                )]
                 |handle, caller_selection, _| {
                     let callee_selection =
                         select_checked_callable(&unit, &library, &callee, handle)?;
@@ -1416,6 +1495,10 @@ mod tests {
             vec![Value::Integer(Integer::from(4_u64))],
             ObjectClosure::default(),
             &mut meter,
+            #[expect(
+                clippy::result_large_err,
+                reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+            )]
             |_, _, _| Ok(EchoFactory),
         )
         .expect_err("malformed source must issue no checked handle");
@@ -1451,6 +1534,10 @@ mod tests {
             vec![Value::Integer(Integer::from(4_u64))],
             ObjectClosure::default(),
             &mut meter,
+            #[expect(
+                clippy::result_large_err,
+                reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+            )]
             |_, _, _| Ok(EchoFactory),
         )
         .expect_err("another admitted unit cannot authorize this source");
