@@ -249,6 +249,7 @@ fn opaque_operation_member_does_not_add_a_consumer_to_true_narrowing() {
         let (package, add_key) = (&baseline, &opaque_node.node_id);
         let graph = Graph::from_checked(package);
         let Some(CheckedTerm::Application {
+            temporal_profile: _,
             operator: ApplicationOperator::Convert,
             operation,
             arguments,

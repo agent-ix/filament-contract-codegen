@@ -1117,6 +1117,7 @@ mod tests {
                     body: CheckedTerm::aggregate(Vec::new()),
                 },
                 Some(CheckedTerm::Application {
+                    temporal_profile: None,
                     operator: ApplicationOperator::Call,
                     operation: serde_json::from_value(
                         serde_json::json!({"identity": "filament.op.function.call"}),

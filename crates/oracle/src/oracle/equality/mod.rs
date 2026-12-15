@@ -778,6 +778,7 @@ impl CompositeReplayAuthority for CompositeEqualityOracles {
 }
 
 /// The canonical bytes of the original checked package, as the admitted context must carry them.
+#[implements("FR-018-AC-33")]
 pub fn encode_original_package(
     original: &CheckedPackageV2,
 ) -> Result<String, OracleGenerationError> {
@@ -3534,6 +3535,7 @@ mod tests {
                 .expect("synthetic parameter")
             };
             let body = CheckedTerm::Application {
+                temporal_profile: None,
                 operator: ApplicationOperator::Binary,
                 operation: CheckedApplicationOperation::from_test_fixture(
                     CheckedApplicationOperationFixture::default(),

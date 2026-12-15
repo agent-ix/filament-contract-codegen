@@ -12,6 +12,61 @@ use filament_exact::ComparisonOperator;
 use filament_specification::{ACME_COLORS_COMPARISON_SOURCE, ACME_COLORS_DOMAIN_PACKAGE};
 use ix_trace_rs::trace;
 
+#[trace("FR-018-AC-33")]
+#[test]
+fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
+    use filament_contract_codegen::{
+        generate_enum_scalar_harness, EnumCapability, EnumScalarOutcome, EnumScalarRefusal,
+        EnumScalarRequest,
+    };
+
+    let source = "language \"ix:native\" edition \"1-draft\";\n\
+        profile v = \"filament.value.complete/v1\";\n\
+        model M = \"acme/colors\";\n\
+        enum LocalColor { Red, Green }\n\
+        function localSame using v(a: LocalColor, b: LocalColor): Boolean pure { a = b }\n\
+        function localDifferent using v(a: LocalColor, b: LocalColor): Boolean pure { a != b }\n";
+    let (compiled, package) = fixture::compile(source, ACME_COLORS_DOMAIN_PACKAGE);
+    assert!(package
+        .type_invariant_form_rows()
+        .is_some_and(<[_]>::is_empty));
+    let changed_source = source.replace("localSame", "renamedLocalSame");
+    let (other, _) = fixture::compile(&changed_source, ACME_COLORS_DOMAIN_PACKAGE);
+    assert_eq!(
+        compiled.context().package_name(),
+        other.context().package_name()
+    );
+    assert_ne!(
+        compiled.context().package_bytes(),
+        other.context().package_bytes()
+    );
+    for function in ["localSame", "localDifferent"] {
+        let node = fixture::equality_application(&package, function);
+        let request = |context| EnumScalarRequest {
+            source: &package,
+            context: Some(context),
+            node_id: &node,
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            unwind: 1,
+            requirement_occurrence: None,
+            has_path_condition: false,
+            ordinal: 0,
+        };
+        let generated = generate_enum_scalar_harness(&request(compiled.context()));
+        assert!(
+            matches!(generated, EnumScalarOutcome::Supported(_)),
+            "the original enum owner must authenticate: {generated:?}"
+        );
+        assert!(matches!(
+            generate_enum_scalar_harness(&request(other.context())),
+            EnumScalarOutcome::Refused(EnumScalarRefusal::Unsupported {
+                capability: EnumCapability::OwnerAdmittedContext,
+                ..
+            })
+        ));
+    }
+}
+
 #[trace("TC-024", "FR-014-AC-2")]
 #[trace("TC-024", "FR-014-AC-6")]
 #[test]
