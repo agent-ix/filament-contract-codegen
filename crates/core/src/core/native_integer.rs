@@ -3,6 +3,7 @@
 
 use filament_contract_model::CheckedNodeId;
 use filament_exact::NativeIntegerInterval;
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 /// CG's selected operator-capacity contract, independently of Git provenance.
@@ -67,10 +68,7 @@ pub struct NativeIntegerSelection {
 
 impl NativeIntegerSelection {
     pub fn new() -> Self {
-        Self {
-            policy: NativeIntegerCapacityPolicy::Signed32MultiplyV1,
-            operations: Vec::new(),
-        }
+        Self::default()
     }
 
     /// The same selected metadata supplies both emitted source and proof identity.
@@ -82,14 +80,25 @@ impl NativeIntegerSelection {
     }
 }
 
+impl Default for NativeIntegerSelection {
+    #[implements("FR-015-AC-125")]
+    fn default() -> Self {
+        Self {
+            policy: NativeIntegerCapacityPolicy::Signed32MultiplyV1,
+            operations: Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
+    #[trace("FR-015-AC-125")]
     #[test]
     fn native_policy_annotation_uses_selected_typed_policy() {
-        let selected = NativeIntegerSelection::new();
+        let selected = NativeIntegerSelection::default();
         let current = crate::core::canonical::preimage_value(&selected).unwrap();
         assert_eq!(current["policy"], "i128-arithmetic-signed32-multiply/v1");
         let annotation = selected.annotation().unwrap();
@@ -101,6 +110,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(emitted, current);
+    }
+
+    #[trace("FR-015-AC-125")]
+    #[test]
+    fn native_selection_default_preserves_the_empty_selection_constructor() {
+        assert_eq!(
+            NativeIntegerSelection::default(),
+            NativeIntegerSelection::new()
+        );
+        assert_eq!(
+            NativeIntegerSelection::default().policy,
+            NativeIntegerCapacityPolicy::Signed32MultiplyV1
+        );
+        assert!(NativeIntegerSelection::default().operations.is_empty());
     }
 
     #[trace("FR-015-AC-125")]
