@@ -59,6 +59,7 @@ pub mod composite_shadow_route;
 // Native replay of a frame counterexample.
 // Implements: FR-015-AC-33
 pub mod frame;
+pub mod retained_frame;
 // FCD-backed model package intake for the FSL replay facade.
 pub mod intake;
 // The replay adapter for a function counterexample.
