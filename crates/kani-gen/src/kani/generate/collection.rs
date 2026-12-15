@@ -1949,6 +1949,7 @@ pub mod tests {
     #[test]
     fn a_quantity_conversion_predicate_is_an_unsupported_shape() {
         let term = |operator, identity| CheckedTerm::Application {
+            temporal_profile: None,
             operator,
             operation: serde_json::from_value(serde_json::json!({"identity": identity}))
                 .expect("fixture operation"),
