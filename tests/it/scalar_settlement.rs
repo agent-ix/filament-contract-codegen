@@ -1167,6 +1167,7 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
         })
 }
 
+#[trace("FR-032-AC-20", "FR-032-AC-25")]
 #[test]
 fn scalar_identity_scan_rejects_forbidden_types_and_retired_methods() {
     for source in [
