@@ -181,6 +181,7 @@ fn compare_metadata(
     )
 }
 
+#[implements("FR-024-AC-81")]
 fn compare_metadata_values(
     request: &ReplayRequestWire,
     profiles: &[ProfileSelection],
