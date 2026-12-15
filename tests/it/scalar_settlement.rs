@@ -321,9 +321,14 @@ fn settlement_binds_actual_wire_and_preserves_context_comparison_refusals() {
         "x: Int[0, 9]",
         "Int[0, 18]",
         "x + x",
-        "// different package bytes\n",
+        "function elsewhere using v(): Int[0, 18] pure { 0 }\n",
     );
     let (_, package_mismatch) = completed_sum(&other_fixture);
+    assert_ne!(
+        sent.wire.package.bytes(),
+        package_mismatch.wire.package.bytes(),
+        "the package-first refusal needs genuinely different emitted packages"
+    );
     let package_work = u64::try_from(
         sent.wire.package.bytes().len() + package_mismatch.wire.package.bytes().len(),
     )
@@ -409,7 +414,8 @@ fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value(
     assert!(arm_is_catch_all(&bare) && arm_is_catch_all(&or) && !arm_is_catch_all(&field));
 
     let root = env!("CARGO_MANIFEST_DIR");
-    let source = std::fs::read_to_string(format!("{root}/src/kani/terminal.rs")).unwrap();
+    let source =
+        std::fs::read_to_string(format!("{root}/crates/kani-run/src/kani/terminal.rs")).unwrap();
     let file = syn::parse_file(&source).unwrap();
     let function = file
         .items
@@ -445,7 +451,9 @@ fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value(
     assert_eq!(classes.len(), 6);
 
     // `setup_settlement` is the AC-24 exhaustive match: same lint, no catch-all arm at any depth.
-    let builder = std::fs::read_to_string(format!("{root}/src/replay/scalar_builder.rs")).unwrap();
+    let builder =
+        std::fs::read_to_string(format!("{root}/crates/replay/src/replay/scalar_builder.rs"))
+            .unwrap();
     let file = syn::parse_file(&builder).unwrap();
     let method = file
         .items
@@ -1123,30 +1131,177 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
 
     // Scan half.
     let root = env!("CARGO_MANIFEST_DIR");
-    let builder = std::fs::read_to_string(format!("{root}/src/replay/scalar_builder.rs")).unwrap();
+    let builder =
+        std::fs::read_to_string(format!("{root}/crates/replay/src/replay/scalar_builder.rs"))
+            .unwrap();
     let lib = std::fs::read_to_string(format!("{root}/src/lib.rs")).unwrap();
     let start = lib
         .find("pub use replay::scalar_builder::{")
         .expect("scalar re-exports");
-    let reexports = &lib[start..start + lib[start..].find("};").unwrap()];
+    let reexports = &lib[start..start + lib[start..].find("};").unwrap() + 2];
     for (name, text) in [
         ("scalar_builder.rs", builder.as_str()),
         ("lib.rs re-exports", reexports),
     ] {
-        assert!(!text.contains("KaniObligationIdentity"), "{name}");
-        for (at, _) in text.match_indices("ReplayPackage") {
-            assert!(
-                text[..at].ends_with("fsl_replay::"),
-                "{name}: CG's ReplayPackage at byte {at}"
-            );
+        assert!(scalar_identity_source_is_allowed(text), "{name}");
+    }
+}
+
+fn scalar_identity_source_is_allowed(text: &str) -> bool {
+    use syn::ext::IdentExt;
+    use syn::visit::Visit;
+
+    struct Scan {
+        allowed: bool,
+    }
+    impl Scan {
+        fn package_path(&mut self, segments: &[String]) {
+            if segments.iter().any(|segment| segment == "ReplayPackage") {
+                self.allowed &= segments == ["fsl_replay", "ReplayPackage"]
+                    || segments == ["fsl_replay_base", "request", "ReplayPackage"];
+            }
         }
-        for (at, _) in text.match_indices("settle") {
-            let rest = &text[at..];
-            assert!(
-                rest.starts_with("settlement") || rest.starts_with("settled"),
-                "{name}: a `settle` token at byte {at}"
-            );
+
+        fn macro_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            use proc_macro2::TokenTree;
+
+            let tokens = tokens.into_iter().collect::<Vec<_>>();
+            for (at, token) in tokens.iter().enumerate() {
+                match token {
+                    TokenTree::Group(group) => self.macro_tokens(group.stream()),
+                    TokenTree::Ident(ident) if ident.unraw() == "ReplayPackage" => {
+                        let mut segments = vec![ident.unraw().to_string()];
+                        let mut start = at;
+                        while start >= 3 {
+                            let [TokenTree::Ident(prefix), TokenTree::Punct(first), TokenTree::Punct(second)] =
+                                &tokens[start - 3..start]
+                            else {
+                                break;
+                            };
+                            if first.as_char() != ':' || second.as_char() != ':' {
+                                break;
+                            }
+                            segments.push(prefix.unraw().to_string());
+                            start -= 3;
+                        }
+                        segments.reverse();
+                        self.package_path(&segments);
+                    }
+                    TokenTree::Ident(ident) => {
+                        // Explicit namespace declarations/aliases in a macro must not hide a
+                        // shadow. Namespace references are followed by a path separator.
+                        let followed_by_path = matches!(tokens.get(at + 1), Some(TokenTree::Punct(first)) if first.as_char() == ':')
+                            && matches!(tokens.get(at + 2), Some(TokenTree::Punct(second)) if second.as_char() == ':');
+                        if !followed_by_path {
+                            self.visit_ident(ident);
+                        }
+                    }
+                    TokenTree::Literal(_) | TokenTree::Punct(_) => {}
+                }
+            }
         }
+    }
+    impl<'ast> Visit<'ast> for Scan {
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            let segments = path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.unraw().to_string())
+                .collect::<Vec<_>>();
+            self.package_path(&segments);
+            // Path roots are references, not declarations. Still inspect generic arguments,
+            // including nested package types, without mistaking crate roots for local bindings.
+            for segment in &path.segments {
+                self.visit_path_arguments(&segment.arguments);
+            }
+        }
+
+        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+            // Conservatively prohibit local bindings of the two trusted namespace names;
+            // otherwise a valid-looking qualified path could resolve to CG's package instead.
+            let ident = ident.unraw();
+            self.allowed &= ident != "fsl_replay" && ident != "fsl_replay_base";
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.visit_path(&mac.path);
+            self.macro_tokens(mac.tokens.clone());
+        }
+
+        fn visit_use_tree(&mut self, tree: &'ast syn::UseTree) {
+            match tree {
+                syn::UseTree::Path(path) => {
+                    self.allowed &= path.ident.unraw() != "ReplayPackage";
+                    self.visit_use_tree(&path.tree);
+                }
+                syn::UseTree::Group(group) => {
+                    for tree in &group.items {
+                        self.visit_use_tree(tree);
+                    }
+                }
+                syn::UseTree::Name(name) => {
+                    self.visit_ident(&name.ident);
+                    self.allowed &= name.ident.unraw() != "ReplayPackage";
+                }
+                syn::UseTree::Rename(rename) => {
+                    self.visit_ident(&rename.rename);
+                    self.allowed &= rename.ident.unraw() != "ReplayPackage";
+                }
+                // An unenumerated import could hide a namespace shadow or the CG type.
+                syn::UseTree::Glob(_) => self.allowed = false,
+            }
+        }
+    }
+
+    let Ok(file) = syn::parse_file(text) else {
+        return false;
+    };
+    let mut scan = Scan { allowed: true };
+    scan.visit_file(&file);
+    scan.allowed
+        && !text.contains("KaniObligationIdentity")
+        && text.match_indices("settle").all(|(at, _)| {
+            text[at..].starts_with("settlement") || text[at..].starts_with("settled")
+        })
+}
+
+#[trace("FR-032-AC-20", "FR-032-AC-25")]
+#[test]
+fn scalar_identity_scan_rejects_forbidden_types_and_retired_methods() {
+    for source in [
+        "struct Probe { raw: fsl_replay::ReplayPackage }",
+        "struct Probe { raw:fsl_replay::ReplayPackage }",
+        "struct Probe { raw: fsl_replay_base::request::ReplayPackage }",
+        "struct Probe { raw: fsl_replay_base :: request :: ReplayPackage }",
+        "fn probe() { let _ = vec![None::<fsl_replay::ReplayPackage>]; }",
+        "fn probe() { let _ = vec![(None::<fsl_replay_base :: request :: ReplayPackage>, [None::<fsl_replay::ReplayPackage>])]; }",
+        "fn settlement() {} fn settled() {}",
+    ] {
+        assert!(scalar_identity_source_is_allowed(source), "{source}");
+    }
+    for source in [
+        "struct Probe { raw: ReplayPackage }",
+        "struct Probe { raw: crate::replay::function::ReplayPackage }",
+        "struct Probe { raw: shadow::fsl_replay::ReplayPackage }",
+        "struct Probe { raw: shadow::fsl_replay_base::request::ReplayPackage }",
+        "struct Probe { raw: shadow:: fsl_replay_base::request::ReplayPackage }",
+        "struct Probe { raw: fake_fsl_replay::ReplayPackage }",
+        "struct Probe { raw: fake_fsl_replay_base::request::ReplayPackage }",
+        "struct Probe { raw: fsl_replay_base::other::ReplayPackage }",
+        "struct Probe { identity: KaniObligationIdentity }",
+        "fn probe() { use crate::replay::function as fsl_replay; let _: Option<fsl_replay::ReplayPackage> = None; }",
+        "fn probe() { use crate::replay::function as r#fsl_replay; let _: Option<fsl_replay::ReplayPackage> = None; }",
+        "fn probe() { use crate::replay::{function as fsl_replay_base}; let _: Option<fsl_replay_base::request::ReplayPackage> = None; }",
+        "mod fsl_replay {} struct Probe { raw: fsl_replay::ReplayPackage }",
+        "use crate::replay::function::ReplayPackage;",
+        "use crate::replay::function::ReplayPackage::{self as Local};",
+        "use crate::replay::function::*;",
+        "fn probe() { let _ = vec![None::<crate::replay::function::ReplayPackage>]; }",
+        "fn probe() { let _ = vec![(Some([None::<crate::replay::function::ReplayPackage>]))]; }",
+        "fn probe() { let _ = vec![None::<shadow:: fsl_replay_base::request::ReplayPackage>]; }",
+        "fn settle() {}",
+    ] {
+        assert!(!scalar_identity_source_is_allowed(source), "{source}");
     }
 }
 
