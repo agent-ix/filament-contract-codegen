@@ -439,6 +439,7 @@ impl std::error::Error for StateClauseReplayError {}
 /// failures this repository raised carry no FSL code and are defects or limits, and the FSL
 /// refusals read by their walked content, as the frame path's do.
 impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
+    #[implements("FR-029-AC-16")]
     fn from(error: &'a StateClauseReplayError) -> Self {
         match error {
             StateClauseReplayError::NotPostconditionHarness
