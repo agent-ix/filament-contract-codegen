@@ -12,9 +12,9 @@ workspace = true
 test-support = []
 
 [dependencies]
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "84b3d33957158be335a4a24da8a1b6a038371218" }
-fsl-replay-engine = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "84b3d33957158be335a4a24da8a1b6a038371218" }
-fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "84b3d33957158be335a4a24da8a1b6a038371218" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "096babe98fe7530772a84a78704f7b2e33668bad" }
+fsl-replay-engine = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "096babe98fe7530772a84a78704f7b2e33668bad" }
+fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "096babe98fe7530772a84a78704f7b2e33668bad" }
 ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
 filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "126fb3e343d1f54243a14b79f2c0b15b42639d64" }
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "8414e7dc96b94bd46938c0ce7bde45a8f4c0cd02" }

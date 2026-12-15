@@ -106,8 +106,10 @@ fn retained_reader_returns_complete_native_witness_and_input_results() {
         assert_eq!(result.frame(), &payload.frame);
         assert_eq!(result.occurrence(), &payload.occurrence);
         assert_eq!(result.invocation(), &payload.invocation);
-        assert_eq!(result.pre().identity, "test:twin-pre");
-        assert_eq!(result.post().identity, "test:twin-post");
+        assert_eq!(result.pre().authority, "test");
+        assert_eq!(result.pre().identity, "twin-pre");
+        assert_eq!(result.post().authority, "test");
+        assert_eq!(result.post().identity, "twin-post");
         assert_eq!(result.claimed(), &payload.change);
     }
 }
@@ -133,16 +135,22 @@ fn retained_reader_keeps_different_claim_found_and_native_inconclusive_causes() 
         panic!("original Witness arm")
     };
     assert_eq!(arm.settlement(), WitnessSettlement::Inconclusive);
+    assert_eq!(arm.category(), Category::Success);
+    assert_eq!(arm.value(), Some(EvaluatedValue::Boolean(true)));
     assert!(matches!(
         arm.disagreement(),
-        Some(DisagreementCause::Verdicts { .. })
+        Some(DisagreementCause::Verdicts { proved, replayed })
+            if *proved == fsl_replay::ReplayResultVerdict::from_category(Category::Violation)
+                && *replayed == fsl_replay::ReplayResultVerdict::from_category(Category::Success)
     ));
+    assert!(arm.record().is_none());
     assert!(respected.found().is_none());
 
     let twin = Twin::new();
     let harness = frame_harness(&twin);
     let invocation = twin
-        .invocation("account", (5, 0), (6, 1))
+        // With no unauthorized audit write, native checking reaches the declared delta.
+        .invocation("account", (5, 0), (6, 0))
         .edited(0, |document| {
             document["created"] =
                 serde_json::json!([{"population":"ix://test/bank/accounts","key":"account"}]);
@@ -293,16 +301,26 @@ fn retained_reader_checks_every_envelope_identity_and_both_complete_occurrences(
             )))
         }),
         (Member::Source, |pair| {
-            pair.packet.source = Some(EnvelopeSource::ModelTrace)
+            pair.packet.source = Some(EnvelopeSource::Input(Vec::new()))
         }),
     ];
     for (expected, change) in changes {
         let mut pair = pair(false);
         change(&mut pair);
+        let result = read(pair, &CallerLimits::default());
         assert!(
-            matches!(read(pair, &CallerLimits::default()), Err(Error::Collision(found)) if found == *expected)
+            matches!(&result, Err(Error::Collision(found)) if found == expected),
+            "{expected:?}: {result:?}"
         );
     }
+    let mut invalid_source = pair(false);
+    invalid_source.packet.source = Some(EnvelopeSource::ModelTrace);
+    assert!(matches!(
+        read(invalid_source, &CallerLimits::default()),
+        Err(Error::Envelope(fsl_replay::WitnessRefusal::MissingMember(
+            "model_subject_source"
+        )))
+    ));
     for payload in [false, true] {
         for member in 0..3 {
             let mut pair = pair(false);
@@ -488,15 +506,19 @@ fn retained_reader_uses_original_native_document_identity_refusals_and_lazy_mode
         }
     }
     let mut wrong_label = pair(false);
-    let row = wrong_label
+    let state = wrong_label
         .wire
-        .byte_provision
-        .iter_mut()
-        .find(|(_, _, bytes)| {
-            fsl_semantics::model::observation::document_reference(bytes).is_some()
-        })
-        .unwrap();
-    row.1 = "different-outer-state-label".to_owned();
+        .documents
+        .iter()
+        .find(|bytes| fsl_semantics::model::observation::document_reference(bytes).is_some())
+        .unwrap()
+        .clone();
+    let reference = fsl_semantics::model::observation::document_reference(&state).unwrap();
+    wrong_label.wire.byte_provision.push((
+        reference.authority,
+        "different-outer-state-label".to_owned(),
+        state,
+    ));
     let error = read(wrong_label, &CallerLimits::default()).unwrap_err();
     assert!(matches!(
         error.native_refusal(),
@@ -599,13 +621,11 @@ fn retained_reader_keeps_original_missing_state_and_malformed_model_failures() {
 fn retained_reader_forwards_exact_owner_byte_bound_and_original_cancel_causes() {
     let mut zero = CallerLimits::default();
     zero.replay.input_bytes = 0;
-    let original = pair(false);
-    let measured = original_request_bytes(&original);
+    let (original, measured) = original_reader_boundary_pair();
     let mut exact = CallerLimits::default();
     exact.replay.input_bytes = measured;
     assert_violation(&read(original, &exact).unwrap(), false);
-    let original = pair(false);
-    let measured = original_request_bytes(&original);
+    let (original, measured) = original_reader_boundary_pair();
     exact.replay.input_bytes = measured - 1;
     let error = read(original, &exact).unwrap_err();
     assert!(
@@ -632,6 +652,30 @@ fn retained_reader_forwards_exact_owner_byte_bound_and_original_cancel_causes() 
             matches!(replay_retained_frame(pair.wire, pair.packet, &CallerLimits::default(), &cancel), Err(Error::Cancelled(found)) if found == cause)
         );
     }
+}
+
+fn original_reader_boundary_pair() -> (FrameReplay, u64) {
+    let mut original = pair(false);
+    let limit = original.wire.stage_limits["s1.input_bytes"];
+    let measured = original_request_bytes(&original);
+    let ReplaySource::Witness(witness) = &original.wire.source else {
+        panic!("the original pair retains Witness source")
+    };
+    // The native Witness reader discards empty semicolon-delimited binding entries.
+    // Grow only this raw lexical space; preserve every actual binding and original R grant.
+    let mut transcript = witness.transcript().to_owned();
+    transcript.insert_str(
+        transcript.len() - 3,
+        &";".repeat(usize::try_from(limit - measured).unwrap()),
+    );
+    let padded = Witness::parse(transcript).unwrap();
+    assert_eq!(padded.harness_symbol(), witness.harness_symbol());
+    assert_eq!(padded.check_text(), witness.check_text());
+    assert_eq!(padded.concrete_values(), witness.concrete_values());
+    original.wire.source = ReplaySource::Witness(padded.clone());
+    original.packet.source = Some(EnvelopeSource::Witness(padded));
+    assert_eq!(original_request_bytes(&original), limit);
+    (original, limit)
 }
 
 fn original_request_bytes(pair: &FrameReplay) -> u64 {
