@@ -290,6 +290,7 @@ fn owner_name(package: &CheckedPackageV2) -> Result<LibraryName, CheckedFunction
 /// The package's canonical bytes as FSL's admitted closure carries them: the one encoding the
 /// equality oracle compares an owner context against, including the requirement items and the
 /// protocol correlation rows an admitted package holds.
+#[implements("FR-021-AC-36")]
 fn package_bytes(package: &CheckedPackageV2) -> Result<Vec<u8>, CheckedFunctionError> {
     crate::core::ir::original_encoding::encode_original_package_bytes(package)
         .map_err(|_| CheckedFunctionError::PackageEncoding)

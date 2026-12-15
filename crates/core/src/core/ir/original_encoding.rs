@@ -5,6 +5,7 @@ use filament_contract_model::{
     encode_checked_package_v2_with_type_invariant_forms, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, ProtocolCorrelationProvenance,
 };
+use ix_trace_rs::implements;
 
 /// The package could not be re-encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +15,7 @@ pub struct EncodingFailed;
 /// claim names, temporal rows, `requirement_items`, protocol correlation rows, shared path-condition
 /// frames and the optional type-invariant forms. Leaving one
 /// out makes the bytes differ from the owner's whenever the package has such records.
+#[implements("FR-018-AC-33", "FR-021-AC-36")]
 pub fn encode_original_package_bytes(
     original: &CheckedPackageV2,
 ) -> Result<Vec<u8>, EncodingFailed> {
