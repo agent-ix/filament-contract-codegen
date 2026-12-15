@@ -71,6 +71,7 @@ impl std::error::Error for RetainedFrameReplayError {}
 
 impl RetainedFrameReplayError {
     /// Original native refusal, including one retained by request-only preparation.
+    #[implements("FR-024-AC-82")]
     pub fn native_refusal(&self) -> Option<&ReplayRefusal> {
         match self {
             Self::Native(refusal) => Some(refusal),
@@ -83,6 +84,7 @@ impl RetainedFrameReplayError {
     }
 
     /// Complete preparation refusal for typed selection, association and cancellation handling.
+    #[implements("FR-024-AC-80", "FR-024-AC-83")]
     pub fn preparation_refusal(&self) -> Option<&FrameReplayPreparationRefusal> {
         match self {
             Self::Preparation(refusal) => Some(refusal),
@@ -100,6 +102,13 @@ impl RetainedFrameReplayError {
 /// # Errors
 /// Original native preparation/envelope/execution refusal, typed pair collision or requested
 /// limit denial, or the supplied operation's cancellation cause. No producer context is rebuilt.
+#[implements(
+    "FR-024-AC-80",
+    "FR-024-AC-81",
+    "FR-024-AC-82",
+    "FR-024-AC-83",
+    "FR-024-AC-84"
+)]
 pub fn replay_retained_frame(
     request: ReplayRequestWire,
     packet: WitnessPacket<FrameCounterexample>,
