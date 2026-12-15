@@ -249,6 +249,7 @@ impl KaniExecutionRefusal {
     /// [`OUTPUT_UNREAD_CODE`]. The other refusals are told apart by their variant. A refused
     /// witness phase has the code of the refusal it wraps.
     #[must_use]
+    #[implements("FR-017-AC-69")]
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::WitnessPhaseRefused { refusal, .. } | Self::CaptureRefused { refusal, .. } => {
@@ -275,6 +276,7 @@ impl KaniExecutionRefusal {
 }
 
 impl fmt::Display for KaniExecutionRefusal {
+    #[implements("FR-017-AC-69")]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongMethodExecutionRoute => formatter.write_str(
@@ -1008,6 +1010,7 @@ fn run_single(
 }
 
 /// One launch of one harness under the options of `phase`.
+#[implements("FR-017-AC-69")]
 fn run_phase_single(
     request: &KaniExecutionRequest<'_>,
     phase: Phase,
@@ -1370,6 +1373,7 @@ fn batch_launch_command(
 }
 
 /// The run of a group of more than one harness, in one process.
+#[implements("FR-017-AC-69")]
 fn run_group(
     group: &[(usize, &KaniExecutionRequest<'_>)],
     phase: Phase,
@@ -1458,6 +1462,7 @@ fn run_group(
 }
 
 /// Retain both a persistence failure and any already-observed bounded refusal or stop.
+#[implements("FR-017-AC-69")]
 fn capture_collision(
     error: std::io::Error,
     launch: BoundedLaunch,
@@ -1500,6 +1505,7 @@ fn capture_collision(
     }
 }
 
+#[implements("FR-017-AC-69")]
 fn capture_refused(error: std::io::Error, refusal: KaniExecutionRefusal) -> KaniExecutionRefusal {
     KaniExecutionRefusal::CaptureRefused {
         refusal: Box::new(refusal),

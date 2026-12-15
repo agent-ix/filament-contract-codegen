@@ -10,6 +10,7 @@ use filament_contract_codegen::{
     PlaybackRefusal, ProofCeilings, StateFrameHarness, StateFrameIdentity, StateFrameRefusal,
     StateFrameRequest, WitnessDecodeLimits,
 };
+use ix_trace_rs::implements;
 
 /// A typed refusal while interpreting the original playback or constructing its native pair.
 #[derive(Debug)]
@@ -31,6 +32,7 @@ impl std::fmt::Display for NativeFrameCaptureError {
 impl std::error::Error for NativeFrameCaptureError {}
 
 /// Generate the original forbidden frame harness, retaining caller ceilings and unwind four.
+#[implements("FR-017-AC-70")]
 pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, StateFrameRefusal> {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
@@ -50,11 +52,13 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
 }
 
 /// Original subject bytes used by both the proof crate and actual native invocations.
+#[implements("FR-017-AC-70")]
 pub fn subject_source() -> &'static str {
     include_str!("subject.rs")
 }
 
 /// Complete library text that embeds the original generated harness and subject unchanged.
+#[implements("FR-017-AC-70")]
 pub fn compiled_source(harness: &StateFrameHarness) -> String {
     format!(
         "//! Generated obligation check crate.\n\n{}\npub mod subject {{\n{}}}\n",
@@ -64,6 +68,7 @@ pub fn compiled_source(harness: &StateFrameHarness) -> String {
 }
 
 /// Read the actual two native pre-state draws under explicit original decoder bounds.
+#[implements("FR-017-AC-70")]
 pub fn playback_state(
     harness: &StateFrameIdentity,
     transcript: &str,
@@ -92,6 +97,7 @@ pub fn playback_state(
 }
 
 /// Execute the original forbidden subject and construct its unchanged native producer pair.
+#[implements("FR-017-AC-70")]
 pub fn forbidden_pair(
     harness: &StateFrameIdentity,
     transcript: &str,
@@ -101,6 +107,7 @@ pub fn forbidden_pair(
 }
 
 /// Execute the permitted subject independently while retaining the original adverse playback.
+#[implements("FR-017-AC-70")]
 pub fn permitted_pair(
     harness: &StateFrameIdentity,
     transcript: &str,
@@ -109,6 +116,7 @@ pub fn permitted_pair(
     pair(harness, transcript, limits, subject::deposit)
 }
 
+#[implements("FR-017-AC-70")]
 fn pair(
     harness: &StateFrameIdentity,
     transcript: &str,

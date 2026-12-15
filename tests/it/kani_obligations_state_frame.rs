@@ -64,7 +64,7 @@ use fsl_replay::{
     ReplayResult, ReplayResultVerdict as Verdict, ReplaySource, Role, TerminalValue,
     WitnessSettlement,
 };
-use ix_trace_rs::trace;
+use ix_trace_rs::{implements, trace};
 use native_twin::{
     playback_text, Invocation, Run, Tamper, Twin, CLAUSES, INVOCATION_DOCUMENT, PRE_DOCUMENT,
 };
@@ -6748,6 +6748,7 @@ pub(crate) fn prove(harness: &StateFrameHarness) -> KaniRunOutcome {
 }
 
 /// Retains real run evidence for terminal projection after replay.
+#[implements("FR-017-AC-70")]
 pub(crate) fn prove_evidence(
     harness: &StateFrameHarness,
 ) -> filament_contract_codegen::KaniExecutionEvidence {
@@ -7071,6 +7072,7 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
     "FR-024-AC-30",
     "FR-024-AC-32",
     "FR-024-AC-34",
+    "FR-017-AC-70",
     "TC-025",
     "TC-035"
 )]

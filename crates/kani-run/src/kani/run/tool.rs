@@ -18,6 +18,7 @@ use super::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 /// A backend component this module locates or reads.
@@ -78,6 +79,7 @@ pub struct KaniInstallation {
 }
 
 impl PartialEq for KaniInstallation {
+    #[implements("FR-017-AC-69")]
     fn eq(&self, other: &Self) -> bool {
         self.launcher == other.launcher
             && self.scalar_native_launcher == other.scalar_native_launcher
@@ -99,6 +101,7 @@ impl KaniInstallation {
     }
 
     /// Construct with immutable owner dependencies; the public execution path stays identical.
+    #[implements("FR-017-AC-69")]
     pub(super) fn with_owners(launcher: PathBuf, owners: Arc<LaunchOwners>) -> Self {
         Self {
             launcher,
@@ -120,11 +123,13 @@ impl KaniInstallation {
     /// Observe each actual proof or witness launch's original bounded data before classification.
     /// A persistence error refuses the launch; the observer never supplies or changes a verdict.
     #[must_use]
+    #[implements("FR-017-AC-69")]
     pub fn with_launch_observer(mut self, observer: Arc<dyn KaniLaunchObserver>) -> Self {
         self.observer = Some(observer);
         self
     }
 
+    #[implements("FR-017-AC-69")]
     pub(super) fn observe(&self, capture: KaniLaunchCapture<'_>) -> io::Result<()> {
         match &self.observer {
             Some(observer) => observer.observe(capture),

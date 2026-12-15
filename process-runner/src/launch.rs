@@ -311,6 +311,7 @@ pub(super) fn run_bounded_process_internal(
 }
 
 /// Run a backend within `wall_clock`, retaining the peak memory the environment provides.
+#[implements("FR-017-AC-69")]
 pub fn run_bounded_launcher(
     command: Command,
     wall_clock: Duration,
