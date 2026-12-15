@@ -11,6 +11,7 @@ use fsl_replay_base::{
     witness::{EnvelopeSource, FrameCounterexample, WitnessPacket},
 };
 use fsl_replay_spine::spine::call_site::OperationSite;
+use ix_trace_rs::implements;
 
 /// A retained member that disagrees with independently selected authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +75,7 @@ impl std::fmt::Display for RetainedFrameReplayError {
 
 impl std::error::Error for RetainedFrameReplayError {}
 
+#[implements("FR-024-AC-83")]
 fn poll(cancel: &Cancel) -> Result<(), RetainedFrameReplayError> {
     match cancel.cause() {
         Some(cause) => Err(RetainedFrameReplayError::Cancelled(cause)),
@@ -81,6 +83,7 @@ fn poll(cancel: &Cancel) -> Result<(), RetainedFrameReplayError> {
     }
 }
 
+#[implements("FR-024-AC-81")]
 fn same(admitted: bool, member: RetainedFrameMember) -> Result<(), RetainedFrameReplayError> {
     admitted
         .then_some(())
@@ -88,6 +91,7 @@ fn same(admitted: bool, member: RetainedFrameMember) -> Result<(), RetainedFrame
 }
 
 /// Compare literal retained members before any accounting replacement/default.
+#[implements("FR-024-AC-81")]
 fn compare_pair(
     request: &ReplayRequestWire,
     packet: &WitnessPacket<FrameCounterexample>,
@@ -138,6 +142,7 @@ fn compare_pair(
     compare_metadata(request, packet, cancel)
 }
 
+#[implements("FR-024-AC-81")]
 fn compare_metadata(
     request: &ReplayRequestWire,
     packet: &WitnessPacket<FrameCounterexample>,
@@ -177,6 +182,7 @@ fn compare_metadata(
     poll(cancel)
 }
 
+#[implements("FR-024-AC-81", "FR-024-AC-83")]
 fn same_rows<T: PartialEq>(
     request: &[T],
     packet: Option<&[T]>,
@@ -193,6 +199,7 @@ fn same_rows<T: PartialEq>(
 }
 
 /// Admit requested settings and both raw/effective accounting without mutation.
+#[implements("FR-024-AC-83")]
 fn admit_budgets(
     request: &ReplayRequestWire,
     caller: &CallerLimits,
@@ -231,6 +238,7 @@ fn admit_budgets(
     poll(cancel)
 }
 
+#[implements("FR-024-AC-83")]
 fn budget(name: &str, requested: u64, granted: u64) -> Result<(), RetainedFrameReplayError> {
     if requested > granted {
         Err(RetainedFrameReplayError::Budget {
@@ -244,6 +252,7 @@ fn budget(name: &str, requested: u64, granted: u64) -> Result<(), RetainedFrameR
 }
 
 /// Preserve identity domains and laziness using neutral native document intake.
+#[implements("FR-024-AC-82", "FR-024-AC-83")]
 fn admit_documents(
     request: &ReplayRequestWire,
     caller: &CallerLimits,
