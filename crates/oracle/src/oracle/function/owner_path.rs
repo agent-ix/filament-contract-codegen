@@ -667,7 +667,7 @@ mod tests {
                 let model = format!(
                     "language \"ix:native\" edition \"1-draft\";\n\
                      domain \"{MODEL}\";\n\
-                     record Money {{ amount: Integer; {invariant} }}\n"
+                     object Money {{ amount: Integer; {invariant} }}\n"
                 );
                 packages = fsl_model_intake::package_input([model.as_bytes()])
                     .expect("the original model unit compiles");
@@ -697,7 +697,7 @@ mod tests {
                     ReplayLimits::default(),
                 ),
             )
-            .expect("the original source compiles with its selected model");
+            .unwrap_or_else(|error| panic!("the {slot} original source must compile: {error:?}"));
             let mut evidence = CheckedPackageEvidence::new();
             evidence.support_feature("filament.value.complete/v1");
             if let Some(document) = &model_document {
