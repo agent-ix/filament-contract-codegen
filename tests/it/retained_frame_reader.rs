@@ -10,12 +10,12 @@ use filament_exact::{Cancel, CancelCause, Identifier, Origin, Role};
 use filament_semantic_value::catalog::Category;
 use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{
-    CallerLimits, CanonicalAssignment, ClaimedChange, DeclaredDomain, DisagreementCause, DomainKey,
-    DomainKind, EnvelopeSource, EvaluatedValue, FiniteBound, FrameChange,
-    FrameReplayAssociationReason, FrameReplayPreparationRefusal, FrameReplayResult,
-    InputSettlement, Integer, OccurrenceKey, ProfileSelection, ProofBound, ReplayOverBinding,
-    ReplayRequestRefusal, ReplayResult, ReplaySource, TracePosition, Witness, WitnessSettlement,
-    WitnessValue,
+    prepare_frame_replay_selection, CallerLimits, CanonicalAssignment, ClaimedChange,
+    DeclaredDomain, DisagreementCause, DomainKey, DomainKind, EnvelopeSource, EvaluatedValue,
+    FiniteBound, FrameChange, FrameReplayAssociationReason, FrameReplayPreparationRefusal,
+    FrameReplayResult, InputSettlement, Integer, OccurrenceKey, ProfileSelection, ProofBound,
+    ReplayOverBinding, ReplayRequestRefusal, ReplayResult, ReplaySource, TracePosition, Witness,
+    WitnessSettlement, WitnessValue,
 };
 use ix_trace_rs::trace;
 
@@ -26,6 +26,7 @@ use crate::kani_obligations_state_frame::{
 };
 
 const CHECK: &str = "operation `deposit` changed `audit`, which its frame does not modify";
+type Mutation = fn(&mut FrameReplay);
 
 fn pair(permitted: bool) -> FrameReplay {
     let harness = capture_recipe::forbidden_harness(ProofCeilings {
@@ -257,7 +258,7 @@ fn changed_occurrence(
 #[test]
 #[trace("FR-024-AC-81", "TC-035")]
 fn retained_reader_checks_every_envelope_identity_and_both_complete_occurrences() {
-    let changes: &[(Member, fn(&mut FrameReplay))] = &[
+    let changes: &[(Member, Mutation)] = &[
         (Member::EnvelopeObligation, |pair| {
             let identity = pair.packet.obligation_identity.as_ref().unwrap();
             pair.packet.obligation_identity = Some(ObligationIdentity::new(
@@ -376,7 +377,7 @@ fn retained_reader_preserves_ordered_metadata_and_complete_witness_input_sources
         &read(metadata_pair(), &CallerLimits::default()).unwrap(),
         true,
     );
-    let changes: &[(Member, fn(&mut FrameReplay))] = &[
+    let changes: &[(Member, Mutation)] = &[
         (Member::Profiles, |pair| {
             pair.packet.profile_selections.as_mut().unwrap().reverse()
         }),
@@ -555,19 +556,15 @@ fn retained_reader_checks_raw_budget_collision_before_replacement_and_denies_equ
 fn retained_reader_forwards_exact_owner_byte_bound_and_original_cancel_causes() {
     let mut zero = CallerLimits::default();
     zero.replay.input_bytes = 0;
-    let error = read(pair(false), &zero).unwrap_err();
-    let Some(fsl_replay::ReplayRefusal::Request(ReplayRequestRefusal::BoundExceeded(bound))) =
-        error.native_refusal()
-    else {
-        panic!("original owner measurement supplies the size: {error:?}")
-    };
-    let measured = u64::try_from(bound.actual).unwrap();
-    assert!(measured > 0);
+    let original = pair(false);
+    let measured = original_request_bytes(&original);
     let mut exact = CallerLimits::default();
     exact.replay.input_bytes = measured;
-    assert_violation(&read(pair(false), &exact).unwrap(), false);
-    exact.replay.input_bytes -= 1;
-    let error = read(pair(false), &exact).unwrap_err();
+    assert_violation(&read(original, &exact).unwrap(), false);
+    let original = pair(false);
+    let measured = original_request_bytes(&original);
+    exact.replay.input_bytes = measured - 1;
+    let error = read(original, &exact).unwrap_err();
     assert!(
         matches!(error.native_refusal(), Some(fsl_replay::ReplayRefusal::Request(ReplayRequestRefusal::BoundExceeded(found)))
         if found.bound == measured - 1 && found.actual == u128::from(measured))
@@ -592,6 +589,24 @@ fn retained_reader_forwards_exact_owner_byte_bound_and_original_cancel_causes() 
             matches!(replay_retained_frame(pair.wire, pair.packet, &CallerLimits::default(), &cancel), Err(Error::Cancelled(found)) if found == cause)
         );
     }
+}
+
+fn original_request_bytes(pair: &FrameReplay) -> u64 {
+    let mut zero = CallerLimits::default();
+    zero.replay.input_bytes = 0;
+    let error = prepare_frame_replay_selection(&pair.wire, &zero, &Cancel::new())
+        .err()
+        .expect("zero bytes refuses before source/document preparation");
+    let FrameReplayPreparationRefusal::Native(refusal) = error else {
+        panic!("the measurement refusal stays native")
+    };
+    let fsl_replay::ReplayRefusal::Request(ReplayRequestRefusal::BoundExceeded(bound)) = *refusal
+    else {
+        panic!("the original owner supplies the measured encoded size")
+    };
+    let measured = u64::try_from(bound.actual).unwrap();
+    assert!(measured > 0);
+    measured
 }
 
 #[test]
