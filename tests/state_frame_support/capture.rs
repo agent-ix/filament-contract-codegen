@@ -39,6 +39,9 @@ impl std::error::Error for NativeFrameCaptureError {
     }
 }
 
+/// The unchanged producer pair followed by its actual native pre-state and post-state.
+pub type NativeFramePair = (FrameReplay, (i64, i64), (i64, i64));
+
 /// Generate the original forbidden frame harness, retaining caller ceilings and unwind four.
 #[implements("FR-017-AC-70")]
 pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, StateFrameRefusal> {
@@ -110,7 +113,7 @@ pub fn forbidden_pair(
     harness: &StateFrameIdentity,
     transcript: &str,
     limits: WitnessDecodeLimits,
-) -> Result<(FrameReplay, (i64, i64), (i64, i64)), NativeFrameCaptureError> {
+) -> Result<NativeFramePair, NativeFrameCaptureError> {
     pair(harness, transcript, limits, subject::deposit_touching_audit)
 }
 
@@ -120,7 +123,7 @@ pub fn permitted_pair(
     harness: &StateFrameIdentity,
     transcript: &str,
     limits: WitnessDecodeLimits,
-) -> Result<(FrameReplay, (i64, i64), (i64, i64)), NativeFrameCaptureError> {
+) -> Result<NativeFramePair, NativeFrameCaptureError> {
     pair(harness, transcript, limits, subject::deposit)
 }
 
@@ -130,7 +133,7 @@ fn pair(
     transcript: &str,
     limits: WitnessDecodeLimits,
     invoke: fn(&mut subject::Account),
-) -> Result<(FrameReplay, (i64, i64), (i64, i64)), NativeFrameCaptureError> {
+) -> Result<NativeFramePair, NativeFrameCaptureError> {
     let pre = playback_state(harness, transcript, limits)?;
     let mut account = subject::Account {
         balance: pre.0,
