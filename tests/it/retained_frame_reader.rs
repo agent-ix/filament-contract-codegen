@@ -552,6 +552,49 @@ fn retained_reader_checks_raw_budget_collision_before_replacement_and_denies_equ
 }
 
 #[test]
+#[trace("FR-024-AC-82", "TC-035")]
+fn retained_reader_keeps_original_missing_state_and_malformed_model_failures() {
+    let mut missing = pair(false);
+    let invocation = missing
+        .packet
+        .family_payload
+        .as_ref()
+        .unwrap()
+        .invocation
+        .clone();
+    missing
+        .wire
+        .byte_provision
+        .retain(|(authority, identity, _)| {
+            authority != &invocation.authority || identity != &invocation.identity
+        });
+    missing.wire.documents.retain(|bytes| {
+        fsl_semantics::model::observation::document_reference(bytes).as_ref() != Some(&invocation)
+    });
+    let error = read(missing, &CallerLimits::default()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Native(_)),
+        "missing selected invocation retains native execution refusal: {error:?}"
+    );
+    assert!(error.native_refusal().is_some());
+
+    let mut malformed = pair(false);
+    let model = malformed
+        .wire
+        .documents
+        .iter_mut()
+        .find(|bytes| fsl_semantics::model::observation::document_format(bytes).is_none())
+        .unwrap();
+    *model = b"{}".to_vec();
+    let error = read(malformed, &CallerLimits::default()).unwrap_err();
+    assert!(
+        matches!(error.native_refusal(), Some(fsl_replay::ReplayRefusal::DomainPackages(refusal))
+        if refusal.code == fsl_foundation::Code::InvalidModelBinding)
+    );
+    assert!(error.preparation_refusal().is_some());
+}
+
+#[test]
 #[trace("FR-024-AC-82", "FR-024-AC-83", "TC-035")]
 fn retained_reader_forwards_exact_owner_byte_bound_and_original_cancel_causes() {
     let mut zero = CallerLimits::default();
