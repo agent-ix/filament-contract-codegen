@@ -26,6 +26,7 @@ use fsl_replay_base::{
     },
     result::{terminal_data::IncompleteCause, DisagreementCause, ReplayResult, WitnessSettlement},
 };
+use ix_trace_rs::implements;
 
 use crate::kani::classify::{KaniInconclusiveReason, KaniRunOutcome, ProofStrength};
 use crate::kani::output::report::KaniFailureCause;
@@ -83,6 +84,7 @@ impl<'a> From<&'a CallSiteRefusal> for ReplaySettlement<'a> {
 }
 
 impl<'a> From<&'a StateClauseReplayResult> for ReplaySettlement<'a> {
+    #[implements("FR-029-AC-16")]
     fn from(result: &'a StateClauseReplayResult) -> Self {
         match result.result() {
             ReplayResult::Witness(arm) => {
