@@ -115,10 +115,6 @@ pub enum CheckedFunctionError {
     FacadeLookup(CallableLookupRefusal),
     /// FCD package documents were refused before closure acquisition.
     #[error("model package intake refused: {0:?}")]
-    #[expect(
-        clippy::result_large_err,
-        reason = "caller funding preserves inline typed ModelRefusal; boxing adds an unfunded allocation"
-    )]
     ModelIntake(ModelRefusal),
     /// The selection belongs to a different acquisition.
     #[error(transparent)]
@@ -163,6 +159,10 @@ impl CheckedFunctionError {
 
     /// Convert a post-acquisition failure into the claim-map's stable serializable refusal.
     /// Acquisition and malformed admitted IR identities retain their own typed boundaries.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
+    )]
     pub fn into_claim_refusal(self) -> Result<ExactFunctionRefusal, Self> {
         match self {
             Self::OwnerIdentityMismatch => Ok(ExactFunctionRefusal::OwnerIdentityMismatch),
