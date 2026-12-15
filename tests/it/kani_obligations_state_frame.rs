@@ -88,7 +88,6 @@ const RESULT: u32 = 4014;
 const STATE_FIELDS: [&str; 2] = [model::FIELDS[0].0, model::FIELDS[1].0];
 const STATE_PATH: &str = "crate::subject::Account";
 const SUBJECT_PATH: &str = "crate::subject::deposit";
-const SUBJECT_SOURCE: &str = include_str!("../state_frame_support/subject.rs");
 
 #[trace("FR-014-AC-38")]
 #[test]
