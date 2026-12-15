@@ -3,6 +3,7 @@
 
 use filament_contract_model::CheckedNodeId;
 use filament_exact::NativeIntegerInterval;
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 /// CG's selected operator-capacity contract, independently of Git provenance.
@@ -80,6 +81,7 @@ impl NativeIntegerSelection {
 }
 
 impl Default for NativeIntegerSelection {
+    #[implements("FR-015-AC-125")]
     fn default() -> Self {
         Self {
             policy: NativeIntegerCapacityPolicy::Signed32MultiplyV1,
@@ -93,6 +95,7 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
+    #[trace("FR-015-AC-125")]
     #[test]
     fn native_policy_annotation_uses_selected_typed_policy() {
         let selected = NativeIntegerSelection::default();
@@ -109,6 +112,7 @@ mod tests {
         assert_eq!(emitted, current);
     }
 
+    #[trace("FR-015-AC-125")]
     #[test]
     fn native_selection_default_preserves_the_empty_selection_constructor() {
         assert_eq!(
