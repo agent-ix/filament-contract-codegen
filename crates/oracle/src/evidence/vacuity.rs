@@ -289,10 +289,7 @@ fn parse_llvm_coverage_inner(
                 ));
             }
             validate_segments(&file.segments)?;
-            let normalized = match normalize_path(&file.filename) {
-                Ok(normalized) => normalized,
-                Err(error) => return Err(error),
-            };
+            let normalized = normalize_path(&file.filename)?;
             let relative = if normalized.starts_with('/') {
                 let Some(relative) = normalized.strip_prefix(&format!("{root}/")) else {
                     continue;

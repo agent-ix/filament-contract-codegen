@@ -144,6 +144,7 @@ fn assert_associations(source: &CheckedPackageV2, package: &ContractPackageV1) {
         graph.len() > 0,
         "lowering must represent genuine source nodes"
     );
+    assert!(!graph.is_empty());
     assert_eq!(graph.len(), package.wire().semantic_graph.nodes.len());
     let mut expected: Vec<_> = package.wire().semantic_graph.nodes.iter().collect();
     expected.sort_unstable_by(|left, right| left.node_id.cmp(&right.node_id));
