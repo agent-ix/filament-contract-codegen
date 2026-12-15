@@ -388,49 +388,78 @@ fn launch_observer_failure_retains_stream_and_report_refusals_without_prefixes()
 #[test]
 #[trace("FR-017-AC-69", "FR-017-AC-63")]
 fn launch_observer_failure_stops_proof_or_retains_proof_on_witness_failure() {
-    let harness = member("a", "check", 4);
-    let failed = batch_report(&[entry("a::check", "Failure", &[FAILED])]);
-    let console = block("a::check", "assertion", "a");
-    for fail in [Phase::Proof, Phase::Witness] {
-        let (stand_in, observer) = observed(
-            StandIn::replaying_phases(
-                "capture-phases",
-                (Some(&failed), "", 1),
-                (Some(&failed), &console, 1),
-            ),
-            Some(fail),
-        );
-        stand_in.containing(&[&harness]);
-        let result = execute_kani_obligation(&stand_in.request(&harness, T));
-        if fail == Phase::Proof {
-            assert!(matches!(result, Err(KaniExecutionRefusal::Capture { .. })));
+    for grouped in [false, true] {
+        let harnesses = [member("a", "check", 4), member("b", "check", 4)];
+        let count = if grouped { 2 } else { 1 };
+        let entries = [
+            entry("a::check", "Failure", &[FAILED]),
+            entry("b::check", "Failure", &[FAILED]),
+        ];
+        let failed = batch_report(&entries[..count]);
+        let console = if grouped {
+            format!(
+                "{}{}",
+                block("a::check", "assertion", "a"),
+                block("b::check", "assertion", "b")
+            )
         } else {
-            let Err(KaniExecutionRefusal::WitnessPhaseRefused {
-                refusal,
-                proof_evidence,
-            }) = result
-            else {
-                panic!("retain original proof")
-            };
-            assert!(matches!(*refusal, KaniExecutionRefusal::Capture { .. }));
-            assert_eq!(proof_evidence.len(), 1);
-            assert!(!proof_evidence[0].checks.is_empty());
-        }
-        let events = observer.events.lock().unwrap();
-        let expected = if fail == Phase::Proof {
-            vec![Phase::Proof]
-        } else {
-            vec![Phase::Proof, Phase::Witness]
+            block("a::check", "assertion", "a")
         };
-        assert_eq!(
-            events.iter().map(|event| event.phase).collect::<Vec<_>>(),
-            expected
-        );
-        assert_eq!(
-            stand_in.calls().len(),
-            expected.len(),
-            "no retry or dependent launch"
-        );
-        no_report_file(&stand_in);
+        for fail in [Phase::Proof, Phase::Witness] {
+            let (stand_in, observer) = observed(
+                StandIn::replaying_phases(
+                    "capture-phases",
+                    (Some(&failed), "", 1),
+                    (Some(&failed), &console, 1),
+                ),
+                Some(fail),
+            );
+            stand_in.containing(&harnesses[..count].iter().collect::<Vec<_>>());
+            let requests: Vec<_> = harnesses[..count]
+                .iter()
+                .map(|h| stand_in.request(h, T))
+                .collect();
+            let result = if grouped {
+                execute_kani_obligations(&requests)
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                    .evidence
+                    .map(|_| ())
+            } else {
+                execute_kani_obligation(&requests[0]).map(|_| ())
+            };
+            if fail == Phase::Proof {
+                assert!(matches!(result, Err(KaniExecutionRefusal::Capture { .. })));
+            } else {
+                let Err(KaniExecutionRefusal::WitnessPhaseRefused {
+                    refusal,
+                    proof_evidence,
+                }) = result
+                else {
+                    panic!("retain original proof")
+                };
+                assert!(matches!(*refusal, KaniExecutionRefusal::Capture { .. }));
+                assert_eq!(proof_evidence.len(), count);
+                assert!(!proof_evidence[0].checks.is_empty());
+            }
+            let events = observer.events.lock().unwrap();
+            let expected = if fail == Phase::Proof {
+                vec![Phase::Proof]
+            } else {
+                vec![Phase::Proof, Phase::Witness]
+            };
+            assert_eq!(
+                events.iter().map(|event| event.phase).collect::<Vec<_>>(),
+                expected
+            );
+            assert!(events.iter().all(|event| event.selections.len() == count));
+            assert_eq!(
+                stand_in.calls().len(),
+                expected.len(),
+                "no retry or dependent launch"
+            );
+            no_report_file(&stand_in);
+        }
     }
 }
