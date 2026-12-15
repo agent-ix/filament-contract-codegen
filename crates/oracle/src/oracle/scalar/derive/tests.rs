@@ -264,6 +264,7 @@ fn application_node(body: impl Into<Option<CheckedTerm>>) -> (CheckedNodeId, Fix
 
 fn fixture_application(fixture: CheckedApplicationOperationFixture) -> CheckedTerm {
     CheckedTerm::Application {
+        temporal_profile: None,
         operator: ApplicationOperator::Binary,
         operation: CheckedApplicationOperation::from_test_fixture(fixture)
             .expect("valid typed operation fixture"),
@@ -645,6 +646,7 @@ fn carried_conversion_private_mismatches_preserve_valid_sibling() {
             "conversion",
             'd',
             CheckedTerm::Application {
+                temporal_profile: None,
                 operator: ApplicationOperator::Convert,
                 operation: CheckedApplicationOperation::from_test_fixture(
                     CheckedApplicationOperationFixture {

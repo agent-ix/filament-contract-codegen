@@ -81,6 +81,7 @@ fn inference_application_node(
         "binary",
         integer_type.clone(),
         CheckedTerm::Application {
+            temporal_profile: None,
             operator: ApplicationOperator::from_wire(if operation.ends_with("negate") {
                 "unary"
             } else {
@@ -509,6 +510,7 @@ fn tc_024_catalogued_operation_identity_refuses_a_node_whose_operation_has_no_id
         "application",
         node_id('e'),
         CheckedTerm::Application {
+            temporal_profile: None,
             operator: ApplicationOperator::Binary,
             operation,
             result_type: node_id('e'),
@@ -642,6 +644,7 @@ fn tc_024_a_conversion_narrows_only_its_one_referenced_argument() {
             "conversion",
             '9',
             CheckedTerm::Application {
+                temporal_profile: None,
                 operator: ApplicationOperator::Convert,
                 operation: serde_json::from_value(serde_json::json!({"identity": identity}))
                     .expect("fixture operation"),
@@ -890,6 +893,7 @@ fn wrong_form_and_wrong_base_bounds_keep_typed_defensive_refusals() {
             '7'
         };
         let body = CheckedTerm::Application {
+            temporal_profile: None,
             operator: ApplicationOperator::Binary,
             operation: serde_json::from_value(
                 serde_json::json!({"identity":"filament.op.integer.add"}),
@@ -906,6 +910,7 @@ fn wrong_form_and_wrong_base_bounds_keep_typed_defensive_refusals() {
                 "conversion",
                 '7',
                 CheckedTerm::Application {
+                    temporal_profile: None,
                     operator: ApplicationOperator::Convert,
                     operation: serde_json::from_value(
                         serde_json::json!({"identity":"filament.op.numeric.narrow"}),
@@ -966,6 +971,7 @@ fn quantity_multiply_with_integer_result_refuses_before_emission() {
         CheckedTerm::aggregate(vec![]),
     );
     let body = CheckedTerm::Application {
+        temporal_profile: None,
         operator: ApplicationOperator::Binary,
         operation: serde_json::from_value(
             serde_json::json!({"identity":"filament.op.quantity.mul"}),
@@ -1039,6 +1045,7 @@ fn sqrt_and_fma_refuse_a_call_form_node_with_another_body_operator() {
         };
         let check = |body_operator| {
             let body = CheckedTerm::Application {
+                temporal_profile: None,
                 operator: body_operator,
                 operation: serde_json::from_value(serde_json::json!({"identity": identity}))
                     .expect("typed operation"),

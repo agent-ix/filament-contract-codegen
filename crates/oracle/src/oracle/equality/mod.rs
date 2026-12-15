@@ -3535,6 +3535,7 @@ mod tests {
                 .expect("synthetic parameter")
             };
             let body = CheckedTerm::Application {
+                temporal_profile: None,
                 operator: ApplicationOperator::Binary,
                 operation: CheckedApplicationOperation::from_test_fixture(
                     CheckedApplicationOperationFixture::default(),

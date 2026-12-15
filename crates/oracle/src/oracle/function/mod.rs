@@ -4001,6 +4001,7 @@ mod tests {
             target: node.node_id.clone(),
         };
         let call = CheckedTerm::Application {
+            temporal_profile: None,
             operator: ApplicationOperator::Call,
             operation: serde_json::from_value(
                 serde_json::json!({"identity": "filament.op.function.call"}),
@@ -4353,6 +4354,7 @@ mod tests {
             "expression",
             "binary",
             Some(CheckedTerm::Application {
+                temporal_profile: None,
                 operator: ApplicationOperator::Binary,
                 operation: serde_json::from_value(
                     serde_json::json!({"identity": "filament.op.integer.eq"}),
