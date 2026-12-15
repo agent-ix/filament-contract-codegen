@@ -175,6 +175,7 @@ struct SourcedOutcome<E: ?Sized> {
 impl CorpusGenerationError {
     /// The unchanged machine-readable refusal outcome.
     #[must_use]
+    #[implements("FR-015-AC-124")]
     pub const fn outcome(&self) -> &KaniOutcome {
         match &self.0 {
             CorpusFailure::Plain(outcome) => outcome,
@@ -182,6 +183,7 @@ impl CorpusGenerationError {
         }
     }
 
+    #[implements("FR-015-AC-124")]
     fn with_source<E>(outcome: KaniOutcome, source: E) -> Self
     where
         E: Error + Send + Sync + 'static,
@@ -194,12 +196,14 @@ impl CorpusGenerationError {
 }
 
 impl From<KaniOutcome> for CorpusGenerationError {
+    #[implements("FR-015-AC-124")]
     fn from(outcome: KaniOutcome) -> Self {
         Self(CorpusFailure::Plain(outcome))
     }
 }
 
 impl Error for CorpusGenerationError {
+    #[implements("FR-015-AC-124")]
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match &self.0 {
             CorpusFailure::Plain(_) => None,
