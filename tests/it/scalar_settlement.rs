@@ -321,9 +321,14 @@ fn settlement_binds_actual_wire_and_preserves_context_comparison_refusals() {
         "x: Int[0, 9]",
         "Int[0, 18]",
         "x + x",
-        "// different package bytes\n",
+        "function elsewhere using v(): Int[0, 18] pure { 0 }\n",
     );
     let (_, package_mismatch) = completed_sum(&other_fixture);
+    assert_ne!(
+        sent.wire.package.bytes(),
+        package_mismatch.wire.package.bytes(),
+        "the package-first refusal needs genuinely different emitted packages"
+    );
     let package_work = u64::try_from(
         sent.wire.package.bytes().len() + package_mismatch.wire.package.bytes().len(),
     )
@@ -409,7 +414,8 @@ fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value(
     assert!(arm_is_catch_all(&bare) && arm_is_catch_all(&or) && !arm_is_catch_all(&field));
 
     let root = env!("CARGO_MANIFEST_DIR");
-    let source = std::fs::read_to_string(format!("{root}/src/kani/terminal.rs")).unwrap();
+    let source =
+        std::fs::read_to_string(format!("{root}/crates/kani-run/src/kani/terminal.rs")).unwrap();
     let file = syn::parse_file(&source).unwrap();
     let function = file
         .items
@@ -445,7 +451,9 @@ fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value(
     assert_eq!(classes.len(), 6);
 
     // `setup_settlement` is the AC-24 exhaustive match: same lint, no catch-all arm at any depth.
-    let builder = std::fs::read_to_string(format!("{root}/src/replay/scalar_builder.rs")).unwrap();
+    let builder =
+        std::fs::read_to_string(format!("{root}/crates/replay/src/replay/scalar_builder.rs"))
+            .unwrap();
     let file = syn::parse_file(&builder).unwrap();
     let method = file
         .items
@@ -1123,7 +1131,9 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
 
     // Scan half.
     let root = env!("CARGO_MANIFEST_DIR");
-    let builder = std::fs::read_to_string(format!("{root}/src/replay/scalar_builder.rs")).unwrap();
+    let builder =
+        std::fs::read_to_string(format!("{root}/crates/replay/src/replay/scalar_builder.rs"))
+            .unwrap();
     let lib = std::fs::read_to_string(format!("{root}/src/lib.rs")).unwrap();
     let start = lib
         .find("pub use replay::scalar_builder::{")
@@ -1133,20 +1143,51 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
         ("scalar_builder.rs", builder.as_str()),
         ("lib.rs re-exports", reexports),
     ] {
-        assert!(!text.contains("KaniObligationIdentity"), "{name}");
-        for (at, _) in text.match_indices("ReplayPackage") {
-            assert!(
-                text[..at].ends_with("fsl_replay::"),
-                "{name}: CG's ReplayPackage at byte {at}"
-            );
-        }
-        for (at, _) in text.match_indices("settle") {
-            let rest = &text[at..];
-            assert!(
-                rest.starts_with("settlement") || rest.starts_with("settled"),
-                "{name}: a `settle` token at byte {at}"
-            );
-        }
+        assert!(scalar_identity_source_is_allowed(text), "{name}");
+    }
+}
+
+fn scalar_identity_source_is_allowed(text: &str) -> bool {
+    !text.contains("KaniObligationIdentity")
+        && text.match_indices("ReplayPackage").all(|(at, _)| {
+            // Both exact paths are public FSL owners at the pinned revision. A suffix of a
+            // shadow module or lookalike crate must not authorize CG's package type.
+            ["fsl_replay::", "fsl_replay_base::request::"]
+                .iter()
+                .any(|prefix| {
+                    text[..at].strip_suffix(prefix).is_some_and(|before| {
+                        before.chars().next_back().is_none_or(|last| {
+                            !last.is_ascii_alphanumeric() && last != '_' && last != ':'
+                        })
+                    })
+                })
+        })
+        && text.match_indices("settle").all(|(at, _)| {
+            text[at..].starts_with("settlement") || text[at..].starts_with("settled")
+        })
+}
+
+#[test]
+fn scalar_identity_scan_rejects_forbidden_types_and_retired_methods() {
+    for source in [
+        "raw: fsl_replay::ReplayPackage",
+        "raw: fsl_replay_base::request::ReplayPackage",
+        "fn settlement() {} fn settled() {}",
+    ] {
+        assert!(scalar_identity_source_is_allowed(source), "{source}");
+    }
+    for source in [
+        "raw: ReplayPackage",
+        "raw: crate::replay::function::ReplayPackage",
+        "raw: shadow::fsl_replay::ReplayPackage",
+        "raw: shadow::fsl_replay_base::request::ReplayPackage",
+        "raw: fake_fsl_replay::ReplayPackage",
+        "raw: fake_fsl_replay_base::request::ReplayPackage",
+        "raw: fsl_replay_base::other::ReplayPackage",
+        "identity: KaniObligationIdentity",
+        "fn settle() {}",
+    ] {
+        assert!(!scalar_identity_source_is_allowed(source), "{source}");
     }
 }
 
