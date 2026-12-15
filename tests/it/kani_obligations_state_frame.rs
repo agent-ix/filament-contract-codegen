@@ -15,6 +15,8 @@
 //! mutated package turns a green proof red.
 
 use filament_contract_codegen as scalar_fixture_types;
+#[path = "../state_frame_support/capture.rs"]
+pub(crate) mod capture_recipe;
 #[path = "../state_frame_support/model.rs"]
 pub(crate) mod model;
 #[path = "../state_frame_support/native_twin.rs"]
@@ -6754,10 +6756,7 @@ pub(crate) fn prove_evidence(
     let directory = scratch("crate");
     fs::write(
         directory.join("src/lib.rs"),
-        format!(
-            "//! Generated obligation check crate.\n\n{}\npub mod subject {{\n{SUBJECT_SOURCE}}}\n",
-            harness.rust.contents
-        ),
+        capture_recipe::compiled_source(harness),
     )
     .expect("lib");
     fs::write(
@@ -6989,6 +6988,79 @@ fn tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_fra
     );
 }
 
+/// Component recipe controls use a labelled hand-built playback; no backend evidence is claimed.
+#[trace("FR-017-AC-70")]
+#[test]
+fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusals() {
+    use capture_recipe::{forbidden_pair, permitted_pair, NativeFrameCaptureError as E};
+    let harness = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS).unwrap();
+    let transcript = playback_text(&harness.identity, FORBIDDEN_CHECK, &[5, 0]);
+    let limits = filament_contract_codegen::WitnessDecodeLimits {
+        bytes: transcript.len(),
+        values: 2,
+    };
+    let (forbidden, pre, post) = forbidden_pair(&harness.identity, &transcript, limits).unwrap();
+    assert_eq!((pre, post), ((5, 0), (6, 1)));
+    let (permitted, permitted_pre, permitted_post) =
+        permitted_pair(&harness.identity, &transcript, limits).unwrap();
+    assert_eq!((permitted_pre, permitted_post), ((5, 0), (6, 0)));
+    let expected = capture_recipe::compiled_source(&harness);
+    assert!(expected.contains(&harness.rust.contents));
+    assert!(expected.contains(capture_recipe::subject_source()));
+    assert_eq!(harness.identity.ceilings, SMALL_FRAME_CEILINGS);
+    assert_eq!(harness.identity.unwind, 4);
+    assert!(
+        matches!(forbidden.replay().unwrap().result(), ReplayResult::Witness(arm)
+        if arm.settlement() == WitnessSettlement::ReproducedWithEvaluatedWitness)
+    );
+    assert!(
+        matches!(permitted.replay().unwrap().result(), ReplayResult::Witness(arm)
+        if matches!(arm.disagreement(), Some(DisagreementCause::Verdicts { .. })))
+    );
+    let too_small = filament_contract_codegen::WitnessDecodeLimits {
+        bytes: transcript.len() - 1,
+        ..limits
+    };
+    let Err(E::Playback(refusal)) = forbidden_pair(&harness.identity, &transcript, too_small)
+    else {
+        panic!("one-short bytes must retain the original parser refusal")
+    };
+    assert_eq!(refusal.source_id, harness.identity.harness_symbol.as_str());
+    assert!(refusal
+        .context
+        .starts_with(harness.identity.module_symbol.as_str()));
+    assert_eq!(
+        refusal.code,
+        filament_contract_codegen::PlaybackRefusalCode::BytesLimit
+    );
+    let too_few = filament_contract_codegen::WitnessDecodeLimits {
+        values: 1,
+        ..limits
+    };
+    assert!(matches!(
+        forbidden_pair(&harness.identity, &transcript, too_few),
+        Err(E::Playback(_))
+    ));
+    let wrong_draws = playback_text(&harness.identity, FORBIDDEN_CHECK, &[5]);
+    assert!(matches!(
+        capture_recipe::playback_state(
+            &harness.identity,
+            &wrong_draws,
+            filament_contract_codegen::WitnessDecodeLimits {
+                bytes: wrong_draws.len(),
+                values: 2
+            }
+        ),
+        Err(E::DrawShape)
+    ));
+    let mut wrong_harness = harness.identity.clone();
+    wrong_harness.state_fields.reverse();
+    assert!(matches!(
+        forbidden_pair(&wrong_harness, &transcript, limits),
+        Err(E::Producer(_))
+    ));
+}
+
 /// The forbidden frame counterexample Kani finds is executed natively, then replayed through
 /// `FrameReplay::new` and `replay` from its harness's identity and the bounded parse of its
 /// complete retained playback text:
@@ -7005,39 +7077,23 @@ fn tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_fra
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_035_real_kani_frame_counterexample_replays_through_qsl() {
-    let twin = Twin::new();
-    let forbidden = generated_from_twin_with_ceilings(
-        &twin,
-        "BalanceNeverDrops",
-        &STATE_FIELDS,
-        "crate::subject::deposit_touching_audit",
-        SMALL_FRAME_CEILINGS,
-    );
+    let forbidden = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS)
+        .expect("the original native frame generates");
     let counterexample = falsified(
-        prove(&forbidden.frame),
+        prove(&forbidden),
         "changed `audit`, which its frame does not modify",
     );
-    let (balance, audit) = playback_state(&counterexample);
-    let mut account = subject::Account { balance, audit };
-    subject::deposit_touching_audit(&mut account);
+    let (pair, pre, post) = capture_recipe::forbidden_pair(
+        &forbidden.identity,
+        &counterexample,
+        native_twin::frame_decode_limits(),
+    )
+    .expect("the original playback produces the native pair");
     assert_ne!(
-        account.audit, audit,
+        post.1, pre.1,
         "the native run reproduces the forbidden write"
     );
-    let invocation = twin.invocation(
-        "account",
-        (balance, audit),
-        (account.balance, account.audit),
-    );
-    let run = Run {
-        harness: forbidden.frame.identity,
-        playback: counterexample,
-        decode_limits: native_twin::frame_decode_limits(),
-    };
-    let result = twin
-        .frame_replay(&invocation, "account", "audit", &run)
-        .replay()
-        .expect("the replay settles");
+    let result = pair.replay().expect("the replay settles");
     let ReplayResult::Witness(arm) = result.result() else {
         panic!("a witness-sourced replay settles on the witness arm");
     };
