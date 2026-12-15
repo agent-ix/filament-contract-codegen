@@ -80,7 +80,7 @@ pub fn compile_source(source: &str) -> EmittedUnit<AdmittedContext> {
             path: "composite-agreement.native",
             bytes: source.as_bytes(),
         },
-        &crate::empty_model_packages(),
+        &fsl_model_intake::ModelPackageInput::new(),
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),

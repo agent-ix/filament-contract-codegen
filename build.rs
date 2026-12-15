@@ -5,7 +5,7 @@
 use std::{env, fs, path::PathBuf};
 
 /// Each emitted constant and the `[dependencies]` entry whose source it spells.
-const SOURCES: [(&str, &str); 9] = [
+const SOURCES: [(&str, &str); 10] = [
     ("RUNTIME_DEPENDENCY_SOURCE", "filament-contract-runtime"),
     ("EXACT_DEPENDENCY_SOURCE", "filament-exact"),
     (
@@ -15,6 +15,7 @@ const SOURCES: [(&str, &str); 9] = [
     ("MODEL_DEPENDENCY_SOURCE", "filament-contract-model"),
     ("EVAL_DEPENDENCY_SOURCE", "filament-eval"),
     ("TRACE_DEPENDENCY_SOURCE", "ix-trace-rs"),
+    ("FSL_MODEL_INTAKE_DEPENDENCY_SOURCE", "fsl-model-intake"),
     ("FSL_REPLAY_DEPENDENCY_SOURCE", "fsl-replay"),
     ("FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE", "fsl-replay-engine"),
     ("FSL_PACKAGE_DEPENDENCY_SOURCE", "fsl-package"),
