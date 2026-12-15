@@ -393,7 +393,7 @@ fn native_pair() -> (ReplayRequestWire, WitnessPacket<FrameCounterexample>) {
             "constraints": [], "extensions": [], "unknownPolicy": "reject", "supertypes": [],
             "fields": [], "operations": [{"identity": "ix://test/frame-boundary/Cell/step",
                 "name": "step", "params": [], "pre": [], "post": [], "origin": provenance,
-                "frame": {"modifies": [], "creates": [], "deletes": []}}]}],
+                "frame": {"modifies": [], "creates": [], "deletes": [OBJECT]}}]}],
         "populations": [{"identity": POPULATION, "displayName": "cells",
             "kind": {"module": MODEL, "name": "population"}, "members": [OBJECT],
             "extent": "closed", "origin": provenance}]
