@@ -293,6 +293,7 @@ fn equal_raw_budgets_cannot_launder_an_above_grant_replacement() {
 }
 
 #[test]
+#[trace("FR-024-AC-81", "FR-024-AC-83", "TC-035")]
 fn retained_frame_observation_grant_precedes_native_dispatch() {
     let (request, packet) = native_pair();
     let mut caller = CallerLimits::default();
@@ -334,6 +335,7 @@ fn retained_frame_observation_grant_precedes_native_dispatch() {
 }
 
 #[test]
+#[trace("FR-024-AC-83", "TC-035")]
 fn retained_frame_final_poll_stops_the_original_cancel_before_dispatch() {
     let (request, packet) = native_pair();
     let caller = CallerLimits::default();

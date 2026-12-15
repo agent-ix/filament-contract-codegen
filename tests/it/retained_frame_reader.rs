@@ -655,6 +655,7 @@ fn retained_reader_forwards_exact_owner_byte_bound_and_original_cancel_causes() 
 }
 
 #[test]
+#[trace("FR-024-AC-83", "TC-035")]
 fn retained_reader_checks_the_twin_pairs_omitted_observation_limit() {
     let pair = pair(false);
     let setting = fsl_foundation::Setting::ObservationInputBytes;
