@@ -115,6 +115,10 @@ pub enum CheckedFunctionError {
     FacadeLookup(CallableLookupRefusal),
     /// FCD package documents were refused before closure acquisition.
     #[error("model package intake refused: {0:?}")]
+    #[expect(
+        clippy::result_large_err,
+        reason = "caller funding preserves inline typed ModelRefusal; boxing adds an unfunded allocation"
+    )]
     ModelIntake(ModelRefusal),
     /// The selection belongs to a different acquisition.
     #[error(transparent)]
