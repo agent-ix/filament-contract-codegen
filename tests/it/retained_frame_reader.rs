@@ -250,7 +250,7 @@ fn changed_occurrence(
             } else {
                 original.origin().role().clone()
             },
-            original.origin().ordinal() + u32::from(member == 2),
+            original.origin().ordinal() + u64::from(member == 2),
         ),
     )
 }
