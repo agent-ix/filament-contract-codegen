@@ -72,6 +72,92 @@ fn metadata_packet(request: &ReplayRequestWire) -> WitnessPacket<FrameCounterexa
 
 #[trace("FR-024-AC-81")]
 #[test]
+fn ordered_domain_rows_backend_and_witness_bytes_are_not_normalized() {
+    use filament_exact::Integer;
+    use filament_semantic_value::bound::DomainKey;
+    use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound};
+    use fsl_replay_base::{identity::DeclaredDomain, witness::Witness};
+
+    let mut request = request();
+    let domain = |name: &str, upper: i64| {
+        DeclaredDomain::new(
+            ProofBound::new(
+                DomainKey::Node {
+                    node: node(name),
+                    path: vec![1],
+                },
+                Some(DomainKind::Integer),
+                FiniteBound::integer_range(Integer::from(0_i64), Integer::from(upper)).unwrap(),
+            )
+            .unwrap(),
+        )
+    };
+    request.declared_domains = vec![domain("z", 7), domain("a", 9)];
+    let control = metadata_packet(&request);
+    compare_metadata(&request, &control, &Cancel::new()).unwrap();
+    let mut reversed = control.clone();
+    reversed.declared_domains.as_mut().unwrap().reverse();
+    assert!(matches!(
+        compare_metadata(&request, &reversed, &Cancel::new()),
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::Domains
+        ))
+    ));
+    let mut changed = control.clone();
+    changed.declared_domains.as_mut().unwrap()[0] = domain("z", 8);
+    assert!(matches!(
+        compare_metadata(&request, &changed, &Cancel::new()),
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::Domains
+        ))
+    ));
+    changed = control;
+    changed.backend = Some("another-backend".to_owned());
+    assert!(matches!(
+        compare_metadata(&request, &changed, &Cancel::new()),
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::Backend
+        ))
+    ));
+    let witness =
+        Witness::parse("<<<assertion|module::harness|check|value=7>>>".to_owned()).unwrap();
+    request.source = ReplaySource::Witness(witness.clone());
+    let mut packet = metadata_packet_for_witness(&request, witness);
+    compare_metadata(&request, &packet, &Cancel::new()).unwrap();
+    packet.source = Some(EnvelopeSource::Witness(
+        Witness::parse("<<<assertion|module::harness|check|value=8>>>".to_owned()).unwrap(),
+    ));
+    assert!(matches!(
+        compare_metadata(&request, &packet, &Cancel::new()),
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::Source
+        ))
+    ));
+    packet.source = Some(EnvelopeSource::ModelTrace);
+    assert!(matches!(
+        compare_metadata(&request, &packet, &Cancel::new()),
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::Source
+        ))
+    ));
+}
+
+fn metadata_packet_for_witness(
+    request: &ReplayRequestWire,
+    witness: fsl_replay_base::witness::Witness,
+) -> WitnessPacket<FrameCounterexample> {
+    WitnessPacket {
+        profile_selections: Some(request.profile_selections.clone()),
+        run_limits: Some(request.accounting_limits),
+        declared_domains: Some(request.declared_domains.clone()),
+        backend: Some(request.backend.clone()),
+        source: Some(EnvelopeSource::Witness(witness)),
+        ..Default::default()
+    }
+}
+
+#[trace("FR-024-AC-81")]
+#[test]
 fn retained_metadata_keeps_order_and_each_input_assignment_value() {
     let request = request();
     let control = metadata_packet(&request);
@@ -179,6 +265,18 @@ fn native_neutral_intake_is_lazy_and_refuses_both_duplicate_identity_domains() {
         "package": {"identity": "unselected/model"}, "types": "not a valid selected model"
     }));
     request.documents.push(unselected.clone());
+    request.byte_provision = vec![
+        (
+            "outer-one".to_owned(),
+            "model-one".to_owned(),
+            unselected.clone(),
+        ),
+        (
+            "outer-two".to_owned(),
+            "model-two".to_owned(),
+            unselected.clone(),
+        ),
+    ];
     let models = admit_documents(&request, &CallerLimits::default(), &Cancel::new()).unwrap();
     assert_eq!(
         models.get("unselected/model").unwrap().tree()["types"],
@@ -206,6 +304,49 @@ fn native_neutral_intake_is_lazy_and_refuses_both_duplicate_identity_domains() {
         admit_documents(&request, &CallerLimits::default(), &Cancel::new()),
         Err(RetainedFrameReplayError::DuplicateProvision { .. })
     ));
+}
+
+#[trace("FR-024-AC-82")]
+#[test]
+fn permuting_original_model_and_state_rows_preserves_the_neutral_inputs() {
+    let mut request = request();
+    request.documents = vec![
+        document(serde_json::json!({"package":{"identity":"model-z"},"unused":7})),
+        document(serde_json::json!({"format":"filament.state.snapshot/v1",
+            "identity":{"authority":"example","identity":"pre"},"populations":[]})),
+        document(serde_json::json!({"package":{"identity":"model-a"},"unused":9})),
+        document(serde_json::json!({"format":"filament.state.snapshot/v1",
+            "identity":{"authority":"example","identity":"post"},"populations":[]})),
+    ];
+    request.byte_provision = vec![
+        (
+            "example".to_owned(),
+            "pre".to_owned(),
+            request.documents[1].clone(),
+        ),
+        (
+            "example".to_owned(),
+            "post".to_owned(),
+            request.documents[3].clone(),
+        ),
+    ];
+    let before = request.documents.clone();
+    let first = admit_documents(&request, &CallerLimits::default(), &Cancel::new()).unwrap();
+    assert_eq!(
+        request.documents, before,
+        "original document bytes are retained"
+    );
+    request.documents.reverse();
+    request.byte_provision.reverse();
+    let second = admit_documents(&request, &CallerLimits::default(), &Cancel::new()).unwrap();
+    for identity in ["model-z", "model-a"] {
+        assert_eq!(
+            first.get(identity).unwrap().tree(),
+            second.get(identity).unwrap().tree()
+        );
+    }
+    assert_eq!(first.parse_count(), 2);
+    assert_eq!(second.parse_count(), 2);
 }
 
 #[trace("FR-024-AC-82", "FR-024-AC-83")]
