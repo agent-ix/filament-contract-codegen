@@ -356,7 +356,7 @@ fn launch_observer_failure_retains_stream_and_report_refusals_without_prefixes()
         };
         assert_eq!(error.kind(), std::io::ErrorKind::Other);
         assert!(matches!(
-            (case, *refusal),
+            (case, refusal.as_ref()),
             ("over-limit", KaniExecutionRefusal::OutputOverLimit { .. })
                 | ("unread", KaniExecutionRefusal::OutputUnread { .. })
                 | (
@@ -364,6 +364,13 @@ fn launch_observer_failure_retains_stream_and_report_refusals_without_prefixes()
                     KaniExecutionRefusal::Report(KaniReportRefusal::TooLarge { .. })
                 )
         ));
+        let consumer = super::super::scalar::KaniScalarNativeError::Kani(
+            KaniExecutionRefusal::CaptureRefused { refusal, error },
+        );
+        assert_eq!(
+            consumer.class(),
+            super::super::scalar::KaniScalarNativeErrorClass::EnvironmentFault
+        );
         let events = observer.events.lock().unwrap();
         assert_eq!(events.len(), 1);
         if case == "report" {
