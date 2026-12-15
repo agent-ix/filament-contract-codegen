@@ -30,6 +30,7 @@ impl std::fmt::Display for NativeFrameCaptureError {
 }
 
 impl std::error::Error for NativeFrameCaptureError {
+    #[implements("FR-017-AC-70")]
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Producer(refusal) => Some(refusal.as_ref()),
