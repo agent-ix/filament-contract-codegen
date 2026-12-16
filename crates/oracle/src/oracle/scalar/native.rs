@@ -405,4 +405,49 @@ mod tests {
         assert!(render_selected("oracle", &add).is_none());
         assert!(render("oracle", IntegerOperator::Add, &add).is_none());
     }
+
+    #[trace("FR-384-AC-3")]
+    #[test]
+    fn checked_scalar_arithmetic_renders_the_typed_non_division_route() {
+        for (identity, operator, operands, result) in [
+            (
+                "filament.op.integer.add",
+                IntegerOperator::Add,
+                vec![(0, 9), (1, 1)],
+                (1, 10),
+            ),
+            (
+                "filament.op.integer.subtract",
+                IntegerOperator::Subtract,
+                vec![(0, 9), (1, 1)],
+                (-1, 8),
+            ),
+            (
+                "filament.op.integer.multiply",
+                IntegerOperator::Multiply,
+                vec![(0, 9), (1, 1)],
+                (0, 9),
+            ),
+            (
+                "filament.op.integer.negate",
+                IntegerOperator::Negate,
+                vec![(0, 9)],
+                (-9, 0),
+            ),
+        ] {
+            let (source, selection) =
+                select(&node(), identity, "oracle", operator, &operands, result)
+                    .expect("checked scalar operation is admitted");
+            assert_eq!(source, render("oracle", operator, &selection).unwrap());
+            assert!(source.contains(".into_non_division()"), "{identity}");
+            assert!(
+                source.contains("evaluate_native_integer_non_division"),
+                "{identity}"
+            );
+            assert!(
+                source.contains("evaluate_native_integer_arithmetic(admitted"),
+                "{identity}: the checked general path remains the fallback"
+            );
+        }
+    }
 }

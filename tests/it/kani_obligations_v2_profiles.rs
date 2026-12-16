@@ -847,6 +847,10 @@ fn tc_025_real_kani_falsifies_the_widened_invariant_mutant_at_balance_minus_1() 
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied() {
     let harness = postcondition_harness(&healthy());
+    assert!(harness
+        .rust
+        .contents
+        .contains("evaluate_native_integer_non_division"));
     let evidence = run_with_sliced_subject("ir948-post-healthy", &harness, HEALTHY_WITHDRAW);
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
     assert!(evidence.proof_phase.is_none());
@@ -875,6 +879,10 @@ fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied(
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_falsifies_the_under_debiting_subject_with_in_domain_native_playback() {
     let harness = postcondition_harness(&healthy());
+    assert!(harness
+        .rust
+        .contents
+        .contains("evaluate_native_integer_non_division"));
     let mut evidence =
         run_with_sliced_subject("ir948-post-mutant", &harness, UNDER_DEBITING_WITHDRAW);
     assert_recorded_ceilings(&evidence);
