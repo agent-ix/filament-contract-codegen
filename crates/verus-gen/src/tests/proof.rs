@@ -6,8 +6,10 @@ use std::{ffi::OsString, num::NonZeroUsize, time::Duration};
 use filament_checked::model::observation::Observation;
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    ProcessLimits, ProcessOutcome, ProcessRequest, run_bounded_process,
+    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest,
 };
+use ix_trace_rs::trace;
+use sha2::Digest;
 
 use super::*;
 use crate::lower::{Rule, Rules};
@@ -180,6 +182,43 @@ fn check(body: &str, rules: &impl Rules) -> Verdict {
         &artifact.rust().contents,
         &artifact.function()[2],
     )
+}
+
+#[test]
+#[ignore = "requires selected installed Verus executable via CODEGEN_TEST_VERUS"]
+#[trace("FR-059-AC-9", "TC-039")]
+fn real_runner_verifies_generator_owned_artifact_from_staging() {
+    use std::num::{NonZeroU64, NonZeroUsize};
+
+    let directory = tempfile::tempdir().unwrap();
+    let artifact = annotated("self.number += 1; true", directory.path(), &ExactRules);
+    let executable = std::env::var_os("CODEGEN_TEST_VERUS")
+        .expect("CODEGEN_TEST_VERUS points to the selected absolute Verus executable");
+    let result =
+        filament_codegen_verus_run::run_verus(filament_codegen_verus_run::VerusRunRequest {
+            executable: executable.into(),
+            artifact: &artifact,
+            limits: filament_codegen_verus_run::RunLimits {
+                wall_clock: Duration::from_secs(30),
+                memory_bytes: NonZeroU64::new(8 * 1024 * 1024 * 1024).unwrap(),
+                output_bytes: NonZeroUsize::new(256 * 1024).unwrap(),
+            },
+            cancel: filament_exact::Cancel::new(),
+        });
+    assert_eq!(
+        result.outcome,
+        filament_codegen_verus_run::VerusRunOutcome::Proved,
+        "{result:?}"
+    );
+    let record = result.record.unwrap();
+    assert_eq!(record.selected_function, artifact.function().join("::"));
+    assert_eq!(
+        record.generated_source_sha256,
+        sha2::Sha256::digest(artifact.rust().contents.as_bytes()).into()
+    );
+    let staged = std::path::PathBuf::from(&record.arguments[0]);
+    assert_ne!(staged, artifact.library_root());
+    assert!(staged.starts_with(std::env::temp_dir()));
 }
 
 struct ChangedRule(Rule);
@@ -508,10 +547,8 @@ fn real_verus_proves_unit_withdrawal_and_rejects_body_and_translation_mutants() 
     );
     let wrong_parameter_source = &wrong_parameter.rust().contents;
     let (requires, ensures) = wrong_parameter_source.split_once("ensures ").unwrap();
-    assert!(
-        requires
-            .contains("(amount as ::vstd::prelude::int) <= (::vstd::prelude::old(self).balance")
-    );
+    assert!(requires
+        .contains("(amount as ::vstd::prelude::int) <= (::vstd::prelude::old(self).balance"));
     assert!(ensures.contains("- 0int"));
     assert_eq!(
         verify(directory.path(), wrong_parameter_source, "withdraw"),
