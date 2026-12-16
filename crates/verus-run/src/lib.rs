@@ -4,7 +4,7 @@ use std::{
     ffi::OsString,
     num::{NonZeroU64, NonZeroUsize},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use filament_exact::Cancel;
@@ -44,10 +44,30 @@ pub struct VerusRunRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VerusRunOutcome {
     Proved,
-    ObligationFailed { obligation: String },
+    ObligationFailed {
+        obligation: String,
+    },
     TimedOut,
-    Refused { reason: String },
+    /// Execution stopped for cancellation or a bounded-resource cause.
+    Stopped {
+        cause: VerusStopCause,
+    },
+    Refused {
+        reason: String,
+    },
     MissingTool,
+}
+
+/// Typed process stop causes that cannot establish proof evidence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VerusStopCause {
+    Cancelled { source: filament_exact::CancelCause },
+    OutputOverLimit,
+    MemoryLimitExceeded,
+    MemoryObservationFailed { detail: String },
+    OutputUnread { detail: String },
+    InputOverLimit,
+    InputUnread { detail: String },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,16 +78,14 @@ pub struct VerusRunResult {
 
 /// Probe the selected executable, then verify `src/lib.rs` under the same process boundary.
 pub fn run_verus(request: VerusRunRequest) -> VerusRunResult {
+    let deadline = Instant::now() + request.limits.wall_clock;
     if !request.crate_dir.is_absolute() || !request.crate_dir.join("Cargo.toml").is_file() {
         return refused("crate directory must be absolute and contain Cargo.toml");
     }
     let probe = execute(
         &request.executable,
         vec![OsString::from("--version")],
-        RunLimits {
-            wall_clock: request.limits.wall_clock.max(Duration::from_secs(10)),
-            ..request.limits
-        },
+        with_remaining(request.limits, deadline),
         request.cancel.clone(),
     );
     let (probe_code, probe_out, probe_err) = match probe {
@@ -119,7 +137,7 @@ pub fn run_verus(request: VerusRunRequest) -> VerusRunResult {
     let run = execute(
         &request.executable,
         arguments,
-        request.limits,
+        with_remaining(request.limits, deadline),
         request.cancel,
     );
     let outcome = match run {
@@ -153,6 +171,47 @@ mod tests {
     };
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn success_summary_requires_positive_coherent_verification() {
+        assert!(recognized_success(
+            b"verification results:: 1 verified, 0 errors",
+            b""
+        ));
+        assert!(!recognized_success(
+            b"verification results:: 0 verified, 0 errors",
+            b""
+        ));
+        assert!(!recognized_success(
+            b"verification results:: 1 verified, 0 errors\nverification results:: 1 verified, 2 errors",
+            b""
+        ));
+        assert!(!recognized_success(
+            b"verification results:: 1 verified",
+            b""
+        ));
+        assert!(!recognized_success(
+            b"unattributed: verification results:: 1 verified, 0 errors",
+            b""
+        ));
+    }
+
+    #[test]
+    fn caller_deadline_is_shared_across_processes() {
+        let deadline = Instant::now() + Duration::from_millis(50);
+        std::thread::sleep(Duration::from_millis(20));
+        let remaining = with_remaining(
+            RunLimits {
+                wall_clock: Duration::from_secs(10),
+                memory_bytes: NonZeroU64::new(1).unwrap(),
+                output_bytes: NonZeroUsize::new(1).unwrap(),
+            },
+            deadline,
+        )
+        .wall_clock;
+        assert!(remaining < Duration::from_millis(40));
+        assert!(remaining > Duration::ZERO);
+    }
 
     fn fixture(source: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -266,6 +325,27 @@ fn execute(
     match run.outcome {
         ProcessOutcome::MissingTool => Err(VerusRunOutcome::MissingTool),
         ProcessOutcome::TimedOut => Err(VerusRunOutcome::TimedOut),
+        ProcessOutcome::Cancelled { source } => Err(VerusRunOutcome::Stopped {
+            cause: VerusStopCause::Cancelled { source },
+        }),
+        ProcessOutcome::OutputOverLimit { .. } => Err(VerusRunOutcome::Stopped {
+            cause: VerusStopCause::OutputOverLimit,
+        }),
+        ProcessOutcome::MemoryLimitExceeded => Err(VerusRunOutcome::Stopped {
+            cause: VerusStopCause::MemoryLimitExceeded,
+        }),
+        ProcessOutcome::MemoryObservationFailed { detail } => Err(VerusRunOutcome::Stopped {
+            cause: VerusStopCause::MemoryObservationFailed { detail },
+        }),
+        ProcessOutcome::OutputUnread { detail, .. } => Err(VerusRunOutcome::Stopped {
+            cause: VerusStopCause::OutputUnread { detail },
+        }),
+        ProcessOutcome::InputOverLimit => Err(VerusRunOutcome::Stopped {
+            cause: VerusStopCause::InputOverLimit,
+        }),
+        ProcessOutcome::InputUnread { detail } => Err(VerusRunOutcome::Stopped {
+            cause: VerusStopCause::InputUnread { detail },
+        }),
         ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
             (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),
             _ => Err(VerusRunOutcome::Refused {
@@ -284,12 +364,25 @@ fn recognized_success(stdout: &[u8], stderr: &[u8]) -> bool {
         String::from_utf8_lossy(stdout),
         String::from_utf8_lossy(stderr)
     );
-    text.lines().any(|line| {
-        let line = line.trim();
-        line.starts_with("verification results::")
-            && line.contains("verified")
-            && line.ends_with("0 errors")
-    })
+    let summaries = text.lines().filter_map(parse_summary).collect::<Vec<_>>();
+    summaries.len() == 1 && summaries[0].0 > 0 && summaries[0].1 == 0
+}
+
+fn parse_summary(line: &str) -> Option<(u64, u64)> {
+    let rest = line.trim().strip_prefix("verification results::")?.trim();
+    let (verified, rest) = rest.split_once(" verified, ")?;
+    let (errors, tail) = rest.split_once(" errors")?;
+    if !tail.trim().is_empty() || verified.is_empty() || errors.is_empty() {
+        return None;
+    }
+    Some((verified.parse().ok()?, errors.parse().ok()?))
+}
+
+fn with_remaining(limits: RunLimits, deadline: Instant) -> RunLimits {
+    RunLimits {
+        wall_clock: deadline.saturating_duration_since(Instant::now()),
+        ..limits
+    }
 }
 
 fn failed_obligation(stdout: &[u8], stderr: &[u8]) -> Option<String> {
