@@ -232,7 +232,7 @@ fn generate<B: SourceUseBudget>(
     let mut requires_occurrence = None;
     if let Some(selection) = requires {
         let (precondition, pre_locus) = selected_precondition(request.package, clause, selection)?;
-        let checked = *precondition;
+        let checked = precondition;
         let fresh =
             original_precondition_bindings(request.package, selection.occurrence, &pre_locus)?;
         if &fresh != selection.bindings {
