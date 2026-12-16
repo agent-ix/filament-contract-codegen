@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+use std::{fs, sync::OnceLock};
+
+use filament_semantic_value::checking::{CheckMode, CheckingLimits};
+use fsl_foundation::{Code, SourceIdentity};
+use fsl_semantics::check::PackageDeclarations;
+use ix_trace_rs::trace;
+
+use super::*;
+
+mod proof;
+
+const MODEL_PATH: &str =
+    "proposals/conformance-corpus-v1/fixtures/frame-replay-structural/model.semantic-ir.json";
+const RELATION: &str = r#"
+abstraction A using v {
+    type Config::ConfigVersion to "store::Version" { versionNumber to "number"; };
+    population Config::config_history to "store::history";
+    operation Config::ConfigVersion::attemptUpdate to "store::Version::attempt_update" receiver "self" ();
+}
+"#;
+const CLAUSE: &str =
+    "(result implies convert<Integer>(self.versionNumber) = pre(self.versionNumber) + 1) and
+                     (not result implies self.versionNumber = pre(self.versionNumber))";
+const DECOY: &str = "mod unrelated { pub fn attempt_update() -> bool { true } }";
+
+fn unit(post: &str, relation: &str) -> String {
+    format!(
+        r#"language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+model Config = "example/config-version";
+invariant ParentOrder using v on Config::ConfigVersion at current {{
+    present(self.parent) implies deref(value(self.parent)).versionNumber < self.versionNumber
+}}
+invariant NoCycle using v on Config::ConfigVersion at current {{ not reaches(self, self, parent) }}
+post VersionAdvances using v on Config::ConfigVersion::attemptUpdate {{ {post} }}
+function sameIdentity using v(a: Config::ConfigVersion, b: Config::ConfigVersion): Boolean pure {{ a = b }}
+function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versionNumber + 1 }}
+{relation}"#
+    )
+}
+
+fn package_from(source: &str) -> CheckedPackage {
+    let model =
+        filament_specification::published_file(MODEL_PATH).expect("published ConfigVersion model");
+    let packages = fsl_model_intake::package_input([model]).expect("model package intake");
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        SourceIdentity::new("codegen", "verus-config-version"),
+        "config-version.native",
+        source.as_bytes(),
+        fsl_cst::SyntaxLimits::default(),
+    )
+    .expect("parse ConfigVersion unit");
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let built = fsl_forms::build_unit(&parsed).expect("ConfigVersion unit");
+    let models = fsl_semantics::model::intake::admit_unit(
+        &built.selections().models,
+        &packages,
+        fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+    )
+    .expect("admitted ConfigVersion model");
+    let graph = PackageDeclarations::assemble(
+        parsed.source().reference().clone(),
+        "verus-config-version".to_owned(),
+        built,
+        models,
+        Vec::new(),
+    )
+    .expect("assembled ConfigVersion unit")
+    .check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &fsl_eval::value::S6aRewardEvaluator,
+    )
+    .expect("checked ConfigVersion unit");
+    CheckedPackage::link(graph)
+}
+
+fn fixture() -> &'static CheckedPackage {
+    static PACKAGE: OnceLock<CheckedPackage> = OnceLock::new();
+    PACKAGE.get_or_init(|| package_from(&unit(CLAUSE, RELATION)))
+}
+
+fn occurrence(package: &CheckedPackage, name: &str) -> OccurrenceKey {
+    let clause = package
+        .checked()
+        .state_clause(name)
+        .expect("selected checked clause");
+    OccurrenceKey::new(clause.identity().clone(), clause.claim().clone())
+}
+
+fn bindings(package: &CheckedPackage, item: &OccurrenceKey) -> BoundItem {
+    export_bindings(package, std::slice::from_ref(item))
+        .pop()
+        .unwrap()
+        .expect("complete owner export")
+}
+
+fn implementation(body: &str) -> String {
+    format!(
+        r#"pub mod store {{
+    pub struct Version {{ pub number: i64 }}
+    pub static history: [Version; 0] = [];
+    impl Version {{
+        pub fn attempt_update(&mut self) -> bool {{ {body} }}
+    }}
+}}
+{DECOY}
+"#
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Denial {
+    Setup,
+    Traversal,
+    Limit,
+}
+
+struct Allowance {
+    deny: Option<Denial>,
+    remaining: u128,
+    denied: Option<(Denial, NativeJoinChargeKind, u128, SourceUseLocus)>,
+}
+
+impl Allowance {
+    fn new(deny: Option<Denial>) -> Self {
+        Self {
+            deny,
+            remaining: 10_000,
+            denied: None,
+        }
+    }
+}
+
+impl SourceUseBudget for Allowance {
+    type Error = Denial;
+
+    fn charge(
+        &mut self,
+        kind: NativeJoinChargeKind,
+        amount: u128,
+        locus: SourceUseLocus,
+    ) -> Result<(), Denial> {
+        assert!(
+            self.denied.is_none(),
+            "advanced beyond the original budget denial"
+        );
+        let refusal = match (self.deny, locus) {
+            (Some(Denial::Setup), SourceUseLocus::Root(_)) => Some(Denial::Setup),
+            (Some(Denial::Traversal), SourceUseLocus::Record(_)) => Some(Denial::Traversal),
+            _ if amount > self.remaining => Some(Denial::Limit),
+            _ => None,
+        };
+        if let Some(cause) = refusal {
+            self.denied = Some((cause, kind, amount, locus));
+            return Err(cause);
+        }
+        self.remaining -= amount;
+        Ok(())
+    }
+}
+
+fn post_request<'a>(
+    package: &'a CheckedPackage,
+    occurrence: &'a OccurrenceKey,
+    bindings: &'a BoundItem,
+    root: &'a Path,
+) -> VerusGenerationRequest<'a> {
+    VerusGenerationRequest {
+        package,
+        occurrence,
+        emission: VerusEmissionKind::Postcondition { bindings },
+        library_root: root,
+    }
+}
+
+fn generated(package: &CheckedPackage, root: &Path) -> VerusArtifact {
+    let occurrence = occurrence(package, "VersionAdvances");
+    let bound = bindings(package, &occurrence);
+    generate_verus_operation_contract(
+        post_request(package, &occurrence, &bound, root),
+        &mut Allowance::new(None),
+    )
+    .expect("generated selected Verus postcondition")
+}
+
+fn item_refusal(result: Result<VerusArtifact, VerusGenerationRefusal<Denial>>) -> VerusItemRefusal {
+    match result.expect_err("generation must refuse") {
+        VerusGenerationRefusal::Item(refusal) => *refusal,
+        refusal => panic!("unexpected refusal: {refusal:?}"),
+    }
+}
+
+#[trace("FR-059-AC-1", "FR-059-AC-3", "FSpec-FR-350-AC-7")]
+#[test]
+fn emits_only_the_selected_postcondition_on_the_original_body() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    let original = implementation("/* actual body */ false");
+    fs::write(&root, &original).unwrap();
+
+    let artifact = generated(fixture(), &root);
+    let twin = generated(fixture(), &root);
+    let rust = &artifact.rust().contents;
+    assert_eq!(artifact.rust(), twin.rust());
+    assert_eq!(artifact.function(), ["store", "Version", "attempt_update"]);
+    assert_eq!(artifact.library_root(), root);
+    assert!(artifact.owns_package(fixture()));
+    let independent = package_from(&unit(CLAUSE, RELATION));
+    assert!(!artifact.owns_package(&independent));
+    let independent_item = occurrence(&independent, "VersionAdvances");
+    let same_projection = bindings(fixture(), artifact.occurrence());
+    assert_eq!(same_projection, bindings(&independent, &independent_item));
+    let independently_owned = generate_verus_operation_contract(
+        post_request(&independent, &independent_item, &same_projection, &root),
+        &mut Allowance::new(None),
+    )
+    .unwrap();
+    assert!(independently_owned.owns_package(&independent));
+    assert!(!independently_owned.owns_package(fixture()));
+    assert_eq!(independently_owned.rust(), artifact.rust());
+    assert_eq!(
+        artifact.occurrence(),
+        &occurrence(fixture(), "VersionAdvances")
+    );
+    assert_eq!(
+        &rust[artifact.generated_body()],
+        &original[artifact.source_body()]
+    );
+    assert!(rust.contains(DECOY));
+    assert_eq!(fs::read_to_string(&root).unwrap(), original);
+    assert_eq!(
+        (
+            artifact.representation().lower,
+            artifact.representation().upper
+        ),
+        (0, 1000)
+    );
+    assert_eq!(
+        artifact.inhabitant().initializer,
+        "store::Version { number: 0_i64 }"
+    );
+    assert_eq!(artifact.inhabitant().model_value, 0);
+    let entry = "(::vstd::prelude::old(self).number as ::vstd::prelude::int)";
+    let exit = "(final(self).number as ::vstd::prelude::int)";
+    assert!(rust.contains(&format!("requires (0int <= {entry} && {entry} <= 1000int)")));
+    assert!(rust.contains(&format!("ensures (0int <= {exit} && {exit} <= 1000int)")));
+    assert_eq!(rust.matches("ensures ").count(), 1);
+}
+
+#[trace("FR-059-AC-2", "FSpec-FR-353-AC-6", "FSpec-FR-350-AC-8")]
+#[test]
+fn preserves_export_field_target_and_exact_representation_refusals() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("false")).unwrap();
+    let fixture_item = occurrence(fixture(), "VersionAdvances");
+    let full = bindings(fixture(), &fixture_item);
+    let missing_operation = RELATION
+        .lines()
+        .filter(|line| !line.contains("operation Config"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let package = package_from(&unit(CLAUSE, &missing_operation));
+    let item = occurrence(&package, "VersionAdvances");
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request(&package, &item, &full, &root),
+        &mut Allowance::new(None),
+    ));
+    assert_eq!(refusal.cause(), Some("missing-name"));
+    assert!(
+        matches!(refusal, VerusItemRefusal::Export { refusal: fsl_package::ExportRefusal::Unbound { elements, .. }, .. }
+        if elements.len() == 1 && elements[0].package == "example/config-version")
+    );
+
+    let without_field = RELATION.replace("versionNumber to \"number\";", "parent to \"parent\";");
+    let source = unit(CLAUSE, &without_field);
+    let package = package_from(&source);
+    let item = occurrence(&package, "VersionAdvances");
+    let bound = bindings(&package, &item);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request(&package, &item, &bound, &root),
+        &mut Allowance::new(None),
+    ));
+    assert!(
+        matches!(refusal, VerusItemRefusal::MissingField { model, field, locus }
+        if model == "example/config-version" && field == "versionNumber"
+        && locus.start() as usize > source.find("post VersionAdvances").unwrap())
+    );
+
+    for original in [
+        implementation("false").replace("number: i64", "wrong_name: i64"),
+        implementation("false").replace("&mut self", "&self"),
+        implementation("false").replace("fn attempt_update", "fn different"),
+    ] {
+        fs::write(&root, original).unwrap();
+        let refusal = item_refusal(generate_verus_operation_contract(
+            post_request(fixture(), &fixture_item, &full, &root),
+            &mut Allowance::new(None),
+        ));
+        assert_eq!(refusal.code(), Code::InvalidModelBinding);
+        assert_eq!(refusal.cause(), Some("malformed-declaration"));
+    }
+    fs::write(
+        &root,
+        implementation("false").replace("number: i64", "number: i8"),
+    )
+    .unwrap();
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request(fixture(), &fixture_item, &full, &root),
+        &mut Allowance::new(None),
+    ));
+    assert_eq!(refusal.form(), Some("postcondition"));
+    assert_eq!(refusal.reason(), Some("inexact-integer-representation"));
+    assert!(
+        matches!(refusal, VerusItemRefusal::Postcondition { locus, .. }
+        if locus.start() as usize > unit(CLAUSE, RELATION).find("post VersionAdvances").unwrap())
+    );
+}
+
+#[trace("FR-059-AC-1", "FR-059-AC-4", "FSpec-FR-350-AC-8")]
+#[test]
+fn loop_refusal_uses_the_separate_frame_without_opening_rust() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("false")).unwrap();
+    let before = generated(fixture(), &root);
+    let invariant = occurrence(fixture(), "ParentOrder");
+    let method = occurrence(fixture(), "VersionAdvances");
+    let mut allowance = Allowance::new(Some(Denial::Setup));
+    let refusal = item_refusal(generate_verus_operation_contract(
+        VerusGenerationRequest {
+            package: fixture(),
+            occurrence: &invariant,
+            emission: VerusEmissionKind::RustLoopInvariant {
+                method_occurrence: &method,
+            },
+            library_root: &directory.path().join("absent.rs"),
+        },
+        &mut allowance,
+    ));
+    assert_eq!(refusal.form(), Some("loop-invariant"));
+    assert_eq!(refusal.cause(), Some("unsupported-requested-capability"));
+    assert_eq!(refusal.reason(), Some("rust-loop-addressing"));
+    assert!(allowance.denied.is_none());
+    assert!(
+        matches!(refusal, VerusItemRefusal::RustLoopInvariant { locus }
+        if locus == fixture().checker_record().occurrence_region(invariant.node().clone(), invariant.origin()).unwrap())
+    );
+    assert_eq!(before.rust(), generated(fixture(), &root).rust());
+}
+
+#[trace("FR-059-AC-1", "FR-059-AC-2")]
+#[test]
+fn original_source_use_budget_stops_setup_and_traversal() {
+    let source_item = occurrence(fixture(), "VersionAdvances");
+    let bound = bindings(fixture(), &source_item);
+    let root = Path::new("/absent.rs");
+    for which in [Denial::Setup, Denial::Traversal] {
+        let mut allowance = Allowance::new(Some(which));
+        let refusal = generate_verus_operation_contract(
+            post_request(fixture(), &source_item, &bound, root),
+            &mut allowance,
+        )
+        .expect_err("original allowance must stop source projection before Rust reads");
+        let VerusGenerationRefusal::SourceUse { refusal, locus } = refusal else {
+            panic!("{refusal:?}")
+        };
+        assert_eq!(
+            locus,
+            fixture()
+                .checker_record()
+                .occurrence_region(source_item.node().clone(), source_item.origin())
+                .unwrap()
+        );
+        let SourceUseRefusal::Budget(denied) = *refusal else {
+            panic!("{refusal:?}")
+        };
+        assert_eq!(denied.cause, which);
+        assert_eq!(
+            allowance.denied,
+            Some((denied.cause, denied.kind, denied.amount, denied.locus))
+        );
+    }
+}
+
+#[trace("FR-059-AC-1", "FR-059-AC-2")]
+#[test]
+fn typed_unsupported_terms_and_foreign_projection_cannot_emit() {
+    let root = Path::new("/absent.rs");
+    for body in [
+        CLAUSE.replace(") and", ") or"),
+        CLAUSE.replace(" + 1", " + 2"),
+        "true".to_owned(),
+    ] {
+        let package = package_from(&unit(&body, RELATION));
+        let item = occurrence(&package, "VersionAdvances");
+        let bound = bindings(&package, &item);
+        let refusal = item_refusal(generate_verus_operation_contract(
+            post_request(&package, &item, &bound, root),
+            &mut Allowance::new(None),
+        ));
+        assert_eq!(refusal.reason(), Some("unsupported-term"), "{body}");
+    }
+
+    let first = occurrence(fixture(), "VersionAdvances");
+    let wrong = occurrence(fixture(), "ParentOrder");
+    let bound = bindings(fixture(), &wrong);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request(fixture(), &first, &bound, root),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(refusal, VerusItemRefusal::BindingMismatch { .. }));
+}
