@@ -67,7 +67,7 @@ pub(crate) fn generated(identity: &str) -> Value {
 
 fn relation(name: &str, lower: u64, upper: u64, unique: bool) -> Value {
     json!({
-        "identity": format!("ix://ir268.test/domain/relationship/Node-{name}"),
+        "identity": format!("ix://ir268.test/domain/relationship/Node-{name}-Node"),
         "category": "structural", "composite": false, "direction": "source-to-target",
         "origin": {"source": {"sourceIdentity": SOURCE, "path": "spec.fspec", "startLine": 1, "startColumn": 1}},
         "sourceEnd": {"type": NODE, "role": name,
@@ -463,7 +463,7 @@ fn replay_under(
 }
 
 fn relationship(name: &str) -> String {
-    format!("ix://ir268.test/domain/relationship/Node-{name}")
+    format!("ix://ir268.test/domain/relationship/Node-{name}-Node")
 }
 
 pub(crate) fn settled(
