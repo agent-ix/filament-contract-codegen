@@ -7,48 +7,41 @@
 //! run the generated body, so the proof never links the reader or the FSL compiler.
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
+    ApplicationOperator, CheckedNodeId, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
 };
 use filament_exact::Presence;
 use fsl_replay_engine::application::NominalDeclaration;
+use ix_trace_rs::implements;
+
+mod inputs;
+pub use inputs::{
+    KaniBodyResources, KaniFunctionRequest, KaniFunctionSource, KaniHarnessInputRefusal,
+    KaniLibraryDivision, KaniLibraryInput, KaniReaderDependency, KaniReaderEvidence, KaniSourceUnit,
+};
 
 use super::kani_descriptor::{node_key, value_type};
 use super::owner_path::{
     acquire_checked_source, checked_composite_declarations, checked_function_declarations,
-    select_checked_callable, CheckedFunctionSource,
+    select_checked_callable,
 };
 use super::owner_render::{self, HEADER};
 use super::{
     application_arguments, binding_value, reference_in_graph, source_body_indices,
     BinaryIntegerOperator, EqualityOperatorKind, Graph, EXACT_FUNCTION_CRATE_NAME,
 };
-use crate::core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES};
+use crate::core::artifact::{Artifact, MAX_ARTIFACT_BYTES, MAX_GENERATED_SOURCE_BYTES};
 use crate::core::ir::frame::application_identity;
 use crate::core::naming::bounded_readable_component;
 use crate::core::profile::function_oracle_crate_manifest;
 use crate::oracle::claim::{KaniUnsupportedReason, OracleGenerationError};
 
-/// Everything the Kani-harness entry needs to derive one function's pre-decoded data.
-pub struct KaniFunctionRequest<'a> {
-    /// The unit's retained checked-package bytes; the entry reads them itself.
-    pub package_bytes: &'a [u8],
-    /// Read ceilings for the strict reader.
-    pub read_limits: CheckedPackageReadLimits,
-    /// Feature and dependency evidence for the strict reader.
-    pub evidence: &'a CheckedPackageEvidence,
-    /// The caller's source, packages, dependency input, limits and body resources.
-    pub source: CheckedFunctionSource<'a>,
-    /// The `pure_function` node to prove.
-    pub function: CheckedNodeId,
-}
-
+const HOST_DIFFERENTIAL: &str = include_str!("kani_harness/host_differential.rs");
 /// One emitted Kani function harness crate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KaniFunctionHarness {
     /// Symbol suffix of the emitted `body_{symbol}` module and `kani_factory_{symbol}`.
     pub symbol: String,
-    /// `Cargo.toml` and `src/lib.rs`, in that order.
+    /// Manifest, generated Rust, and the original inputs for the host differential.
     pub artifacts: Vec<Artifact>,
 }
 
@@ -213,8 +206,8 @@ fn body_index(
 /// when it already is. A `Cancel::observing` link to a caller's cancel cannot be recovered from
 /// the value and is not rendered: the emitted source is then an uncancelled `Cancel::new()`, so
 /// the proof models only the uncancelled and the already-cancelled states.
-fn cancel_source(cancel: &filament_exact::Cancel) -> String {
-    let cause = cancel.cause().map(|cause| match cause {
+fn cancel_source(cancel: Option<filament_exact::CancelCause>) -> String {
+    let cause = cancel.map(|cause| match cause {
         filament_exact::CancelCause::Requested => "Requested",
         filament_exact::CancelCause::Deadline => "Deadline",
     });
@@ -259,19 +252,22 @@ fn admitted_package(
 /// body; and a body or name the harness cannot drive (`KaniUnsupportedBody`). The entry does not
 /// run the emitted `PreparedFunction::new` on the host; that genuine construction is the
 /// host differential of FR-021-AC-45.
+#[implements("FR-021-AC-45", "FR-021-AC-46")]
 pub fn generate_kani_function_harness(
-    request: &KaniFunctionRequest<'_>,
+    request: &KaniFunctionRequest,
 ) -> Result<KaniFunctionHarness, OracleGenerationError> {
-    let package = admitted_package(CheckedPackageV2::read(
-        request.package_bytes,
-        request.read_limits,
-        request.evidence,
-    ))?;
+    let input_refusal = |cause| OracleGenerationError::KaniInputRefused(Box::new(cause));
+    let package = admitted_package(request.read().map_err(input_refusal)?)?;
     let package: &CheckedPackageV2 = &package;
     let owner_path = |error: super::owner_path::CheckedFunctionError| {
         OracleGenerationError::KaniOwnerPathRefused { code: error.code() }
     };
-    let acquired = acquire_checked_source(package, &request.source).map_err(owner_path)?;
+    let acquired = request
+        .source
+        .with_checked(request.source.body_resources.rebuild(), |source| {
+            acquire_checked_source(package, &source).map_err(owner_path)
+        })
+        .map_err(input_refusal)??;
     let selection = select_checked_callable(package, package, &request.function, &acquired)
         .map_err(owner_path)?;
     let body = classify_selected_body(package, &request.function)?;
@@ -317,32 +313,53 @@ pub fn generate_kani_function_harness(
         .map(declaration_descriptor)
         .collect::<Result<Vec<_>, _>>()?
         .join(", ");
-    let resources = &request.source.body_resources;
+    let resources = request.source.body_resources;
     let factory = format!(
         r#"
-/// The prepared function rebuilt from host-emitted descriptors, for the Kani proof.
-#[cfg(kani)]
-pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
-    body_{symbol}::Factory(std::sync::Arc::new(PreparedFunction::from_descriptors(
+#[cfg(any(kani, test))]
+fn descriptor_resources() -> filament_contract_codegen::CheckedFunctionResources {{
+    filament_contract_codegen::CheckedFunctionResources {{
+        environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps}, work_units: {work_units} }},
+        cancel: {cancel},
+    }}
+}}
+
+#[cfg(any(kani, test))]
+fn descriptor_prepared(resources: &filament_contract_codegen::CheckedFunctionResources) -> PreparedFunction {{
+    PreparedFunction::from_descriptors(
         vec![{declarations}],
         vec![{parameters}],
         {result},
         sv::location::ExpressionLocation::root({origin}),
-        sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps}, work_units: {work_units} }},
-        {cancel},
-    )))
+        resources.environment_limits,
+        resources.cancel.clone(),
+    )
+}}
+
+/// The prepared function rebuilt from the emitted literal descriptors for the proof.
+#[cfg(kani)]
+pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
+    body_{symbol}::Factory(std::sync::Arc::new(descriptor_prepared(&descriptor_resources())))
 }}
 "#,
         parameters = types(selection.signature().parameters())?,
         result = value_type(selection.signature().result())?,
-        ancestor_steps = resources.environment_limits.ancestor_steps,
-        work_units = resources.environment_limits.work_units,
-        cancel = cancel_source(&resources.cancel),
+        ancestor_steps = resources.ancestor_steps,
+        work_units = resources.work_units,
+        cancel = cancel_source(resources.cancelled),
     );
 
+    let payload = serde_json::to_string(request)
+        .map_err(|_| OracleGenerationError::KaniInputSerialization)?;
+    if payload.len() > MAX_ARTIFACT_BYTES {
+        return Err(OracleGenerationError::ArtifactTooLarge {
+            bytes: payload.len(),
+            limit: MAX_ARTIFACT_BYTES,
+        });
+    }
     let subject = crate::core::provenance::node_subject(&request.function);
     let lib = crate::core::provenance::with_rust_header(
-        format!("{HEADER}{item}{factory}"),
+        format!("{HEADER}{item}{factory}{HOST_DIFFERENTIAL}"),
         std::iter::once(subject.as_str()),
     );
     if lib.len() > MAX_GENERATED_SOURCE_BYTES {
@@ -360,8 +377,26 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
                 function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
             ),
             Artifact::new("src/lib.rs", lib),
+            Artifact::new("src/function-inputs.json", payload),
         ],
     })
+}
+
+/// Derive the result location from the reader's own function declaration and source order.
+#[doc(hidden)]
+pub fn admitted_body_location(
+    package: &CheckedPackageV2,
+    function: &CheckedNodeId,
+) -> Option<filament_semantic_value::location::ExpressionLocation> {
+    use filament_semantic_value::location::{ExpressionLocation, ExpressionOwner};
+    let graph = Graph::from_checked(package);
+    let declaration = graph.node(function)?.declaration.as_ref()?;
+    let function_name = single_segment_name(&declaration.qualified_name)?;
+    let index = source_body_indices(package).get(function).copied()?;
+    Some(ExpressionLocation::root(ExpressionOwner::Body {
+        function: function_name,
+        index,
+    }))
 }
 
 #[cfg(test)]

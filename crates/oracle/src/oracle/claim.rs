@@ -146,6 +146,10 @@ pub enum OracleGenerationError {
         /// The RT enum's name, e.g. `"IntegerDomain"`.
         enum_name: &'static str,
     },
+    /// The Kani-harness inputs could not reconstruct their reader or acquisition owner.
+    KaniInputRefused(Box<crate::oracle::function::kani_harness::KaniHarnessInputRefusal>),
+    /// The Kani-harness inputs could not be serialized into the emitted crate.
+    KaniInputSerialization,
     /// The Kani-harness entry's strict read of the retained package bytes refused them.
     KaniReaderRefused(Box<filament_contract_model::CheckedPackageRefusal>),
     /// The Kani-harness entry's strict read of the retained package bytes hit a caller limit.

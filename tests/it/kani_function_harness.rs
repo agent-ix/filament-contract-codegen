@@ -13,9 +13,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+use filament_contract_codegen::oracle::function::kani_harness::{
+    KaniBodyResources, KaniFunctionSource, KaniReaderEvidence, KaniSourceUnit,
+};
 use filament_contract_codegen::{
     checked_composite_declarations, checked_function_declarations, generate_kani_function_harness,
-    select_checked_callable, CheckedFunctionResources, CheckedFunctionSource, KaniFunctionRequest,
+    select_checked_callable, CheckedFunctionResources, KaniFunctionHarness, KaniFunctionRequest,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
@@ -159,27 +162,32 @@ fn host_prepared(
     (text, function, bytes, evidence)
 }
 
-/// Compile the emitted harness crate with `cfg(kani)` and return what its probe prints.
-fn run_probe(label: &str, source: &str, name: &str, probe: &str) -> (String, String) {
-    let (expected, function, bytes, evidence) = host_prepared(source, name);
-    let dependencies = DependencyInput::default();
-    let harness = generate_kani_function_harness(&KaniFunctionRequest {
-        package_bytes: &bytes,
+fn request(source: &str, function: CheckedNodeId, package_bytes: Vec<u8>) -> KaniFunctionRequest {
+    KaniFunctionRequest {
+        package_bytes,
         read_limits: CheckedPackageReadLimits::bounded(),
-        evidence: &evidence,
-        source: CheckedFunctionSource {
-            source: identity(),
-            path: PATH,
-            bytes: source.as_bytes(),
-            packages: &[],
-            dependencies: &dependencies,
-            limits: StageLimits::default(),
-            replay_limits: ReplayLimits::default(),
-            body_resources: CheckedFunctionResources::default(),
+        evidence: KaniReaderEvidence {
+            supported_features: vec!["filament.value.complete/v1".to_owned()],
+            ..KaniReaderEvidence::default()
+        },
+        source: KaniFunctionSource {
+            unit: KaniSourceUnit {
+                authority: identity().authority,
+                identity: identity().identity,
+                path: PATH.to_owned(),
+                bytes: source.as_bytes().to_vec(),
+            },
+            packages: Vec::new(),
+            dependencies: Vec::new(),
+            limits: Default::default(),
+            replay_input_bytes: ReplayLimits::default().input_bytes,
+            body_resources: KaniBodyResources::default(),
         },
         function,
-    })
-    .expect("the harness generates");
+    }
+}
+
+fn write_harness(label: &str, harness: &KaniFunctionHarness, supplement: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(label);
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("src")).expect("scratch directory");
@@ -201,12 +209,23 @@ fn run_probe(label: &str, source: &str, name: &str, probe: &str) -> (String, Str
                     env!("CARGO_MANIFEST_DIR")
                 ),
             )
+        } else if artifact.path == "src/lib.rs" {
+            format!("{}\n{supplement}\n", artifact.contents)
         } else {
-            format!("{}\n{HOST_KANI_STUB}\n{probe}\n", artifact.contents)
+            artifact.contents.clone()
         };
         fs::write(root.join(&artifact.path), contents).expect("write the scratch file");
     }
     super::scratch_crate::resolve_seeded_lock(&root);
+    root
+}
+
+/// Compile the emitted harness crate with `cfg(kani)` and return what its probe prints.
+fn run_probe(label: &str, source: &str, name: &str, probe: &str) -> (String, String) {
+    let (expected, function, bytes, _) = host_prepared(source, name);
+    let harness = generate_kani_function_harness(&request(source, function, bytes))
+        .expect("the harness generates");
+    let root = write_harness(label, &harness, &format!("{HOST_KANI_STUB}\n{probe}"));
     let build = super::scratch_crate::lock_agreement_build();
     let compiled = Command::new(env!("CARGO"))
         .args([
@@ -339,4 +358,197 @@ fn kani_probe() {
     );
     assert_eq!(observed, expected);
     assert_ne!(observed, expected.replace("index: 1", "index: 0"));
+}
+
+fn run_host_harness(label: &str, harness: &KaniFunctionHarness, extra: &str, passed: usize) {
+    let _build = super::scratch_crate::lock_agreement_build();
+    let root = write_harness(label, harness, extra);
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "test",
+            "--lib",
+            "--locked",
+            "--offline",
+            "-j",
+            "4",
+            "--",
+            "--test-threads=4",
+        ])
+        .env("CARGO_TARGET_DIR", super::scratch_crate::agreement_target())
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .current_dir(root)
+        .output()
+        .expect("run the emitted host tests");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(&format!("ok. {passed} passed; 0 failed")),
+        "expected {passed} passing tests:\n{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[trace("TC-031", "FR-021-AC-45")]
+#[test]
+fn emitted_host_differential_uses_the_retained_inputs() {
+    let (_, node, package, _) = host_prepared(SECOND, "beta");
+    let mut request = request(SECOND, node, package);
+    request.read_limits.work = 2_000_000;
+    request.source.limits.insert("s1.tokens".to_owned(), 12_345);
+    request.source.replay_input_bytes = 900_000;
+    request.source.body_resources.ancestor_steps = 7;
+    request.source.body_resources.work_units = 11;
+    request.source.body_resources.cancelled = Some(filament_exact::CancelCause::Deadline);
+    let harness = generate_kani_function_harness(&request).expect("the harness generates");
+    let copy = harness
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.path == "src/function-inputs.json")
+        .expect("emitted host request");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&copy.contents).expect("request JSON"),
+        serde_json::to_value(&request).expect("request serializes"),
+    );
+    run_host_harness("function-host-retained", &harness, "", 1);
+}
+
+fn mutated_descriptors(source: &str) -> String {
+    use quote::ToTokens;
+    use syn::{parse::Parser, punctuated::Punctuated, Expr, Item, Stmt, Token};
+
+    let parsed = syn::parse_file(source).expect("the emitted Rust parses");
+    let descriptor = parsed
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            Item::Fn(function) if function.sig.ident == "descriptor_prepared" => Some(function),
+            _ => None,
+        })
+        .expect("the emitted descriptor constructor");
+    let mutate = |name: &str, position: usize, expr: Expr| {
+        let mut new = descriptor.clone();
+        new.sig.ident = syn::Ident::new(name, new.sig.ident.span());
+        let [Stmt::Expr(Expr::Call(call), None)] = new.block.stmts.as_mut_slice() else {
+            panic!("one call constructs the emitted descriptors");
+        };
+        call.args[position] = expr;
+        new.into_token_stream().to_string()
+    };
+    let [Stmt::Expr(Expr::Call(call), None)] = descriptor.block.stmts.as_slice() else {
+        panic!("one call constructs the emitted descriptors");
+    };
+    let original = call.args[0].to_token_stream().to_string();
+    assert_eq!(original.matches("Presence :: Optional").count(), 1);
+    let member = mutate(
+        "changed_member",
+        0,
+        syn::parse_str(&original.replacen("Presence :: Optional", "Presence :: Required", 1))
+            .expect("record presence mutation parses"),
+    );
+    let Expr::Macro(parameters) = &call.args[1] else {
+        panic!("parameters use an emitted vector");
+    };
+    let mut parameters = Punctuated::<Expr, Token![,]>::parse_terminated
+        .parse2(parameters.mac.tokens.clone())
+        .expect("parameter expressions");
+    assert_eq!(parameters.len(), 2);
+    parameters[0] = syn::parse_quote!(exact::ValueType::Boolean);
+    let parameters = mutate("changed_parameter", 1, syn::parse_quote!(vec![#parameters]));
+    let result = mutate(
+        "changed_result",
+        2,
+        syn::parse_quote!(exact::ValueType::Integer),
+    );
+    let origin = mutate(
+        "changed_location",
+        3,
+        syn::parse_quote!(sv::location::ExpressionLocation::root(
+            sv::location::ExpressionOwner::Body {
+                function: "eq".to_owned(),
+                index: 99
+            }
+        )),
+    );
+    [member, parameters, result, origin].join("\n")
+}
+
+#[trace("TC-031", "FR-021-AC-47")]
+#[test]
+fn emitted_host_differential_rejects_changed_descriptors_source_and_reader_inputs() {
+    let (_, node, package, _) = host_prepared(COMPOSITE, "eq");
+    let harness = generate_kani_function_harness(&request(COMPOSITE, node, package))
+        .expect("record and union harness");
+    let source = &harness
+        .artifacts
+        .iter()
+        .find(|item| item.path == "src/lib.rs")
+        .expect("emitted library")
+        .contents;
+    let descriptors = mutated_descriptors(source);
+
+    let other_source = COMPOSITE.replace("flag: Boolean?", "flag: Integer?");
+    assert_ne!(other_source, COMPOSITE);
+    let (_, node, package, _) = host_prepared(&other_source, "eq");
+    let other = serde_json::to_string(&request(&other_source, node, package))
+        .expect("second genuine request serializes");
+    let controls = format!(
+        r#"
+{descriptors}
+
+#[cfg(all(test, not(kani)))]
+mod controls {{
+    use super::*;
+    use host_differential::{{acquire, admitted, compare, differential, embedded_request, Difference}};
+    use filament_contract_codegen::oracle::function::kani_harness::KaniFunctionRequest;
+    use filament_contract_codegen::CheckedFunctionErrorCode;
+
+    fn second_request() -> KaniFunctionRequest {{
+        KaniFunctionRequest::from_embedded({other:?}).expect("second genuine request")
+    }}
+
+    #[test]
+    fn descriptor_mutations_disagree_with_the_genuine_prepared_function() {{
+        assert_eq!(differential(&embedded_request(), changed_member), Err(Difference::Environment));
+        assert_eq!(differential(&embedded_request(), changed_result), Err(Difference::Result));
+        assert_eq!(differential(&embedded_request(), changed_parameter), Err(Difference::Parameters));
+        assert_eq!(differential(&embedded_request(), changed_location), Err(Difference::Location));
+    }}
+
+    #[test]
+    fn second_genuine_source_changes_the_environment() {{
+        assert_eq!(differential(&second_request(), descriptor_prepared), Err(Difference::Environment));
+    }}
+
+    #[test]
+    fn different_owner_is_refused_after_admission() {{
+        let first = embedded_request();
+        let second = second_request();
+        let owner = admitted(&first, &first.package_bytes).expect("first owner admitted");
+        let other = admitted(&second, &second.package_bytes).expect("second owner admitted");
+        let resources = first.source.body_resources.rebuild();
+        let acquired = acquire(&owner, &first, &resources).expect("first genuine acquisition");
+        assert_eq!(
+            compare(&other, &acquired, &first.function, &resources, descriptor_prepared),
+            Err(Difference::Owner(CheckedFunctionErrorCode::OwnerIdentityMismatch)),
+        );
+    }}
+
+    #[test]
+    fn truncated_package_is_refused_by_the_reader() {{
+        let mut request = embedded_request();
+        request.package_bytes.truncate(request.package_bytes.len() / 2);
+        assert_eq!(differential(&request, descriptor_prepared), Err(Difference::ReaderRefused));
+    }}
+
+    #[test]
+    fn missing_feature_is_refused_by_the_reader() {{
+        let mut request = embedded_request();
+        assert!(!request.evidence.supported_features.is_empty());
+        request.evidence.supported_features.clear();
+        assert_eq!(differential(&request, descriptor_prepared), Err(Difference::ReaderRefused));
+    }}
+}}
+"#,
+    );
+    run_host_harness("function-host-adverse", &harness, &controls, 6);
 }
