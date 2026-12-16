@@ -2096,6 +2096,7 @@ mod tests {
         profile v = \"filament.value.complete/v1\";\n\
         function f using v(a: Int[0, 9], b: Int[0, 9]): Boolean pure { a <= b }\n";
 
+    /// The invocation artifact names the closed identity pair. The replay request carries its revision.
     pub(super) fn test_function_observation(
         invocation: &InvocationDocumentRef,
     ) -> FunctionSourceObservation {
@@ -2108,8 +2109,6 @@ mod tests {
             "identity": {
                 "authority": invocation.authority,
                 "identity": invocation.identity,
-                "revision_namespace": invocation.revision_namespace,
-                "revision": invocation.revision,
             },
             "context": "test:context",
             "operation": "test:function",
@@ -2540,7 +2539,7 @@ mod tests {
         );
         assert_eq!(readback.obligation_identity(), obligation);
 
-        let generated = ScalarOutcome::Value(Value::Integer(Integer::from(5_i64)));
+        let generated = ScalarOutcome::Value(Box::new(Value::Integer(Integer::from(5_i64))));
         let report = replay_value_parity(
             wire,
             &fsl_model_intake::ModelPackageInput::new(),
@@ -2553,7 +2552,11 @@ mod tests {
         assert_eq!(report.claim().function.as_ref(), Some(&package.selection));
         assert_eq!(report.claim().obligation, obligation);
         assert_eq!(report.claim().generated, generated);
-        assert!(matches!(report.result(), ValueParityResult::Agrees { .. }));
+        assert!(
+            matches!(report.result(), ValueParityResult::Agrees { .. }),
+            "the replay must agree with the selected scalar value: {:?}",
+            report.result()
+        );
     }
 
     /// Configured supplied ceilings reach the value-parity request and FSL's report; an omitted
