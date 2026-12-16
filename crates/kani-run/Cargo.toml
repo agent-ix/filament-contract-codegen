@@ -12,7 +12,7 @@ workspace = true
 test-support = ["filament-codegen-core/test-support", "filament-codegen-kani-gen/test-support"]
 
 [dependencies]
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "16baf24f6ac49dfbcc3fc7b8588ef2d648779ba5" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "72a42a67cbf76717ca18a87848fd1ad78161018a" }
 ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
 filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "126fb3e343d1f54243a14b79f2c0b15b42639d64" }
 filament-contract-ir = { version = "0.1.6", git = "https://github.com/agent-ix/filament-contract-ir", rev = "34f7a04c4ce9f9357bac153ce6c0584abd7cd91b" }
