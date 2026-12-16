@@ -486,19 +486,11 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
             if occurrence == foreign_pre
     ));
 
-    let relation_other_context = format!(
-        "{} type Other::ConfigVersion to \"store::Version\" {{ versionNumber to \"number\"; }}; operation Other::ConfigVersion::attemptUpdate to \"store::Version::other_attempt_update\" receiver \"self\" (); }}",
-        RELATION.trim_end().strip_suffix('}').unwrap()
-    );
     let source_other_context = unit_with_precondition_target(
         CLAUSE,
         "self.versionNumber < 1000",
-        "Other::ConfigVersion::attemptUpdate",
-        &relation_other_context,
-    )
-    .replace(
-        "model Config = \"example/config-version\";",
-        "model Config = \"example/config-version\";\nmodel Other = \"example/config-version\";",
+        "Config::ConfigVersion at current",
+        RELATION,
     );
     let other_context = package_from(&source_other_context);
     let post = occurrence(&other_context, "VersionAdvances");
@@ -565,14 +557,14 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
             &current_post,
             &current_post_bindings,
             &current_pre,
-            &pre_bindings,
+            &bindings(&other_operation, &pre),
             &root,
         ),
         &mut Allowance::new(None),
     ));
     assert_eq!(refusal.form(), Some("precondition"));
 
-    let mut incomplete = pre_bindings.clone();
+    let mut incomplete = bindings(&current, &current_pre);
     assert!(incomplete.bindings.len() > 1);
     incomplete.bindings.pop();
     let refusal = item_refusal(generate_verus_operation_contract(
