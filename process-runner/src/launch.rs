@@ -356,10 +356,10 @@ pub fn run_bounded_launcher_with_memory_limit(
         deadline,
         cancel,
         owners,
-        memory_limit_bytes.map(NonZeroU64::get),
         CAPTURE_LIMIT.saturating_mul(harnesses.get()),
         harnesses,
         None,
+        memory_limit_bytes.map(NonZeroU64::get),
     )?;
     let memory = match run.memory_peak_bytes {
         Some(peak_resident_bytes) => MemoryObservation {
@@ -958,7 +958,7 @@ mod tests {
         SystemTeardown.signal_group(&mut child);
         child.wait().unwrap();
         assert!(
-            matches!(conclusion, WaitConclusion::TimedOut),
+            matches!(conclusion.conclusion, WaitConclusion::TimedOut),
             "an expired zero ceiling must time out, observed {conclusion:?}"
         );
     }
