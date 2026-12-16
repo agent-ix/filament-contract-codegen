@@ -362,11 +362,18 @@ fn splice(source: &str, edits: Edits<'_>) -> Option<(String, Range<usize>)> {
         specifications,
     } = edits;
     let macro_start = "::vstd::prelude::verus! {\n";
+    // Verus operators resolve through these traits. Anonymous imports leave
+    // the original source's names available in the surrounding module.
+    let implementation_start =
+        "use ::vstd::prelude::{SpecAdd as _, SpecOrd as _};\n::vstd::prelude::verus! {\n";
     let macro_end = "\n}";
     let mut patches = [
         (receiver.start..receiver.start, macro_start),
         (receiver.end..receiver.end, macro_end),
-        (implementation.start..implementation.start, macro_start),
+        (
+            implementation.start..implementation.start,
+            implementation_start,
+        ),
         (implementation.end..implementation.end, macro_end),
         (return_type, return_binding),
         (body.start..body.start, specifications),
