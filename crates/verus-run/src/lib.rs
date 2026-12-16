@@ -159,17 +159,24 @@ fn run_verus_with(
         return refused(format!("unsupported Verus version {version}"));
     }
 
-    let arguments = vec![
+    let mut arguments = vec![
         lib.clone().into_os_string(),
         OsString::from("--crate-type=lib"),
         OsString::from("--edition=2021"),
         OsString::from("--num-threads"),
         OsString::from("1"),
-        OsString::from("--verify-root"),
+    ];
+    if request.verify_module == "root" {
+        arguments.push(OsString::from("--verify-root"));
+    } else {
+        arguments.push(OsString::from("--verify-module"));
+        arguments.push(OsString::from(&request.verify_module));
+    }
+    arguments.extend([
         OsString::from("--verify-function"),
         OsString::from(&request.selected_function),
         OsString::from("--output-json"),
-    ];
+    ]);
     let record = VerusRunRecord {
         version,
         executable: request.executable.clone(),
@@ -337,7 +344,9 @@ mod tests {
                         vec![],
                     ))
                 } else {
-                    assert!(args.iter().any(|arg| arg == "--verify-root"));
+                    assert!(args.windows(2).any(|w| {
+                        w == [OsString::from("--verify-module"), OsString::from("store")]
+                    }));
                     assert!(args.windows(2).any(|w| w
                         == [
                             OsString::from("--verify-function"),
@@ -523,6 +532,35 @@ mod tests {
             .arguments
             .iter()
             .any(|arg| arg == path.join("src/lib.rs").as_os_str()));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn real_verus_proves_function_inside_selected_module() {
+        let path = fixture(
+            "pub mod store { use vstd::prelude::*; verus! { proof fn healthy() { assert(1 + 1 == 2); } } }\n",
+        );
+        let mut run = request(path.clone(), Duration::from_secs(30));
+        run.verify_module = "store".into();
+        run.selected_function = "store::healthy".into();
+        let result = run_verus(run);
+        assert_eq!(result.outcome, VerusRunOutcome::Proved, "{result:?}");
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn real_verus_reports_failed_function_inside_selected_module() {
+        let path = fixture(
+            "pub mod store { use vstd::prelude::*; verus! { proof fn broken() { assert(false); } } }\n",
+        );
+        let mut run = request(path.clone(), Duration::from_secs(30));
+        run.verify_module = "store".into();
+        run.selected_function = "store::broken".into();
+        let result = run_verus(run);
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::ObligationFailed { .. }),
+            "{result:?}"
+        );
         fs::remove_dir_all(path).unwrap();
     }
 
