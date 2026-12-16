@@ -393,6 +393,10 @@ fn run_host_harness(label: &str, harness: &KaniFunctionHarness, extra: &str, pas
 fn linked_request() -> KaniFunctionRequest {
     const LIBRARY: &str = "test/function-library";
     const LIBRARY_PATH: &str = "function-library.native";
+    const MODEL: &str = "acme/colors";
+    let model_document = filament_specification::ACME_COLORS_DOMAIN_PACKAGE.as_bytes();
+    let model_packages = fsl_model_intake::package_input_from_documents([model_document])
+        .expect("genuine domain package document");
     let library_source = SourceIdentity::new("agent-ix", "function-library");
     let library = acquire_checked_closure(
         CompileUnit {
@@ -416,7 +420,7 @@ fn linked_request() -> KaniFunctionRequest {
     .expect("genuine source library");
     let source = SECOND.replacen(
         "function alpha",
-        "import \"test/function-library\" as lib;\nfunction alpha",
+        "import \"test/function-library\" as lib;\nmodel M = \"acme/colors\";\nfunction alpha",
         1,
     ) + "function uses_library using v(x: Int[0, 0], y: Int[0, 0]): Boolean pure { lib::same(x, y) }\n";
     let compiled = acquire_checked_closure(
@@ -426,12 +430,12 @@ fn linked_request() -> KaniFunctionRequest {
             path: PATH,
             bytes: source.as_bytes(),
         },
-        &crate::empty_model_packages(),
+        &model_packages,
         &dependencies,
         StageLimits::default(),
         ReplayLimits::default(),
     )
-    .expect("genuine checked source with a library import");
+    .expect("genuine checked source with a library import and selected model");
 
     let library_bytes = library.package().package().bytes();
     let mut evidence = CheckedPackageEvidence::new();
@@ -449,6 +453,9 @@ fn linked_request() -> KaniFunctionRequest {
             std::sync::Arc::<CheckedPackageV2>::from(library_package),
         )
         .expect("retain the admitted library as reader evidence");
+    evidence
+        .insert_domain_package_document(MODEL, model_document)
+        .expect("retain the original model document as reader evidence");
     let bytes = compiled.package().package().bytes();
     let CheckedPackageV2ReadResult::Admitted(package) =
         CheckedPackageV2::read(bytes, CheckedPackageReadLimits::bounded(), &evidence)
@@ -469,6 +476,11 @@ fn linked_request() -> KaniFunctionRequest {
         .node_id
         .clone();
     let mut request = request(&source, function, bytes.to_vec());
+    request.source.packages.push(model_document.to_vec());
+    request
+        .evidence
+        .domain_packages
+        .push((MODEL.to_owned(), model_document.to_vec()));
     request
         .evidence
         .dependency_packages
@@ -525,7 +537,24 @@ fn emitted_host_differential_uses_the_retained_inputs() {
             if refusal.code == CheckedPackageRefusalCode::MissingImport
     ));
 
-    request.source.dependencies.clear();
+    let mut missing_model_evidence = request.clone();
+    missing_model_evidence.evidence.domain_packages.clear();
+    assert!(matches!(
+        generate_kani_function_harness(&missing_model_evidence),
+        Err(OracleGenerationError::KaniReaderRefused(refusal))
+            if refusal.code == CheckedPackageRefusalCode::MissingImport
+    ));
+
+    let mut missing_library_source = request.clone();
+    missing_library_source.source.dependencies.clear();
+    assert!(matches!(
+        generate_kani_function_harness(&missing_library_source),
+        Err(OracleGenerationError::KaniOwnerPathRefused {
+            code: CheckedFunctionErrorCode::Acquisition
+        })
+    ));
+
+    request.source.packages.clear();
     assert!(matches!(
         generate_kani_function_harness(&request),
         Err(OracleGenerationError::KaniOwnerPathRefused {
