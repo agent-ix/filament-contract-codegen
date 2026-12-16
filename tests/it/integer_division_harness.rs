@@ -2093,6 +2093,51 @@ fn expect_native_verified(shape: &Shape, name: &str) {
     );
 }
 
+/// Requires a broken generator output to be falsified by Kani, so the mutation gate recognizes
+/// the proof's verdict instead of mistaking a build or timeout failure for a detected defect.
+fn assert_native_generator_mutant_falsified(shape: &Shape, name: &str) {
+    let generation = shape.native_generation();
+    let (harness, manifest) = harness_of(&generation).expect("a native division harness");
+    let evidence = run_under_real_kani(name, harness, &manifest, None);
+    if matches!(
+        &evidence.outcome,
+        filament_contract_codegen::KaniRunOutcome::Falsified { .. }
+    ) {
+        println!();
+        println!("VERIFICATION:- FAILED");
+        panic!("{name}: the mutated division harness is falsified: {evidence:?}");
+    }
+    assert_eq!(
+        evidence.outcome,
+        filament_contract_codegen::KaniRunOutcome::Verified,
+        "{name}: Kani must verify the healthy harness and reject only a falsified mutant"
+    );
+}
+
+/// FR-057-AC-8: the native truncating division law is rejected when its generated remainder
+/// window is changed to the Euclidean window.
+#[trace("TC-071", "FR-057-AC-8")]
+#[test]
+#[ignore = "kani lane: run serially through make kani-gate"]
+fn native_div_truncating_generator_window_mutant_is_falsified() {
+    assert_native_generator_mutant_falsified(
+        &native_mutant_fixture(DivisionProfile::Truncating, "div"),
+        "ir1658-native-mutant-div-Truncating-window",
+    );
+}
+
+/// FR-057-AC-8: the native Euclidean division law is rejected when its generated remainder
+/// window is changed to the truncating window.
+#[trace("TC-071", "FR-057-AC-8")]
+#[test]
+#[ignore = "kani lane: run serially through make kani-gate"]
+fn native_div_euclidean_generator_window_mutant_is_falsified() {
+    assert_native_generator_mutant_falsified(
+        &native_mutant_fixture(DivisionProfile::Euclidean, "div"),
+        "ir1658-native-mutant-div-Euclidean-window",
+    );
+}
+
 /// The 8-bit constant divisor: a dividend over `[-128, 127]` and the literal divisor `8`.
 fn native_constant_divisor_8_bit(profile: DivisionProfile, operation: &'static str, name: &str) {
     expect_native_verified(

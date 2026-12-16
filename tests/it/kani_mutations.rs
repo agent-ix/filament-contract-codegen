@@ -250,6 +250,28 @@ fn absent_or_repeated_anchors_are_malformed_and_other_failures_are_fail() {
     assert!(text.contains("total=3 pass=0 fail=1 malformed=2"), "{text}");
 }
 
+#[trace("FR-055-AC-9", "TC-069")]
+#[test]
+fn a_missing_listed_source_file_is_malformed_and_fails_without_running_the_proof() {
+    let sandbox = Sandbox::new();
+    sandbox.declare(&[
+        ("ORIGINAL", "m::ok_1"),
+        ("OTHER", "m::ok_2"),
+        ("fn a", "m::ok_3"),
+    ]);
+    let declaration = sandbox.root.join("mutants.json");
+    let text = fs::read_to_string(&declaration).expect("declaration");
+    fs::write(&declaration, text.replace("src/lib.rs", "src/missing.rs"))
+        .expect("replace listed source path");
+
+    let output = sandbox.run(30, 120, true);
+    assert_eq!(output.status.code(), Some(1), "{}", out(&output));
+    let text = out(&output);
+    assert_eq!(text.matches("outcome=malformed").count(), 3, "{text}");
+    assert!(text.contains("total=3 pass=0 fail=0 malformed=3"), "{text}");
+    assert_eq!(sandbox.invocations(), "", "no proof ran for a missing file");
+}
+
 #[trace("FR-055-AC-10", "TC-069")]
 #[test]
 fn a_mutant_past_the_timeout_and_a_run_past_the_budget_are_fail() {
@@ -566,7 +588,8 @@ fn every_owning_proof_is_an_ignored_lane_test_that_prints_the_verdict_on_failure
         );
         let body = &source[start..start + source[start..].find("\n}\n").expect("end of the test")];
         assert!(
-            body.contains("verified_or_print_verdict"),
+            body.contains("verified_or_print_verdict")
+                || body.contains("assert_native_generator_mutant_falsified"),
             "{proof} prints Kani's verdict when the proof fails"
         );
         assert!(
