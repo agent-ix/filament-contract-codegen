@@ -28,9 +28,9 @@ pub struct RunLimits {
 pub struct VerusRunRequest {
     pub executable: PathBuf,
     pub crate_dir: PathBuf,
-    /// Exact Verus module path selected for this invocation.
+    /// Exact Rust module path containing the generated proof target.
     pub verify_module: String,
-    /// Selected function name within `verify_module`.
+    /// Crate-qualified Verus function symbol, such as `store::Version::attempt_update`.
     pub selected_function: String,
     pub limits: RunLimits,
     pub cancel: Cancel,
@@ -160,14 +160,15 @@ fn run_verus_with(
     }
 
     let arguments = vec![
-        OsString::from("--verify-only-module"),
-        OsString::from(&request.verify_module),
+        lib.clone().into_os_string(),
+        OsString::from("--crate-type=lib"),
+        OsString::from("--edition=2021"),
+        OsString::from("--num-threads"),
+        OsString::from("1"),
+        OsString::from("--verify-root"),
         OsString::from("--verify-function"),
         OsString::from(&request.selected_function),
-        OsString::from("--crate-type"),
-        OsString::from("lib"),
         OsString::from("--output-json"),
-        lib.into_os_string(),
     ];
     let record = VerusRunRecord {
         version,
@@ -215,61 +216,100 @@ mod tests {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
-    fn summary_accepts_only_one_selected_module_function() {
+    fn summary_accepts_only_the_selected_function_detail() {
         let exact = output_json(1, 0, false);
-        assert!(recognized_success(&exact, "store", "attempt_update"));
+        let target = "store::Version::attempt_update";
+        assert!(recognized_success(&exact, "store", target));
         assert!(!recognized_success(
             &output_json(0, 0, false),
             "other",
-            "attempt_update"
+            target
+        ));
+        assert!(!recognized_success(
+            &exact,
+            "other",
+            "other::Other::attempt_update"
         ));
         assert!(!recognized_success(
             &output_json(0, 1, false),
             "store",
-            "unrelated"
+            "store::Version::unrelated"
         ));
         assert!(!recognized_success(
             &output_json(2, 0, false),
             "store",
-            "attempt_update"
+            target
         ));
         assert!(!recognized_success(
             &output_json(1, 2, false),
             "store",
-            "attempt_update"
+            target
         ));
         assert!(!recognized_success(
             &output_json(1, 0, true),
             "store",
-            "attempt_update"
+            target
         ));
-        assert!(!recognized_success(b"not json", "store", "attempt_update"));
-        assert!(!recognized_success(&exact, "", "attempt_update"));
+        assert!(!recognized_success(b"not json", "store", target));
+        assert!(!recognized_success(&exact, "", target));
         assert!(!recognized_success(&exact, "store", ""));
     }
 
     #[test]
-    fn source_selector_rejects_wrong_module_and_missing_exact_function() {
-        let source = "mod store { verus! { impl Version { fn attempt_update() {} fn attempt_update_extended() {} } } } mod unrelated { verus! { impl Other { fn attempt_update() {} } } }";
-        assert!(source_binds_target(source, "store", "attempt_update"));
-        assert!(!source_binds_target(source, "missing", "attempt_update"));
-        assert!(!source_binds_target(source, "store", "attempt_update_ext"));
-        assert!(source_binds_target(source, "unrelated", "attempt_update"));
-        // A Verus substring match can include both store methods; require its
-        // aggregate to report exactly one verified function or refuse evidence.
+    fn source_selector_rejects_wrong_module_and_substring_ambiguity() {
+        let source = "mod store { struct Version; verus! { impl Version { fn attempt_update() {} } } } mod unrelated { fn helper() {} }";
+        assert!(source_binds_target(
+            source,
+            "store",
+            "store::Version::attempt_update"
+        ));
+        assert!(!source_binds_target(
+            source,
+            "missing",
+            "missing::Version::attempt_update"
+        ));
+        assert!(!source_binds_target(
+            source,
+            "store",
+            "store::Version::attempt_update_ext"
+        ));
+        let prefix_ambiguity = "mod store { struct Version; verus! { impl Version { fn attempt_update() {} fn attempt_update_extended() {} } } }";
+        assert!(!source_binds_target(
+            prefix_ambiguity,
+            "store",
+            "store::Version::attempt_update"
+        ));
+        let duplicate_target = "mod store { struct Version; verus! { impl Version { fn attempt_update() {} } } } mod unrelated { struct Version; verus! { impl Version { fn attempt_update() {} } } }";
+        assert!(!source_binds_target(
+            duplicate_target,
+            "store",
+            "store::Version::attempt_update"
+        ));
         assert!(!recognized_success(
             &output_json(2, 0, false),
             "store",
-            "attempt_update"
+            "store::Version::attempt_update"
         ));
     }
 
     fn output_json(verified: u64, errors: u64, entire_crate: bool) -> Vec<u8> {
-        serde_json::json!({"verification-results": {
-            "is-verifying-entire-crate": entire_crate,
-            "verified": verified,
-            "errors": errors
-        }})
+        serde_json::json!({
+            "verification-results": {
+                "is-verifying-entire-crate": entire_crate,
+                "verified": verified,
+                "errors": errors
+            },
+            "func-details": {
+                "lib::store::Version::attempt_update": {
+                    "obligation_proof_notes": [],
+                    "failed_proof_notes": []
+                },
+                "vstd::helper": {
+                    "obligation_proof_notes": [],
+                    "failed_proof_notes": []
+                }
+            }
+        })
         .to_string()
         .into_bytes()
     }
@@ -278,10 +318,10 @@ mod tests {
     fn caller_deadline_is_shared_across_probe_and_proof() {
         use std::cell::Cell;
 
-        let path = fixture("mod store { fn attempt_update() {} fn unrelated() {} }\n");
+        let path = fixture("mod store { struct Version; impl Version { fn attempt_update() {} fn unrelated() {} } }\n");
         let mut run = request(path.clone(), Duration::from_secs(60));
         run.verify_module = "store".into();
-        run.selected_function = "attempt_update".into();
+        run.selected_function = "store::Version::attempt_update".into();
         let start = Instant::now();
         let elapsed = Cell::new(Duration::ZERO);
         let mut observed = Vec::new();
@@ -297,15 +337,11 @@ mod tests {
                         vec![],
                     ))
                 } else {
-                    assert!(args.windows(2).any(|w| w
-                        == [
-                            OsString::from("--verify-only-module"),
-                            OsString::from("store")
-                        ]));
+                    assert!(args.iter().any(|arg| arg == "--verify-root"));
                     assert!(args.windows(2).any(|w| w
                         == [
                             OsString::from("--verify-function"),
-                            OsString::from("attempt_update")
+                            OsString::from("store::Version::attempt_update")
                         ]));
                     Ok((Some(0), output_json(1, 0, false), vec![]))
                 }
@@ -596,19 +632,49 @@ fn recognized_success(stdout: &[u8], verify_module: &str, selected_function: &st
         return false;
     };
     let results = &summary["verification-results"];
+    let qualified = format!("lib::{selected_function}");
+    let Some(details) = summary["func-details"].as_object() else {
+        return false;
+    };
+    let Some(target) = details.get(&qualified) else {
+        return false;
+    };
+    let notes_clear = target["obligation_proof_notes"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+        && target["failed_proof_notes"]
+            .as_array()
+            .is_some_and(Vec::is_empty);
     results["is-verifying-entire-crate"] == false
         && results["verified"].as_u64() == Some(1)
         && results["errors"].as_u64() == Some(0)
+        && notes_clear
 }
 
 fn source_binds_target(source: &str, module_path: &str, selected_function: &str) -> bool {
     let Ok(file) = syn::parse_file(source) else {
         return false;
     };
-    let Some(items) = module_items(&file.items, module_path) else {
+    let selected_path = selected_function.split("::").collect::<Vec<_>>();
+    let (items, remaining) = if module_path == "root" {
+        (&file.items[..], selected_path.as_slice())
+    } else {
+        let module_segments = module_path.split("::").collect::<Vec<_>>();
+        if selected_path.len() <= module_segments.len()
+            || selected_path[..module_segments.len()] != module_segments
+        {
+            return false;
+        }
+        let Some(items) = module_items(&file.items, module_path) else {
+            return false;
+        };
+        (items, &selected_path[module_segments.len()..])
+    };
+    let Some(leaf) = selected_path.last() else {
         return false;
     };
-    function_mentions(items, selected_function) == 1
+    let (exact_mentions, substring_mentions) = function_name_mentions(&file.items, leaf);
+    exact_target_count(items, remaining) == 1 && exact_mentions == 1 && substring_mentions == 1
 }
 
 fn module_items<'a>(items: &'a [syn::Item], module_path: &str) -> Option<&'a [syn::Item]> {
@@ -630,35 +696,126 @@ fn module_items<'a>(items: &'a [syn::Item], module_path: &str) -> Option<&'a [sy
     Some(selected)
 }
 
-fn function_mentions(items: &[syn::Item], selected_function: &str) -> usize {
-    items
-        .iter()
-        .map(|item| match item {
-            syn::Item::Fn(function) => usize::from(function.sig.ident == selected_function),
-            syn::Item::Impl(implementation) => implementation
-                .items
-                .iter()
-                .filter(|item| matches!(item, syn::ImplItem::Fn(function) if function.sig.ident == selected_function))
-                .count(),
-            syn::Item::Mod(module) => module
+fn exact_target_count(items: &[syn::Item], path: &[&str]) -> usize {
+    match path {
+        [function] => items
+            .iter()
+            .map(|item| match item {
+                syn::Item::Fn(item) => usize::from(item.sig.ident == *function),
+                syn::Item::Macro(mac) => token_named_functions(mac.mac.tokens.clone(), function),
+                _ => 0,
+            })
+            .sum(),
+        [type_name, method] => items
+            .iter()
+            .map(|item| match item {
+                syn::Item::Impl(item) if item.trait_.is_none() => {
+                    let matches_type = match item.self_ty.as_ref() {
+                        syn::Type::Path(path) if path.qself.is_none() => path.path.is_ident(type_name),
+                        _ => false,
+                    };
+                    if matches_type {
+                        item.items
+                            .iter()
+                            .filter(|item| matches!(item, syn::ImplItem::Fn(function) if function.sig.ident == *method))
+                            .count()
+                    } else {
+                        0
+                    }
+                }
+                syn::Item::Macro(mac) => token_method_functions(mac.mac.tokens.clone(), type_name, method),
+                _ => 0,
+            })
+            .sum(),
+        [module, rest @ ..] if !rest.is_empty() => {
+            let mut modules = items.iter().filter_map(|item| match item {
+                syn::Item::Mod(item) if item.ident == *module => Some(item),
+                _ => None,
+            });
+            let Some(module) = modules.next() else { return 0 };
+            if modules.next().is_some() || !module.attrs.is_empty() {
+                return 0;
+            }
+            module
                 .content
                 .as_ref()
-                .map_or(0, |(_, items)| function_mentions(items, selected_function)),
-            syn::Item::Macro(mac) => {
-                token_function_mentions(mac.mac.tokens.clone(), selected_function)
-            }
-            _ => 0,
-        })
-        .sum()
+                .map_or(0, |(_, items)| exact_target_count(items, rest))
+        }
+        _ => 0,
+    }
 }
 
-fn token_function_mentions(tokens: proc_macro2::TokenStream, selected_function: &str) -> usize {
+fn function_name_mentions(items: &[syn::Item], selected_name: &str) -> (usize, usize) {
+    items.iter().fold((0, 0), |sum, item| {
+        let found = match item {
+            syn::Item::Fn(function) => {
+                name_mentions(&function.sig.ident.to_string(), selected_name)
+            }
+            syn::Item::Impl(implementation) => {
+                implementation
+                    .items
+                    .iter()
+                    .fold((0, 0), |sum, item| match item {
+                        syn::ImplItem::Fn(function) => {
+                            sum + name_mentions(&function.sig.ident.to_string(), selected_name)
+                        }
+                        _ => sum,
+                    })
+            }
+            syn::Item::Mod(module) => module.content.as_ref().map_or((0, 0), |(_, items)| {
+                function_name_mentions(items, selected_name)
+            }),
+            syn::Item::Macro(mac) => {
+                token_function_name_mentions(mac.mac.tokens.clone(), selected_name)
+            }
+            _ => (0, 0),
+        };
+        (sum.0 + found.0, sum.1 + found.1)
+    })
+}
+
+fn name_mentions(name: &str, selected_name: &str) -> (usize, usize) {
+    (
+        usize::from(name == selected_name),
+        usize::from(name.contains(selected_name)),
+    )
+}
+
+fn token_function_name_mentions(
+    tokens: proc_macro2::TokenStream,
+    selected_name: &str,
+) -> (usize, usize) {
+    let trees = tokens.into_iter().collect::<Vec<_>>();
+    let local = trees
+        .windows(2)
+        .filter_map(|pair| {
+            if !matches!(&pair[0], proc_macro2::TokenTree::Ident(ident) if ident == "fn") {
+                return None;
+            }
+            let proc_macro2::TokenTree::Ident(name) = &pair[1] else {
+                return None;
+            };
+            Some(name_mentions(&name.to_string(), selected_name))
+        })
+        .fold((0, 0), |sum, found| (sum.0 + found.0, sum.1 + found.1));
+    trees
+        .into_iter()
+        .filter_map(|tree| match tree {
+            proc_macro2::TokenTree::Group(group) => {
+                Some(token_function_name_mentions(group.stream(), selected_name))
+            }
+            _ => None,
+        })
+        .fold(local, |sum, found| (sum.0 + found.0, sum.1 + found.1))
+}
+
+fn token_named_functions(tokens: proc_macro2::TokenStream, name: &str) -> usize {
     let trees = tokens.into_iter().collect::<Vec<_>>();
     let local = trees
         .windows(2)
         .filter(|pair| {
             matches!(&pair[0], proc_macro2::TokenTree::Ident(ident) if ident == "fn")
-                && matches!(&pair[1], proc_macro2::TokenTree::Ident(ident) if ident == selected_function)
+                && matches!(&pair[1], proc_macro2::TokenTree::Ident(ident) if ident == name)
         })
         .count();
     local
@@ -666,7 +823,35 @@ fn token_function_mentions(tokens: proc_macro2::TokenStream, selected_function: 
             .into_iter()
             .filter_map(|tree| match tree {
                 proc_macro2::TokenTree::Group(group) => {
-                    Some(token_function_mentions(group.stream(), selected_function))
+                    Some(token_named_functions(group.stream(), name))
+                }
+                _ => None,
+            })
+            .sum::<usize>()
+}
+
+fn token_method_functions(
+    tokens: proc_macro2::TokenStream,
+    type_name: &str,
+    method: &str,
+) -> usize {
+    let trees = tokens.into_iter().collect::<Vec<_>>();
+    let mut count = 0;
+    for window in trees.windows(2) {
+        if matches!(&window[0], proc_macro2::TokenTree::Ident(ident) if ident == type_name)
+            && matches!(&window[1], proc_macro2::TokenTree::Group(_))
+        {
+            if let proc_macro2::TokenTree::Group(group) = &window[1] {
+                count += token_named_functions(group.stream(), method);
+            }
+        }
+    }
+    count
+        + trees
+            .into_iter()
+            .filter_map(|tree| match tree {
+                proc_macro2::TokenTree::Group(group) => {
+                    Some(token_method_functions(group.stream(), type_name, method))
                 }
                 _ => None,
             })
