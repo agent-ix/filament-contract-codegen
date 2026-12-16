@@ -82,17 +82,22 @@ pub fn run_verus(request: VerusRunRequest) -> VerusRunResult {
     if probe_code != Some(0) {
         return refused("Verus version probe did not exit successfully");
     }
-    let version = match std::str::from_utf8(&probe_out)
+    let version_lines = std::str::from_utf8(&probe_out)
         .ok()
+        .into_iter()
+        .flat_map(str::lines)
         .map(str::trim)
-        .and_then(|text| {
-            text.strip_prefix("Verus ")
-                .or_else(|| text.strip_prefix("verus "))
-        }) {
-        Some(version) => version.to_owned(),
-        None => {
+        .filter_map(|line| line.strip_prefix("Version:"))
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    let version = match version_lines.as_slice() {
+        [version] if !version.is_empty() && !version.chars().any(char::is_whitespace) => {
+            (*version).to_owned()
+        }
+        _ => {
             return refused(format!(
-                "unrecognized Verus version response: {}",
+                "unrecognized Verus version response: stdout={:?}, stderr={:?}",
+                String::from_utf8_lossy(&probe_out),
                 String::from_utf8_lossy(&probe_err)
             ));
         }
