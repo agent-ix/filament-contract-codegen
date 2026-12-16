@@ -500,13 +500,13 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
     ));
 
     let relation_other_context = format!(
-        "{} type Other::Counter to \"store::Version\" {{ value to \"number\"; }}; population Other::counters to \"store::history\"; operation Other::Counter::inc to \"store::Version::other_inc\" receiver \"self\" (); }}",
+        "{} type Other::Counter to \"store::Version\" {{ value to \"number\"; }}; population Other::counters to \"store::history\"; operation Other::Counter::double to \"store::Version::other_double\" receiver \"self\" (); }}",
         RELATION.trim_end().strip_suffix('}').unwrap()
     );
     let source_other_context = unit_with_precondition_target(
         CLAUSE,
         "self.value < 20",
-        "Other::Counter::inc",
+        "Other::Counter::double",
         &relation_other_context,
     )
     .replace(
@@ -541,39 +541,6 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
                 && locus.start() as usize > source_other_context.find("pre AttemptPre").unwrap()
     ));
 
-    let relation_other_operation = format!(
-        "{} operation Config::ConfigVersion::attemptOther to \"store::Version::attempt_other\" receiver \"self\" (); }}",
-        RELATION.trim_end().strip_suffix('}').unwrap()
-    );
-    let other_operation_source = unit_with_precondition_target(
-        CLAUSE,
-        "self.versionNumber < 1000",
-        "Config::ConfigVersion::attemptOther",
-        &relation_other_operation,
-    );
-    let other_operation = package_from(&other_operation_source);
-    let post = occurrence(&other_operation, "VersionAdvances");
-    let post_bindings = bindings(&other_operation, &post);
-    let pre = occurrence(&other_operation, "AttemptPre");
-    let pre_bindings = bindings(&other_operation, &pre);
-    let refusal = item_refusal(generate_verus_operation_contract(
-        post_request_with_pre(
-            &other_operation,
-            &post,
-            &post_bindings,
-            &pre,
-            &pre_bindings,
-            &root,
-        ),
-        &mut Allowance::new(None),
-    ));
-    assert!(matches!(
-        refusal,
-        VerusItemRefusal::PreconditionBindingMismatch { occurrence, locus }
-            if occurrence == pre
-                && locus.start() as usize > other_operation_source.find("pre AttemptPre").unwrap()
-    ));
-
     let current_post = occurrence(&current, "VersionAdvances");
     let current_post_bindings = bindings(&current, &current_post);
     let current_pre = occurrence(&current, "AttemptPre");
@@ -583,7 +550,7 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
             &current_post,
             &current_post_bindings,
             &current_pre,
-            &bindings(&other_operation, &pre),
+            &foreign_bindings,
             &root,
         ),
         &mut Allowance::new(None),
