@@ -37,6 +37,20 @@ fn unit_with_precondition(post: &str, precondition: Option<&str>, relation: &str
             )
         })
         .unwrap_or_default();
+    unit_with_preamble(post, &precondition, relation)
+}
+
+fn unit_with_precondition_target(
+    post: &str,
+    condition: &str,
+    target: &str,
+    relation: &str,
+) -> String {
+    let precondition = format!("pre AttemptPre using v on {target} {{ {condition} }}\n");
+    unit_with_preamble(post, &precondition, relation)
+}
+
+fn unit_with_preamble(post: &str, precondition: &str, relation: &str) -> String {
     format!(
         r#"language "ix:native" edition "1-draft";
 profile v = "filament.model.complete/v1";
@@ -53,13 +67,21 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
 }
 
 fn package_from(source: &str) -> CheckedPackage {
+    package_from_identity(
+        source,
+        SourceIdentity::new("codegen", "verus-config-version"),
+        "config-version.native",
+    )
+}
+
+fn package_from_identity(source: &str, identity: SourceIdentity, path: &str) -> CheckedPackage {
     let model =
         filament_specification::published_file(MODEL_PATH).expect("published ConfigVersion model");
     let packages = fsl_model_intake::package_input([model]).expect("model package intake");
     let parsed = fsl_cst::parse(
         &fsl_cst::ParserContext::new(),
-        SourceIdentity::new("codegen", "verus-config-version"),
-        "config-version.native",
+        identity,
+        path,
         source.as_bytes(),
         fsl_cst::SyntaxLimits::default(),
     )
@@ -427,6 +449,151 @@ fn emits_only_an_explicit_checked_precondition_and_preserves_the_no_pre_baseline
             if occurrence == requires
                 && locus.start() as usize > unit_with_precondition(CLAUSE, Some("self.versionNumber + 1 < 1"), RELATION)
                     .find("pre AttemptPre").unwrap()
+    ));
+}
+
+#[trace("FR-059-AC-7")]
+#[test]
+fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("self.number += 1; true")).unwrap();
+
+    let current = preconditioned("self.versionNumber < 1000");
+    let post = occurrence(&current, "VersionAdvances");
+    let post_bindings = bindings(&current, &post);
+    let pre = occurrence(&current, "AttemptPre");
+    let pre_bindings = bindings(&current, &pre);
+
+    let other_owner = package_from_identity(
+        &unit_with_precondition(CLAUSE, Some("self.versionNumber < 1000"), RELATION),
+        SourceIdentity::new("codegen", "verus-config-version-foreign"),
+        "foreign-config-version.native",
+    );
+    let foreign_pre = occurrence(&other_owner, "AttemptPre");
+    let foreign_bindings = bindings(&other_owner, &foreign_pre);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &current,
+            &post,
+            &post_bindings,
+            &foreign_pre,
+            &foreign_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::PreconditionUnknownOccurrence { occurrence }
+            if occurrence == foreign_pre
+    ));
+
+    let relation_other_context = format!(
+        "{} type Other::ConfigVersion to \"store::Version\" {{ versionNumber to \"number\"; }}; operation Other::ConfigVersion::attemptUpdate to \"store::Version::other_attempt_update\" receiver \"self\" (); }}",
+        RELATION.trim_end().strip_suffix('}').unwrap()
+    );
+    let source_other_context = unit_with_precondition_target(
+        CLAUSE,
+        "self.versionNumber < 1000",
+        "Other::ConfigVersion::attemptUpdate",
+        &relation_other_context,
+    )
+    .replace(
+        "model Config = \"example/config-version\";",
+        "model Config = \"example/config-version\";\nmodel Other = \"example/config-version\";",
+    );
+    let other_context = package_from(&source_other_context);
+    let post = occurrence(&other_context, "VersionAdvances");
+    let post_bindings = bindings(&other_context, &post);
+    let pre = occurrence(&other_context, "AttemptPre");
+    let pre_bindings = bindings(&other_context, &pre);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &other_context,
+            &post,
+            &post_bindings,
+            &pre,
+            &pre_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::PreconditionBindingMismatch { occurrence, locus }
+            if occurrence == pre
+                && locus.start() as usize > source_other_context.find("pre AttemptPre").unwrap()
+    ));
+
+    let relation_other_operation = format!(
+        "{} operation Config::ConfigVersion::attemptOther to \"store::Version::attempt_other\" receiver \"self\" (); }}",
+        RELATION.trim_end().strip_suffix('}').unwrap()
+    );
+    let other_operation_source = unit_with_precondition_target(
+        CLAUSE,
+        "self.versionNumber < 1000",
+        "Config::ConfigVersion::attemptOther",
+        &relation_other_operation,
+    );
+    let other_operation = package_from(&other_operation_source);
+    let post = occurrence(&other_operation, "VersionAdvances");
+    let post_bindings = bindings(&other_operation, &post);
+    let pre = occurrence(&other_operation, "AttemptPre");
+    let pre_bindings = bindings(&other_operation, &pre);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &other_operation,
+            &post,
+            &post_bindings,
+            &pre,
+            &pre_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::PreconditionBindingMismatch { occurrence, locus }
+            if occurrence == pre
+                && locus.start() as usize > other_operation_source.find("pre AttemptPre").unwrap()
+    ));
+
+    let current_post = occurrence(&current, "VersionAdvances");
+    let current_post_bindings = bindings(&current, &current_post);
+    let current_pre = occurrence(&current, "AttemptPre");
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &current,
+            &current_post,
+            &current_post_bindings,
+            &current_pre,
+            &pre_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert_eq!(refusal.form(), Some("precondition"));
+
+    let mut incomplete = pre_bindings.clone();
+    assert!(incomplete.bindings.len() > 1);
+    incomplete.bindings.pop();
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &current,
+            &current_post,
+            &current_post_bindings,
+            &current_pre,
+            &incomplete,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::PreconditionBindingMismatch { occurrence, locus }
+            if occurrence == current_pre && locus.start() as usize > unit_with_precondition(CLAUSE, Some("self.versionNumber < 1000"), RELATION)
+                .find("pre AttemptPre").unwrap()
     ));
 }
 
