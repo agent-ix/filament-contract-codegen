@@ -231,8 +231,8 @@ fn generate<B: SourceUseBudget>(
     let mut requires_clause = None;
     let mut requires_occurrence = None;
     if let Some(selection) = requires {
-        let (checked, precondition, pre_locus) =
-            selected_precondition(request.package, clause, selection)?;
+        let (precondition, pre_locus) = selected_precondition(request.package, clause, selection)?;
+        let checked = *precondition;
         let fresh =
             original_precondition_bindings(request.package, selection.occurrence, &pre_locus)?;
         if &fresh != selection.bindings {
@@ -243,7 +243,7 @@ fn generate<B: SourceUseBudget>(
             .into());
         }
         let (pre_declaring, pre_frame) =
-            bound_precondition_frame(&fresh, request, selection.occurrence, &pre_locus)?;
+            bound_precondition_frame(&fresh, selection.occurrence, &pre_locus)?;
         let Some((pre_object_key, pre_object)) =
             bound_precondition_object(&fresh, selection.occurrence, &pre_locus)?
         else {
@@ -257,7 +257,7 @@ fn generate<B: SourceUseBudget>(
         if pre_declaring != declaring
             || pre_object_key != object_key
             || pre_frame.binding().function != frame.binding().function
-            || !owns_context(request, precondition, pre_declaring)
+            || !owns_context(&request, precondition, pre_declaring)
             || pre_frame.frame_nodes().map(|nodes| nodes.anchor())
                 != request
                     .package
@@ -509,7 +509,7 @@ fn lower_precondition<B: SourceUseBudget>(
         clause, owner, object, object_key, occurrence, locus, rules,
     )?;
     let lowered = projection.lower_precondition(clause.body().root())?;
-    if first_query.as_ref() != Some(&lowered.location) {
+    if first_query != Some(&lowered.location) {
         return Err(VerusItemRefusal::Precondition {
             occurrence: occurrence.clone(),
             reason: UnsupportedPrecondition::Observation,

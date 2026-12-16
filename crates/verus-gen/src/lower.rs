@@ -3,11 +3,11 @@
 use filament_checked::{
     key::DeclarationKey,
     model::{observation::Observation, state_clause::CheckedStateClause},
-    node::{Arithmetic, Connective, ConnectiveOrigin, NodeKind},
+    node::{Arithmetic, Connective, ConnectiveOrigin, NodeKind, OrderedKind},
     CheckedNode,
 };
+use filament_exact::OrderingOperator;
 use filament_exact::{Identifier, Integer, Value, ValueType};
-use filament_exact::{OrderedKind, OrderingOperator};
 use filament_semantic_value::provenance::OccurrenceKey;
 use filament_semantic_value::{
     declaration::{EqualityOperator, EqualitySchedule, FieldRef},
