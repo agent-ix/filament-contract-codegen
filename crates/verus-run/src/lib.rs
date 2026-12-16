@@ -14,7 +14,9 @@ use filament_exact::Cancel;
 use filament_process_runner::process::{
     run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest,
 };
-use ix_trace_rs::{implements, trace};
+use ix_trace_rs::implements;
+#[cfg(test)]
+use ix_trace_rs::trace;
 use sha2::{Digest, Sha256};
 use syn::visit::Visit;
 
@@ -377,12 +379,48 @@ impl<'ast> Visit<'ast> for SourceAudit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use filament_codegen_verus_gen::{
+        generate_verus_operation_contract, VerusEmissionKind, VerusGenerationRequest,
+    };
+    use filament_semantic_value::{
+        checking::{CheckMode, CheckingLimits},
+        provenance::OccurrenceKey,
+    };
+    use fsl_foundation::SourceIdentity;
+    use fsl_package::{export_bindings, CheckedPackage};
+    use fsl_semantics::check::{PackageDeclarations, SourceUseBudget, SourceUseLocus};
     use std::{
         fs,
         sync::atomic::{AtomicUsize, Ordering},
     };
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    const MODEL_PATH: &str =
+        "proposals/conformance-corpus-v1/fixtures/frame-replay-structural/model.semantic-ir.json";
+    const RELATION: &str = r#"
+abstraction A using v {
+    type Config::ConfigVersion to "store::Version" { versionNumber to "number"; };
+    population Config::config_history to "store::history";
+    operation Config::ConfigVersion::attemptUpdate to "store::Version::attempt_update" receiver "self" ();
+}
+"#;
+    const CLAUSE: &str = "(result implies convert<Integer>(self.versionNumber) = pre(self.versionNumber) + 1) and (not result implies self.versionNumber = pre(self.versionNumber))";
+
+    struct Unlimited;
+
+    impl SourceUseBudget for Unlimited {
+        type Error = ();
+
+        fn charge(
+            &mut self,
+            _kind: filament_contract_model::NativeJoinChargeKind,
+            _amount: u128,
+            _locus: SourceUseLocus,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn summary_accepts_only_the_selected_function_detail() {
@@ -642,6 +680,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires selected installed Verus executable via CODEGEN_TEST_VERUS"]
+    #[trace("FR-059-AC-9", "TC-039")]
+    fn real_verus_proves_checked_generator_artifact_from_private_staging() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = directory.path().join("lib.rs");
+        fs::write(&library, implementation("self.number += 1; true")).unwrap();
+        let package = checked_package();
+        let occurrence = occurrence(&package, "VersionAdvances");
+        let bindings = export_bindings(&package, std::slice::from_ref(&occurrence))
+            .pop()
+            .unwrap()
+            .expect("complete owner binding export");
+        let mut budget = Unlimited;
+        let artifact = generate_verus_operation_contract(
+            VerusGenerationRequest {
+                package: &package,
+                occurrence: &occurrence,
+                emission: VerusEmissionKind::Postcondition {
+                    bindings: &bindings,
+                },
+                requires: None,
+                library_root: &library,
+            },
+            &mut budget,
+        )
+        .expect("normal checked Verus generation");
+        let executable = std::env::var_os("CODEGEN_TEST_VERUS")
+            .expect("CODEGEN_TEST_VERUS points to the selected absolute Verus executable");
+        let result = run_verus(VerusRunRequest {
+            executable: executable.into(),
+            artifact: &artifact,
+            limits: limits(Duration::from_secs(30)),
+            cancel: Cancel::new(),
+        });
+        assert_eq!(result.outcome, VerusRunOutcome::Proved, "{result:?}");
+        let record = result.record.unwrap();
+        assert_eq!(record.selected_function, artifact.function().join("::"));
+        let expected_digest: [u8; 32] = Sha256::digest(artifact.rust().contents.as_bytes()).into();
+        assert_eq!(record.generated_source_sha256, expected_digest);
+        let staged = PathBuf::from(&record.arguments[0]);
+        assert_ne!(staged, artifact.library_root());
+        assert!(staged.starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
     fn version_mismatch_refuses_before_proof() {
         use std::cell::Cell;
 
@@ -783,6 +866,75 @@ mod tests {
         fs::write(&path, source).unwrap();
         let digest = Sha256::digest(source.as_bytes()).into();
         (path, digest)
+    }
+
+    fn checked_package() -> CheckedPackage {
+        let source = format!(
+            r#"language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+model Config = "example/config-version";
+invariant ParentOrder using v on Config::ConfigVersion at current {{
+    present(self.parent) implies deref(value(self.parent)).versionNumber < self.versionNumber
+}}
+invariant NoCycle using v on Config::ConfigVersion at current {{ not reaches(self, self, parent) }}
+post VersionAdvances using v on Config::ConfigVersion::attemptUpdate {{ {CLAUSE} }}
+function sameIdentity using v(a: Config::ConfigVersion, b: Config::ConfigVersion): Boolean pure {{ a = b }}
+function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versionNumber + 1 }}
+{RELATION}"#
+        );
+        let model = filament_specification::published_file(MODEL_PATH)
+            .expect("published ConfigVersion SemanticIR");
+        let packages =
+            fsl_model_intake::package_input([model.as_ref()]).expect("admitted published model");
+        let parsed = fsl_cst::parse(
+            &fsl_cst::ParserContext::new(),
+            SourceIdentity::new("verus-run", "trust-fixture"),
+            "trust-fixture.native",
+            source.as_bytes(),
+            fsl_cst::SyntaxLimits::default(),
+        )
+        .expect("parse checked fixture");
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "{:?}",
+            parsed.diagnostics()
+        );
+        let built = fsl_forms::build_unit(&parsed).expect("build checked fixture");
+        let models = fsl_semantics::model::intake::admit_unit(
+            &built.selections().models,
+            &packages,
+            fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+        )
+        .expect("admit checked fixture model");
+        let graph = PackageDeclarations::assemble(
+            parsed.source().reference().clone(),
+            "verus-run-trust-fixture".to_owned(),
+            built,
+            models,
+            Vec::new(),
+        )
+        .expect("assemble checked fixture")
+        .check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &fsl_eval::value::S6aRewardEvaluator,
+        )
+        .expect("check fixture");
+        CheckedPackage::link(graph)
+    }
+
+    fn occurrence(package: &CheckedPackage, name: &str) -> OccurrenceKey {
+        let clause = package
+            .checked()
+            .state_clause(name)
+            .expect("selected checked clause");
+        OccurrenceKey::new(clause.identity().clone(), clause.claim().clone())
+    }
+
+    fn implementation(body: &str) -> String {
+        format!(
+            "pub mod store {{ pub struct Version {{ pub number: i64 }} pub static history: [Version; 0] = []; impl Version {{ pub fn attempt_update(&mut self) -> bool {{ {body} }} }} }} mod unrelated {{ pub fn attempt_update() -> bool {{ true }} }}"
+        )
     }
 
     fn executable() -> PathBuf {
