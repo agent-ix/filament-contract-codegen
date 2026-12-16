@@ -1040,6 +1040,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "filament-codegen-verus-run"
+version = "0.1.0"
+dependencies = [
+ "filament-exact",
+ "filament-process-runner",
+ "proc-macro2",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "filament-contract-codegen"
 version = "0.1.2"
 dependencies = [

@@ -1,0 +1,16 @@
+[package]
+name = "filament-codegen-verus-run"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98.1"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+filament-exact = { workspace = true }
+filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
+proc-macro2 = "1.0"
+serde_json = "1.0.151"
+syn = { version = "2.0.119", features = ["full"] }
