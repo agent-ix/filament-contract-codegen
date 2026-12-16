@@ -5,7 +5,7 @@ use std::{ffi::OsString, num::NonZeroUsize, time::Duration};
 use filament_checked::model::observation::Observation;
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest,
+    ProcessLimits, ProcessOutcome, ProcessRequest, run_bounded_process,
 };
 
 use super::*;
@@ -180,6 +180,10 @@ impl Rules for ChangedRule {
             Rule::EntryRange => exact.replace("1000int", "999int"),
             Rule::ExitRange => exact.replace("1000int", "1001int"),
             Rule::LessThan => exact.replacen(" < ", " <= ", 1),
+            Rule::LessOrEqual => exact.replacen(" <= ", " < ", 1),
+            Rule::Subtract => exact.replacen(" - ", " + ", 1),
+            Rule::Literal => exact.replacen("37int", "36int", 1),
+            Rule::Parameter => exact.replace("amount as int", "0int"),
         }
     }
 }

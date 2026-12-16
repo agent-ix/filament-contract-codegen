@@ -14,13 +14,12 @@ use fsl_semantics::check::{FrameBinding, ObjectBinding};
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
 use syn::{
-    spanned::Spanned, Field, Fields, ImplItem, ImplItemFn, Item, ItemImpl, ItemStruct, Type,
+    Field, Fields, ImplItem, ImplItemFn, Item, ItemImpl, ItemStruct, Type, spanned::Spanned,
 };
 
 use crate::{
-    invalid_rust_binding,
+    UnsupportedPostcondition as Unsupported, VerusItemRefusal, invalid_rust_binding,
     lower::{self, ReceiverInhabitant, Rule, Rules},
-    UnsupportedPostcondition as Unsupported, VerusItemRefusal,
 };
 
 pub(super) struct Annotated {
@@ -37,6 +36,7 @@ pub(super) struct Annotated {
     "FR-059-AC-2",
     "FR-059-AC-3",
     "FR-059-AC-7",
+    "FR-059-AC-8",
     "FSpec-FR-350-AC-7"
 )]
 pub(super) fn annotate(
@@ -56,7 +56,7 @@ pub(super) fn annotate(
     if path_components(object.rust_type.as_str()).as_deref() != Some(receiver_path) {
         return Err(invalid_type());
     }
-    if !frame.parameters.is_empty() {
+    if frame.parameters.len() != usize::from(field.parameter.is_some()) {
         return Err(invalid_function());
     }
     let (type_name, modules) = receiver_path.split_last().ok_or_else(invalid_type)?;
@@ -78,7 +78,8 @@ pub(super) fn annotate(
 
     let (implementation, method) =
         inherent_method(items, type_name, method_name).ok_or_else(invalid_function)?;
-    let return_type = method_return_type(implementation, method).ok_or_else(invalid_function)?;
+    let return_type = method_return_type(implementation, method, field.parameter.as_ref())
+        .ok_or_else(invalid_function)?;
     let inhabitant = checked_inhabitant(root, receiver, receiver_path, field)?;
 
     let representation = &field.representation;
@@ -90,19 +91,32 @@ pub(super) fn annotate(
     let authored_requires = authored_precondition
         .map(|condition| format!("        {condition},\n"))
         .unwrap_or_default();
+    let parameter_requires = field
+        .parameter
+        .as_ref()
+        .map(|parameter| {
+            format!(
+        "        {}int <= ({} as ::vstd::prelude::int) && ({} as ::vstd::prelude::int) <= {}int,\n",
+        parameter.lower, parameter.rust_name, parameter.rust_name, parameter.upper
+    )
+        })
+        .unwrap_or_default();
     let specifications = format!(
-        "\n        requires {entry},\n{authored_requires}        ensures {exit}, {condition},\n    "
+        "\n        requires {entry},\n{parameter_requires}{authored_requires}        ensures {exit}, {condition},\n    "
     );
-    let return_binding = format!("({}: bool)", lower::RESULT);
+    let return_binding = return_type
+        .map(|_| format!("({}: bool)", lower::RESULT))
+        .unwrap_or_default();
     let (contents, generated_body) = splice(
         &source,
         Edits {
             receiver: receiver.span().byte_range(),
             implementation: implementation.span().byte_range(),
-            return_type: return_type.span().byte_range(),
+            return_type: return_type.map(|ty| ty.span().byte_range()),
             body: original_body.clone(),
             return_binding: &return_binding,
             specifications: &specifications,
+            unit_parameter: field.parameter.is_some(),
         },
     )
     .ok_or_else(invalid_function)?;
@@ -252,7 +266,11 @@ fn plain_type_path(ty: &Type) -> Option<&syn::Path> {
     }
 }
 
-fn method_return_type<'a>(implementation: &ItemImpl, method: &'a ImplItemFn) -> Option<&'a Type> {
+fn method_return_type<'a>(
+    implementation: &ItemImpl,
+    method: &'a ImplItemFn,
+    parameter: Option<&lower::IntegerParameter>,
+) -> Option<Option<&'a Type>> {
     let sig = &method.sig;
     if !implementation.attrs.is_empty()
         || !implementation.generics.params.is_empty()
@@ -265,7 +283,7 @@ fn method_return_type<'a>(implementation: &ItemImpl, method: &'a ImplItemFn) -> 
         || sig.unsafety.is_some()
         || sig.abi.is_some()
         || sig.variadic.is_some()
-        || sig.inputs.len() != 1
+        || sig.inputs.len() != if parameter.is_some() { 2 } else { 1 }
     {
         return None;
     }
@@ -276,12 +294,28 @@ fn method_return_type<'a>(implementation: &ItemImpl, method: &'a ImplItemFn) -> 
     {
         return None;
     }
+    if let Some(parameter) = parameter {
+        let mut inputs = sig.inputs.iter();
+        let _ = inputs.next()?;
+        let syn::FnArg::Typed(argument) = inputs.next()? else {
+            return None;
+        };
+        let syn::Pat::Ident(pattern) = argument.pat.as_ref() else {
+            return None;
+        };
+        if pattern.ident != parameter.rust_name
+            || plain_type_path(&argument.ty)?.is_ident("i64") == false
+        {
+            return None;
+        }
+        return matches!(sig.output, syn::ReturnType::Default).then_some(None);
+    }
     let syn::ReturnType::Type(_, ty) = &sig.output else {
         return None;
     };
     plain_type_path(ty)
         .filter(|path| path.is_ident("bool"))
-        .map(|_| ty.as_ref())
+        .map(|_| Some(ty.as_ref()))
 }
 
 #[implements("FR-059-AC-2", "FR-059-AC-3", "FSpec-FR-350-AC-8")]
@@ -350,10 +384,11 @@ fn membership(value: &str, domain: &lower::IntegerRepresentation) -> String {
 struct Edits<'a> {
     receiver: Range<usize>,
     implementation: Range<usize>,
-    return_type: Range<usize>,
+    return_type: Option<Range<usize>>,
     body: Range<usize>,
     return_binding: &'a str,
     specifications: &'a str,
+    unit_parameter: bool,
 }
 
 #[implements("FR-059-AC-1")]
@@ -365,14 +400,18 @@ fn splice(source: &str, edits: Edits<'_>) -> Option<(String, Range<usize>)> {
         body,
         return_binding,
         specifications,
+        unit_parameter,
     } = edits;
     let macro_start = "::vstd::prelude::verus! {\n";
     // Verus operators resolve through these traits. Anonymous imports leave
     // the original source's names available in the surrounding module.
-    let implementation_start =
-        "use ::vstd::prelude::{SpecAdd as _, SpecOrd as _};\n::vstd::prelude::verus! {\n";
+    let implementation_start = if unit_parameter {
+        "use ::vstd::prelude::{SpecAdd as _, SpecOrd as _, SpecSub as _};\n::vstd::prelude::verus! {\n"
+    } else {
+        "use ::vstd::prelude::{SpecAdd as _, SpecOrd as _};\n::vstd::prelude::verus! {\n"
+    };
     let macro_end = "\n}";
-    let mut patches = [
+    let mut patches = vec![
         (receiver.start..receiver.start, macro_start),
         (receiver.end..receiver.end, macro_end),
         (
@@ -380,9 +419,11 @@ fn splice(source: &str, edits: Edits<'_>) -> Option<(String, Range<usize>)> {
             implementation_start,
         ),
         (implementation.end..implementation.end, macro_end),
-        (return_type, return_binding),
         (body.start..body.start, specifications),
     ];
+    if let Some(return_type) = return_type {
+        patches.push((return_type, return_binding));
+    }
     patches.sort_by_key(|(span, _)| span.start);
     let mut contents = String::with_capacity(source.len());
     let mut start = 0;
