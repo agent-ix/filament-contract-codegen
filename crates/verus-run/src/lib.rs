@@ -56,6 +56,8 @@ pub struct VerusRunRecord {
     pub executable: PathBuf,
     pub arguments: Vec<OsString>,
     pub selected_function: String,
+    pub original_source_path: PathBuf,
+    pub original_source_sha256: [u8; 32],
     pub generated_source_sha256: [u8; 32],
 }
 
@@ -231,6 +233,8 @@ fn run_source_with(
         executable: executable.clone(),
         arguments: arguments.clone(),
         selected_function: target.clone(),
+        original_source_path: artifact.source_path.to_owned(),
+        original_source_sha256: *artifact.source_sha256,
         generated_source_sha256,
     };
     let run = execute(
@@ -334,6 +338,7 @@ impl<'ast> Visit<'ast> for SourceAudit {
             .segments
             .last()
             .is_some_and(|segment| segment.ident == "assume_specification")
+            && mac.path.segments.len() == 1
         {
             self.refusal = Some("refused user assumption: assume_specification macro");
         } else if self.refusal.is_none() {
@@ -486,6 +491,7 @@ abstraction A using v {
             "use verifier::*;",
             "extern crate verifier;",
             "extern \"C\" { fn hidden(); }",
+            "other::assume_specification!();",
         ] {
             assert!(validate_user_source(source)
                 .unwrap_err()
@@ -721,6 +727,8 @@ abstraction A using v {
         assert_eq!(result.outcome, VerusRunOutcome::Proved, "{result:?}");
         let record = result.record.unwrap();
         assert_eq!(record.selected_function, artifact.function().join("::"));
+        assert_eq!(record.original_source_path, artifact.library_root());
+        assert_eq!(record.original_source_sha256, *artifact.source_sha256());
         let expected_digest: [u8; 32] = Sha256::digest(artifact.rust().contents.as_bytes()).into();
         assert_eq!(record.generated_source_sha256, expected_digest);
         let staged = PathBuf::from(&record.arguments[0]);
