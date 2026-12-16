@@ -440,10 +440,30 @@ fn mutated_descriptors(source: &str) -> String {
     let original = call.args[0].to_token_stream().to_string();
     assert_eq!(original.matches("Presence :: Optional").count(), 1);
     let member = mutate(
-        "changed_member",
+        "changed_member_presence",
         0,
         syn::parse_str(&original.replacen("Presence :: Optional", "Presence :: Required", 1))
             .expect("record presence mutation parses"),
+    );
+    let field_name = "\"flag\"";
+    assert_eq!(original.matches(field_name).count(), 1);
+    let identifier = mutate(
+        "changed_member_identifier",
+        0,
+        syn::parse_str(&original.replacen(field_name, "\"changed_flag\"", 1))
+            .expect("record identifier mutation parses"),
+    );
+    let field_type = "\"flag\" , exact :: ValueType :: Boolean";
+    assert_eq!(original.matches(field_type).count(), 1);
+    let value_type = mutate(
+        "changed_member_type",
+        0,
+        syn::parse_str(&original.replacen(
+            field_type,
+            "\"flag\" , exact :: ValueType :: Integer",
+            1,
+        ))
+        .expect("record member type mutation parses"),
     );
     let Expr::Macro(parameters) = &call.args[1] else {
         panic!("parameters use an emitted vector");
@@ -469,15 +489,18 @@ fn mutated_descriptors(source: &str) -> String {
             }
         )),
     );
-    [member, parameters, result, origin].join("\n")
+    [member, identifier, value_type, parameters, result, origin].join("\n")
 }
 
 #[trace("TC-031", "FR-021-AC-47")]
 #[test]
 fn emitted_host_differential_rejects_changed_descriptors_source_and_reader_inputs() {
     let (_, node, package, _) = host_prepared(COMPOSITE, "eq");
-    let harness = generate_kani_function_harness(&request(COMPOSITE, node, package))
-        .expect("record and union harness");
+    let first = request(COMPOSITE, node, package);
+    let harness = generate_kani_function_harness(&first).expect("record and union harness");
+    let mut missing_feature = first;
+    missing_feature.evidence.supported_features.clear();
+    let missing_feature = serde_json::to_string(&missing_feature).expect("mutated embedded input");
     let source = &harness
         .artifacts
         .iter()
@@ -508,7 +531,9 @@ mod controls {{
 
     #[test]
     fn descriptor_mutations_disagree_with_the_genuine_prepared_function() {{
-        assert_eq!(differential(&embedded_request(), changed_member), Err(Difference::Environment));
+        assert_eq!(differential(&embedded_request(), changed_member_presence), Err(Difference::Environment));
+        assert_eq!(differential(&embedded_request(), changed_member_identifier), Err(Difference::Environment));
+        assert_eq!(differential(&embedded_request(), changed_member_type), Err(Difference::Environment));
         assert_eq!(differential(&embedded_request(), changed_result), Err(Difference::Result));
         assert_eq!(differential(&embedded_request(), changed_parameter), Err(Difference::Parameters));
         assert_eq!(differential(&embedded_request(), changed_location), Err(Difference::Location));
@@ -542,9 +567,8 @@ mod controls {{
 
     #[test]
     fn missing_feature_is_refused_by_the_reader() {{
-        let mut request = embedded_request();
-        assert!(!request.evidence.supported_features.is_empty());
-        request.evidence.supported_features.clear();
+        let request = KaniFunctionRequest::from_embedded({missing_feature:?})
+            .expect("the altered embedded copy decodes");
         assert_eq!(differential(&request, descriptor_prepared), Err(Difference::ReaderRefused));
     }}
 }}
