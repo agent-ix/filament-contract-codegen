@@ -2096,6 +2096,7 @@ mod tests {
         profile v = \"filament.value.complete/v1\";\n\
         function f using v(a: Int[0, 9], b: Int[0, 9]): Boolean pure { a <= b }\n";
 
+    /// The invocation artifact names the closed identity pair. The replay request carries its revision.
     pub(super) fn test_function_observation(
         invocation: &InvocationDocumentRef,
     ) -> FunctionSourceObservation {
@@ -2108,8 +2109,6 @@ mod tests {
             "identity": {
                 "authority": invocation.authority,
                 "identity": invocation.identity,
-                "revision_namespace": invocation.revision_namespace,
-                "revision": invocation.revision,
             },
             "context": "test:context",
             "operation": "test:function",
