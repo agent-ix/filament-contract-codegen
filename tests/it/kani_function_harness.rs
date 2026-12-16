@@ -14,19 +14,21 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use filament_contract_codegen::oracle::function::kani_harness::{
-    KaniBodyResources, KaniFunctionSource, KaniReaderEvidence, KaniSourceUnit,
+    KaniBodyResources, KaniFunctionSource, KaniLibraryInput, KaniReaderDependency,
+    KaniReaderEvidence, KaniSourceUnit,
 };
 use filament_contract_codegen::{
     checked_composite_declarations, checked_function_declarations, generate_kani_function_harness,
-    select_checked_callable, CheckedFunctionResources, KaniFunctionHarness, KaniFunctionRequest,
+    select_checked_callable, CheckedFunctionErrorCode, CheckedFunctionResources,
+    KaniFunctionHarness, KaniFunctionRequest, OracleGenerationError,
 };
 use filament_contract_model::{
-    CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
-    CheckedPackageV2ReadResult,
+    CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
+    CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use fsl_replay::{
     acquire_checked_closure, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
-    StageLimits,
+    StageLimits, SuppliedLibrary,
 };
 use ix_trace_rs::trace;
 
@@ -388,11 +390,115 @@ fn run_host_harness(label: &str, harness: &KaniFunctionHarness, extra: &str, pas
     );
 }
 
+fn linked_request() -> KaniFunctionRequest {
+    const LIBRARY: &str = "test/function-library";
+    const LIBRARY_PATH: &str = "function-library.native";
+    let library_source = SourceIdentity::new("agent-ix", "function-library");
+    let library = acquire_checked_closure(
+        CompileUnit {
+            source: library_source.clone(),
+            package_name: LIBRARY.to_owned(),
+            path: LIBRARY_PATH,
+            bytes: SAME.as_bytes(),
+        },
+        &crate::empty_model_packages(),
+        &DependencyInput::default(),
+        StageLimits::default(),
+        ReplayLimits::default(),
+    )
+    .expect("genuine library package");
+    let dependencies = DependencyInput::new([SuppliedLibrary {
+        identity: LIBRARY.to_owned(),
+        source: library_source.clone(),
+        path: LIBRARY_PATH.to_owned(),
+        bytes: SAME.as_bytes().to_vec(),
+    }])
+    .expect("genuine source library");
+    let source = SECOND.replacen(
+        "function alpha",
+        "import \"test/function-library\" as lib;\nfunction alpha",
+        1,
+    ) + "function uses_library using v(x: Int[0, 0], y: Int[0, 0]): Boolean pure { lib::same(x, y) }\n";
+    let compiled = acquire_checked_closure(
+        CompileUnit {
+            source: identity(),
+            package_name: "function-owner".to_owned(),
+            path: PATH,
+            bytes: source.as_bytes(),
+        },
+        &crate::empty_model_packages(),
+        &dependencies,
+        StageLimits::default(),
+        ReplayLimits::default(),
+    )
+    .expect("genuine checked source with a library import");
+
+    let library_bytes = library.package().package().bytes();
+    let mut evidence = CheckedPackageEvidence::new();
+    evidence.support_feature("filament.value.complete/v1");
+    let CheckedPackageV2ReadResult::Admitted(library_package) = CheckedPackageV2::read(
+        library_bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    ) else {
+        panic!("the strict reader admits the library");
+    };
+    evidence
+        .insert_dependency_package(
+            LIBRARY,
+            std::sync::Arc::<CheckedPackageV2>::from(library_package),
+        )
+        .expect("retain the admitted library as reader evidence");
+    let bytes = compiled.package().package().bytes();
+    let CheckedPackageV2ReadResult::Admitted(package) =
+        CheckedPackageV2::read(bytes, CheckedPackageReadLimits::bounded(), &evidence)
+    else {
+        panic!("the strict reader admits the importing unit");
+    };
+    let function = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            node.node_tag.as_ref() == "function"
+                && node.declaration.as_ref().is_some_and(|declaration| {
+                    declaration.qualified_name == [Box::<str>::from("beta")]
+                })
+        })
+        .expect("the selected local declaration")
+        .node_id
+        .clone();
+    let mut request = request(&source, function, bytes.to_vec());
+    request
+        .evidence
+        .dependency_packages
+        .push(KaniReaderDependency {
+            identity: LIBRARY.to_owned(),
+            package_bytes: library_bytes.to_vec(),
+            read_limits: CheckedPackageReadLimits::bounded(),
+            evidence: KaniReaderEvidence {
+                supported_features: vec!["filament.value.complete/v1".to_owned()],
+                ..KaniReaderEvidence::default()
+            },
+        });
+    request.source.dependencies.push(KaniLibraryInput {
+        identity: LIBRARY.to_owned(),
+        units: vec![KaniSourceUnit {
+            authority: library_source.authority,
+            identity: library_source.identity,
+            path: LIBRARY_PATH.to_owned(),
+            bytes: SAME.as_bytes().to_vec(),
+        }],
+        refinement_internals: None,
+        integer_division: None,
+    });
+    request
+}
+
 #[trace("TC-031", "FR-021-AC-45")]
 #[test]
 fn emitted_host_differential_uses_the_retained_inputs() {
-    let (_, node, package, _) = host_prepared(SECOND, "beta");
-    let mut request = request(SECOND, node, package);
+    let mut request = linked_request();
     request.read_limits.work = 2_000_000;
     request.source.limits.insert("s1.tokens".to_owned(), 12_345);
     request.source.replay_input_bytes = 900_000;
@@ -410,6 +516,55 @@ fn emitted_host_differential_uses_the_retained_inputs() {
         serde_json::to_value(&request).expect("request serializes"),
     );
     run_host_harness("function-host-retained", &harness, "", 1);
+
+    let mut missing_evidence = request.clone();
+    missing_evidence.evidence.dependency_packages.clear();
+    assert!(matches!(
+        generate_kani_function_harness(&missing_evidence),
+        Err(OracleGenerationError::KaniReaderRefused(refusal))
+            if refusal.code == CheckedPackageRefusalCode::MissingImport
+    ));
+
+    request.source.dependencies.clear();
+    assert!(matches!(
+        generate_kani_function_harness(&request),
+        Err(OracleGenerationError::KaniOwnerPathRefused {
+            code: CheckedFunctionErrorCode::Acquisition
+        })
+    ));
+}
+
+#[trace("TC-031", "FR-021-AC-45")]
+#[test]
+fn emitted_host_differential_declines_undecodable_nested_evidence() {
+    let (_, function, bytes, _) = host_prepared(SAME, "same");
+    let mut request = request(SAME, function, bytes);
+    for depth in 0..43 {
+        request.evidence = KaniReaderEvidence {
+            supported_features: vec!["filament.value.complete/v1".to_owned()],
+            dependency_packages: vec![KaniReaderDependency {
+                identity: format!("unused-evidence-{depth}"),
+                package_bytes: request.package_bytes.clone(),
+                read_limits: request.read_limits,
+                evidence: request.evidence,
+            }],
+            ..KaniReaderEvidence::default()
+        };
+    }
+
+    let payload = serde_json::to_string(&request).expect("serialization supports the depth");
+    assert!(KaniFunctionRequest::from_embedded(&payload)
+        .expect_err("the host decoder limits nesting")
+        .to_string()
+        .contains("recursion limit exceeded"));
+    assert!(matches!(
+        request.read(),
+        Ok(CheckedPackageV2ReadResult::Admitted(_))
+    ));
+    assert!(matches!(
+        generate_kani_function_harness(&request),
+        Err(OracleGenerationError::KaniInputDecoding)
+    ));
 }
 
 fn mutated_descriptors(source: &str) -> String {

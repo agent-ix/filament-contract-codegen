@@ -240,6 +240,22 @@ fn admitted_package(
     }
 }
 
+fn host_payload(request: &KaniFunctionRequest) -> Result<String, OracleGenerationError> {
+    let payload = serde_json::to_string(request)
+        .map_err(|_| OracleGenerationError::KaniInputSerialization)?;
+    if payload.len() > MAX_ARTIFACT_BYTES {
+        return Err(OracleGenerationError::ArtifactTooLarge {
+            bytes: payload.len(),
+            limit: MAX_ARTIFACT_BYTES,
+        });
+    }
+    // Serialization does not have the host decoder's nesting limit. Check the
+    // exact payload before constructing any reader or acquisition inputs.
+    KaniFunctionRequest::from_embedded(&payload)
+        .map_err(|_| OracleGenerationError::KaniInputDecoding)?;
+    Ok(payload)
+}
+
 /// Derive the pre-decoded prepared function for one function body through the genuine reader,
 /// acquisition, selection, declaration and prepared-function path, and emit it as literal
 /// descriptors beside the generated body module.
@@ -256,6 +272,7 @@ fn admitted_package(
 pub fn generate_kani_function_harness(
     request: &KaniFunctionRequest,
 ) -> Result<KaniFunctionHarness, OracleGenerationError> {
+    let payload = host_payload(request)?;
     let input_refusal = |cause| OracleGenerationError::KaniInputRefused(Box::new(cause));
     let package = admitted_package(request.read().map_err(input_refusal)?)?;
     let package: &CheckedPackageV2 = &package;
@@ -349,14 +366,6 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
         cancel = cancel_source(resources.cancelled),
     );
 
-    let payload = serde_json::to_string(request)
-        .map_err(|_| OracleGenerationError::KaniInputSerialization)?;
-    if payload.len() > MAX_ARTIFACT_BYTES {
-        return Err(OracleGenerationError::ArtifactTooLarge {
-            bytes: payload.len(),
-            limit: MAX_ARTIFACT_BYTES,
-        });
-    }
     let subject = crate::core::provenance::node_subject(&request.function);
     let lib = crate::core::provenance::with_rust_header(
         format!("{HEADER}{item}{factory}{HOST_DIFFERENTIAL}"),

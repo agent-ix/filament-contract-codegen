@@ -150,6 +150,8 @@ pub enum OracleGenerationError {
     KaniInputRefused(Box<crate::oracle::function::kani_harness::KaniHarnessInputRefusal>),
     /// The Kani-harness inputs could not be serialized into the emitted crate.
     KaniInputSerialization,
+    /// The emitted host decoder cannot read the serialized harness inputs.
+    KaniInputDecoding,
     /// The Kani-harness entry's strict read of the retained package bytes refused them.
     KaniReaderRefused(Box<filament_contract_model::CheckedPackageRefusal>),
     /// The Kani-harness entry's strict read of the retained package bytes hit a caller limit.
