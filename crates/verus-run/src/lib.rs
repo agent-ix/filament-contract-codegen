@@ -644,7 +644,9 @@ fn function_mentions(items: &[syn::Item], selected_function: &str) -> usize {
                 .content
                 .as_ref()
                 .map_or(0, |(_, items)| function_mentions(items, selected_function)),
-            syn::Item::Macro(mac) => token_function_mentions(mac.tokens.clone(), selected_function),
+            syn::Item::Macro(mac) => {
+                token_function_mentions(mac.mac.tokens.clone(), selected_function)
+            }
             _ => 0,
         })
         .sum()
