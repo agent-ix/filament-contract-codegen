@@ -352,9 +352,6 @@ fn execute(
                 reason: "Verus output was unread".into(),
             }),
         },
-        other => Err(VerusRunOutcome::Refused {
-            reason: format!("bounded Verus execution refused: {other:?}"),
-        }),
     }
 }
 
@@ -364,7 +361,16 @@ fn recognized_success(stdout: &[u8], stderr: &[u8]) -> bool {
         String::from_utf8_lossy(stdout),
         String::from_utf8_lossy(stderr)
     );
-    let summaries = text.lines().filter_map(parse_summary).collect::<Vec<_>>();
+    let mut summaries = Vec::new();
+    for line in text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("verification results::"))
+    {
+        let Some(summary) = parse_summary(line) else {
+            return false;
+        };
+        summaries.push(summary);
+    }
     summaries.len() == 1 && summaries[0].0 > 0 && summaries[0].1 == 0
 }
 
