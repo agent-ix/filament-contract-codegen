@@ -36,7 +36,6 @@ pub(super) struct Annotated {
     "FR-059-AC-1",
     "FR-059-AC-2",
     "FR-059-AC-3",
-    "FR-059-AC-5",
     "FSpec-FR-350-AC-7"
 )]
 pub(super) fn annotate(
@@ -279,7 +278,7 @@ fn method_return_type<'a>(implementation: &ItemImpl, method: &'a ImplItemFn) -> 
         .map(|_| ty.as_ref())
 }
 
-#[implements("FR-059-AC-2", "FR-059-AC-3", "FR-059-AC-5", "FSpec-FR-350-AC-8")]
+#[implements("FR-059-AC-2", "FR-059-AC-3", "FSpec-FR-350-AC-8")]
 fn checked_inhabitant(
     root: &Path,
     receiver: &ItemStruct,

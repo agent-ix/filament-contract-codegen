@@ -141,7 +141,7 @@ impl Rules for ChangedRule {
     }
 }
 
-#[trace("FR-059-AC-1", "FR-059-AC-3", "FR-059-AC-5", "FSpec-FR-350-AC-7")]
+#[trace("FR-059-AC-1", "FR-059-AC-3", "FSpec-FR-350-AC-7")]
 #[test]
 #[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
 fn real_verus_rejects_changed_implementations_for_each_supported_rule() {
@@ -193,7 +193,7 @@ fn real_verus_rejects_changed_implementations_for_each_supported_rule() {
     }
 }
 
-#[trace("FR-059-AC-1", "FR-059-AC-3", "FR-059-AC-5", "FSpec-FR-350-AC-7")]
+#[trace("FR-059-AC-1", "FR-059-AC-3", "FSpec-FR-350-AC-7")]
 #[test]
 #[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
 fn real_verus_detects_the_wrong_translation_rules() {
@@ -228,7 +228,7 @@ fn real_verus_detects_the_wrong_translation_rules() {
     println!("And: weakened rule falsely accepted a failing implementation");
 }
 
-#[trace("FR-059-AC-3", "FR-059-AC-5", "FSpec-FR-350-AC-7")]
+#[trace("FR-059-AC-3", "FSpec-FR-350-AC-7")]
 #[test]
 #[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
 fn real_verus_checks_both_entry_endpoints_and_the_independent_exit_range() {
