@@ -106,6 +106,48 @@ fn annotated(body: &str, directory: &Path, rules: &impl Rules) -> VerusArtifact 
     .expect("generate an attributable Verus artifact")
 }
 
+fn annotated_with_precondition(condition: &str, body: &str, directory: &Path) -> VerusArtifact {
+    let root = directory.join("lib.rs");
+    fs::write(&root, implementation(body)).unwrap();
+    let package = preconditioned(condition);
+    let post = occurrence(&package, "VersionAdvances");
+    let post_bindings = bindings(&package, &post);
+    let requires = occurrence(&package, "AttemptPre");
+    let requires_bindings = bindings(&package, &requires);
+    generate_verus_operation_contract(
+        post_request_with_pre(
+            &package,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    )
+    .expect("generate exact selected precondition")
+}
+
+fn caller_at(artifact: &VerusArtifact, value: i64, function: &str) -> String {
+    let addition = format!(
+        "pub mod store {{\n    ::vstd::prelude::verus! {{\n        fn {function}() {{\n            let mut version = Version {{ number: {value}_i64 }};\n            version.attempt_update();\n        }}\n    }}\n"
+    );
+    artifact
+        .rust()
+        .contents
+        .replacen("pub mod store {", &addition, 1)
+}
+
+fn check_precondition(condition: &str, body: &str) -> Verdict {
+    let directory = tempfile::tempdir().unwrap();
+    let artifact = annotated_with_precondition(condition, body, directory.path());
+    verify(
+        directory.path(),
+        &artifact.rust().contents,
+        &artifact.function()[2],
+    )
+}
+
 fn check(body: &str, rules: &impl Rules) -> Verdict {
     let directory = tempfile::tempdir().unwrap();
     let artifact = annotated(body, directory.path(), rules);
@@ -137,6 +179,7 @@ impl Rules for ChangedRule {
             Rule::Field(_) => "0int".to_owned(),
             Rule::EntryRange => exact.replace("1000int", "999int"),
             Rule::ExitRange => exact.replace("1000int", "1001int"),
+            Rule::LessThan => exact.replacen(" < ", " <= ", 1),
         }
     }
 }
@@ -270,5 +313,61 @@ fn real_verus_checks_both_entry_endpoints_and_the_independent_exit_range() {
     );
     println!(
         "Entry narrowing rejected 1000 at the caller. Exit widening falsely accepted 1000 → 1001."
+    );
+}
+
+#[trace("FR-059-AC-7")]
+#[test]
+#[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
+fn real_verus_checks_selected_authored_preconditions_and_callers() {
+    let body = "self.number += 1; true";
+    assert_eq!(
+        check_precondition("self.versionNumber < 1000", body),
+        Verdict::Verified
+    );
+    assert_eq!(
+        check_precondition("self.versionNumber < 1001", body),
+        Verdict::PostconditionRejected
+    );
+    assert_eq!(
+        check_precondition("self.versionNumber < 999", body),
+        Verdict::Verified
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let valid = annotated_with_precondition("self.versionNumber < 1000", body, directory.path());
+    assert_eq!(
+        verify(
+            directory.path(),
+            &caller_at(&valid, 999, "caller_at_999"),
+            "caller_at_999"
+        ),
+        Verdict::Verified
+    );
+    assert_eq!(
+        verify(
+            directory.path(),
+            &caller_at(&valid, 1000, "caller_at_1000"),
+            "caller_at_1000"
+        ),
+        Verdict::PreconditionRejected
+    );
+
+    let narrower = annotated_with_precondition("self.versionNumber < 999", body, directory.path());
+    assert_eq!(
+        verify(
+            directory.path(),
+            &caller_at(&narrower, 998, "narrow_caller_at_998"),
+            "narrow_caller_at_998"
+        ),
+        Verdict::Verified
+    );
+    assert_eq!(
+        verify(
+            directory.path(),
+            &caller_at(&narrower, 999, "narrow_caller_at_999"),
+            "narrow_caller_at_999"
+        ),
+        Verdict::PreconditionRejected
     );
 }

@@ -6,6 +6,7 @@ use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_foundation::{Code, SourceIdentity};
 use fsl_semantics::check::PackageDeclarations;
 use ix_trace_rs::trace;
+use sha2::Digest;
 
 use super::*;
 
@@ -25,7 +26,39 @@ const CLAUSE: &str =
                      (not result implies self.versionNumber = pre(self.versionNumber))";
 const DECOY: &str = "mod unrelated { pub fn attempt_update() -> bool { true } }";
 
+// Captured by the Rust test harness from generator head 280f9d325cf7d3fd742776138301a0bbe6e82516.
+// Input: MODEL_PATH, `unit(CLAUSE, RELATION)`, `VersionAdvances`, no selected precondition,
+// and `implementation("self.number += 1; true")`. SHA-256: 6e92d881f365e12bf472c5d2066bc4472ef2707c8c5fa8591d77c72781319b7d.
+const PARENT_NO_PRE_ARTIFACT: &str = include_str!("tests/fixtures/parent-280f9d32-no-pre.rs");
+const PARENT_NO_PRE_ARTIFACT_SHA256: &str =
+    "6e92d881f365e12bf472c5d2066bc4472ef2707c8c5fa8591d77c72781319b7d";
+
 fn unit(post: &str, relation: &str) -> String {
+    unit_with_precondition(post, None, relation)
+}
+
+fn unit_with_precondition(post: &str, precondition: Option<&str>, relation: &str) -> String {
+    let precondition = precondition
+        .map(|condition| {
+            format!(
+                "pre AttemptPre using v on Config::ConfigVersion::attemptUpdate {{ {condition} }}\n"
+            )
+        })
+        .unwrap_or_default();
+    unit_with_preamble(post, &precondition, relation)
+}
+
+fn unit_with_precondition_target(
+    post: &str,
+    condition: &str,
+    target: &str,
+    relation: &str,
+) -> String {
+    let precondition = format!("pre AttemptPre using v on {target} {{ {condition} }}\n");
+    unit_with_preamble(post, &precondition, relation)
+}
+
+fn unit_with_preamble(post: &str, precondition: &str, relation: &str) -> String {
     format!(
         r#"language "ix:native" edition "1-draft";
 profile v = "filament.model.complete/v1";
@@ -34,7 +67,7 @@ invariant ParentOrder using v on Config::ConfigVersion at current {{
     present(self.parent) implies deref(value(self.parent)).versionNumber < self.versionNumber
 }}
 invariant NoCycle using v on Config::ConfigVersion at current {{ not reaches(self, self, parent) }}
-post VersionAdvances using v on Config::ConfigVersion::attemptUpdate {{ {post} }}
+{precondition}post VersionAdvances using v on Config::ConfigVersion::attemptUpdate {{ {post} }}
 function sameIdentity using v(a: Config::ConfigVersion, b: Config::ConfigVersion): Boolean pure {{ a = b }}
 function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versionNumber + 1 }}
 {relation}"#
@@ -42,13 +75,34 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
 }
 
 fn package_from(source: &str) -> CheckedPackage {
-    let model =
-        filament_specification::published_file(MODEL_PATH).expect("published ConfigVersion model");
-    let packages = fsl_model_intake::package_input([model]).expect("model package intake");
-    let parsed = fsl_cst::parse(
-        &fsl_cst::ParserContext::new(),
+    package_from_identity(
+        source,
         SourceIdentity::new("codegen", "verus-config-version"),
         "config-version.native",
+    )
+}
+
+fn package_from_identity(source: &str, identity: SourceIdentity, path: &str) -> CheckedPackage {
+    package_from_identity_with_models(source, identity, path, &[])
+}
+
+fn package_from_identity_with_models(
+    source: &str,
+    identity: SourceIdentity,
+    path: &str,
+    additional_models: &[&str],
+) -> CheckedPackage {
+    let mut models =
+        vec![filament_specification::published_file(MODEL_PATH)
+            .expect("published ConfigVersion model")];
+    models.extend(additional_models.iter().map(|model| {
+        filament_specification::published_file(model).expect("published secondary model")
+    }));
+    let packages = fsl_model_intake::package_input(models).expect("model package intake");
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        identity,
+        path,
         source.as_bytes(),
         fsl_cst::SyntaxLimits::default(),
     )
@@ -85,6 +139,95 @@ fn package_from(source: &str) -> CheckedPackage {
 fn fixture() -> &'static CheckedPackage {
     static PACKAGE: OnceLock<CheckedPackage> = OnceLock::new();
     PACKAGE.get_or_init(|| package_from(&unit(CLAUSE, RELATION)))
+}
+
+fn preconditioned(condition: &str) -> CheckedPackage {
+    package_from(&unit_with_precondition(CLAUSE, Some(condition), RELATION))
+}
+
+fn same_context_different_operation_preconditioned() -> (CheckedPackage, usize) {
+    // Derived from the published ConfigVersion SemanticIR by adding a second
+    // Boolean-returning operation; both source operations map to one Rust target.
+    let mut model: serde_json::Value = serde_json::from_slice(
+        filament_specification::published_file(MODEL_PATH).expect("published ConfigVersion model"),
+    )
+    .expect("published ConfigVersion SemanticIR");
+    let config = model["types"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["identity"] == "ix://example/config-version/ConfigVersion")
+        .expect("ConfigVersion type");
+    let operations = config["operations"].as_array_mut().unwrap();
+    let mut alternate = operations[0].clone();
+    alternate["identity"] = serde_json::Value::String(
+        "ix://example/config-version/ConfigVersion/alternateUpdate".to_owned(),
+    );
+    alternate["name"] = serde_json::Value::String("alternateUpdate".to_owned());
+    operations.push(alternate);
+    let model_bytes = serde_json::to_vec(&model).expect("derived test SemanticIR");
+
+    let source = format!(
+        r#"
+language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+model Config = "example/config-version";
+invariant ParentOrder using v on Config::ConfigVersion at current {{
+    present(self.parent) implies deref(value(self.parent)).versionNumber < self.versionNumber
+}}
+invariant NoCycle using v on Config::ConfigVersion at current {{ not reaches(self, self, parent) }}
+pre AttemptPre using v on Config::ConfigVersion::alternateUpdate {{ self.versionNumber < 1000 }}
+post VersionAdvances using v on Config::ConfigVersion::attemptUpdate {{ {CLAUSE} }}
+function sameIdentity using v(a: Config::ConfigVersion, b: Config::ConfigVersion): Boolean pure {{ a = b }}
+function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versionNumber + 1 }}
+{}    operation Config::ConfigVersion::alternateUpdate to "store::Version::attempt_update" receiver "self" ();
+}}
+"#,
+        RELATION
+            .trim_end()
+            .strip_suffix('}')
+            .expect("abstraction relation closes"),
+    );
+    let pre_start = source
+        .find("pre AttemptPre")
+        .expect("selected precondition source");
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        SourceIdentity::new("codegen", "verus-same-context-different-operation"),
+        "same-context-different-operation.native",
+        source.as_bytes(),
+        fsl_cst::SyntaxLimits::default(),
+    )
+    .expect("parse same-context operation fixture");
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let built = fsl_forms::build_unit(&parsed).expect("build same-context operation fixture");
+    let packages = fsl_model_intake::package_input([model_bytes.as_slice()])
+        .expect("admit derived ConfigVersion SemanticIR");
+    let models = fsl_semantics::model::intake::admit_unit(
+        &built.selections().models,
+        &packages,
+        fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+    )
+    .expect("admit derived ConfigVersion model selection");
+    let graph = PackageDeclarations::assemble(
+        parsed.source().reference().clone(),
+        "verus-config-version-operation-control".to_owned(),
+        built,
+        models,
+        Vec::new(),
+    )
+    .expect("assemble same-context operation fixture")
+    .check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &fsl_eval::value::S6aRewardEvaluator,
+    )
+    .expect("check same-context operation fixture");
+    (CheckedPackage::link(graph), pre_start)
 }
 
 fn occurrence(package: &CheckedPackage, name: &str) -> OccurrenceKey {
@@ -127,6 +270,8 @@ struct Allowance {
     deny: Option<Denial>,
     remaining: u128,
     denied: Option<(Denial, NativeJoinChargeKind, u128, SourceUseLocus)>,
+    deny_at_charge: Option<usize>,
+    charge_count: usize,
 }
 
 impl Allowance {
@@ -135,7 +280,15 @@ impl Allowance {
             deny,
             remaining: 10_000,
             denied: None,
+            deny_at_charge: None,
+            charge_count: 0,
         }
+    }
+
+    fn denying_at(charge: usize) -> Self {
+        let mut allowance = Self::new(None);
+        allowance.deny_at_charge = Some(charge);
+        allowance
     }
 }
 
@@ -152,11 +305,16 @@ impl SourceUseBudget for Allowance {
             self.denied.is_none(),
             "advanced beyond the original budget denial"
         );
-        let refusal = match (self.deny, locus) {
-            (Some(Denial::Setup), SourceUseLocus::Root(_)) => Some(Denial::Setup),
-            (Some(Denial::Traversal), SourceUseLocus::Record(_)) => Some(Denial::Traversal),
-            _ if amount > self.remaining => Some(Denial::Limit),
-            _ => None,
+        self.charge_count += 1;
+        let refusal = if self.deny_at_charge == Some(self.charge_count) {
+            Some(Denial::Limit)
+        } else {
+            match (self.deny, locus) {
+                (Some(Denial::Setup), SourceUseLocus::Root(_)) => Some(Denial::Setup),
+                (Some(Denial::Traversal), SourceUseLocus::Record(_)) => Some(Denial::Traversal),
+                _ if amount > self.remaining => Some(Denial::Limit),
+                _ => None,
+            }
         };
         if let Some(cause) = refusal {
             self.denied = Some((cause, kind, amount, locus));
@@ -177,6 +335,27 @@ fn post_request<'a>(
         package,
         occurrence,
         emission: VerusEmissionKind::Postcondition { bindings },
+        requires: None,
+        library_root: root,
+    }
+}
+
+fn post_request_with_pre<'a>(
+    package: &'a CheckedPackage,
+    occurrence: &'a OccurrenceKey,
+    bindings: &'a BoundItem,
+    precondition: &'a OccurrenceKey,
+    precondition_bindings: &'a BoundItem,
+    root: &'a Path,
+) -> VerusGenerationRequest<'a> {
+    VerusGenerationRequest {
+        package,
+        occurrence,
+        emission: VerusEmissionKind::Postcondition { bindings },
+        requires: Some(VerusPreconditionSelection {
+            occurrence: precondition,
+            bindings: precondition_bindings,
+        }),
         library_root: root,
     }
 }
@@ -253,6 +432,293 @@ fn emits_only_the_selected_postcondition_on_the_original_body() {
     assert!(rust.contains(&format!("requires (0int <= {entry} && {entry} <= 1000int)")));
     assert!(rust.contains(&format!("ensures (0int <= {exit} && {exit} <= 1000int)")));
     assert_eq!(rust.matches("ensures ").count(), 1);
+}
+
+#[trace("FR-059-AC-7")]
+#[test]
+fn emits_only_an_explicit_checked_precondition_and_preserves_the_no_pre_baseline() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("self.number += 1; true")).unwrap();
+
+    let no_pre_package = package_from(&unit(CLAUSE, RELATION));
+    let post = occurrence(&no_pre_package, "VersionAdvances");
+    let post_bindings = bindings(&no_pre_package, &post);
+    let no_pre = generate_verus_operation_contract(
+        post_request(&no_pre_package, &post, &post_bindings, &root),
+        &mut Allowance::new(None),
+    )
+    .expect("None does not synthesize an authored precondition");
+    assert_eq!(
+        format!(
+            "{:x}",
+            sha2::Sha256::digest(PARENT_NO_PRE_ARTIFACT.as_bytes())
+        ),
+        PARENT_NO_PRE_ARTIFACT_SHA256
+    );
+    assert_eq!(
+        no_pre.rust().contents.as_bytes(),
+        PARENT_NO_PRE_ARTIFACT.as_bytes()
+    );
+    assert_eq!(no_pre.requires_occurrence(), None);
+    assert_eq!(no_pre.rust().contents.matches("requires ").count(), 1);
+    assert!(!no_pre.rust().contents.contains("requires true"));
+
+    let wrong_kind = occurrence(&no_pre_package, "ParentOrder");
+    let wrong_bindings = bindings(&no_pre_package, &wrong_kind);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &no_pre_package,
+            &post,
+            &post_bindings,
+            &wrong_kind,
+            &wrong_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert_eq!(refusal.form(), Some("precondition"));
+    assert_eq!(refusal.reason(), Some("unsupported-clause"));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::Precondition { occurrence, locus, .. }
+            if occurrence == wrong_kind
+                && locus.start() as usize > unit(CLAUSE, RELATION)
+                    .find("invariant ParentOrder").unwrap()
+    ));
+
+    let package = preconditioned("self.versionNumber < 1000");
+    let post = occurrence(&package, "VersionAdvances");
+    let post_bindings = bindings(&package, &post);
+    let requires = occurrence(&package, "AttemptPre");
+    let requires_bindings = bindings(&package, &requires);
+    let artifact = generate_verus_operation_contract(
+        post_request_with_pre(
+            &package,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    )
+    .expect("the explicit checked precondition is owner-bound");
+    let source = &artifact.rust().contents;
+    assert_eq!(artifact.requires_occurrence(), Some(&requires));
+    assert_eq!(source.matches("requires ").count(), 1);
+    assert!(source.contains("requires (0int <= "));
+    assert!(
+        source.contains("((::vstd::prelude::old(self).number as ::vstd::prelude::int) < 1000int),")
+    );
+    assert!(!source.contains("requires true"));
+
+    let zero = preconditioned("self.versionNumber < 0");
+    let post = occurrence(&zero, "VersionAdvances");
+    let post_bindings = bindings(&zero, &post);
+    let requires = occurrence(&zero, "AttemptPre");
+    let requires_bindings = bindings(&zero, &requires);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &zero,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::Precondition {
+            occurrence,
+            reason: UnsupportedPrecondition::ReceiverInhabitant,
+            locus,
+        } if occurrence == requires
+            && locus.start() as usize > unit_with_precondition(CLAUSE, Some("self.versionNumber < 0"), RELATION)
+                .find("pre AttemptPre").unwrap()
+    ));
+
+    let composed = preconditioned("self.versionNumber + 1 < 1");
+    let post = occurrence(&composed, "VersionAdvances");
+    let post_bindings = bindings(&composed, &post);
+    let requires = occurrence(&composed, "AttemptPre");
+    let requires_bindings = bindings(&composed, &requires);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &composed,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert_eq!(refusal.form(), Some("precondition"));
+    assert_eq!(refusal.reason(), Some("unsupported-term"));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::Precondition { occurrence, locus, .. }
+            if occurrence == requires
+                && locus.start() as usize > unit_with_precondition(CLAUSE, Some("self.versionNumber + 1 < 1"), RELATION)
+                    .find("pre AttemptPre").unwrap()
+    ));
+}
+
+#[trace("FR-059-AC-7")]
+#[test]
+fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("self.number += 1; true")).unwrap();
+
+    let current = preconditioned("self.versionNumber < 1000");
+    let post = occurrence(&current, "VersionAdvances");
+    let post_bindings = bindings(&current, &post);
+    let other_owner = package_from_identity(
+        &unit_with_precondition(CLAUSE, Some("self.versionNumber < 999"), RELATION),
+        SourceIdentity::new("codegen", "verus-config-version-foreign"),
+        "foreign-config-version.native",
+    );
+    let foreign_pre = occurrence(&other_owner, "AttemptPre");
+    let foreign_bindings = bindings(&other_owner, &foreign_pre);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &current,
+            &post,
+            &post_bindings,
+            &foreign_pre,
+            &foreign_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::PreconditionUnknownOccurrence { occurrence }
+            if occurrence == foreign_pre
+    ));
+
+    let relation_other_context = format!(
+        "{} type Other::Counter to \"store::Version\" {{ value to \"number\"; }}; population Other::counters to \"store::history\"; operation Other::Counter::double to \"store::Version::other_double\" receiver \"self\" (); }}",
+        RELATION.trim_end().strip_suffix('}').unwrap()
+    );
+    let source_other_context = unit_with_precondition_target(
+        CLAUSE,
+        "self.value < 20",
+        "Other::Counter::double",
+        &relation_other_context,
+    )
+    .replace(
+        "model Config = \"example/config-version\";",
+        "model Config = \"example/config-version\";\nmodel Other = \"example/plan-counter\";",
+    );
+    let other_context = package_from_identity_with_models(
+        &source_other_context,
+        SourceIdentity::new("codegen", "verus-other-context"),
+        "other-context.native",
+        &["proposals/planning-v1/fixtures/counter/model.semantic-ir.json"],
+    );
+    let post = occurrence(&other_context, "VersionAdvances");
+    let post_bindings = bindings(&other_context, &post);
+    let pre = occurrence(&other_context, "AttemptPre");
+    let pre_bindings = bindings(&other_context, &pre);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &other_context,
+            &post,
+            &post_bindings,
+            &pre,
+            &pre_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::PreconditionBindingMismatch { occurrence, locus }
+            if occurrence == pre
+                && locus.start() as usize > source_other_context.find("pre AttemptPre").unwrap()
+    ));
+
+    let current_post = occurrence(&current, "VersionAdvances");
+    let current_post_bindings = bindings(&current, &current_post);
+    let current_pre = occurrence(&current, "AttemptPre");
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &current,
+            &current_post,
+            &current_post_bindings,
+            &current_pre,
+            &foreign_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert_eq!(refusal.form(), Some("precondition"));
+
+    let mut incomplete = bindings(&current, &current_pre);
+    assert!(incomplete.bindings.len() > 1);
+    incomplete.bindings.pop();
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &current,
+            &current_post,
+            &current_post_bindings,
+            &current_pre,
+            &incomplete,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::PreconditionBindingMismatch { occurrence, locus }
+            if occurrence == current_pre && locus.start() as usize > unit_with_precondition(CLAUSE, Some("self.versionNumber < 1000"), RELATION)
+                .find("pre AttemptPre").unwrap()
+    ));
+}
+
+#[trace("FR-059-AC-7")]
+#[test]
+fn rejects_same_context_different_operation_precondition() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("self.number += 1; true")).unwrap();
+    let (package, pre_start) = same_context_different_operation_preconditioned();
+    let post = occurrence(&package, "VersionAdvances");
+    let precondition = occurrence(&package, "AttemptPre");
+    let post_clause = package.checked().state_clause("VersionAdvances").unwrap();
+    let pre_clause = package.checked().state_clause("AttemptPre").unwrap();
+    assert_eq!(pre_clause.context(), post_clause.context());
+    assert_ne!(pre_clause.operation(), post_clause.operation());
+
+    let post_bindings = bindings(&package, &post);
+    let pre_bindings = bindings(&package, &precondition);
+    generate_verus_operation_contract(
+        post_request(&package, &post, &post_bindings, &root),
+        &mut Allowance::new(None),
+    )
+    .expect("the same checked postcondition is admissible without a selected precondition");
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &package,
+            &post,
+            &post_bindings,
+            &precondition,
+            &pre_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::PreconditionBindingMismatch { occurrence, locus }
+            if occurrence == precondition
+                && locus.start() as usize > pre_start
+    ));
 }
 
 #[trace("FR-059-AC-2", "FSpec-FR-353-AC-6", "FSpec-FR-350-AC-8")]
@@ -342,6 +808,7 @@ fn loop_refusal_uses_the_separate_frame_without_opening_rust() {
             emission: VerusEmissionKind::RustLoopInvariant {
                 method_occurrence: &method,
             },
+            requires: None,
             library_root: &directory.path().join("absent.rs"),
         },
         &mut allowance,
@@ -370,7 +837,7 @@ fn original_source_use_budget_stops_setup_and_traversal() {
             &mut allowance,
         )
         .expect_err("original allowance must stop source projection before Rust reads");
-        let VerusGenerationRefusal::SourceUse { refusal, locus } = refusal else {
+        let VerusGenerationRefusal::SourceUse { refusal, locus, .. } = refusal else {
             panic!("{refusal:?}")
         };
         assert_eq!(
@@ -389,6 +856,68 @@ fn original_source_use_budget_stops_setup_and_traversal() {
             Some((denied.cause, denied.kind, denied.amount, denied.locus))
         );
     }
+}
+
+#[trace("FR-059-AC-7")]
+#[test]
+fn selected_precondition_uses_the_original_budget_after_the_postcondition() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("false")).unwrap();
+    let package = preconditioned("self.versionNumber < 1000");
+    let post = occurrence(&package, "VersionAdvances");
+    let post_bindings = bindings(&package, &post);
+    let requires = occurrence(&package, "AttemptPre");
+    let requires_bindings = bindings(&package, &requires);
+
+    let mut post_only_budget = Allowance::new(None);
+    generate_verus_operation_contract(
+        post_request(&package, &post, &post_bindings, &root),
+        &mut post_only_budget,
+    )
+    .expect("the postcondition traversal completes");
+    let post_charges = post_only_budget.charge_count;
+
+    let mut allowance = Allowance::denying_at(post_charges + 1);
+    let refusal = generate_verus_operation_contract(
+        post_request_with_pre(
+            &package,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut allowance,
+    )
+    .expect_err("the same original allowance stops the selected precondition traversal");
+    let VerusGenerationRefusal::SourceUse {
+        occurrence,
+        form,
+        refusal,
+        locus,
+    } = refusal
+    else {
+        panic!("{refusal:?}")
+    };
+    assert_eq!(occurrence, requires);
+    assert_eq!(form, "precondition");
+    assert_eq!(
+        locus,
+        package
+            .checker_record()
+            .occurrence_region(requires.node().clone(), requires.origin())
+            .unwrap()
+    );
+    let SourceUseRefusal::Budget(denied) = *refusal else {
+        panic!("{refusal:?}")
+    };
+    assert_eq!(denied.cause, Denial::Limit);
+    assert_eq!(allowance.charge_count, post_charges + 1);
+    assert_eq!(
+        allowance.denied,
+        Some((denied.cause, denied.kind, denied.amount, denied.locus))
+    );
 }
 
 #[trace("FR-059-AC-1", "FR-059-AC-2")]

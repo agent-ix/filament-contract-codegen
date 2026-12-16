@@ -36,6 +36,7 @@ pub(super) struct Annotated {
     "FR-059-AC-1",
     "FR-059-AC-2",
     "FR-059-AC-3",
+    "FR-059-AC-7",
     "FSpec-FR-350-AC-7"
 )]
 pub(super) fn annotate(
@@ -44,6 +45,7 @@ pub(super) fn annotate(
     object: &ObjectBinding,
     field: &lower::Field<'_>,
     condition: &str,
+    authored_precondition: Option<&str>,
     locus: &SourceRegion,
     rules: &impl Rules,
 ) -> Result<Annotated, VerusItemRefusal> {
@@ -85,8 +87,12 @@ pub(super) fn annotate(
     let entry = rules.apply(Rule::EntryRange, membership(&entry, representation));
     let exit = rules.apply(Rule::ExitRange, membership(&exit, representation));
     let original_body = method.block.span().byte_range();
-    let specifications =
-        format!("\n        requires {entry},\n        ensures {exit}, {condition},\n    ");
+    let authored_requires = authored_precondition
+        .map(|condition| format!("        {condition},\n"))
+        .unwrap_or_default();
+    let specifications = format!(
+        "\n        requires {entry},\n{authored_requires}        ensures {exit}, {condition},\n    "
+    );
     let return_binding = format!("({}: bool)", lower::RESULT);
     let (contents, generated_body) = splice(
         &source,

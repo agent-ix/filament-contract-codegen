@@ -7,6 +7,7 @@ use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::{source::provenance::SourceRegion, Code};
 use fsl_package::ExportRefusal;
 use fsl_semantics::check::{SourceUseLocus, SourceUseRefusal};
+use ix_trace_rs::implements;
 
 /// The original budget denial and exact attempted owner charge.
 #[derive(Debug)]
@@ -24,6 +25,8 @@ pub enum VerusGenerationRefusal<E> {
     Item(Box<VerusItemRefusal>),
     #[error("the selected checked occurrence's source-use projection failed")]
     SourceUse {
+        occurrence: OccurrenceKey,
+        form: &'static str,
         refusal: Box<SourceUseRefusal<SourceUseDenial<E>>>,
         locus: SourceRegion,
     },
@@ -44,6 +47,21 @@ pub enum UnsupportedPostcondition {
     InexactIntegerRepresentation,
     ReceiverInhabitant,
     RustStorage,
+}
+
+/// The exact typed precondition shape or inhabited-entry proof that prevented generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnsupportedPrecondition {
+    /// The selected occurrence is not a supported operation precondition.
+    Clause,
+    /// The checked term is outside the supported field comparison form.
+    Term,
+    /// The checked field observation does not agree with the pre-state.
+    Observation,
+    /// The integer domain or projection cannot be represented exactly.
+    InexactIntegerRepresentation,
+    /// The retained zero-valued receiver does not satisfy this precondition.
+    ReceiverInhabitant,
 }
 
 /// The exact shape or input that prevented generation.
@@ -77,6 +95,27 @@ pub enum VerusItemRefusal {
         reason: UnsupportedPostcondition,
         locus: SourceRegion,
     },
+    #[error("unsupported selected precondition {occurrence:?}: {reason:?}")]
+    Precondition {
+        occurrence: OccurrenceKey,
+        reason: UnsupportedPrecondition,
+        locus: SourceRegion,
+    },
+    #[error("the selected precondition binding differs from its original owner export")]
+    PreconditionBindingMismatch {
+        occurrence: OccurrenceKey,
+        locus: SourceRegion,
+    },
+    #[error("the selected precondition occurrence is absent from the checked owner")]
+    PreconditionUnknownOccurrence { occurrence: OccurrenceKey },
+    #[error("the selected precondition has no source locus")]
+    PreconditionMissingLocus { occurrence: OccurrenceKey },
+    #[error("the checked owner refused the selected precondition binding export")]
+    PreconditionExport {
+        occurrence: OccurrenceKey,
+        refusal: ExportRefusal,
+        locus: SourceRegion,
+    },
     #[error("Rust loop addressing is outside the supported annotation slice")]
     RustLoopInvariant { locus: SourceRegion },
     #[error("the selected source {path:?} could not be read")]
@@ -91,6 +130,7 @@ pub enum VerusItemRefusal {
 
 impl VerusItemRefusal {
     /// Diagnostic code from the owning vocabulary.
+    #[implements("FR-059-AC-7")]
     pub fn code(&self) -> Code {
         match self {
             Self::Export { refusal, .. } => refusal.code(),
@@ -98,9 +138,13 @@ impl VerusItemRefusal {
             Self::BindingMismatch { .. } | Self::InvalidRustBinding { .. } => {
                 Code::InvalidModelBinding
             }
-            Self::Postcondition { .. } | Self::RustLoopInvariant { .. } => {
-                Code::UnsupportedProjection
-            }
+            Self::PreconditionBindingMismatch { .. } => Code::InvalidModelBinding,
+            Self::PreconditionUnknownOccurrence { .. } => Code::MissingDeclaration,
+            Self::PreconditionMissingLocus { .. } => Code::InvalidSourceMap,
+            Self::PreconditionExport { refusal, .. } => refusal.code(),
+            Self::Postcondition { .. }
+            | Self::Precondition { .. }
+            | Self::RustLoopInvariant { .. } => Code::UnsupportedProjection,
             Self::SourceRead { .. } => Code::IoError,
             Self::SourceTooLarge { .. } => Code::ResourceExhausted,
             Self::MissingLocus => Code::InvalidSourceMap,
@@ -118,18 +162,34 @@ impl VerusItemRefusal {
     }
 
     /// The local emission form for an unsupported projection.
+    #[implements("FR-059-AC-7")]
     pub fn form(&self) -> Option<&'static str> {
         match self {
             Self::Postcondition { .. } => Some("postcondition"),
+            Self::Precondition { .. }
+            | Self::PreconditionBindingMismatch { .. }
+            | Self::PreconditionUnknownOccurrence { .. }
+            | Self::PreconditionMissingLocus { .. }
+            | Self::PreconditionExport { .. } => Some("precondition"),
             Self::RustLoopInvariant { .. } => Some("loop-invariant"),
             _ => None,
         }
     }
 
     /// A stable reason within an unsupported annotation form.
+    #[implements("FR-059-AC-7")]
     pub fn reason(&self) -> Option<&'static str> {
         match self {
             Self::RustLoopInvariant { .. } => Some("rust-loop-addressing"),
+            Self::Precondition { reason, .. } => Some(match reason {
+                UnsupportedPrecondition::Clause => "unsupported-clause",
+                UnsupportedPrecondition::Term => "unsupported-term",
+                UnsupportedPrecondition::Observation => "unsupported-observation",
+                UnsupportedPrecondition::InexactIntegerRepresentation => {
+                    "inexact-integer-representation"
+                }
+                UnsupportedPrecondition::ReceiverInhabitant => "receiver-inhabitant",
+            }),
             Self::Postcondition { reason, .. } => Some(match reason {
                 UnsupportedPostcondition::Clause => "unsupported-clause",
                 UnsupportedPostcondition::Term => "unsupported-term",

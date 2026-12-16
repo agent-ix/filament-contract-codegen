@@ -36,7 +36,9 @@ linked Verus provider, Codegen SHALL emit its selected postcondition on the
 bound Rust function and return evidence attributable to verifying that function.
 The first delivery covers the receiver-local `VersionAdvances` postcondition
 on `store::Version::attempt_update`. The proof's subject is that function and
-that clause under the recorded representation domain.
+that clause under the recorded representation domain. The local generator
+also accepts one explicitly selected checked operation precondition as an
+authored method `requires`.
 
 ## Inputs
 
@@ -51,7 +53,9 @@ that clause under the recorded representation domain.
   caller deadline, cancellation and bounded process limits.
 - For the local generation entry only, the typed `VerusEmissionKind` selection
   and checked occurrence, with the bound Rust function identified separately
-  for `RustLoopInvariant`.
+  for `RustLoopInvariant`. A `Postcondition` selection may also carry one
+  optional checked operation-precondition occurrence and its full
+  occurrence-bound owner export.
 
 ## Outputs
 
@@ -121,6 +125,43 @@ native route only supplies `Postcondition`. An authored state invariant
 does not itself designate a Rust loop, and native prove has no loop
 annotation selection.
 
+### Explicit authored operation precondition
+
+For local `Postcondition` generation, the caller may explicitly select one
+checked operation precondition by its occurrence and supply that occurrence's
+full owner-exported binding projection. The generator SHALL resolve the
+occurrence from the same original checked package as the selected
+postcondition, require `Precondition` kind, and require equal effective
+context and exact operation identity. It SHALL freshly export and compare the
+precondition's complete binding projection, consume only that export, and
+retain the precondition occurrence with the artifact. It SHALL charge source
+use setup and every location advance for both selected occurrences to the
+same original `SourceUseBudget`, visiting the postcondition before the
+precondition. The first source-use refusal SHALL retain its original cause
+and locus; no traversal resumes after a refusal, and either occurrence's
+failure produces no artifact. The precondition's selected field read SHALL
+be associated with its exact checked query and referring locus. A missing,
+mismatched or stale precondition produces a typed item-local refusal and no
+artifact.
+
+The selected precondition is an authored method `requires` clause. It is
+separate from the representation premise below and SHALL be emitted exactly
+from the selected checked body. With no selected precondition, generation
+emits no authored `requires` clause. The generator SHALL NOT discover,
+select, assume or omit a precondition by name or by scanning for clauses that
+share a method; it SHALL NOT substitute a synthesized restriction for the
+selected body. This slice supports only a checked integer field read compared
+with an exact integer literal by `<`. The field must be the receiver's
+checked pre-state field, projected through its full owner binding. Other
+operators, operands, aliases, fields or observations receive a typed,
+source-located refusal naming the precondition occurrence and form; a
+precondition refusal SHALL NOT be reported as a postcondition refusal.
+The existing concrete receiver inhabitant at model value `0` SHALL satisfy
+the complete generated entry premise, including any selected authored
+precondition. If it does not, generation SHALL return a typed refusal at the
+precondition occurrence and produce no artifact; it SHALL NOT assume
+satisfiability or invoke a general evaluator or solver.
+
 ### Integer representation and emitted clauses
 
 For the first subject, bind `self.versionNumber` to `self.number`. Verify
@@ -133,13 +174,15 @@ at that projection's checked field-read locus, with form `postcondition`
 and reason `inexact-integer-representation`. An
 intersection, truncation or clamping is not a bound.
 
-The selected authored clause is an `ensures`. Since `i64` by itself permits
-states outside the model domain, the generator SHALL emit a distinct
-representation `requires` over the exact admitted model entry interval. A
-bound already established by the representation needs no additional assumption.
-Codegen SHALL retain the entry range as a representation premise in the
-artifact's evidence. An unselected model precondition, an assumed post-state
-bound and a narrower premise such as `number <= 999` are forbidden.
+The selected authored postcondition is an `ensures`. Since `i64` by itself
+permits states outside the model domain, the generator SHALL emit a distinct
+representation `requires` over the exact admitted model entry interval. If
+the caller selected an authored precondition, its exact `requires` is emitted
+as a separate conjunct with that representation premise. A bound already
+established by the representation needs no additional assumption. Codegen
+SHALL retain the entry range as a representation premise in the artifact's
+evidence. An unselected model precondition, an assumed post-state bound and a
+narrower representation premise such as `number <= 999` are forbidden.
 
 The first slice establishes satisfiability with the concrete entry
 `store::Version { number: 0_i64 }`. The generator SHALL check that this is
@@ -152,8 +195,10 @@ checks the postcondition over the entire admitted domain. This evidence is
 separate from the FR-331 Verus basis.
 
 Write the postcondition against three observations: `p` is the field at entry,
-`q` the field at exit and `r` the Boolean return. The entry premise is
-`0 <= p && p <= 1000`. The emitted postcondition is semantically equivalent to
+`q` the field at exit and `r` the Boolean return. The representation entry
+premise is `0 <= p && p <= 1000`. Any selected authored precondition is
+emitted separately from that premise. The emitted postcondition is
+semantically equivalent to
 `0 <= q && q <= 1000 && (r ==> q == p + 1) && (!r ==> q == p)`, with
 the exit projection's range a checked obligation. The renderer SHALL take the
 typed clause, field selection and bounds from the admitted input. It SHALL
@@ -232,8 +277,10 @@ remains open for this delivery.
 | FR-059-AC-4 | A local `RustLoopInvariant` request with the checked `ParentOrder` invariant and bound `store::Version::attempt_update` returns item-local `unsupported_projection`/`unsupported-requested-capability`, `loop-invariant`, `rust-loop-addressing` at the invariant locus, before loop lookup. It produces no artifact and leaves an independent `Postcondition` request's artifact unchanged. | Test |
 | FR-059-AC-5 | The closed Verus adapter route verifies the selected false-returning unchanged body, records `store::Version { number: 0_i64 }` satisfying the complete generated entry premise, and hands typed evidence via Driver to FSL for FR-331 `proved`, `uncertified`. A mutant returning `true` with the field unchanged yields `inconclusive`/`verus-obligation-unproved` without a replayed counterexample. This evidence and basis contain no Kani cover result. | Test |
 | FR-059-AC-6 | Separate controls for either probe's missing verifier or matching compiler, error or own bound exhaustion, and pre-run version mismatch settle `unsupported` with `unsupported_projection`/`tool-unavailable`. The mismatch retains the exact expected and observed versions. Tool loss after passing the pre-run probe settles `failed` with the same cause. Verification limit stops settle `incomplete` with their original causes. Each retains the artifact and supported disposition with no fallback, basis or counterexample. A swapped occurrence, changed target or artifact, zero verified functions, ambiguous attribution and malformed or truncated evidence give no successful proof. | Test |
+| FR-059-AC-7 | Local `Postcondition` generation with no selected precondition emits no authored `requires` and retains the existing representation premise and byte-identical no-pre artifact. A selected checked precondition is accepted only when its occurrence and fresh full binding export belong to the same checked owner, context and exact operation as the selected postcondition; its source uses are charged to the original budget and its occurrence is retained. The supported `self.versionNumber < n` form emits that exact authored entry predicate separately from the exact `[0, 1000]` representation premise, and the existing zero receiver satisfies the complete premise. A selected `< 0` precondition produces a located typed refusal with no artifact, since the zero receiver does not satisfy it. With `< 1000`, real Verus verifies an unconditional increment body, a caller at `999` verifies and a caller at `1000` fails specifically at the authored precondition. Changing only the authored condition to `< 1001` admits `1000` and real Verus rejects the resulting `1001` exit as a failed postcondition. With `< 999`, a caller at `998` verifies and a caller at `999` fails at the authored precondition. Other term forms and mismatched occurrences/bindings receive located typed refusals with no artifact. | Test |
 
 ## Dependencies
 
 - FSpec [FR-350](ix://agent-ix/filament-specification/FR-350) and [TC-267](ix://agent-ix/filament-specification/TC-267) own the first case's conformance and open replay requirement.
 - [TC-037](../matrix/TC-037-backend-adapter-contract.md) records the Codegen adapter and evidence controls.
+- [TC-038](../matrix/TC-038-linked-verus-operation-preconditions.md) records local selected-precondition generation and installed-Verus controls.
