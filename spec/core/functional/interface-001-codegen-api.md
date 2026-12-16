@@ -226,9 +226,9 @@ operations:
     semantics: function-application oracles over the declared functions selected from one admitted FR-330 package, plus a typed claim map; exact request-position accounting is checked before generation, per-item problems are refusals, and only a whole-generation failure is an error (FR-021, FR-039)
   - name: generate_verus_operation_contract
     status: planned under FR-059
-    inputs: [VerusGenerationRequest with VerusEmissionKind, checked occurrence and bound Rust function, original item identity, full occurrence-bound abstraction projection from FSL FR-307 for Postcondition, and the original owner-admitted FR-833 library target and verifier entry point for routed use]
+    inputs: [VerusGenerationRequest with VerusEmissionKind, checked occurrence and bound Rust function, original item identity, full occurrence-bound abstraction projection from FSL FR-307 for Postcondition, optional explicit checked operation-precondition occurrence and its full owner export, and the original owner-admitted FR-833 library target and verifier entry point for routed use]
     output: VerusArtifact | typed item-local refusal
-    semantics: Postcondition emits the exact selected implementation postcondition and representation obligations on the named Rust method. RustLoopInvariant is an explicitly excluded local mode over a real checked invariant occurrence and bound function. That mode refuses before loop lookup, with no native request option (FR-022, FR-059).
+    semantics: Postcondition emits the exact selected implementation postcondition and representation obligations on the named Rust method. An explicitly supplied checked operation precondition is emitted from its own same-owner occurrence and binding projection as a separate authored requires; absence emits no authored precondition. RustLoopInvariant is an explicitly excluded local mode over a real checked invariant occurrence and bound function. That mode refuses before loop lookup, with no native request option (FR-022, FR-059).
   - name: execute_verus_operation_contract
     status: planned under FR-059
     inputs: [VerusExecutionRequest with associated generated VerusArtifact, original admitted library target and verifier entry point, caller deadline, process limits and cancellation]
