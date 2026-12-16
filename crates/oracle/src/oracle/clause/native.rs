@@ -40,7 +40,7 @@ fn interval_source(interval: NativeIntegerInterval) -> String {
 
 fn evaluate_source(admitted: &str, meter: &str) -> String {
     format!(
-        "match {admitted}.into_non_division() {{ Some(operation) => nx::evaluate_native_integer_non_division(operation, &mut {meter}), None => nx::evaluate_native_integer_arithmetic({admitted}, &mut {meter}) }}"
+        "nx::evaluate_native_integer_non_division({admitted}.into_non_division().expect(\"validated non-division operation\"), {meter})"
     )
 }
 
