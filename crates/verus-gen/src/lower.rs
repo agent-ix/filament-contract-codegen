@@ -400,7 +400,7 @@ impl<'a, R: Rules> Projection<'a, R> {
                     && integer(node.at(*left).value_type())
                     && integer(node.at(*right).value_type()) =>
             {
-                if !matches!(node.at(*left).kind(), NodeKind::Local(index) if *index == self.parameter.as_ref().unwrap().0)
+                if !is_local_parameter(node.at(*left), self.parameter.as_ref().unwrap().0)
                     || !matches!(node.at(*right).kind(), NodeKind::Attribute { reference, optional: false, derefed: false, .. }
                         if matches!(node.at(*reference).kind(), NodeKind::Local(0)))
                 {
@@ -464,7 +464,10 @@ impl<'a, R: Rules> Projection<'a, R> {
                 if index != parameter_index {
                     return Err(self.unsupported(node, Unsupported::Term));
                 }
-                (Rule::Parameter, format!("({rust_name} as int)"))
+                (
+                    Rule::Parameter,
+                    format!("({rust_name} as ::vstd::prelude::int)"),
+                )
             }
             NodeKind::Local(1)
                 if node.value_type() == &ValueType::Boolean && observation == Observation::Post =>
@@ -477,6 +480,13 @@ impl<'a, R: Rules> Projection<'a, R> {
                     && matches!(node.at(*operand).value_type(), ValueType::Int(_)) =>
             {
                 // Projection already widens the concrete i64 before any model operation.
+                (Rule::Convert, self.term(node.at(*operand), observation)?)
+            }
+            NodeKind::Coerce(operand, _)
+                if self.parameter.is_some()
+                    && integer(node.value_type())
+                    && integer(node.at(*operand).value_type()) =>
+            {
                 (Rule::Convert, self.term(node.at(*operand), observation)?)
             }
             NodeKind::Pre(operand)
@@ -643,6 +653,16 @@ fn integer_literal(node: CheckedNode<'_>) -> Option<i64> {
         return None;
     };
     exact_i64(value)
+}
+
+fn is_local_parameter(node: CheckedNode<'_>, expected: usize) -> bool {
+    match node.kind() {
+        NodeKind::Local(index) => *index == expected,
+        NodeKind::Coerce(operand, _) | NodeKind::ConvertScalar(_, operand) => {
+            is_local_parameter(node.at(*operand), expected)
+        }
+        _ => false,
+    }
 }
 
 #[implements("FR-059-AC-7")]

@@ -316,7 +316,7 @@ fn generate<B: SourceUseBudget>(
             || pre_field.field.rust_field != field.representation.rust_field
             || pre_field.field.lower != field.representation.lower
             || pre_field.field.upper != field.representation.upper
-            || pre_field.parameter.as_ref() != field.parameter.as_ref()
+            || !same_parameter(pre_field.parameter.as_ref(), field.parameter.as_ref())
         {
             return Err(unsupported_precondition(
                 selection.occurrence,
@@ -560,6 +560,23 @@ fn lower_precondition<B: SourceUseBudget>(
         .into());
     }
     Ok(lowered)
+}
+
+fn same_parameter(
+    left: Option<&lower::IntegerParameter>,
+    right: Option<&lower::IntegerParameter>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            left.model == right.model
+                && left.name == right.name
+                && left.rust_name == right.rust_name
+                && left.lower == right.lower
+                && left.upper == right.upper
+        }
+        _ => false,
+    }
 }
 
 fn bound_frame<'a>(
