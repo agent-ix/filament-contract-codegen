@@ -195,7 +195,9 @@ mod tests {
 
     #[test]
     fn real_verus_proves_small_function() {
-        let path = fixture("verus! { proof fn identity() { assert(1 + 1 == 2); } }\n");
+        let path = fixture(
+            "use vstd::prelude::*;\nverus! { proof fn identity() { assert(1 + 1 == 2); } }\n",
+        );
         let result = run_verus(request(path.clone(), Duration::from_secs(30)));
         assert_eq!(result.outcome, VerusRunOutcome::Proved, "{result:?}");
         assert!(result
@@ -209,7 +211,9 @@ mod tests {
 
     #[test]
     fn real_verus_reports_failed_obligation() {
-        let path = fixture("verus! { proof fn false_claim() { assert(false); } }\n");
+        let path = fixture(
+            "use vstd::prelude::*;\nverus! { proof fn false_claim() { assert(false); } }\n",
+        );
         let result = run_verus(request(path.clone(), Duration::from_secs(30)));
         assert!(
             matches!(result.outcome, VerusRunOutcome::ObligationFailed { .. }),
@@ -220,8 +224,9 @@ mod tests {
 
     #[test]
     fn real_verus_run_times_out() {
-        let path =
-            fixture("verus! { proof fn timeout() { assert(forall |x: int| x * x >= 0); } }\n");
+        let path = fixture(
+            "use vstd::prelude::*;\nverus! { proof fn timeout() { assert(forall |x: int| x * x >= 0); } }\n",
+        );
         let result = run_verus(request(path.clone(), Duration::from_millis(1)));
         assert_eq!(result.outcome, VerusRunOutcome::TimedOut, "{result:?}");
         fs::remove_dir_all(path).unwrap();
@@ -229,7 +234,7 @@ mod tests {
 
     #[test]
     fn missing_verus_is_not_a_pass() {
-        let path = fixture("verus! { proof fn identity() {} }\n");
+        let path = fixture("use vstd::prelude::*;\nverus! { proof fn identity() {} }\n");
         let mut run = request(path.clone(), Duration::from_secs(1));
         run.executable = path.join("missing-verus");
         assert_eq!(run_verus(run).outcome, VerusRunOutcome::MissingTool);
@@ -295,7 +300,19 @@ fn failed_obligation(stdout: &[u8], stderr: &[u8]) -> Option<String> {
     );
     text.lines()
         .map(str::trim)
-        .find(|line| line.starts_with("error:"))
+        .find(|line| {
+            line.starts_with("error:")
+                && [
+                    "assertion failed",
+                    "precondition not satisfied",
+                    "postcondition not satisfied",
+                    "loop invariant",
+                    "invariant not maintained",
+                    "cannot prove",
+                ]
+                .iter()
+                .any(|diagnostic| line.contains(diagnostic))
+        })
         .map(str::to_owned)
 }
 
