@@ -30,7 +30,9 @@ its actual Rust method, and retains the outcome of the associated Verus run.
    with the full checked relation and a selected Verus executable. Use a
    library crate with the case's `store::Version::attempt_update` method
    returning `false` without changing `number`. Include a function with the
-   same unqualified name in another module. Negotiate and generate twice.
+   same unqualified name in another module. Negotiate and generate twice
+   with explicit selection of `verus`. Compare with the same item and
+   options without a named backend, observing the unchanged candidate set.
    Assert byte equality, the exact routed identity, annotation placement, the
    full entry and exit interval checks and the observation ordering from
    [FR-059](../functional/FR-059-linked-verus-operation-contract.md). Compare

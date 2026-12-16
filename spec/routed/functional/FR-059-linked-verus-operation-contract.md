@@ -61,8 +61,10 @@ FR-331 settlement, which defines the wire basis and certification.
 The linked adapter SHALL follow [FR-026](FR-026-backend-adapter-contract.md)
 and [ADR-002](../../decisions/ADR-002-backend-adapter-boundary.md) Q4. The
 linked descriptor is `verus` and advertises only `operation-contract` in
-`unbounded` mode, with no finite-bound domains. The capability advertisement
-does not expand the implementation subset in this requirement. The
+`unbounded` mode, with no finite-bound domains. FSpec FR-290 admits this
+provider as a candidate only when the item explicitly names `verus` in
+`backend`. Existing unnamed prove and analyze requests keep their candidate
+sets. Supplying `crate` and `toolchain` alone does not select Verus. The
 negotiated provider, item index and claim occurrence SHALL carry through
 [FR-022](FR-022-routed-generation.md) unchanged. The Verus generator
 SHALL consume the checked clause and the full binding projection for that
