@@ -1,0 +1,304 @@
+//! Bounded execution and fail-closed interpretation of Verus results.
+
+use std::{
+    ffi::OsString,
+    num::{NonZeroU64, NonZeroUsize},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use filament_exact::Cancel;
+use filament_process_runner::process::{
+    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest,
+};
+
+/// Verus release accepted by this runner.
+pub const SUPPORTED_VERUS_VERSION: &str = "0.2026.11.02.8bf68ee";
+
+/// Finite resource ceilings applied to both the version probe and verification run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RunLimits {
+    pub wall_clock: Duration,
+    pub memory_bytes: NonZeroU64,
+    pub output_bytes: NonZeroUsize,
+}
+
+/// A Verus invocation over one generated crate directory.
+#[derive(Debug)]
+pub struct VerusRunRequest {
+    pub executable: PathBuf,
+    pub crate_dir: PathBuf,
+    pub limits: RunLimits,
+    pub cancel: Cancel,
+}
+
+/// The exact command and tool identity are retained with every result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerusRunRecord {
+    pub version: String,
+    pub executable: PathBuf,
+    pub arguments: Vec<OsString>,
+}
+
+/// Terminal result. Only `Proved` represents successful proof evidence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VerusRunOutcome {
+    Proved,
+    ObligationFailed { obligation: String },
+    TimedOut,
+    Refused { reason: String },
+    MissingTool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerusRunResult {
+    pub record: Option<VerusRunRecord>,
+    pub outcome: VerusRunOutcome,
+}
+
+/// Probe the selected executable, then verify `src/lib.rs` under the same process boundary.
+pub fn run_verus(request: VerusRunRequest) -> VerusRunResult {
+    if !request.crate_dir.is_absolute() || !request.crate_dir.join("Cargo.toml").is_file() {
+        return refused("crate directory must be absolute and contain Cargo.toml");
+    }
+    let probe = execute(
+        &request.executable,
+        vec![OsString::from("--version")],
+        RunLimits {
+            wall_clock: request.limits.wall_clock.max(Duration::from_secs(10)),
+            ..request.limits
+        },
+        request.cancel.clone(),
+    );
+    let (probe_code, probe_out, probe_err) = match probe {
+        Ok(v) => v,
+        Err(outcome) => {
+            return VerusRunResult {
+                record: None,
+                outcome,
+            }
+        }
+    };
+    if probe_code != Some(0) {
+        return refused("Verus version probe did not exit successfully");
+    }
+    let version = match std::str::from_utf8(&probe_out)
+        .ok()
+        .map(str::trim)
+        .and_then(|text| {
+            text.strip_prefix("Verus ")
+                .or_else(|| text.strip_prefix("verus "))
+        }) {
+        Some(version) => version.to_owned(),
+        None => {
+            return refused(format!(
+                "unrecognized Verus version response: {}",
+                String::from_utf8_lossy(&probe_err)
+            ));
+        }
+    };
+    if version != SUPPORTED_VERUS_VERSION {
+        return refused(format!("unsupported Verus version {version}"));
+    }
+
+    let arguments = vec![
+        OsString::from("--crate-type"),
+        OsString::from("lib"),
+        request.crate_dir.join("src/lib.rs").into_os_string(),
+    ];
+    let record = VerusRunRecord {
+        version,
+        executable: request.executable.clone(),
+        arguments: arguments.clone(),
+    };
+    let run = execute(
+        &request.executable,
+        arguments,
+        request.limits,
+        request.cancel,
+    );
+    let outcome = match run {
+        Ok((Some(0), stdout, stderr)) if recognized_success(&stdout, &stderr) => {
+            VerusRunOutcome::Proved
+        }
+        Ok((Some(_), stdout, stderr)) => match failed_obligation(&stdout, &stderr) {
+            Some(obligation) => VerusRunOutcome::ObligationFailed { obligation },
+            None => VerusRunOutcome::Refused {
+                reason: "Verus exited unsuccessfully without a recognized obligation failure"
+                    .into(),
+            },
+        },
+        Ok(_) => VerusRunOutcome::Refused {
+            reason: "Verus completed without a recognized exit status".into(),
+        },
+        Err(outcome) => outcome,
+    };
+    VerusRunResult {
+        record: Some(record),
+        outcome,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    fn fixture(source: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "verus-run-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(path.join("src")).unwrap();
+        fs::write(
+            path.join("Cargo.toml"),
+            "[package]\nname='proof-fixture'\nversion='0.1.0'\nedition='2021'\n",
+        )
+        .unwrap();
+        fs::write(path.join("src/lib.rs"), source).unwrap();
+        path
+    }
+
+    fn executable() -> PathBuf {
+        std::env::var_os("VERUS_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    "/home/peter/.local/opt/verus/0.2026.11.02.8bf68ee/verus-x86-linux/verus",
+                )
+            })
+    }
+
+    fn request(crate_dir: PathBuf, wall_clock: Duration) -> VerusRunRequest {
+        VerusRunRequest {
+            executable: executable(),
+            crate_dir,
+            limits: RunLimits {
+                wall_clock,
+                memory_bytes: NonZeroU64::new(4 * 1024 * 1024 * 1024).unwrap(),
+                output_bytes: NonZeroUsize::new(1024 * 1024).unwrap(),
+            },
+            cancel: Cancel::new(),
+        }
+    }
+
+    #[test]
+    fn real_verus_proves_small_function() {
+        let path = fixture("verus! { proof fn identity() { assert(1 + 1 == 2); } }\n");
+        let result = run_verus(request(path.clone(), Duration::from_secs(30)));
+        assert_eq!(result.outcome, VerusRunOutcome::Proved, "{result:?}");
+        assert!(result
+            .record
+            .unwrap()
+            .arguments
+            .iter()
+            .any(|arg| arg == path.join("src/lib.rs").as_os_str()));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn real_verus_reports_failed_obligation() {
+        let path = fixture("verus! { proof fn false_claim() { assert(false); } }\n");
+        let result = run_verus(request(path.clone(), Duration::from_secs(30)));
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::ObligationFailed { .. }),
+            "{result:?}"
+        );
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn real_verus_run_times_out() {
+        let path =
+            fixture("verus! { proof fn timeout() { assert(forall |x: int| x * x >= 0); } }\n");
+        let result = run_verus(request(path.clone(), Duration::from_millis(1)));
+        assert_eq!(result.outcome, VerusRunOutcome::TimedOut, "{result:?}");
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn missing_verus_is_not_a_pass() {
+        let path = fixture("verus! { proof fn identity() {} }\n");
+        let mut run = request(path.clone(), Duration::from_secs(1));
+        run.executable = path.join("missing-verus");
+        assert_eq!(run_verus(run).outcome, VerusRunOutcome::MissingTool);
+        fs::remove_dir_all(path).unwrap();
+    }
+}
+
+fn execute(
+    executable: &Path,
+    arguments: Vec<OsString>,
+    limits: RunLimits,
+    cancel: Cancel,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
+    let request = ProcessRequest {
+        executable: executable.to_owned(),
+        arguments,
+        stdin: Vec::new(),
+        limits: ProcessLimits {
+            input_bytes: NonZeroUsize::new(1).expect("one is nonzero"),
+            wall_clock: limits.wall_clock,
+            output_bytes: limits.output_bytes,
+            memory_bytes: Some(limits.memory_bytes),
+        },
+        cancel,
+    };
+    let run = run_bounded_process(request).map_err(|error| VerusRunOutcome::Refused {
+        reason: format!("bounded process failed: {error}"),
+    })?;
+    match run.outcome {
+        ProcessOutcome::MissingTool => Err(VerusRunOutcome::MissingTool),
+        ProcessOutcome::TimedOut => Err(VerusRunOutcome::TimedOut),
+        ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
+            (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),
+            _ => Err(VerusRunOutcome::Refused {
+                reason: "Verus output was unread".into(),
+            }),
+        },
+        other => Err(VerusRunOutcome::Refused {
+            reason: format!("bounded Verus execution refused: {other:?}"),
+        }),
+    }
+}
+
+fn recognized_success(stdout: &[u8], stderr: &[u8]) -> bool {
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    );
+    text.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("verification results::")
+            && line.contains("verified")
+            && line.ends_with("0 errors")
+    })
+}
+
+fn failed_obligation(stdout: &[u8], stderr: &[u8]) -> Option<String> {
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    );
+    text.lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("error:"))
+        .map(str::to_owned)
+}
+
+fn refused(reason: impl Into<String>) -> VerusRunResult {
+    VerusRunResult {
+        record: None,
+        outcome: VerusRunOutcome::Refused {
+            reason: reason.into(),
+        },
+    }
+}

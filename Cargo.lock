@@ -1013,6 +1013,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "filament-codegen-verus-run"
+version = "0.1.0"
+dependencies = [
+ "filament-exact",
+ "filament-process-runner",
+]
+
+[[package]]
 name = "filament-contract-codegen"
 version = "0.1.2"
 dependencies = [
