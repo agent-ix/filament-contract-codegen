@@ -1,7 +1,7 @@
 use super::*;
-use crate::oracle::function::owner_path::{CheckedFunctionErrorCode, CheckedFunctionResources};
+use crate::oracle::function::owner_path::CheckedFunctionErrorCode;
 use filament_codegen_core::core::fsl_replay::acquire_checked_closure;
-use filament_contract_model::{CheckedPackageLimit, CheckedPackageReadLimits};
+use filament_contract_model::{CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits};
 use fsl_foundation::SourceIdentity;
 use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
 use fsl_replay_spine::spine::{compile::CompileUnit, DependencyInput};
@@ -35,9 +35,7 @@ const PATH: &str = "function-owner.native";
 struct Fixture {
     source: &'static str,
     bytes: Vec<u8>,
-    evidence: CheckedPackageEvidence,
     package: CheckedPackageV2,
-    dependencies: DependencyInput,
 }
 
 fn identity() -> SourceIdentity {
@@ -75,9 +73,7 @@ impl Fixture {
         Self {
             source,
             bytes,
-            evidence,
             package: *package,
-            dependencies: DependencyInput::default(),
         }
     }
 
@@ -98,25 +94,31 @@ impl Fixture {
             .clone()
     }
 
-    fn request<'a>(
-        &'a self,
+    fn request(
+        &self,
         function: CheckedNodeId,
-        package_bytes: &'a [u8],
-        source_bytes: &'a [u8],
-    ) -> KaniFunctionRequest<'a> {
+        package_bytes: &[u8],
+        source_bytes: &[u8],
+    ) -> KaniFunctionRequest {
         KaniFunctionRequest {
-            package_bytes,
+            package_bytes: package_bytes.to_vec(),
             read_limits: CheckedPackageReadLimits::bounded(),
-            evidence: &self.evidence,
-            source: CheckedFunctionSource {
-                source: identity(),
-                path: PATH,
-                bytes: source_bytes,
-                packages: &[],
-                dependencies: &self.dependencies,
-                limits: StageLimits::default(),
-                replay_limits: ReplayLimits::default(),
-                body_resources: CheckedFunctionResources::default(),
+            evidence: KaniReaderEvidence {
+                supported_features: vec!["filament.value.complete/v1".to_owned()],
+                ..KaniReaderEvidence::default()
+            },
+            source: KaniFunctionSource {
+                unit: KaniSourceUnit {
+                    authority: identity().authority,
+                    identity: identity().identity,
+                    path: PATH.to_owned(),
+                    bytes: source_bytes.to_vec(),
+                },
+                packages: Vec::new(),
+                dependencies: Vec::new(),
+                limits: Default::default(),
+                replay_input_bytes: ReplayLimits::default().input_bytes,
+                body_resources: KaniBodyResources::default(),
             },
             function,
         }
@@ -143,7 +145,8 @@ fn library(harness: &KaniFunctionHarness) -> &str {
 fn has_cfg_kani(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
-            && matches!(&attribute.meta, syn::Meta::List(list) if list.tokens.to_string() == "kani")
+            && matches!(&attribute.meta, syn::Meta::List(list)
+                if matches!(list.tokens.to_string().as_str(), "kani" | "any (kani , test)"))
     })
 }
 
@@ -420,12 +423,11 @@ fn admitted_bytes_that_differ_from_the_acquisition_refuse_on_the_owner_path() {
     let fixture = Fixture::new(SAME);
     let other = Fixture::new(CALLS);
     // The second source's bytes under the first source's function id and acquisition.
-    let mut request = fixture.request(
+    let request = fixture.request(
         fixture.function("same"),
         &other.bytes,
         fixture.source.as_bytes(),
     );
-    request.evidence = &other.evidence;
     assert!(
         matches!(
             generate_kani_function_harness(&request),
@@ -460,7 +462,7 @@ fn a_nested_call_body_is_refused_naming_the_function() {
 #[trace("TC-031", "FR-021-AC-46")]
 #[test]
 fn the_entry_signature_takes_no_admitted_package_or_body_classification() {
-    let _: fn(&KaniFunctionRequest<'_>) -> Result<KaniFunctionHarness, OracleGenerationError> =
+    let _: fn(&KaniFunctionRequest) -> Result<KaniFunctionHarness, OracleGenerationError> =
         generate_kani_function_harness;
     let fixture = Fixture::new(SAME);
     let KaniFunctionRequest {
@@ -629,22 +631,14 @@ fn limits_and_cancel_sources_are_emitted_literally() {
         &fixture.bytes,
         fixture.source.as_bytes(),
     );
-    request
-        .source
-        .body_resources
-        .environment_limits
-        .ancestor_steps = 7;
-    request.source.body_resources.environment_limits.work_units = 11;
+    request.source.body_resources.ancestor_steps = 7;
+    request.source.body_resources.work_units = 11;
     let uncancelled = generate_kani_function_harness(&request).expect("generates");
     let kani = kani_items(library(&uncancelled));
     assert!(kani.contains("TypeEnvironmentLimits{ancestor_steps:7,work_units:11}"));
     assert!(kani.contains("exact::Cancel::new()"));
     assert!(!kani.contains("exact::CancelCause"));
-    request
-        .source
-        .body_resources
-        .cancel
-        .cancel(filament_exact::CancelCause::Deadline);
+    request.source.body_resources.cancelled = Some(filament_exact::CancelCause::Deadline);
     let cancelled = generate_kani_function_harness(&request).expect("generates");
     assert!(kani_items(library(&cancelled)).contains("cancel.cancel(exact::CancelCause::Deadline)"));
 }

@@ -422,9 +422,17 @@ session; CG's current schedule and location map do not supply it.
   only an already-admitted `&CheckedPackageV2` and neither the acquisition nor
   the selection, so IR-1244 adds a separate Kani-harness entry that takes the
   unit's retained package bytes (and, once IR-1122 lands, an imported owner's)
-  with their `CheckedPackageReadLimits` and `CheckedPackageEvidence`, a
-  `CheckedFunctionSource` (the caller's source bytes, packages, dependency
-  input, limits and body resources) and the function node id. It takes no
+  with their `CheckedPackageReadLimits`, reader evidence inputs, source and
+  acquisition inputs, and function node id. The owned description holds the
+  reader's domain documents, each dependency's original checked package
+  bytes and its reader inputs, extension definitions and supported features.
+  It holds the source labels, path and bytes, model package bytes, all source
+  units of each library, refinement internals, division law, stage and replay
+  ceilings and body resource inputs. Generation and the emitted host test
+  each build reader evidence and acquisition dependencies from this
+  description through their owning constructors, including strict admission
+  of retained dependency packages. A constructor refusal is a typed
+  generation failure with no harness. It takes no
   separate admitted unit or declaring package: both are the reader's own
   `Admitted` output for those bytes, so the reader's result and the package
   that selection and `PreparedFunction::new` use are one value. The entry takes no `ExactFunctionDeclaration`: it classifies the selected body form, including a nested call, from that admitted graph itself and accepts no caller-supplied classification (FR-021-AC-46). The existing
@@ -448,11 +456,10 @@ session; CG's current schedule and location map do not supply it.
   the selected signature's parameters and result; the result location; and the
   `TypeEnvironmentLimits` and `Cancel` sources, so both sides of the
   differential use the same limits. The `Cancel` source is a fresh
-  `Cancel::new()`, cancelled with the same cause when the supplied handle
-  already is; a `Cancel::observing` link to another handle cannot be recovered
-  and is not rendered, so the proof models the uncancelled and the
-  already-cancelled states only. Widening this set requires a spec
-  amendment. The harness shall build the type environment through the genuine
+  `Cancel::new()` with the optional already-present cause from the request.
+  The uncancelled and already-cancelled states are the two described states.
+  Widening this set requires a spec amendment. The harness shall build the type
+  environment through the genuine
   `TypeEnvironment::bounded_with_cancel` and `seal_union_verified` calls and
   run the generated `PreparedFunction::ready` and `finish` result-membership
   guards (`admits`) unchanged; no pre-built `TypeEnvironment`, membership

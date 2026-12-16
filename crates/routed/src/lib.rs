@@ -12,6 +12,12 @@ pub use filament_codegen_oracle::oracle;
 pub use filament_codegen_replay::replay;
 pub use filament_codegen_strategy::strategy;
 
+#[cfg(test)]
+#[path = "../../../tests/common/test_invocation.rs"]
+mod test_invocation;
+#[cfg(test)]
+pub(crate) use test_invocation::test_invocation_ref;
+
 pub mod kani {
     pub use filament_codegen_kani_gen::kani::{abi, census, generate, identity, tractability};
     #[cfg(test)]

@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+use std::path::PathBuf;
+
+use filament_contract_model::NativeJoinChargeKind;
+use filament_semantic_value::provenance::OccurrenceKey;
+use fsl_foundation::{source::provenance::SourceRegion, Code};
+use fsl_package::ExportRefusal;
+use fsl_semantics::check::{SourceUseLocus, SourceUseRefusal};
+
+/// The original budget denial and exact attempted owner charge.
+#[derive(Debug)]
+pub struct SourceUseDenial<E> {
+    pub cause: E,
+    pub kind: NativeJoinChargeKind,
+    pub amount: u128,
+    pub locus: SourceUseLocus,
+}
+
+/// A refusal from one individual annotation request.
+#[derive(Debug, thiserror::Error)]
+pub enum VerusGenerationRefusal<E> {
+    #[error(transparent)]
+    Item(Box<VerusItemRefusal>),
+    #[error("the selected checked occurrence's source-use projection failed")]
+    SourceUse {
+        refusal: Box<SourceUseRefusal<SourceUseDenial<E>>>,
+        locus: SourceRegion,
+    },
+}
+
+impl<E> From<VerusItemRefusal> for VerusGenerationRefusal<E> {
+    fn from(value: VerusItemRefusal) -> Self {
+        Self::Item(Box::new(value))
+    }
+}
+
+/// The checked projection or representation outside the supported slice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnsupportedPostcondition {
+    Clause,
+    Term,
+    Observation,
+    InexactIntegerRepresentation,
+    ReceiverInhabitant,
+    RustStorage,
+}
+
+/// The exact shape or input that prevented generation.
+#[derive(Debug, thiserror::Error)]
+pub enum VerusItemRefusal {
+    #[error("the original owner refused the selected binding export")]
+    Export {
+        refusal: ExportRefusal,
+        locus: SourceRegion,
+    },
+    #[error("the supplied projection differs from the original owner's complete binding")]
+    BindingMismatch { locus: SourceRegion },
+    #[error("no mapped field {field} in model {model}")]
+    MissingField {
+        model: String,
+        field: String,
+        locus: SourceRegion,
+    },
+    #[error("the bound {binding} does not resolve in {target:?}")]
+    InvalidRustBinding {
+        binding: String,
+        target: PathBuf,
+        locus: SourceRegion,
+    },
+    #[error("the selected occurrence is absent from the checked owner")]
+    UnknownOccurrence { occurrence: OccurrenceKey },
+    #[error("the selected occurrence has incomplete source correspondence")]
+    MissingLocus,
+    #[error("unsupported postcondition projection: {reason:?}")]
+    Postcondition {
+        reason: UnsupportedPostcondition,
+        locus: SourceRegion,
+    },
+    #[error("Rust loop addressing is outside the supported annotation slice")]
+    RustLoopInvariant { locus: SourceRegion },
+    #[error("the selected source {path:?} could not be read")]
+    SourceRead {
+        path: PathBuf,
+        #[source]
+        cause: std::io::Error,
+    },
+    #[error("the original or generated source exceeds the generated-source byte limit")]
+    SourceTooLarge { path: PathBuf, limit: usize },
+}
+
+impl VerusItemRefusal {
+    /// Diagnostic code from the owning vocabulary.
+    pub fn code(&self) -> Code {
+        match self {
+            Self::Export { refusal, .. } => refusal.code(),
+            Self::UnknownOccurrence { .. } | Self::MissingField { .. } => Code::MissingDeclaration,
+            Self::BindingMismatch { .. } | Self::InvalidRustBinding { .. } => {
+                Code::InvalidModelBinding
+            }
+            Self::Postcondition { .. } | Self::RustLoopInvariant { .. } => {
+                Code::UnsupportedProjection
+            }
+            Self::SourceRead { .. } => Code::IoError,
+            Self::SourceTooLarge { .. } => Code::ResourceExhausted,
+            Self::MissingLocus => Code::InvalidSourceMap,
+        }
+    }
+
+    /// Cause for binding and unsupported projection failures.
+    pub fn cause(&self) -> Option<&'static str> {
+        match self.code() {
+            Code::MissingDeclaration => Some("missing-name"),
+            Code::InvalidModelBinding => Some("malformed-declaration"),
+            Code::UnsupportedProjection => Some("unsupported-requested-capability"),
+            _ => None,
+        }
+    }
+
+    /// The local emission form for an unsupported projection.
+    pub fn form(&self) -> Option<&'static str> {
+        match self {
+            Self::Postcondition { .. } => Some("postcondition"),
+            Self::RustLoopInvariant { .. } => Some("loop-invariant"),
+            _ => None,
+        }
+    }
+
+    /// A stable reason within an unsupported annotation form.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::RustLoopInvariant { .. } => Some("rust-loop-addressing"),
+            Self::Postcondition { reason, .. } => Some(match reason {
+                UnsupportedPostcondition::Clause => "unsupported-clause",
+                UnsupportedPostcondition::Term => "unsupported-term",
+                UnsupportedPostcondition::Observation => "unsupported-observation",
+                UnsupportedPostcondition::InexactIntegerRepresentation => {
+                    "inexact-integer-representation"
+                }
+                UnsupportedPostcondition::ReceiverInhabitant => "receiver-inhabitant",
+                UnsupportedPostcondition::RustStorage => "unsupported-rust-storage",
+            }),
+            _ => None,
+        }
+    }
+}

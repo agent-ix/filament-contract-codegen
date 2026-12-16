@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#![forbid(unsafe_code)]
+
+//! Exact, source-associated Verus emission for the first FR-059 operation postcondition.
+
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use filament_checked::{key::DeclarationKey, model::state_clause::CheckedStateClause};
+use filament_codegen_core::core::artifact::Artifact;
+use filament_contract_model::{CheckedUseLocationSlot, NativeJoinChargeKind};
+use filament_semantic_value::{provenance::OccurrenceKey, temporal::StateClauseKind};
+use fsl_foundation::source::provenance::SourceRegion;
+use fsl_package::{export_bindings, BoundItem, CheckedPackage};
+use fsl_semantics::check::{
+    AbstractionKey, CheckedBinding, CheckedFrameBinding, ObjectBinding, RustReceiver,
+    SourceCheckedGraph, SourceUseBudget, SourceUseLocus, SourceUseRefusal,
+};
+use ix_trace_rs::implements;
+
+mod lower;
+mod refusal;
+mod target;
+
+pub use lower::{IntegerRepresentation, ReceiverInhabitant};
+pub use refusal::{
+    SourceUseDenial, UnsupportedPostcondition, VerusGenerationRefusal, VerusItemRefusal,
+};
+
+/// A local emission selection for one checked occurrence.
+pub enum VerusEmissionKind<'a> {
+    /// Select the postcondition and its full owner-exported binding projection.
+    Postcondition { bindings: &'a BoundItem },
+    /// Select an invariant and independently name the method's owner export.
+    RustLoopInvariant {
+        method_occurrence: &'a OccurrenceKey,
+    },
+}
+
+/// Inputs from the original checked owner and explicitly selected library root.
+pub struct VerusGenerationRequest<'a> {
+    pub package: &'a CheckedPackage,
+    pub occurrence: &'a OccurrenceKey,
+    pub emission: VerusEmissionKind<'a>,
+    pub library_root: &'a Path,
+}
+
+/// A generation result tied to the original checked owner and Rust definition.
+pub struct VerusArtifact {
+    owner: Arc<SourceCheckedGraph>,
+    occurrence: OccurrenceKey,
+    function: Vec<String>,
+    library_root: PathBuf,
+    source_sha256: [u8; 32],
+    source_body: Range<usize>,
+    generated_body: Range<usize>,
+    representation: IntegerRepresentation,
+    inhabitant: ReceiverInhabitant,
+    rust: Artifact,
+}
+
+impl std::fmt::Debug for VerusArtifact {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerusArtifact")
+            .field("occurrence", &self.occurrence)
+            .field("function", &self.function)
+            .field("library_root", &self.library_root)
+            .field("source_body", &self.source_body)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VerusArtifact {
+    /// Check the original in-process owner before using the claim association.
+    #[implements("FR-059-AC-1")]
+    pub fn owns_package(&self, package: &CheckedPackage) -> bool {
+        std::ptr::eq(self.owner.as_ref(), package.checker_record())
+    }
+
+    pub fn occurrence(&self) -> &OccurrenceKey {
+        &self.occurrence
+    }
+    pub fn function(&self) -> &[String] {
+        &self.function
+    }
+    pub fn library_root(&self) -> &Path {
+        &self.library_root
+    }
+    pub fn source_sha256(&self) -> &[u8; 32] {
+        &self.source_sha256
+    }
+    pub fn source_body(&self) -> Range<usize> {
+        self.source_body.clone()
+    }
+    pub fn generated_body(&self) -> Range<usize> {
+        self.generated_body.clone()
+    }
+    pub fn representation(&self) -> &IntegerRepresentation {
+        &self.representation
+    }
+    pub fn inhabitant(&self) -> &ReceiverInhabitant {
+        &self.inhabitant
+    }
+    pub fn rust(&self) -> &Artifact {
+        &self.rust
+    }
+}
+
+/// Generate the selected postcondition on the original Rust method.
+///
+/// The caller's original allowance funds selection and advancement of checked source uses.
+#[implements(
+    "FR-059-AC-1",
+    "FR-059-AC-2",
+    "FR-059-AC-3",
+    "FR-059-AC-4",
+    "FSpec-FR-350-AC-7",
+    "FSpec-FR-350-AC-8"
+)]
+pub fn generate_verus_operation_contract<B: SourceUseBudget>(
+    request: VerusGenerationRequest<'_>,
+    allowance: &mut B,
+) -> Result<VerusArtifact, VerusGenerationRefusal<B::Error>> {
+    generate(request, allowance, &lower::ExactRules)
+}
+
+fn generate<B: SourceUseBudget>(
+    request: VerusGenerationRequest<'_>,
+    allowance: &mut B,
+    rules: &impl lower::Rules,
+) -> Result<VerusArtifact, VerusGenerationRefusal<B::Error>> {
+    let clause = find_clause(request.package, request.occurrence)?;
+    let owner = request.package.checker_record();
+    let locus = owner
+        .occurrence_region(clause.identity().clone(), clause.claim())
+        .ok_or(VerusItemRefusal::MissingLocus)?;
+
+    let bindings = match request.emission {
+        VerusEmissionKind::Postcondition { bindings } => bindings,
+        VerusEmissionKind::RustLoopInvariant { method_occurrence } => {
+            return Err(refuse_loop(&request, clause, method_occurrence, locus)?.into());
+        }
+    };
+    if clause.kind() != StateClauseKind::Postcondition {
+        return Err(VerusItemRefusal::Postcondition {
+            reason: UnsupportedPostcondition::Clause,
+            locus,
+        }
+        .into());
+    }
+
+    let fresh = original_bindings(request.package, request.occurrence, &locus)?;
+    if &fresh != bindings {
+        return Err(VerusItemRefusal::BindingMismatch { locus }.into());
+    }
+    let (declaring, frame) = bound_frame(&fresh, &request, &locus)?;
+    let Some((object_key, object)) = bound_object(&fresh, &locus)? else {
+        let body = clause.body().root();
+        let locus = owner.region(body.location()).unwrap_or(locus);
+        return Err(VerusItemRefusal::Postcondition {
+            reason: UnsupportedPostcondition::Term,
+            locus,
+        }
+        .into());
+    };
+    if !owns_context(&request, clause, declaring)
+        || object_key != declaring
+        || !frame_matches_postcondition(&request, frame)
+    {
+        return Err(invalid_rust_binding(
+            frame.binding().function.as_str(),
+            request.library_root,
+            &locus,
+        )
+        .into());
+    }
+
+    let mut budget = LocatedBudget(allowance);
+    let mut uses = owner
+        .use_locations(
+            clause.identity(),
+            clause.claim(),
+            CheckedUseLocationSlot::StateCondition,
+            &mut budget,
+        )
+        .map_err(|refusal| source_use_failure(refusal, &locus))?;
+    let mut first_query = None;
+    while let Some(row) = uses
+        .next_location(&mut budget)
+        .map_err(|refusal| source_use_failure(refusal, &locus))?
+    {
+        if first_query.is_none()
+            && owner
+                .semantic_graph()
+                .node(row.application.clone())
+                .is_some_and(|node| node.semantic_form() == "query")
+        {
+            first_query = Some(row.location);
+        }
+    }
+    let mut projection = lower::Projection::new(clause, owner, object, object_key, &locus, rules)?;
+    let condition = projection.lower(clause.body().root())?;
+    let field = projection.into_field()?;
+    if first_query != Some(field.location) {
+        return Err(VerusItemRefusal::MissingLocus.into());
+    }
+
+    let annotated = target::annotate(
+        request.library_root,
+        frame.binding(),
+        object,
+        &field,
+        &condition,
+        &locus,
+        rules,
+    )?;
+    Ok(VerusArtifact {
+        owner: request.package.shared_graph(),
+        occurrence: request.occurrence.clone(),
+        function: annotated.function,
+        library_root: request.library_root.to_owned(),
+        source_sha256: annotated.source_sha256,
+        source_body: annotated.source_body,
+        generated_body: annotated.generated_body,
+        representation: field.representation,
+        inhabitant: annotated.inhabitant,
+        rust: annotated.rust,
+    })
+}
+
+fn find_clause<'a>(
+    package: &'a CheckedPackage,
+    occurrence: &OccurrenceKey,
+) -> Result<&'a CheckedStateClause, VerusItemRefusal> {
+    package
+        .checked()
+        .state_clauses()
+        .iter()
+        .find(|clause| {
+            clause.identity() == occurrence.node() && clause.claim() == occurrence.origin()
+        })
+        .ok_or_else(|| VerusItemRefusal::UnknownOccurrence {
+            occurrence: occurrence.clone(),
+        })
+}
+
+#[implements("FR-059-AC-2", "FSpec-FR-353-AC-3")]
+fn original_bindings(
+    package: &CheckedPackage,
+    occurrence: &OccurrenceKey,
+    locus: &SourceRegion,
+) -> Result<BoundItem, VerusItemRefusal> {
+    export_bindings(package, std::slice::from_ref(occurrence))
+        .pop()
+        .expect("one export per requested occurrence")
+        .map_err(|refusal| VerusItemRefusal::Export {
+            refusal,
+            locus: locus.clone(),
+        })
+}
+
+fn bound_frame<'a>(
+    bound: &'a BoundItem,
+    request: &VerusGenerationRequest<'_>,
+    locus: &SourceRegion,
+) -> Result<(&'a DeclarationKey, &'a CheckedFrameBinding), VerusItemRefusal> {
+    let mut found = bound
+        .bindings
+        .iter()
+        .filter_map(|(key, value)| match (key, value) {
+            (AbstractionKey::Frame(key), CheckedBinding::Frame(frame)) => {
+                Some((&key.declaring, frame))
+            }
+            _ => None,
+        });
+    let selected = found
+        .next()
+        .ok_or_else(|| VerusItemRefusal::BindingMismatch {
+            locus: locus.clone(),
+        })?;
+    if found.next().is_some() || selected.1.binding().receiver != RustReceiver::SelfValue {
+        return Err(invalid_rust_binding(
+            selected.1.binding().function.as_str(),
+            request.library_root,
+            locus,
+        ));
+    }
+    Ok(selected)
+}
+
+fn bound_object<'a>(
+    bound: &'a BoundItem,
+    locus: &SourceRegion,
+) -> Result<Option<(&'a DeclarationKey, &'a ObjectBinding)>, VerusItemRefusal> {
+    let mut found = bound
+        .bindings
+        .iter()
+        .filter_map(|(key, value)| match (key, value) {
+            (AbstractionKey::Object(key), CheckedBinding::Object(object)) => Some((key, object)),
+            _ => None,
+        });
+    let selected = found.next();
+    if found.next().is_some() {
+        return Err(VerusItemRefusal::BindingMismatch {
+            locus: locus.clone(),
+        });
+    }
+    Ok(selected)
+}
+
+fn owns_context(
+    request: &VerusGenerationRequest<'_>,
+    clause: &CheckedStateClause,
+    declaring: &DeclarationKey,
+) -> bool {
+    request.package.checked().object_types().get(declaring) == Some(clause.context())
+}
+
+fn frame_matches_postcondition(
+    request: &VerusGenerationRequest<'_>,
+    frame: &CheckedFrameBinding,
+) -> bool {
+    let anchor = request
+        .package
+        .checker_record()
+        .item_operation_contract_references(request.occurrence)
+        .and_then(Result::ok)
+        .and_then(|references| references.operation);
+    anchor.is_some() && frame.frame_nodes().map(|nodes| nodes.anchor()) == anchor
+}
+
+#[implements("FR-059-AC-4", "FSpec-FR-350-AC-8")]
+fn refuse_loop(
+    request: &VerusGenerationRequest<'_>,
+    invariant: &CheckedStateClause,
+    method_occurrence: &OccurrenceKey,
+    locus: SourceRegion,
+) -> Result<VerusItemRefusal, VerusItemRefusal> {
+    if !invariant.is_invariant() {
+        return Err(VerusItemRefusal::BindingMismatch { locus });
+    }
+    let owner = request.package.checker_record();
+    let method_locus = owner
+        .occurrence_region(method_occurrence.node().clone(), method_occurrence.origin())
+        .unwrap_or_else(|| locus.clone());
+    let method = original_bindings(request.package, method_occurrence, &method_locus)?;
+    let (declaring, frame) = bound_frame(&method, request, &method_locus)?;
+    if !owns_context(request, invariant, declaring) || frame.frame_nodes().is_none() {
+        return Err(invalid_rust_binding(
+            frame.binding().function.as_str(),
+            request.library_root,
+            &method_locus,
+        ));
+    }
+    Ok(VerusItemRefusal::RustLoopInvariant { locus })
+}
+
+fn invalid_rust_binding(binding: &str, target: &Path, locus: &SourceRegion) -> VerusItemRefusal {
+    VerusItemRefusal::InvalidRustBinding {
+        binding: binding.to_owned(),
+        target: target.to_owned(),
+        locus: locus.clone(),
+    }
+}
+
+struct LocatedBudget<'a, B>(&'a mut B);
+
+impl<B: SourceUseBudget> SourceUseBudget for LocatedBudget<'_, B> {
+    type Error = SourceUseDenial<B::Error>;
+
+    fn charge(
+        &mut self,
+        kind: NativeJoinChargeKind,
+        amount: u128,
+        locus: SourceUseLocus,
+    ) -> Result<(), Self::Error> {
+        self.0
+            .charge(kind, amount, locus)
+            .map_err(|cause| SourceUseDenial {
+                cause,
+                kind,
+                amount,
+                locus,
+            })
+    }
+}
+
+fn source_use_failure<E>(
+    refusal: SourceUseRefusal<SourceUseDenial<E>>,
+    locus: &SourceRegion,
+) -> VerusGenerationRefusal<E> {
+    VerusGenerationRefusal::SourceUse {
+        refusal: Box::new(refusal),
+        locus: locus.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests;
