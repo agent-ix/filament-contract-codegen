@@ -356,6 +356,7 @@ pub fn run_bounded_launcher_with_memory_limit(
         deadline,
         cancel,
         owners,
+        None,
         CAPTURE_LIMIT.saturating_mul(harnesses.get()),
         harnesses,
         None,
