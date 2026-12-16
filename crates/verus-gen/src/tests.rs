@@ -282,7 +282,7 @@ fn preserves_export_field_target_and_exact_representation_refusals() {
         if elements.len() == 1 && elements[0].package == "example/config-version")
     );
 
-    let without_field = RELATION.replace("versionNumber to \"number\";", "");
+    let without_field = RELATION.replace("versionNumber to \"number\";", "parent to \"parent\";");
     let source = unit(CLAUSE, &without_field);
     let package = package_from(&source);
     let item = occurrence(&package, "VersionAdvances");
