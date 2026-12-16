@@ -500,7 +500,7 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
     ));
 
     let relation_other_context = format!(
-        "{} type Other::Counter to \"store::Version\" {{ value to \"number\"; }}; operation Other::Counter::inc to \"store::Version::other_inc\" receiver \"self\" (); }}",
+        "{} type Other::Counter to \"store::Version\" {{ value to \"number\"; }}; population Other::counters to \"store::history\"; operation Other::Counter::inc to \"store::Version::other_inc\" receiver \"self\" (); }}",
         RELATION.trim_end().strip_suffix('}').unwrap()
     );
     let source_other_context = unit_with_precondition_target(
