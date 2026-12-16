@@ -169,12 +169,18 @@ fn run_verus_with(
     if request.verify_module == "root" {
         arguments.push(OsString::from("--verify-root"));
     } else {
-        arguments.push(OsString::from("--verify-module"));
+        arguments.push(OsString::from("--verify-only-module"));
         arguments.push(OsString::from(&request.verify_module));
     }
     arguments.extend([
         OsString::from("--verify-function"),
-        OsString::from(&request.selected_function),
+        OsString::from(
+            request
+                .selected_function
+                .rsplit("::")
+                .next()
+                .unwrap_or_default(),
+        ),
         OsString::from("--output-json"),
     ]);
     let record = VerusRunRecord {
@@ -345,12 +351,15 @@ mod tests {
                     ))
                 } else {
                     assert!(args.windows(2).any(|w| {
-                        w == [OsString::from("--verify-module"), OsString::from("store")]
+                        w == [
+                            OsString::from("--verify-only-module"),
+                            OsString::from("store"),
+                        ]
                     }));
                     assert!(args.windows(2).any(|w| w
                         == [
                             OsString::from("--verify-function"),
-                            OsString::from("store::Version::attempt_update")
+                            OsString::from("attempt_update")
                         ]));
                     Ok((Some(0), output_json(1, 0, false), vec![]))
                 }
