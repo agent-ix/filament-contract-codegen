@@ -14,7 +14,7 @@ use filament_codegen_core::core::artifact::Artifact;
 use filament_contract_model::{CheckedUseLocationSlot, NativeJoinChargeKind};
 use filament_semantic_value::{provenance::OccurrenceKey, temporal::StateClauseKind};
 use fsl_foundation::source::provenance::SourceRegion;
-use fsl_package::{export_bindings, BoundItem, CheckedPackage};
+use fsl_package::{BoundItem, CheckedPackage, export_bindings};
 use fsl_semantics::check::{
     AbstractionKey, CheckedBinding, CheckedFrameBinding, ObjectBinding, RustReceiver,
     SourceCheckedGraph, SourceUseBudget, SourceUseLocus, SourceUseRefusal,
@@ -25,7 +25,7 @@ mod lower;
 mod refusal;
 mod target;
 
-pub use lower::{IntegerRepresentation, ReceiverInhabitant};
+pub use lower::{IntegerParameter, IntegerRepresentation, ReceiverInhabitant};
 pub use refusal::{
     SourceUseDenial, UnsupportedPostcondition, UnsupportedPrecondition, VerusGenerationRefusal,
     VerusItemRefusal,
@@ -71,6 +71,8 @@ pub struct VerusArtifact {
     generated_body: Range<usize>,
     representation: IntegerRepresentation,
     inhabitant: ReceiverInhabitant,
+    parameter: Option<IntegerParameter>,
+    parameter_witness: Option<i64>,
     rust: Artifact,
 }
 
@@ -119,6 +121,14 @@ impl VerusArtifact {
     pub fn representation(&self) -> &IntegerRepresentation {
         &self.representation
     }
+    /// Checked model parameter and its exported Rust argument, when present.
+    pub fn parameter(&self) -> Option<&IntegerParameter> {
+        self.parameter.as_ref()
+    }
+    /// Concrete parameter value in the complete generated entry witness.
+    pub fn parameter_witness(&self) -> Option<i64> {
+        self.parameter_witness
+    }
     pub fn inhabitant(&self) -> &ReceiverInhabitant {
         &self.inhabitant
     }
@@ -136,6 +146,7 @@ impl VerusArtifact {
     "FR-059-AC-3",
     "FR-059-AC-4",
     "FR-059-AC-7",
+    "FR-059-AC-8",
     "FSpec-FR-350-AC-7",
     "FSpec-FR-350-AC-8"
 )]
@@ -221,7 +232,23 @@ fn generate<B: SourceUseBudget>(
             first_query = Some(row.location);
         }
     }
-    let mut projection = lower::Projection::new(clause, owner, object, object_key, &locus, rules)?;
+    let unit_operation = clause.operation().is_some_and(|operation| {
+        operation.declaration().result().is_none() && !operation.declaration().clock_result()
+    });
+    let mut projection = if unit_operation {
+        lower::Projection::new_unit(
+            clause,
+            owner,
+            object,
+            object_key,
+            frame.binding(),
+            request.occurrence,
+            &locus,
+            rules,
+        )?
+    } else {
+        lower::Projection::new(clause, owner, object, object_key, &locus, rules)?
+    };
     let condition = projection.lower(clause.body().root())?;
     let field = projection.into_field()?;
     if first_query != Some(field.location) {
@@ -257,6 +284,8 @@ fn generate<B: SourceUseBudget>(
         if pre_declaring != declaring
             || pre_object_key != object_key
             || pre_frame.binding().function != frame.binding().function
+            || pre_frame.binding().parameters != frame.binding().parameters
+            || precondition.operation() != clause.operation()
             || !owns_context(&request, precondition, pre_declaring)
             || pre_frame.frame_nodes().map(|nodes| nodes.anchor())
                 != request
@@ -280,12 +309,14 @@ fn generate<B: SourceUseBudget>(
             selection.occurrence,
             &pre_locus,
             &mut budget,
+            pre_frame.binding(),
             rules,
         )?;
         if pre_field.field.model_field != field.representation.model_field
             || pre_field.field.rust_field != field.representation.rust_field
             || pre_field.field.lower != field.representation.lower
             || pre_field.field.upper != field.representation.upper
+            || !same_parameter(pre_field.parameter.as_ref(), field.parameter.as_ref())
         {
             return Err(unsupported_precondition(
                 selection.occurrence,
@@ -327,6 +358,8 @@ fn generate<B: SourceUseBudget>(
         generated_body: annotated.generated_body,
         representation: field.representation,
         inhabitant: annotated.inhabitant,
+        parameter_witness: field.parameter.as_ref().map(|_| 0),
+        parameter: field.parameter,
         rust: annotated.rust,
     })
 }
@@ -481,6 +514,7 @@ fn lower_precondition<B: SourceUseBudget>(
     occurrence: &OccurrenceKey,
     locus: &SourceRegion,
     allowance: &mut LocatedBudget<'_, B>,
+    frame: &fsl_semantics::check::FrameBinding,
     rules: &impl lower::Rules,
 ) -> Result<lower::LoweredPrecondition, VerusGenerationRefusal<B::Error>> {
     let mut uses = owner
@@ -505,9 +539,15 @@ fn lower_precondition<B: SourceUseBudget>(
             first_query = Some(row.location);
         }
     }
-    let projection = lower::Projection::new_precondition(
-        clause, owner, object, object_key, occurrence, locus, rules,
-    )?;
+    let projection = if clause.parameters().len() > 1 {
+        lower::Projection::new_unit(
+            clause, owner, object, object_key, frame, occurrence, locus, rules,
+        )?
+    } else {
+        lower::Projection::new_precondition(
+            clause, owner, object, object_key, occurrence, locus, rules,
+        )?
+    };
     let lowered = projection.lower_precondition(clause.body().root())?;
     if first_query != Some(&lowered.location) {
         return Err(VerusItemRefusal::Precondition {
@@ -520,6 +560,23 @@ fn lower_precondition<B: SourceUseBudget>(
         .into());
     }
     Ok(lowered)
+}
+
+fn same_parameter(
+    left: Option<&lower::IntegerParameter>,
+    right: Option<&lower::IntegerParameter>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            left.model == right.model
+                && left.name == right.name
+                && left.rust_name == right.rust_name
+                && left.lower == right.lower
+                && left.upper == right.upper
+        }
+        _ => false,
+    }
 }
 
 fn bound_frame<'a>(

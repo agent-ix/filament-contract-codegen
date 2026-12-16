@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_checked::{
+    CheckedNode,
     key::DeclarationKey,
     model::{observation::Observation, state_clause::CheckedStateClause},
     node::{Arithmetic, Connective, ConnectiveOrigin, NodeKind, OrderedKind},
-    CheckedNode,
 };
 use filament_exact::OrderingOperator;
 use filament_exact::{Identifier, Integer, Value, ValueType};
@@ -14,7 +14,7 @@ use filament_semantic_value::{
     location::ExpressionLocation,
 };
 use fsl_foundation::source::provenance::SourceRegion;
-use fsl_semantics::check::{ObjectBinding, SourceCheckedGraph};
+use fsl_semantics::check::{FrameBinding, ObjectBinding, SourceCheckedGraph};
 use ix_trace_rs::implements;
 
 use crate::{UnsupportedPostcondition as Unsupported, UnsupportedPrecondition, VerusItemRefusal};
@@ -39,9 +39,20 @@ pub struct ReceiverInhabitant {
     pub model_value: i64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntegerParameter {
+    pub model: String,
+    pub name: String,
+    pub rust_name: String,
+    pub lower: i64,
+    pub upper: i64,
+    pub locus: SourceRegion,
+}
+
 pub(super) struct Field<'a> {
     pub representation: IntegerRepresentation,
     pub location: &'a ExpressionLocation,
+    pub parameter: Option<IntegerParameter>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,6 +70,10 @@ pub(super) enum Rule {
     EntryRange,
     ExitRange,
     LessThan,
+    LessOrEqual,
+    Subtract,
+    Literal,
+    Parameter,
 }
 
 pub(super) trait Rules {
@@ -83,6 +98,7 @@ pub(super) struct Projection<'a, R> {
     precondition: Option<OccurrenceKey>,
     precondition_holds_for_zero: Option<bool>,
     rules: &'a R,
+    parameter: Option<(usize, String, i64, i64)>,
 }
 
 pub(super) struct LoweredPrecondition {
@@ -90,6 +106,7 @@ pub(super) struct LoweredPrecondition {
     pub location: ExpressionLocation,
     pub condition: String,
     pub holds_for_zero: bool,
+    pub parameter: Option<IntegerParameter>,
 }
 
 impl<'a, R: Rules> Projection<'a, R> {
@@ -122,6 +139,117 @@ impl<'a, R: Rules> Projection<'a, R> {
             precondition: None,
             precondition_holds_for_zero: None,
             rules,
+            parameter: None,
+        })
+    }
+
+    /// Construct the narrow Unit-operation path from its checked declaration and frame export.
+    #[implements("FR-059-AC-8")]
+    pub(super) fn new_unit(
+        clause: &'a CheckedStateClause,
+        owner: &'a SourceCheckedGraph,
+        object: &'a ObjectBinding,
+        object_key: &'a DeclarationKey,
+        frame: &FrameBinding,
+        occurrence: &OccurrenceKey,
+        locus: &'a SourceRegion,
+        rules: &'a R,
+    ) -> Result<Self, VerusItemRefusal> {
+        let operation = clause.operation().ok_or_else(|| {
+            unit_clause_refusal(
+                clause,
+                occurrence,
+                UnsupportedPrecondition::Clause,
+                Unsupported::Clause,
+                locus.clone(),
+            )
+        })?;
+        let declaration = operation.declaration();
+        let parameters = declaration.parameters();
+        if declaration.result().is_some()
+            || !declaration.clock_parameters().is_empty()
+            || declaration.clock_result()
+            || declaration.required_arity() != 1
+            || parameters.len() != 1
+            || clause.parameters().len() != 2
+            || clause.binds_result()
+            || clause.parameters()[0].0 != "self"
+            || clause.parameters()[0].1 != ValueType::Reference(clause.context().clone())
+            || clause.parameters()[1].0 != parameters[0].0
+            || !matches!(clause.parameters()[1].1, ValueType::Int(_))
+            || clause.parameters()[1].1 != parameters[0].1
+        {
+            return Err(unit_clause_refusal(
+                clause,
+                occurrence,
+                UnsupportedPrecondition::Clause,
+                Unsupported::Clause,
+                locus.clone(),
+            ));
+        }
+        let ValueType::Int(range) = &parameters[0].1 else {
+            return Err(unit_clause_refusal(
+                clause,
+                occurrence,
+                UnsupportedPrecondition::Clause,
+                Unsupported::Clause,
+                locus.clone(),
+            ));
+        };
+        let lower = exact_i64(range.lower()).ok_or_else(|| {
+            unit_clause_refusal(
+                clause,
+                occurrence,
+                UnsupportedPrecondition::InexactIntegerRepresentation,
+                Unsupported::InexactIntegerRepresentation,
+                locus.clone(),
+            )
+        })?;
+        let upper = exact_i64(range.upper()).ok_or_else(|| {
+            unit_clause_refusal(
+                clause,
+                occurrence,
+                UnsupportedPrecondition::InexactIntegerRepresentation,
+                Unsupported::InexactIntegerRepresentation,
+                locus.clone(),
+            )
+        })?;
+        let name = Identifier::new(&parameters[0].0).map_err(|_| {
+            unit_clause_refusal(
+                clause,
+                occurrence,
+                UnsupportedPrecondition::Clause,
+                Unsupported::Clause,
+                locus.clone(),
+            )
+        })?;
+        let rust_name = frame
+            .parameters
+            .get(&name)
+            .ok_or_else(|| {
+                unit_clause_refusal(
+                    clause,
+                    occurrence,
+                    UnsupportedPrecondition::Clause,
+                    Unsupported::Clause,
+                    locus.clone(),
+                )
+            })?
+            .as_str()
+            .to_owned();
+        Ok(Self {
+            clause,
+            owner,
+            object,
+            model: &object_key.package,
+            locus,
+            field: None,
+            precondition: (clause.kind()
+                == filament_semantic_value::temporal::StateClauseKind::Precondition)
+                .then(|| occurrence.clone()),
+            precondition_holds_for_zero: None,
+            rules,
+            parameter: Some((1, rust_name, lower, upper)),
         })
     }
 
@@ -167,6 +295,7 @@ impl<'a, R: Rules> Projection<'a, R> {
             precondition: Some(occurrence.clone()),
             precondition_holds_for_zero: None,
             rules,
+            parameter: None,
         })
     }
 
@@ -204,10 +333,17 @@ impl<'a, R: Rules> Projection<'a, R> {
             location: field.location.clone(),
             condition,
             holds_for_zero,
+            parameter: field.parameter,
         })
     }
 
-    #[implements("FR-059-AC-1", "FR-059-AC-3", "FR-059-AC-7", "FSpec-FR-350-AC-7")]
+    #[implements(
+        "FR-059-AC-1",
+        "FR-059-AC-3",
+        "FR-059-AC-7",
+        "FR-059-AC-8",
+        "FSpec-FR-350-AC-7"
+    )]
     fn term(
         &mut self,
         node: CheckedNode<'a>,
@@ -258,6 +394,24 @@ impl<'a, R: Rules> Projection<'a, R> {
                 self.precondition_holds_for_zero = Some(0_i64 < right_value);
                 (Rule::LessThan, format!("({left} < {right_value}int)"))
             }
+            NodeKind::Order(OrderingOperator::LessOrEqual, OrderedKind::Integers, left, right)
+                if self.parameter.is_some()
+                    && observation == Observation::Pre
+                    && integer(node.at(*left).value_type())
+                    && integer(node.at(*right).value_type()) =>
+            {
+                if !is_local_parameter(node.at(*left), self.parameter.as_ref().unwrap().0)
+                    || !matches!(node.at(*right).kind(), NodeKind::Attribute { reference, optional: false, derefed: false, .. }
+                        if matches!(node.at(*reference).kind(), NodeKind::Local(0)))
+                {
+                    return Err(self.unsupported(node, Unsupported::Term));
+                }
+                let (_, _, lower, upper) = self.parameter.as_ref().unwrap();
+                self.precondition_holds_for_zero = Some((*lower..=*upper).contains(&0));
+                let left = self.term(node.at(*left), observation)?;
+                let right = self.term(node.at(*right), observation)?;
+                (Rule::LessOrEqual, format!("({left} <= {right})"))
+            }
             NodeKind::Equality(EqualityOperator::Equal, decision, left, right)
                 if decision.schedule() == EqualitySchedule::Plan
                     && integer(node.at(*left).value_type())
@@ -278,11 +432,42 @@ impl<'a, R: Rules> Projection<'a, R> {
                     self.binary(node.at(*left), "+", node.at(*right), observation)?,
                 )
             }
+            NodeKind::Arithmetic(Arithmetic::Subtract, left, right)
+                if self.parameter.is_some()
+                    && node.value_type() == &ValueType::Integer
+                    && integer(node.at(*left).value_type())
+                    && integer(node.at(*right).value_type()) =>
+            {
+                (
+                    Rule::Subtract,
+                    self.binary(node.at(*left), "-", node.at(*right), observation)?,
+                )
+            }
             NodeKind::Literal(value)
                 if node.value_type() == &ValueType::Integer
-                    && matches!(&value.0, Value::Integer(value) if value == &Integer::from(1_i64)) =>
+                    && (self.parameter.is_some()
+                        || matches!(&value.0, Value::Integer(value) if value == &Integer::from(1_i64))) =>
             {
-                (Rule::One, "1int".to_owned())
+                let Value::Integer(value) = &value.0 else {
+                    return Err(self.unsupported(node, Unsupported::Term));
+                };
+                let exact =
+                    exact_i64(value).ok_or_else(|| self.unsupported(node, Unsupported::Term))?;
+                if exact == 1 && self.parameter.is_none() {
+                    (Rule::One, "1int".to_owned())
+                } else {
+                    (Rule::Literal, format!("{exact}int"))
+                }
+            }
+            NodeKind::Local(index) if self.parameter.is_some() && integer(node.value_type()) => {
+                let (parameter_index, rust_name, _, _) = self.parameter.as_ref().unwrap();
+                if index != parameter_index {
+                    return Err(self.unsupported(node, Unsupported::Term));
+                }
+                (
+                    Rule::Parameter,
+                    format!("({rust_name} as ::vstd::prelude::int)"),
+                )
             }
             NodeKind::Local(1)
                 if node.value_type() == &ValueType::Boolean && observation == Observation::Post =>
@@ -295,6 +480,13 @@ impl<'a, R: Rules> Projection<'a, R> {
                     && matches!(node.at(*operand).value_type(), ValueType::Int(_)) =>
             {
                 // Projection already widens the concrete i64 before any model operation.
+                (Rule::Convert, self.term(node.at(*operand), observation)?)
+            }
+            NodeKind::Coerce(operand, _)
+                if self.parameter.is_some()
+                    && integer(node.value_type())
+                    && integer(node.at(*operand).value_type()) =>
+            {
                 (Rule::Convert, self.term(node.at(*operand), observation)?)
             }
             NodeKind::Pre(operand)
@@ -393,6 +585,7 @@ impl<'a, R: Rules> Projection<'a, R> {
                     locus,
                 },
                 location: node.location(),
+                parameter: None,
             });
         }
         Ok(read(mapping.as_str(), observation))
@@ -411,7 +604,7 @@ impl<'a, R: Rules> Projection<'a, R> {
     }
 
     pub(super) fn into_field(self) -> Result<Field<'a>, VerusItemRefusal> {
-        self.field.ok_or_else(|| {
+        let mut field = self.field.ok_or_else(|| {
             if let Some(occurrence) = &self.precondition {
                 precondition_refusal(
                     occurrence,
@@ -424,7 +617,24 @@ impl<'a, R: Rules> Projection<'a, R> {
                     locus: self.locus.clone(),
                 }
             }
-        })
+        })?;
+        field.parameter =
+            self.parameter
+                .as_ref()
+                .map(|(_, rust_name, lower, upper)| IntegerParameter {
+                    model: self.model.to_owned(),
+                    name: self
+                        .clause
+                        .parameters()
+                        .get(1)
+                        .map(|item| item.0.clone())
+                        .unwrap_or_default(),
+                    rust_name: rust_name.clone(),
+                    lower: *lower,
+                    upper: *upper,
+                    locus: self.locus.clone(),
+                });
+        Ok(field)
     }
 }
 
@@ -445,6 +655,16 @@ fn integer_literal(node: CheckedNode<'_>) -> Option<i64> {
     exact_i64(value)
 }
 
+fn is_local_parameter(node: CheckedNode<'_>, expected: usize) -> bool {
+    match node.kind() {
+        NodeKind::Local(index) => *index == expected,
+        NodeKind::Coerce(operand, _) | NodeKind::ConvertScalar(_, operand) => {
+            is_local_parameter(node.at(*operand), expected)
+        }
+        _ => false,
+    }
+}
+
 #[implements("FR-059-AC-7")]
 fn precondition_refusal(
     occurrence: &OccurrenceKey,
@@ -455,6 +675,23 @@ fn precondition_refusal(
         occurrence: occurrence.clone(),
         reason,
         locus,
+    }
+}
+
+fn unit_clause_refusal(
+    clause: &CheckedStateClause,
+    occurrence: &OccurrenceKey,
+    pre_reason: UnsupportedPrecondition,
+    post_reason: Unsupported,
+    locus: SourceRegion,
+) -> VerusItemRefusal {
+    if clause.kind() == filament_semantic_value::temporal::StateClauseKind::Precondition {
+        precondition_refusal(occurrence, pre_reason, locus)
+    } else {
+        VerusItemRefusal::Postcondition {
+            reason: post_reason,
+            locus,
+        }
     }
 }
 

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use std::cell::Cell;
 use std::{ffi::OsString, num::NonZeroUsize, time::Duration};
 
 use filament_checked::model::observation::Observation;
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest,
+    ProcessLimits, ProcessOutcome, ProcessRequest, run_bounded_process,
 };
 
 use super::*;
@@ -128,6 +129,28 @@ fn annotated_with_precondition(condition: &str, body: &str, directory: &Path) ->
     .expect("generate exact selected precondition")
 }
 
+fn annotated_withdrawal(
+    body: &str,
+    precondition: &str,
+    postcondition: &str,
+    directory: &Path,
+    rules: &impl Rules,
+) -> VerusArtifact {
+    let package = package_from_withdrawal(&withdrawal_unit(precondition, postcondition));
+    let root = directory.join("withdrawal.rs");
+    fs::write(&root, withdrawal_implementation(body)).unwrap();
+    let post = occurrence(&package, "Debited");
+    let pre = occurrence(&package, "CanAfford");
+    let post_bindings = bindings(&package, &post);
+    let pre_bindings = bindings(&package, &pre);
+    generate(
+        post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
+        &mut Allowance::new(None),
+        rules,
+    )
+    .expect("generate checked Unit withdrawal contract")
+}
+
 fn caller_at(artifact: &VerusArtifact, value: i64, function: &str) -> String {
     let addition = format!(
         "pub mod store {{\n    ::vstd::prelude::verus! {{\n        fn {function}() {{\n            let mut version = Version {{ number: {value}_i64 }};\n            version.attempt_update();\n        }}\n    }}\n"
@@ -180,6 +203,49 @@ impl Rules for ChangedRule {
             Rule::EntryRange => exact.replace("1000int", "999int"),
             Rule::ExitRange => exact.replace("1000int", "1001int"),
             Rule::LessThan => exact.replacen(" < ", " <= ", 1),
+            Rule::LessOrEqual => exact.replacen(" <= ", " < ", 1),
+            Rule::Subtract => exact.replacen(" - ", " + ", 1),
+            Rule::Literal => exact.replacen("37int", "36int", 1),
+            Rule::Parameter => exact.replace("amount as ::vstd::prelude::int", "0int"),
+        }
+    }
+}
+
+struct ChangedFirstLiteral(Cell<bool>);
+
+impl Rules for ChangedFirstLiteral {
+    fn apply(&self, rule: Rule, exact: String) -> String {
+        if rule == Rule::Literal && exact == "37int" && !self.0.replace(true) {
+            "36int".to_owned()
+        } else {
+            exact
+        }
+    }
+}
+
+struct ChangedOrder(&'static str);
+
+impl Rules for ChangedOrder {
+    fn apply(&self, rule: Rule, exact: String) -> String {
+        if rule == Rule::LessOrEqual {
+            exact.replacen(" <= ", self.0, 1)
+        } else {
+            exact
+        }
+    }
+}
+
+struct ChangedFirstParameter(Cell<bool>);
+
+impl Rules for ChangedFirstParameter {
+    fn apply(&self, rule: Rule, exact: String) -> String {
+        if rule == Rule::Parameter
+            && exact == "(amount as ::vstd::prelude::int)"
+            && !self.0.replace(true)
+        {
+            "0int".to_owned()
+        } else {
+            exact
         }
     }
 }
@@ -369,5 +435,144 @@ fn real_verus_checks_selected_authored_preconditions_and_callers() {
             "narrow_caller_at_999"
         ),
         Verdict::PreconditionRejected
+    );
+}
+
+#[trace("FR-059-AC-8")]
+#[test]
+#[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
+fn real_verus_proves_unit_withdrawal_and_rejects_body_and_translation_mutants() {
+    const HEALTHY: &str = "let balance = &mut self.balance; *balance -= amount;";
+    const PRE: &str = "amount <= self.balance";
+    const POST: &str = "self.balance = pre(self.balance) - amount";
+    let directory = tempfile::tempdir().unwrap();
+    let healthy = annotated_withdrawal(HEALTHY, PRE, POST, directory.path(), &lower::ExactRules);
+    assert_eq!(
+        verify(directory.path(), &healthy.rust().contents, "withdraw"),
+        Verdict::Verified
+    );
+    let healthy_boundary = healthy.rust().contents.replacen(
+        "pub mod store {",
+        "pub mod store { ::vstd::prelude::verus! { fn caller_at_equal_balance() { let mut account = Account { balance: 100_i64 }; account.withdraw(100_i64); } }",
+        1,
+    );
+    assert_eq!(
+        verify(
+            directory.path(),
+            &healthy_boundary,
+            "caller_at_equal_balance"
+        ),
+        Verdict::Verified
+    );
+    let out_of_model_caller = healthy.rust().contents.replacen(
+        "pub mod store {",
+        "pub mod store { ::vstd::prelude::verus! { fn caller_out_of_model() { let mut account = Account { balance: 100_i64 }; account.withdraw(101_i64); } }",
+        1,
+    );
+    assert_eq!(
+        verify(
+            directory.path(),
+            &out_of_model_caller,
+            "caller_out_of_model"
+        ),
+        Verdict::PreconditionRejected
+    );
+
+    let under_debit = annotated_withdrawal(
+        "let balance = &mut self.balance; *balance -= if amount > 0 { amount - 1 } else { 0 };",
+        PRE,
+        POST,
+        directory.path(),
+        &lower::ExactRules,
+    );
+    assert_eq!(
+        verify(directory.path(), &under_debit.rust().contents, "withdraw"),
+        Verdict::PostconditionRejected
+    );
+
+    for rule in [Rule::Subtract] {
+        let translated =
+            annotated_withdrawal(HEALTHY, PRE, POST, directory.path(), &ChangedRule(rule));
+        assert_eq!(
+            verify(directory.path(), &translated.rust().contents, "withdraw"),
+            Verdict::PostconditionRejected,
+            "{rule:?}"
+        );
+    }
+    let wrong_parameter = annotated_withdrawal(
+        HEALTHY,
+        PRE,
+        POST,
+        directory.path(),
+        &ChangedFirstParameter(Cell::new(false)),
+    );
+    let wrong_parameter_source = &wrong_parameter.rust().contents;
+    let (requires, ensures) = wrong_parameter_source.split_once("ensures ").unwrap();
+    assert!(
+        requires
+            .contains("(amount as ::vstd::prelude::int) <= (::vstd::prelude::old(self).balance")
+    );
+    assert!(ensures.contains("- 0int"));
+    assert_eq!(
+        verify(directory.path(), wrong_parameter_source, "withdraw"),
+        Verdict::PostconditionRejected
+    );
+
+    let strict = annotated_withdrawal(
+        HEALTHY,
+        PRE,
+        POST,
+        directory.path(),
+        &ChangedRule(Rule::LessOrEqual),
+    );
+    let boundary_caller = strict.rust().contents.replacen(
+        "pub mod store {",
+        "pub mod store { ::vstd::prelude::verus! { fn caller_at_equal_balance() { let mut account = Account { balance: 100_i64 }; account.withdraw(100_i64); } }",
+        1,
+    );
+    assert_eq!(
+        verify(
+            directory.path(),
+            &boundary_caller,
+            "caller_at_equal_balance"
+        ),
+        Verdict::PreconditionRejected
+    );
+    let reversed =
+        annotated_withdrawal(HEALTHY, PRE, POST, directory.path(), &ChangedOrder(" >= "));
+    let (_, healthy_ensures) = healthy.rust().contents.split_once("ensures ").unwrap();
+    let (_, reversed_ensures) = reversed.rust().contents.split_once("ensures ").unwrap();
+    assert_eq!(reversed_ensures, healthy_ensures);
+    assert_eq!(
+        verify(directory.path(), &reversed.rust().contents, "withdraw"),
+        Verdict::PostconditionRejected
+    );
+
+    const OFFSET_POST: &str = "self.balance + 37 = (pre(self.balance) - amount) + 37";
+    let offset = annotated_withdrawal(
+        HEALTHY,
+        PRE,
+        OFFSET_POST,
+        directory.path(),
+        &lower::ExactRules,
+    );
+    assert_eq!(
+        verify(directory.path(), &offset.rust().contents, "withdraw"),
+        Verdict::Verified
+    );
+    let changed_literal = annotated_withdrawal(
+        HEALTHY,
+        PRE,
+        OFFSET_POST,
+        directory.path(),
+        &ChangedFirstLiteral(Cell::new(false)),
+    );
+    assert_eq!(
+        verify(
+            directory.path(),
+            &changed_literal.rust().contents,
+            "withdraw"
+        ),
+        Verdict::PostconditionRejected
     );
 }

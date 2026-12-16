@@ -38,7 +38,8 @@ The first delivery covers the receiver-local `VersionAdvances` postcondition
 on `store::Version::attempt_update`. The proof's subject is that function and
 that clause under the recorded representation domain. The local generator
 also accepts one explicitly selected checked operation precondition as an
-authored method `requires`.
+authored method `requires`. A separate local slice covers the parameterized,
+Unit-returning `withdraw` operation in the IR-948 `test/bank` profile.
 
 ## Inputs
 
@@ -55,7 +56,10 @@ authored method `requires`.
   and checked occurrence, with the bound Rust function identified separately
   for `RustLoopInvariant`. A `Postcondition` selection may also carry one
   optional checked operation-precondition occurrence and its full
-  occurrence-bound owner export.
+  occurrence-bound owner export. For a parameterized operation, the checked
+  operation declaration supplies parameter identities, types and bounds; the
+  selected occurrence's fresh complete owner export authenticates their
+  concrete Rust argument spellings.
 
 ## Outputs
 
@@ -207,6 +211,48 @@ covers this clause and its observed receiver field. Other fields, frame
 preservation, population conformance, and whole-operation FR-485 refinement
 require their own evidence.
 
+### Parameterized Unit withdrawal
+
+For the IR-948 balance slice, the selected postcondition and optional selected
+precondition SHALL be checked clauses of the same original package, owner,
+context and exact operation. The generator SHALL freshly export and compare
+the complete binding for each occurrence and charge both traversals to the
+original source-use budget, retaining the selected precondition occurrence
+and the checked parameter association in the artifact. The fresh complete
+owner export authenticates the concrete Rust argument spelling through the
+checked `FrameBinding.parameters` entry; it does not supply the parameter's
+domain. The generator SHALL resolve that parameter identity against the
+original checked operation declaration and take its type and inclusive
+integer bound only from that declaration. Neither the Rust argument's type
+nor caller input supplies or narrows a model bound. It then SHALL resolve the
+mapped argument to one unique Rust method parameter. This slice admits exactly
+one required integer parameter, `amount`, whose checked bound is `[0, 100]`,
+mapped to one method argument of type `i64`; it admits a Unit-returning method
+only. Missing, additional, stale, ambiguous, wrongly typed or differently
+bounded arguments receive a located typed refusal and no artifact. The
+generator SHALL preserve the original Unit return and method body. A method
+adapter may bind `let balance = &mut self.balance;` and place the original
+IR-948 statement `*balance -= amount;` directly in the verified method; it
+SHALL NOT delegate the debit to an unverified helper. The under-debiting
+mutant places its original statement `*balance -= if amount > 0 { amount - 1 }
+else { 0 };` at the same location. The generator SHALL not invent a Boolean
+result or change either customer's body.
+
+For the profile's `Account.balance: Int[0, 100]`, the supported checked
+precondition is `amount <= self.balance`; the supported checked postcondition
+is `self.balance = pre(self.balance) - amount`. Their checked reads are
+respectively the exact `amount` parameter and `Account.balance` at the
+specified operation observations. The renderer SHALL support integer
+less-than-or-equal, subtraction, addition used by the literal control, and
+exact checked integer literals. It SHALL widen every operand to mathematical
+integers before comparison or arithmetic. It SHALL emit distinct inclusive
+entry premises for `balance` and `amount`, the authored `amount <= balance`
+precondition separately, the exit range for `balance`, and the exact
+postcondition. Other widths, bounds, operators, observations or projections
+receive a typed source-located refusal at the owning clause or binding locus.
+The positive complete-premise witness is `balance = 0, amount = 0`; failure
+of that witness is a refusal and cannot qualify an artifact.
+
 ### Bounded run and evidence handoff
 
 The run entry SHALL check association with the exact original package and
@@ -278,6 +324,7 @@ remains open for this delivery.
 | FR-059-AC-5 | The closed Verus adapter route verifies the selected false-returning unchanged body, records `store::Version { number: 0_i64 }` satisfying the complete generated entry premise, and hands typed evidence via Driver to FSL for FR-331 `proved`, `uncertified`. A mutant returning `true` with the field unchanged yields `inconclusive`/`verus-obligation-unproved` without a replayed counterexample. This evidence and basis contain no Kani cover result. | Test |
 | FR-059-AC-6 | Separate controls for either probe's missing verifier or matching compiler, error or own bound exhaustion, and pre-run version mismatch settle `unsupported` with `unsupported_projection`/`tool-unavailable`. The mismatch retains the exact expected and observed versions. Tool loss after passing the pre-run probe settles `failed` with the same cause. Verification limit stops settle `incomplete` with their original causes. Each retains the artifact and supported disposition with no fallback, basis or counterexample. A swapped occurrence, changed target or artifact, zero verified functions, ambiguous attribution and malformed or truncated evidence give no successful proof. | Test |
 | FR-059-AC-7 | Local `Postcondition` generation with no selected precondition emits no authored `requires` and retains the existing representation premise and byte-identical no-pre artifact. A selected checked precondition is accepted only when its occurrence and fresh full binding export belong to the same checked owner, context and exact operation as the selected postcondition; its source uses are charged to the original budget and its occurrence is retained. The supported `self.versionNumber < n` form emits that exact authored entry predicate separately from the exact `[0, 1000]` representation premise, and the existing zero receiver satisfies the complete premise. A selected `< 0` precondition produces a located typed refusal with no artifact, since the zero receiver does not satisfy it. With `< 1000`, real Verus verifies an unconditional increment body, a caller at `999` verifies and a caller at `1000` fails specifically at the authored precondition. Changing only the authored condition to `< 1001` admits `1000` and real Verus rejects the resulting `1001` exit as a failed postcondition. With `< 999`, a caller at `998` verifies and a caller at `999` fails at the authored precondition. Other term forms and mismatched occurrences/bindings receive located typed refusals with no artifact. | Test |
+| FR-059-AC-8 | For the checked `test/bank` withdrawal operation with `balance: Int[0, 100]`, `amount: Int[0, 100]`, selected `CanAfford { amount <= self.balance }` and `Debited { self.balance = pre(self.balance) - amount }`, generation binds the checked `amount` identity through the full owner export and `FrameBinding.parameters` to the unique Rust `i64` argument of the original Unit method. It emits separate inclusive field and parameter entry premises, the exact selected authored precondition, the exit field range, and the postcondition widened to mathematical integers; it preserves Unit and the method body. The complete premise admits the concrete witness `(balance=0, amount=0)`. Other parameter identities, bindings, widths, bounds, observations and term forms refuse at their owning locus. Real Verus proves the healthy body `*balance -= amount` through a transparent method adapter. It rejects the IR-948 under-debiting body at the `Debited` obligation. A translation changing `<=` to the reversed order fails the exit-range obligation; changing it to `<` rejects a valid equal-balance caller at the call precondition. Replacing the postcondition's checked `amount` read with `0` and changing subtraction to addition each fail a postcondition obligation. A separate checked postcondition with `+ 37` on both sides proves with the healthy body and fails when only one emitted `37` is mutated, establishing exact integer-literal lowering. Every reported failure is attributable to a Verus proof obligation, not generation, parsing, typing or tool failure. Existing ConfigVersion generation and refusals, including the no-pre artifact, remain byte-identical. | Test |
 
 ## Dependencies
 

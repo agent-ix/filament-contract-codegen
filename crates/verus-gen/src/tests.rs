@@ -92,9 +92,9 @@ fn package_from_identity_with_models(
     path: &str,
     additional_models: &[&str],
 ) -> CheckedPackage {
-    let mut models =
-        vec![filament_specification::published_file(MODEL_PATH)
-            .expect("published ConfigVersion model")];
+    let mut models = vec![
+        filament_specification::published_file(MODEL_PATH).expect("published ConfigVersion model"),
+    ];
     models.extend(additional_models.iter().map(|model| {
         filament_specification::published_file(model).expect("published secondary model")
     }));
@@ -134,6 +134,115 @@ fn package_from_identity_with_models(
     )
     .expect("checked ConfigVersion unit");
     CheckedPackage::link(graph)
+}
+
+fn withdrawal_unit(pre: &str, post: &str) -> String {
+    format!(
+        r#"language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+model Bank = "test/bank";
+pre CanAfford using v on Bank::Account::withdraw {{ {pre} }}
+post Debited using v on Bank::Account::withdraw {{ {post} }}
+abstraction A using v {{
+    type Bank::Account to "store::Account" {{ balance to "balance"; }};
+    population Bank::accounts to "store::accounts";
+    operation Bank::Account::withdraw to "store::Account::withdraw" receiver "self" (amount to "amount");
+}}"#
+    )
+}
+
+fn withdrawal_model_with_amount_lower(amount_lower: i64) -> Vec<u8> {
+    use serde_json::{Value, json};
+    let package = "test/bank";
+    let account = "ix://test/bank/Account";
+    let population = "ix://test/bank/accounts";
+    let range = |name: &str, min: i64, max: i64| {
+        let identity = format!("ix://test/bank/{name}_range");
+        json!({
+            "identity": identity,
+            "displayName": identity,
+            "kind": {"module": package, "name": "value_type"},
+            "roles": [], "origin": {"generated": {"generatorIdentity": identity, "generatorVersion": "1.0.0", "inputIdentities": [identity]}},
+            "extensions": [], "unknownPolicy": "reject", "scalar": "integer",
+            "constraints": [
+                {"identity": format!("{identity}/constraints/min"), "keyword": "min", "operands": {"value": min.to_string()}, "appliesTo": "ix://filament/native/Integer", "diagnosticCode": "bound.min", "origin": {"generated": {"generatorIdentity": identity, "generatorVersion": "1.0.0", "inputIdentities": [identity]}}},
+                {"identity": format!("{identity}/constraints/max"), "keyword": "max", "operands": {"value": max.to_string()}, "appliesTo": "ix://filament/native/Integer", "diagnosticCode": "bound.max", "origin": {"generated": {"generatorIdentity": identity, "generatorVersion": "1.0.0", "inputIdentities": [identity]}}}
+            ]
+        })
+    };
+    let mut account_type: Value = json!({
+        "identity": account, "displayName": account,
+        "kind": {"module": package, "name": "object_type"}, "roles": [],
+        "origin": {"generated": {"generatorIdentity": account, "generatorVersion": "1.0.0", "inputIdentities": [account]}},
+        "constraints": [], "extensions": [], "unknownPolicy": "reject", "supertypes": [],
+        "fields": [{"identity": format!("{account}/balance"), "name": "balance", "typeRef": "ix://test/bank/balance_range", "presence": "required", "nullable": false, "defaultKind": "none", "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}, "origin": {"generated": {"generatorIdentity": account, "generatorVersion": "1.0.0", "inputIdentities": [account]}}}],
+        "operations": [{"identity": format!("{account}/withdraw"), "name": "withdraw", "params": [{"identity": format!("{account}/withdraw/amount"), "name": "amount", "typeRef": "ix://test/bank/amount_range", "presence": "required", "nullable": false, "defaultKind": "none", "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}, "origin": {"generated": {"generatorIdentity": account, "generatorVersion": "1.0.0", "inputIdentities": [account]}}}], "pre": [], "post": [], "origin": {"source": {"sourceIdentity": "ix://test/bank/spec", "path": "spec.fspec", "startLine": 1, "startColumn": 1}}, "frame": {"modifies": [format!("{account}/balance")], "creates": [], "deletes": []}}]
+    });
+    account_type["operations"][0]["params"][0]["typeRef"] = json!("ix://test/bank/amount_range");
+    json!({
+        "contractVersion": "2.0.0", "canonicalization": {"algorithm": "rfc8785-v1"},
+        "source": {"identity": "ix://test/bank/spec", "version": "1.0.0", "dialect": "spec-bundle"},
+        "package": {"identity": package, "version": "1.0.0", "mappingVersions": [], "profileVersions": []},
+        "occurrences": [], "extensions": [],
+        "constructs": [
+            {"kind": {"module": package, "name": "object_type"}, "moduleVersion": "1.0.0", "construct": {"identity": "none", "shape": "record", "members": {}, "meaning": "filament.meaning.model.object-type/v1"}},
+            {"kind": {"module": package, "name": "population"}, "moduleVersion": "1.0.0", "construct": {"identity": "none", "shape": "record", "members": {}, "meaning": "filament.meaning.model.population/v1"}},
+            {"kind": {"module": package, "name": "value_type"}, "moduleVersion": "1.0.0", "construct": {"identity": "none", "shape": "record", "members": {}, "meaning": "filament.meaning.model.value-type/v1"}}
+        ],
+        "types": [range("balance", 0, 100), range("amount", amount_lower, 100), account_type],
+        "populations": [{"identity": population, "displayName": population, "kind": {"module": package, "name": "population"}, "members": [account], "extent": "closed", "origin": {"generated": {"generatorIdentity": population, "generatorVersion": "1.0.0", "inputIdentities": [population]}}}]
+    }).to_string().into_bytes()
+}
+
+fn package_from_withdrawal(source: &str) -> CheckedPackage {
+    package_from_withdrawal_with_amount_lower(source, 0)
+}
+
+fn package_from_withdrawal_with_amount_lower(source: &str, amount_lower: i64) -> CheckedPackage {
+    let identity = SourceIdentity::new("codegen", "verus-withdrawal");
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        identity,
+        "withdrawal.native",
+        source.as_bytes(),
+        fsl_cst::SyntaxLimits::default(),
+    )
+    .expect("parse withdrawal source");
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let built = fsl_forms::build_unit(&parsed).expect("build withdrawal unit");
+    let domain = withdrawal_model_with_amount_lower(amount_lower);
+    let inputs = fsl_model_intake::package_input([domain.as_slice()]).expect("model intake");
+    let models = fsl_semantics::model::intake::admit_unit(
+        &built.selections().models,
+        &inputs,
+        fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+    )
+    .expect("admit withdrawal model");
+    let graph = PackageDeclarations::assemble(
+        parsed.source().reference().clone(),
+        "verus-withdrawal".to_owned(),
+        built,
+        models,
+        Vec::new(),
+    )
+    .expect("assemble withdrawal package")
+    .check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &fsl_eval::value::S6aRewardEvaluator,
+    )
+    .expect("check withdrawal package");
+    CheckedPackage::link(graph)
+}
+
+fn withdrawal_implementation(body: &str) -> String {
+    format!(
+        "pub mod store {{ pub struct Account {{ pub balance: i64 }} impl Account {{ pub fn withdraw(&mut self, amount: i64) {{ {body} }} }} }}"
+    )
 }
 
 fn fixture() -> &'static CheckedPackage {
@@ -368,6 +477,113 @@ fn generated(package: &CheckedPackage, root: &Path) -> VerusArtifact {
         &mut Allowance::new(None),
     )
     .expect("generated selected Verus postcondition")
+}
+
+#[trace("FR-059-AC-8")]
+#[test]
+fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
+    let package = package_from_withdrawal(&withdrawal_unit(
+        "amount <= self.balance",
+        "self.balance = pre(self.balance) - amount",
+    ));
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    let original =
+        withdrawal_implementation("let balance = &mut self.balance; *balance -= amount;");
+    fs::write(&root, &original).unwrap();
+    let post = occurrence(&package, "Debited");
+    let pre = occurrence(&package, "CanAfford");
+    let post_bindings = bindings(&package, &post);
+    let pre_bindings = bindings(&package, &pre);
+    let artifact = generate_verus_operation_contract(
+        post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
+        &mut Allowance::new(None),
+    )
+    .expect("generate checked Unit withdrawal contract");
+    assert_eq!(artifact.parameter_witness(), Some(0));
+    let parameter = artifact.parameter().expect("checked argument retained");
+    assert_eq!(
+        (
+            parameter.name.as_str(),
+            parameter.rust_name.as_str(),
+            parameter.lower,
+            parameter.upper
+        ),
+        ("amount", "amount", 0, 100)
+    );
+    assert_eq!(artifact.requires_occurrence(), Some(&pre));
+    let generated = &artifact.rust().contents;
+    assert!(generated.contains("0int <= (amount as ::vstd::prelude::int)"));
+    assert!(generated.contains("(amount as ::vstd::prelude::int) <= 100int"));
+    assert!(generated.contains(
+        "(amount as ::vstd::prelude::int) <= (::vstd::prelude::old(self).balance as ::vstd::prelude::int)"
+    ));
+    assert!(generated.contains("(final(self).balance as ::vstd::prelude::int) == ((::vstd::prelude::old(self).balance as ::vstd::prelude::int) - (amount as ::vstd::prelude::int))"));
+    assert!(generated.contains("*balance -= amount;"));
+    assert_eq!(
+        &generated[artifact.generated_body()],
+        &original[artifact.source_body()]
+    );
+}
+
+#[trace("FR-059-AC-8")]
+#[test]
+fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
+    let source = withdrawal_unit(
+        "amount <= self.balance",
+        "self.balance = pre(self.balance) - amount",
+    );
+    let package = package_from_withdrawal(&source);
+    let post = occurrence(&package, "Debited");
+    let pre = occurrence(&package, "CanAfford");
+    let post_bindings = bindings(&package, &post);
+    let pre_bindings = bindings(&package, &pre);
+    for implementation in [
+        "pub mod store { pub struct Account { pub balance: i64 } impl Account { pub fn withdraw(&mut self, quantity: i64) { let balance = &mut self.balance; *balance -= quantity; } } }",
+        "pub mod store { pub struct Account { pub balance: i64 } impl Account { pub fn withdraw(&mut self, amount: i32) { let balance = &mut self.balance; *balance -= amount as i64; } } }",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("lib.rs");
+        fs::write(&root, implementation).unwrap();
+        let result = generate_verus_operation_contract(
+            post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
+            &mut Allowance::new(None),
+        );
+        assert!(matches!(
+            item_refusal(result),
+            VerusItemRefusal::InvalidRustBinding { .. }
+        ));
+    }
+
+    let outside_zero = package_from_withdrawal_with_amount_lower(&source, 1);
+    let post = occurrence(&outside_zero, "Debited");
+    let pre = occurrence(&outside_zero, "CanAfford");
+    let post_bindings = bindings(&outside_zero, &post);
+    let pre_bindings = bindings(&outside_zero, &pre);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(
+        &root,
+        withdrawal_implementation("let balance = &mut self.balance; *balance -= amount;"),
+    )
+    .unwrap();
+    assert!(matches!(
+        item_refusal(generate_verus_operation_contract(
+            post_request_with_pre(
+                &outside_zero,
+                &post,
+                &post_bindings,
+                &pre,
+                &pre_bindings,
+                &root
+            ),
+            &mut Allowance::new(None),
+        )),
+        VerusItemRefusal::Precondition {
+            reason: UnsupportedPrecondition::ReceiverInhabitant,
+            ..
+        }
+    ));
 }
 
 fn item_refusal(result: Result<VerusArtifact, VerusGenerationRefusal<Denial>>) -> VerusItemRefusal {
