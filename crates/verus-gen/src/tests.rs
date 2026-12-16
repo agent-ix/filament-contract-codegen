@@ -215,6 +215,17 @@ fn emits_only_the_selected_postcondition_on_the_original_body() {
     assert!(artifact.owns_package(fixture()));
     let independent = package_from(&unit(CLAUSE, RELATION));
     assert!(!artifact.owns_package(&independent));
+    let independent_item = occurrence(&independent, "VersionAdvances");
+    let same_projection = bindings(fixture(), artifact.occurrence());
+    assert_eq!(same_projection, bindings(&independent, &independent_item));
+    let independently_owned = generate_verus_operation_contract(
+        post_request(&independent, &independent_item, &same_projection, &root),
+        &mut Allowance::new(None),
+    )
+    .unwrap();
+    assert!(independently_owned.owns_package(&independent));
+    assert!(!independently_owned.owns_package(fixture()));
+    assert_eq!(independently_owned.rust(), artifact.rust());
     assert_eq!(
         artifact.occurrence(),
         &occurrence(fixture(), "VersionAdvances")
@@ -386,15 +397,20 @@ fn original_source_use_budget_stops_setup_and_traversal() {
 #[test]
 fn typed_unsupported_terms_and_foreign_projection_cannot_emit() {
     let root = Path::new("/absent.rs");
-    let source = unit(&CLAUSE.replace(") and", ") or"), RELATION);
-    let package = package_from(&source);
-    let item = occurrence(&package, "VersionAdvances");
-    let bound = bindings(&package, &item);
-    let refusal = item_refusal(generate_verus_operation_contract(
-        post_request(&package, &item, &bound, root),
-        &mut Allowance::new(None),
-    ));
-    assert_eq!(refusal.reason(), Some("unsupported-term"));
+    for body in [
+        CLAUSE.replace(") and", ") or"),
+        CLAUSE.replace(" + 1", " + 2"),
+        "true".to_owned(),
+    ] {
+        let package = package_from(&unit(&body, RELATION));
+        let item = occurrence(&package, "VersionAdvances");
+        let bound = bindings(&package, &item);
+        let refusal = item_refusal(generate_verus_operation_contract(
+            post_request(&package, &item, &bound, root),
+            &mut Allowance::new(None),
+        ));
+        assert_eq!(refusal.reason(), Some("unsupported-term"), "{body}");
+    }
 
     let first = occurrence(fixture(), "VersionAdvances");
     let wrong = occurrence(fixture(), "ParentOrder");

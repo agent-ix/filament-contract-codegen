@@ -155,10 +155,18 @@ fn generate<B: SourceUseBudget>(
 
     let fresh = original_bindings(request.package, request.occurrence, &locus)?;
     if &fresh != bindings {
-        return Err(VerusItemRefusal::BindingMismatch { locus: Some(locus) }.into());
+        return Err(VerusItemRefusal::BindingMismatch { locus }.into());
     }
     let (declaring, frame) = bound_frame(&fresh, &request, &locus)?;
-    let (object_key, object) = bound_object(&fresh, &locus)?;
+    let Some((object_key, object)) = bound_object(&fresh, &locus)? else {
+        let body = clause.body().root();
+        let locus = owner.region(body.location()).unwrap_or(locus);
+        return Err(VerusItemRefusal::Postcondition {
+            reason: UnsupportedPostcondition::Term,
+            locus,
+        }
+        .into());
+    };
     if !owns_context(&request, clause, declaring)
         || object_key != declaring
         || !frame_matches_postcondition(&request, frame)
@@ -180,24 +188,24 @@ fn generate<B: SourceUseBudget>(
             &mut budget,
         )
         .map_err(|refusal| source_use_failure(refusal, &locus))?;
-    let mut projection = lower::Projection::new(clause, owner, object, object_key, &locus, rules)?;
-    let condition = projection.lower(clause.body().root())?;
-    let field = projection.into_field()?;
-    let mut matched = false;
+    let mut first_query = None;
     while let Some(row) = uses
         .next_location(&mut budget)
         .map_err(|refusal| source_use_failure(refusal, &locus))?
     {
-        if row.location == field.location
+        if first_query.is_none()
             && owner
                 .semantic_graph()
                 .node(row.application.clone())
                 .is_some_and(|node| node.semantic_form() == "query")
         {
-            matched = true;
+            first_query = Some(row.location);
         }
     }
-    if !matched {
+    let mut projection = lower::Projection::new(clause, owner, object, object_key, &locus, rules)?;
+    let condition = projection.lower(clause.body().root())?;
+    let field = projection.into_field()?;
+    if first_query != Some(field.location) {
         return Err(VerusItemRefusal::MissingLocus.into());
     }
 
@@ -287,7 +295,7 @@ fn bound_frame<'a>(
 fn bound_object<'a>(
     bound: &'a BoundItem,
     locus: &SourceRegion,
-) -> Result<(&'a DeclarationKey, &'a ObjectBinding), VerusItemRefusal> {
+) -> Result<Option<(&'a DeclarationKey, &'a ObjectBinding)>, VerusItemRefusal> {
     let mut found = bound
         .bindings
         .iter()
@@ -295,11 +303,7 @@ fn bound_object<'a>(
             (AbstractionKey::Object(key), CheckedBinding::Object(object)) => Some((key, object)),
             _ => None,
         });
-    let selected = found
-        .next()
-        .ok_or_else(|| VerusItemRefusal::BindingMismatch {
-            locus: locus.clone(),
-        })?;
+    let selected = found.next();
     if found.next().is_some() {
         return Err(VerusItemRefusal::BindingMismatch {
             locus: locus.clone(),
