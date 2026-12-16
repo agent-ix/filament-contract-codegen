@@ -304,8 +304,8 @@ fn integer(ty: &ValueType) -> bool {
 
 pub(super) fn read(field: &str, phase: Observation) -> String {
     match phase {
-        Observation::Pre => format!("(old(self).{field} as int)"),
-        Observation::Post => format!("(final(self).{field} as int)"),
+        Observation::Pre => format!("(::vstd::prelude::old(self).{field} as ::vstd::prelude::int)"),
+        Observation::Post => format!("(final(self).{field} as ::vstd::prelude::int)"),
         Observation::Current => unreachable!("only operation observations reach rendering"),
     }
 }

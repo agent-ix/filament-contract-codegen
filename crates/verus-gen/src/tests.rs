@@ -248,12 +248,10 @@ fn emits_only_the_selected_postcondition_on_the_original_body() {
         "store::Version { number: 0_i64 }"
     );
     assert_eq!(artifact.inhabitant().model_value, 0);
-    assert!(rust.contains(
-        "requires (0int <= (old(self).number as int) && (old(self).number as int) <= 1000int)"
-    ));
-    assert!(rust.contains(
-        "ensures (0int <= (final(self).number as int) && (final(self).number as int) <= 1000int)"
-    ));
+    let entry = "(::vstd::prelude::old(self).number as ::vstd::prelude::int)";
+    let exit = "(final(self).number as ::vstd::prelude::int)";
+    assert!(rust.contains(&format!("requires (0int <= {entry} && {entry} <= 1000int)")));
+    assert!(rust.contains(&format!("ensures (0int <= {exit} && {exit} <= 1000int)")));
     assert_eq!(rust.matches("ensures ").count(), 1);
 }
 

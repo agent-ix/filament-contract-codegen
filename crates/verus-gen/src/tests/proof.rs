@@ -133,7 +133,7 @@ impl Rules for ChangedRule {
             Rule::Add => exact.replacen(" + ", " - ", 1),
             Rule::One => "2int".to_owned(),
             Rule::Convert => format!("({exact} % 128int)"),
-            Rule::Pre => exact.replace("old(self)", "final(self)"),
+            Rule::Pre => exact.replace("::vstd::prelude::old(self)", "final(self)"),
             Rule::Field(_) => "0int".to_owned(),
             Rule::EntryRange => exact.replace("1000int", "999int"),
             Rule::ExitRange => exact.replace("1000int", "1001int"),
