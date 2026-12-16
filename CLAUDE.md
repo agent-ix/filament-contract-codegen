@@ -27,11 +27,11 @@ it, e.g. `make lint LOCKED=`, when a patch or a deliberate lock change makes `--
 
 ## Bounded Kani execution
 
-The runner (ADR-007, IR-1510) starts Kani as the leader of its own process group, keeps a wall-clock
-timeout that kills the whole group, and reports peak memory only when the environment supplies a
-source (`KaniInstallation::with_peak_memory_source`); it records none otherwise. Any memory cap is the
-caller's environment's (for example `systemd-run -p MemoryMax=16G`). There is no namespace, bubblewrap,
-procfs or pidfd requirement, so the launch path runs on Linux and macOS. A structural scan
+The runner starts Kani as the leader of its own process group, enforces the smaller of the harness
+memory ceiling and a product-wide 16 GiB maximum, and stops the whole group at either its memory or
+wall-clock ceiling. It records the sampled process-group peak and refuses before launch if the host
+cannot provide the required memory observation. There is no namespace, bubblewrap or pidfd
+requirement. A structural scan
 (`tests/it/kani_run_scan.rs`) keeps those constructs out of `src/kani/run/`.
 
 ## Safety scaffolding

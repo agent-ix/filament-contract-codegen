@@ -11,8 +11,8 @@ relationships:
 ## Description
 
 Verify that every harness identity records its ceilings, that a run exceeding its wall-clock ceiling settles
-inconclusive with the timed-out reason and an environment memory kill is classified from the backend's
-report (steps 23 to 26), that evidence records the bounds and ceilings used, that every
+inconclusive with the timed-out reason and a run exceeding Codegen's 16 GiB cap settles as
+`Inconclusive(MemoryExhausted)` (steps 23 to 27), that evidence records the bounds and ceilings used, that every
 identity, refusal and evidence names its family, and that the proof subject and a narrowed bound are
 recorded as FR-028 states. Verify the shadow contract (steps 11 to 22): a shadow's independence from
 the code it stands for, its refinement obligation and the class and strength of its run, the
@@ -23,8 +23,7 @@ must catch.
 
 1. Generate one harness at two memory ceilings and at two wall-clock ceilings.
 2. Run a harness whose run cannot finish inside a small wall-clock ceiling.
-3. Run a harness whose backend the caller's environment ends for exceeding a small memory
-   ceiling (step 23; FR-028-AC-3 is retired and FR-028-AC-25 replaces it).
+3. Run a harness whose process group exceeds the enforced memory ceiling (step 25).
 4. Read the evidence of a verified run and of each run above.
 5. Read the family named in a harness identity, a generation refusal and an execution evidence.
 6. Generate a family with no supplied shadow.
@@ -85,29 +84,31 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     exceeds its memory ceiling; read the refinement evidence (class, cases, seed, ceilings,
     mechanism, outcome, versions) beside the shadow run's.
 
-### The environment-owned memory cap (IR-1510, ADR-007)
+### The product-wide memory cap (IR-1661)
 
 23. Run a launcher stand-in whose report states the harness entry with exit status `out_of_memory`
-    (the shape Kani writes when CBMC is killed by SIGKILL), and a stand-in that is killed by SIGKILL
-    and writes no report. Read each run's outcome.
-24. Run a launcher stand-in that exits with a verified report, through the `PeakMemorySource` seam
-    (FR-028-AC-21) injected with a source named `test_peak_source` that returns 123456789 bytes, and
-    read the evidence. Inject a source that reports 1048576 KiB and read the evidence. Inject a source
-    that returns nothing and read the evidence and the outcome.
-25. Run a launcher stand-in with an identity memory ceiling of 1 MiB that allocates 64 MiB and exits
-    with a verified report, and read the outcome. Run a run on a stand-in environment that offers no
-    memory interface at all, and read that it is not refused.
-26. Run the structural scan of TC-043 step 17, with its one token list and its one file set (the
-    non-test, non-comment source files of `src/kani/run/`, `#[cfg(test)]` modules, comments and
-    `#[doc]` attributes excluded).
+    and a stand-in killed by SIGKILL that writes no report. Read the existing report-based outcomes.
+24. Run a launcher stand-in that exits with a verified report, through `PeakMemorySource` injected
+    with a source named `test_peak_source` that returns 123456789 bytes, then one reporting 1048576
+    KiB; read the normalized source and peak in evidence.
+25. Inject a process-group sample greater than 16 GiB into the bounded launch. Require the launcher
+    group to be killed, its sampled peak to be recorded and its run to become
+    `Inconclusive(MemoryExhausted)`; no exported report may override that stop.
+26. Make the host memory preflight return unavailable and call a proof entry with a launcher that
+    records every invocation. Require a typed refusal and no version or proof invocation. Make the
+    launcher report an unexpected Kani release and then an unexpected CBMC release; each is refused
+    with observed versions and no proof invocation.
+27. Run a version-correct launcher through the normal proof entry and read evidence containing
+    Kani 0.68.0, CBMC 6.11.0 and an applied memory ceiling equal to the smaller of the harness
+    identity ceiling and 16 GiB. Use identities below and above 16 GiB to distinguish both cases.
 
 ## Expected Results
 
 1. Each ceiling change changes the identity (FR-028-AC-1).
 2. The run is stopped and is `inconclusive` with the timed-out reason naming the ceiling, never
    verified or falsified (FR-028-AC-2).
-3. See step 23: the environment's memory stop is classified from the backend's report, naming the
-   ceiling, and never as `timed_out` or as a verdict (FR-028-AC-25; FR-028-AC-3 is retired).
+3. See step 25: Codegen stops the process group, records the observed memory stop and classifies it
+   `Inconclusive(MemoryExhausted)`, never as `TimedOut`, `Failed` or a proof verdict.
 4. Each evidence records every argument's bounds and both ceilings (FR-028-AC-4).
 5. Each names the family (FR-028-AC-5).
 6. The harness records proof subject `production` (FR-028-AC-6).
@@ -164,13 +165,11 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     null, not zero), and the run is not refused and classifies as it otherwise would. A peak taken
     from the launcher process's own resident size, an estimate, or a zero fails this step
     (FR-028-AC-21).
-25. The over-allocating stand-in is `Verified`: the runner measured nothing and killed nothing, so
-    the environment, not the runner, is the only thing that could stop it. The stand-in environment
-    with no memory interface runs and is not refused for lack of a memory mechanism (FR-028-AC-21).
-26. The scan finds none of the tokens. Before IR-1510 it found `procfs` and
-    `pidfd` in `memory.rs`; they are deleted (FR-028-AC-21, FR-017-AC-67). The
-    macOS property is verified when the suite runs on a macOS host and is not claimed by the Linux
-    CI.
+25. The over-limit launch is killed and returned as `Inconclusive(MemoryExhausted)` with the
+    observed process-group peak.
+26. An unavailable memory monitor yields `MemoryEnforcementUnavailable` and leaves the invocation
+    marker absent; version mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
+27. Successful evidence records Kani 0.68.0, CBMC 6.11.0 and 17,179,869,184 bytes.
 
 ## Status
 
