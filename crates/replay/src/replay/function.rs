@@ -2553,7 +2553,11 @@ mod tests {
         assert_eq!(report.claim().function.as_ref(), Some(&package.selection));
         assert_eq!(report.claim().obligation, obligation);
         assert_eq!(report.claim().generated, generated);
-        assert!(matches!(report.result(), ValueParityResult::Agrees { .. }));
+        assert!(
+            matches!(report.result(), ValueParityResult::Agrees { .. }),
+            "the replay must agree with the selected scalar value: {:?}",
+            report.result()
+        );
     }
 
     /// Configured supplied ceilings reach the value-parity request and FSL's report; an omitted
