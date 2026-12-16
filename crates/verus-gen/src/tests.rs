@@ -26,6 +26,17 @@ const CLAUSE: &str =
 const DECOY: &str = "mod unrelated { pub fn attempt_update() -> bool { true } }";
 
 fn unit(post: &str, relation: &str) -> String {
+    unit_with_precondition(post, None, relation)
+}
+
+fn unit_with_precondition(post: &str, precondition: Option<&str>, relation: &str) -> String {
+    let precondition = precondition
+        .map(|condition| {
+            format!(
+                "pre AttemptPre using v on Config::ConfigVersion::attemptUpdate {{ {condition} }}\n"
+            )
+        })
+        .unwrap_or_default();
     format!(
         r#"language "ix:native" edition "1-draft";
 profile v = "filament.model.complete/v1";
@@ -34,7 +45,7 @@ invariant ParentOrder using v on Config::ConfigVersion at current {{
     present(self.parent) implies deref(value(self.parent)).versionNumber < self.versionNumber
 }}
 invariant NoCycle using v on Config::ConfigVersion at current {{ not reaches(self, self, parent) }}
-post VersionAdvances using v on Config::ConfigVersion::attemptUpdate {{ {post} }}
+{precondition}post VersionAdvances using v on Config::ConfigVersion::attemptUpdate {{ {post} }}
 function sameIdentity using v(a: Config::ConfigVersion, b: Config::ConfigVersion): Boolean pure {{ a = b }}
 function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versionNumber + 1 }}
 {relation}"#
@@ -87,6 +98,10 @@ fn fixture() -> &'static CheckedPackage {
     PACKAGE.get_or_init(|| package_from(&unit(CLAUSE, RELATION)))
 }
 
+fn preconditioned(condition: &str) -> CheckedPackage {
+    package_from(&unit_with_precondition(CLAUSE, Some(condition), RELATION))
+}
+
 fn occurrence(package: &CheckedPackage, name: &str) -> OccurrenceKey {
     let clause = package
         .checked()
@@ -127,6 +142,8 @@ struct Allowance {
     deny: Option<Denial>,
     remaining: u128,
     denied: Option<(Denial, NativeJoinChargeKind, u128, SourceUseLocus)>,
+    deny_at_charge: Option<usize>,
+    charge_count: usize,
 }
 
 impl Allowance {
@@ -135,7 +152,15 @@ impl Allowance {
             deny,
             remaining: 10_000,
             denied: None,
+            deny_at_charge: None,
+            charge_count: 0,
         }
+    }
+
+    fn denying_at(charge: usize) -> Self {
+        let mut allowance = Self::new(None);
+        allowance.deny_at_charge = Some(charge);
+        allowance
     }
 }
 
@@ -152,11 +177,16 @@ impl SourceUseBudget for Allowance {
             self.denied.is_none(),
             "advanced beyond the original budget denial"
         );
-        let refusal = match (self.deny, locus) {
-            (Some(Denial::Setup), SourceUseLocus::Root(_)) => Some(Denial::Setup),
-            (Some(Denial::Traversal), SourceUseLocus::Record(_)) => Some(Denial::Traversal),
-            _ if amount > self.remaining => Some(Denial::Limit),
-            _ => None,
+        self.charge_count += 1;
+        let refusal = if self.deny_at_charge == Some(self.charge_count) {
+            Some(Denial::Limit)
+        } else {
+            match (self.deny, locus) {
+                (Some(Denial::Setup), SourceUseLocus::Root(_)) => Some(Denial::Setup),
+                (Some(Denial::Traversal), SourceUseLocus::Record(_)) => Some(Denial::Traversal),
+                _ if amount > self.remaining => Some(Denial::Limit),
+                _ => None,
+            }
         };
         if let Some(cause) = refusal {
             self.denied = Some((cause, kind, amount, locus));
@@ -177,6 +207,27 @@ fn post_request<'a>(
         package,
         occurrence,
         emission: VerusEmissionKind::Postcondition { bindings },
+        requires: None,
+        library_root: root,
+    }
+}
+
+fn post_request_with_pre<'a>(
+    package: &'a CheckedPackage,
+    occurrence: &'a OccurrenceKey,
+    bindings: &'a BoundItem,
+    precondition: &'a OccurrenceKey,
+    precondition_bindings: &'a BoundItem,
+    root: &'a Path,
+) -> VerusGenerationRequest<'a> {
+    VerusGenerationRequest {
+        package,
+        occurrence,
+        emission: VerusEmissionKind::Postcondition { bindings },
+        requires: Some(VerusPreconditionSelection {
+            occurrence: precondition,
+            bindings: precondition_bindings,
+        }),
         library_root: root,
     }
 }
@@ -253,6 +304,130 @@ fn emits_only_the_selected_postcondition_on_the_original_body() {
     assert!(rust.contains(&format!("requires (0int <= {entry} && {entry} <= 1000int)")));
     assert!(rust.contains(&format!("ensures (0int <= {exit} && {exit} <= 1000int)")));
     assert_eq!(rust.matches("ensures ").count(), 1);
+}
+
+#[trace("FR-059-AC-7", "FSpec-FR-350-AC-7")]
+#[test]
+fn emits_only_an_explicit_checked_precondition_and_preserves_the_no_pre_baseline() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("self.number += 1; true")).unwrap();
+
+    let baseline = generated(fixture(), &root);
+    let no_pre_package = package_from(&unit(CLAUSE, RELATION));
+    let post = occurrence(&no_pre_package, "VersionAdvances");
+    let post_bindings = bindings(&no_pre_package, &post);
+    let no_pre = generate_verus_operation_contract(
+        post_request(&no_pre_package, &post, &post_bindings, &root),
+        &mut Allowance::new(None),
+    )
+    .expect("None does not synthesize an authored precondition");
+    assert_eq!(baseline.rust(), no_pre.rust());
+    assert_eq!(no_pre.requires_occurrence(), None);
+    assert_eq!(no_pre.rust().contents.matches("requires ").count(), 1);
+    assert!(!no_pre.rust().contents.contains("requires true"));
+
+    let wrong_kind = occurrence(&no_pre_package, "ParentOrder");
+    let wrong_bindings = bindings(&no_pre_package, &wrong_kind);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &no_pre_package,
+            &post,
+            &post_bindings,
+            &wrong_kind,
+            &wrong_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert_eq!(refusal.form(), Some("precondition"));
+    assert_eq!(refusal.reason(), Some("unsupported-clause"));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::Precondition { occurrence, locus, .. }
+            if occurrence == wrong_kind
+                && locus.start() as usize > unit(CLAUSE, RELATION)
+                    .find("invariant ParentOrder").unwrap()
+    ));
+
+    let package = preconditioned("self.versionNumber < 1000");
+    let post = occurrence(&package, "VersionAdvances");
+    let post_bindings = bindings(&package, &post);
+    let requires = occurrence(&package, "AttemptPre");
+    let requires_bindings = bindings(&package, &requires);
+    let artifact = generate_verus_operation_contract(
+        post_request_with_pre(
+            &package,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    )
+    .expect("the explicit checked precondition is owner-bound");
+    let source = &artifact.rust().contents;
+    assert_eq!(artifact.requires_occurrence(), Some(&requires));
+    assert_eq!(source.matches("requires ").count(), 1);
+    assert!(source.contains("requires (0int <= "));
+    assert!(
+        source.contains("((::vstd::prelude::old(self).number as ::vstd::prelude::int) < 1000int),")
+    );
+    assert!(!source.contains("requires true"));
+
+    let zero = preconditioned("self.versionNumber < 0");
+    let post = occurrence(&zero, "VersionAdvances");
+    let post_bindings = bindings(&zero, &post);
+    let requires = occurrence(&zero, "AttemptPre");
+    let requires_bindings = bindings(&zero, &requires);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &zero,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::Precondition {
+            occurrence,
+            reason: UnsupportedPrecondition::ReceiverInhabitant,
+            locus,
+        } if occurrence == requires
+            && locus.start() as usize > unit_with_precondition(CLAUSE, Some("self.versionNumber < 0"), RELATION)
+                .find("pre AttemptPre").unwrap()
+    ));
+
+    let composed = preconditioned("self.versionNumber + 1 < 1");
+    let post = occurrence(&composed, "VersionAdvances");
+    let post_bindings = bindings(&composed, &post);
+    let requires = occurrence(&composed, "AttemptPre");
+    let requires_bindings = bindings(&composed, &requires);
+    let refusal = item_refusal(generate_verus_operation_contract(
+        post_request_with_pre(
+            &composed,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut Allowance::new(None),
+    ));
+    assert_eq!(refusal.form(), Some("precondition"));
+    assert_eq!(refusal.reason(), Some("unsupported-term"));
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::Precondition { occurrence, locus, .. }
+            if occurrence == requires
+                && locus.start() as usize > unit_with_precondition(CLAUSE, Some("self.versionNumber + 1 < 1"), RELATION)
+                    .find("pre AttemptPre").unwrap()
+    ));
 }
 
 #[trace("FR-059-AC-2", "FSpec-FR-353-AC-6", "FSpec-FR-350-AC-8")]
@@ -342,6 +517,7 @@ fn loop_refusal_uses_the_separate_frame_without_opening_rust() {
             emission: VerusEmissionKind::RustLoopInvariant {
                 method_occurrence: &method,
             },
+            requires: None,
             library_root: &directory.path().join("absent.rs"),
         },
         &mut allowance,
@@ -370,7 +546,7 @@ fn original_source_use_budget_stops_setup_and_traversal() {
             &mut allowance,
         )
         .expect_err("original allowance must stop source projection before Rust reads");
-        let VerusGenerationRefusal::SourceUse { refusal, locus } = refusal else {
+        let VerusGenerationRefusal::SourceUse { refusal, locus, .. } = refusal else {
             panic!("{refusal:?}")
         };
         assert_eq!(
@@ -389,6 +565,68 @@ fn original_source_use_budget_stops_setup_and_traversal() {
             Some((denied.cause, denied.kind, denied.amount, denied.locus))
         );
     }
+}
+
+#[trace("FR-059-AC-7")]
+#[test]
+fn selected_precondition_uses_the_original_budget_after_the_postcondition() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(&root, implementation("false")).unwrap();
+    let package = preconditioned("self.versionNumber < 1000");
+    let post = occurrence(&package, "VersionAdvances");
+    let post_bindings = bindings(&package, &post);
+    let requires = occurrence(&package, "AttemptPre");
+    let requires_bindings = bindings(&package, &requires);
+
+    let mut post_only_budget = Allowance::new(None);
+    generate_verus_operation_contract(
+        post_request(&package, &post, &post_bindings, &root),
+        &mut post_only_budget,
+    )
+    .expect("the postcondition traversal completes");
+    let post_charges = post_only_budget.charge_count;
+
+    let mut allowance = Allowance::denying_at(post_charges + 1);
+    let refusal = generate_verus_operation_contract(
+        post_request_with_pre(
+            &package,
+            &post,
+            &post_bindings,
+            &requires,
+            &requires_bindings,
+            &root,
+        ),
+        &mut allowance,
+    )
+    .expect_err("the same original allowance stops the selected precondition traversal");
+    let VerusGenerationRefusal::SourceUse {
+        occurrence,
+        form,
+        refusal,
+        locus,
+    } = refusal
+    else {
+        panic!("{refusal:?}")
+    };
+    assert_eq!(occurrence, requires);
+    assert_eq!(form, "precondition");
+    assert_eq!(
+        locus,
+        package
+            .checker_record()
+            .occurrence_region(requires.node().clone(), requires.origin())
+            .unwrap()
+    );
+    let SourceUseRefusal::Budget(denied) = *refusal else {
+        panic!("{refusal:?}")
+    };
+    assert_eq!(denied.cause, Denial::Limit);
+    assert_eq!(allowance.charge_count, post_charges + 1);
+    assert_eq!(
+        allowance.denied,
+        Some((denied.cause, denied.kind, denied.amount, denied.locus))
+    );
 }
 
 #[trace("FR-059-AC-1", "FR-059-AC-2")]

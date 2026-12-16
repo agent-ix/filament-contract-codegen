@@ -27,7 +27,8 @@ mod target;
 
 pub use lower::{IntegerRepresentation, ReceiverInhabitant};
 pub use refusal::{
-    SourceUseDenial, UnsupportedPostcondition, VerusGenerationRefusal, VerusItemRefusal,
+    SourceUseDenial, UnsupportedPostcondition, UnsupportedPrecondition, VerusGenerationRefusal,
+    VerusItemRefusal,
 };
 
 /// A local emission selection for one checked occurrence.
@@ -40,11 +41,21 @@ pub enum VerusEmissionKind<'a> {
     },
 }
 
+/// One explicitly selected checked operation precondition and its complete owner export.
+pub struct VerusPreconditionSelection<'a> {
+    /// The exact checked precondition occurrence in the request's package.
+    pub occurrence: &'a OccurrenceKey,
+    /// The complete owner export for that occurrence.
+    pub bindings: &'a BoundItem,
+}
+
 /// Inputs from the original checked owner and explicitly selected library root.
 pub struct VerusGenerationRequest<'a> {
     pub package: &'a CheckedPackage,
     pub occurrence: &'a OccurrenceKey,
     pub emission: VerusEmissionKind<'a>,
+    /// The optional explicitly selected authored operation precondition.
+    pub requires: Option<VerusPreconditionSelection<'a>>,
     pub library_root: &'a Path,
 }
 
@@ -52,6 +63,7 @@ pub struct VerusGenerationRequest<'a> {
 pub struct VerusArtifact {
     owner: Arc<SourceCheckedGraph>,
     occurrence: OccurrenceKey,
+    requires_occurrence: Option<OccurrenceKey>,
     function: Vec<String>,
     library_root: PathBuf,
     source_sha256: [u8; 32],
@@ -83,6 +95,11 @@ impl VerusArtifact {
 
     pub fn occurrence(&self) -> &OccurrenceKey {
         &self.occurrence
+    }
+    /// The explicitly selected authored precondition occurrence, if any.
+    #[implements("FR-059-AC-7")]
+    pub fn requires_occurrence(&self) -> Option<&OccurrenceKey> {
+        self.requires_occurrence.as_ref()
     }
     pub fn function(&self) -> &[String] {
         &self.function
@@ -118,6 +135,7 @@ impl VerusArtifact {
     "FR-059-AC-2",
     "FR-059-AC-3",
     "FR-059-AC-4",
+    "FR-059-AC-7",
     "FSpec-FR-350-AC-7",
     "FSpec-FR-350-AC-8"
 )]
@@ -139,8 +157,8 @@ fn generate<B: SourceUseBudget>(
         .occurrence_region(clause.identity().clone(), clause.claim())
         .ok_or(VerusItemRefusal::MissingLocus)?;
 
-    let bindings = match request.emission {
-        VerusEmissionKind::Postcondition { bindings } => bindings,
+    let (bindings, requires) = match request.emission {
+        VerusEmissionKind::Postcondition { bindings } => (bindings, request.requires.as_ref()),
         VerusEmissionKind::RustLoopInvariant { method_occurrence } => {
             return Err(refuse_loop(&request, clause, method_occurrence, locus)?.into());
         }
@@ -187,12 +205,13 @@ fn generate<B: SourceUseBudget>(
             CheckedUseLocationSlot::StateCondition,
             &mut budget,
         )
-        .map_err(|refusal| source_use_failure(refusal, &locus))?;
+        .map_err(|refusal| {
+            source_use_failure(refusal, request.occurrence, "postcondition", &locus)
+        })?;
     let mut first_query = None;
-    while let Some(row) = uses
-        .next_location(&mut budget)
-        .map_err(|refusal| source_use_failure(refusal, &locus))?
-    {
+    while let Some(row) = uses.next_location(&mut budget).map_err(|refusal| {
+        source_use_failure(refusal, request.occurrence, "postcondition", &locus)
+    })? {
         if first_query.is_none()
             && owner
                 .semantic_graph()
@@ -209,18 +228,98 @@ fn generate<B: SourceUseBudget>(
         return Err(VerusItemRefusal::MissingLocus.into());
     }
 
+    let mut requires_clause = None;
+    let mut requires_occurrence = None;
+    if let Some(selection) = requires {
+        let (checked, precondition, pre_locus) =
+            selected_precondition(request.package, clause, selection)?;
+        let fresh =
+            original_precondition_bindings(request.package, selection.occurrence, &pre_locus)?;
+        if &fresh != selection.bindings {
+            return Err(VerusItemRefusal::PreconditionBindingMismatch {
+                occurrence: selection.occurrence.clone(),
+                locus: pre_locus,
+            }
+            .into());
+        }
+        let (pre_declaring, pre_frame) =
+            bound_precondition_frame(&fresh, request, selection.occurrence, &pre_locus)?;
+        let Some((pre_object_key, pre_object)) =
+            bound_precondition_object(&fresh, selection.occurrence, &pre_locus)?
+        else {
+            return Err(unsupported_precondition(
+                selection.occurrence,
+                UnsupportedPrecondition::Clause,
+                pre_locus,
+            )
+            .into());
+        };
+        if pre_declaring != declaring
+            || pre_object_key != object_key
+            || pre_frame.binding().function != frame.binding().function
+            || !owns_context(request, precondition, pre_declaring)
+            || pre_frame.frame_nodes().map(|nodes| nodes.anchor())
+                != request
+                    .package
+                    .checker_record()
+                    .item_operation_contract_references(selection.occurrence)
+                    .and_then(Result::ok)
+                    .and_then(|references| references.operation)
+        {
+            return Err(VerusItemRefusal::PreconditionBindingMismatch {
+                occurrence: selection.occurrence.clone(),
+                locus: pre_locus,
+            }
+            .into());
+        }
+        let pre_field = lower_precondition(
+            owner,
+            checked,
+            pre_object,
+            pre_object_key,
+            selection.occurrence,
+            &pre_locus,
+            &mut budget,
+            rules,
+        )?;
+        if pre_field.field.model_field != field.representation.model_field
+            || pre_field.field.rust_field != field.representation.rust_field
+            || pre_field.field.lower != field.representation.lower
+            || pre_field.field.upper != field.representation.upper
+        {
+            return Err(unsupported_precondition(
+                selection.occurrence,
+                UnsupportedPrecondition::Term,
+                pre_field.field.locus,
+            )
+            .into());
+        }
+        if !pre_field.holds_for_zero {
+            return Err(unsupported_precondition(
+                selection.occurrence,
+                UnsupportedPrecondition::ReceiverInhabitant,
+                pre_field.field.locus,
+            )
+            .into());
+        }
+        requires_clause = Some(pre_field.condition);
+        requires_occurrence = Some(selection.occurrence.clone());
+    }
+
     let annotated = target::annotate(
         request.library_root,
         frame.binding(),
         object,
         &field,
         &condition,
+        requires_clause.as_deref(),
         &locus,
         rules,
     )?;
     Ok(VerusArtifact {
         owner: request.package.shared_graph(),
         occurrence: request.occurrence.clone(),
+        requires_occurrence,
         function: annotated.function,
         library_root: request.library_root.to_owned(),
         source_sha256: annotated.source_sha256,
@@ -261,6 +360,166 @@ fn original_bindings(
             refusal,
             locus: locus.clone(),
         })
+}
+
+#[implements("FR-059-AC-7")]
+fn selected_precondition<'a>(
+    package: &'a CheckedPackage,
+    postcondition: &CheckedStateClause,
+    selection: &VerusPreconditionSelection<'_>,
+) -> Result<(&'a CheckedStateClause, SourceRegion), VerusItemRefusal> {
+    let occurrence = selection.occurrence;
+    let Some(precondition) = package.checked().state_clauses().iter().find(|clause| {
+        clause.identity() == occurrence.node() && clause.claim() == occurrence.origin()
+    }) else {
+        return Err(VerusItemRefusal::PreconditionUnknownOccurrence {
+            occurrence: occurrence.clone(),
+        });
+    };
+    let owner = package.checker_record();
+    let Some(locus) =
+        owner.occurrence_region(precondition.identity().clone(), precondition.claim())
+    else {
+        return Err(VerusItemRefusal::PreconditionMissingLocus {
+            occurrence: occurrence.clone(),
+        });
+    };
+    if precondition.kind() != StateClauseKind::Precondition {
+        return Err(unsupported_precondition(
+            occurrence,
+            UnsupportedPrecondition::Clause,
+            locus,
+        ));
+    }
+    if precondition.context() != postcondition.context()
+        || precondition.operation().is_none()
+        || precondition.operation() != postcondition.operation()
+    {
+        return Err(VerusItemRefusal::PreconditionBindingMismatch {
+            occurrence: occurrence.clone(),
+            locus,
+        });
+    }
+    Ok((precondition, locus))
+}
+
+#[implements("FR-059-AC-7")]
+fn original_precondition_bindings(
+    package: &CheckedPackage,
+    occurrence: &OccurrenceKey,
+    locus: &SourceRegion,
+) -> Result<BoundItem, VerusItemRefusal> {
+    export_bindings(package, std::slice::from_ref(occurrence))
+        .pop()
+        .expect("one export per requested occurrence")
+        .map_err(|refusal| VerusItemRefusal::PreconditionExport {
+            occurrence: occurrence.clone(),
+            refusal,
+            locus: locus.clone(),
+        })
+}
+
+#[implements("FR-059-AC-7")]
+fn bound_precondition_frame<'a>(
+    bound: &'a BoundItem,
+    occurrence: &OccurrenceKey,
+    locus: &SourceRegion,
+) -> Result<(&'a DeclarationKey, &'a CheckedFrameBinding), VerusItemRefusal> {
+    let mut found = bound
+        .bindings
+        .iter()
+        .filter_map(|(key, value)| match (key, value) {
+            (AbstractionKey::Frame(key), CheckedBinding::Frame(frame)) => {
+                Some((&key.declaring, frame))
+            }
+            _ => None,
+        });
+    let selected = found
+        .next()
+        .filter(|(_, frame)| frame.binding().receiver == RustReceiver::SelfValue);
+    if found.next().is_some() {
+        return Err(VerusItemRefusal::PreconditionBindingMismatch {
+            occurrence: occurrence.clone(),
+            locus: locus.clone(),
+        });
+    }
+    selected.ok_or_else(|| VerusItemRefusal::PreconditionBindingMismatch {
+        occurrence: occurrence.clone(),
+        locus: locus.clone(),
+    })
+}
+
+#[implements("FR-059-AC-7")]
+fn bound_precondition_object<'a>(
+    bound: &'a BoundItem,
+    occurrence: &OccurrenceKey,
+    locus: &SourceRegion,
+) -> Result<Option<(&'a DeclarationKey, &'a ObjectBinding)>, VerusItemRefusal> {
+    let mut found = bound
+        .bindings
+        .iter()
+        .filter_map(|(key, value)| match (key, value) {
+            (AbstractionKey::Object(key), CheckedBinding::Object(object)) => Some((key, object)),
+            _ => None,
+        });
+    let selected = found.next();
+    if found.next().is_some() {
+        return Err(VerusItemRefusal::PreconditionBindingMismatch {
+            occurrence: occurrence.clone(),
+            locus: locus.clone(),
+        });
+    }
+    Ok(selected)
+}
+
+#[implements("FR-059-AC-7")]
+fn lower_precondition<B: SourceUseBudget>(
+    owner: &SourceCheckedGraph,
+    clause: &CheckedStateClause,
+    object: &ObjectBinding,
+    object_key: &DeclarationKey,
+    occurrence: &OccurrenceKey,
+    locus: &SourceRegion,
+    allowance: &mut LocatedBudget<'_, B>,
+    rules: &impl lower::Rules,
+) -> Result<lower::LoweredPrecondition, VerusGenerationRefusal<B::Error>> {
+    let mut uses = owner
+        .use_locations(
+            clause.identity(),
+            clause.claim(),
+            CheckedUseLocationSlot::StateCondition,
+            allowance,
+        )
+        .map_err(|refusal| source_use_failure(refusal, occurrence, "precondition", locus))?;
+    let mut first_query = None;
+    while let Some(row) = uses
+        .next_location(allowance)
+        .map_err(|refusal| source_use_failure(refusal, occurrence, "precondition", locus))?
+    {
+        if first_query.is_none()
+            && owner
+                .semantic_graph()
+                .node(row.application.clone())
+                .is_some_and(|node| node.semantic_form() == "query")
+        {
+            first_query = Some(row.location);
+        }
+    }
+    let projection = lower::Projection::new_precondition(
+        clause, owner, object, object_key, occurrence, locus, rules,
+    )?;
+    let lowered = projection.lower_precondition(clause.body().root())?;
+    if first_query.as_ref() != Some(&lowered.location) {
+        return Err(VerusItemRefusal::Precondition {
+            occurrence: occurrence.clone(),
+            reason: UnsupportedPrecondition::Observation,
+            locus: owner
+                .region(&lowered.location)
+                .unwrap_or_else(|| locus.clone()),
+        }
+        .into());
+    }
+    Ok(lowered)
 }
 
 fn bound_frame<'a>(
@@ -389,13 +648,31 @@ impl<B: SourceUseBudget> SourceUseBudget for LocatedBudget<'_, B> {
     }
 }
 
+#[implements("FR-059-AC-7")]
 fn source_use_failure<E>(
     refusal: SourceUseRefusal<SourceUseDenial<E>>,
+    occurrence: &OccurrenceKey,
+    form: &'static str,
     locus: &SourceRegion,
 ) -> VerusGenerationRefusal<E> {
     VerusGenerationRefusal::SourceUse {
+        occurrence: occurrence.clone(),
+        form,
         refusal: Box::new(refusal),
         locus: locus.clone(),
+    }
+}
+
+#[implements("FR-059-AC-7")]
+fn unsupported_precondition(
+    occurrence: &OccurrenceKey,
+    reason: UnsupportedPrecondition,
+    locus: SourceRegion,
+) -> VerusItemRefusal {
+    VerusItemRefusal::Precondition {
+        occurrence: occurrence.clone(),
+        reason,
+        locus,
     }
 }
 
