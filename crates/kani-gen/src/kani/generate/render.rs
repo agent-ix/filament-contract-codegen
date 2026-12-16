@@ -456,7 +456,6 @@ pub(super) mod tests {
         )
     }
 
-    #[trace("FR-015-AC-114", "TC-025")]
     #[test]
     fn scalar_meter_renders_every_typed_limit() {
         let limits = crate::kani::abi::SCALAR_HARNESS_LIMITS;
