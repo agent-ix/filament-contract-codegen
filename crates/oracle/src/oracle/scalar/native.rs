@@ -417,13 +417,13 @@ mod tests {
                 (1, 10),
             ),
             (
-                "filament.op.integer.subtract",
+                "filament.op.integer.sub",
                 IntegerOperator::Subtract,
                 vec![(0, 9), (1, 1)],
                 (-1, 8),
             ),
             (
-                "filament.op.integer.multiply",
+                "filament.op.integer.mul",
                 IntegerOperator::Multiply,
                 vec![(0, 9), (1, 1)],
                 (0, 9),
