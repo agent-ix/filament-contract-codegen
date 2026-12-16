@@ -14,7 +14,7 @@ use super::{
 use crate::{
     core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES},
     kani::{
-        abi::{i64_literal, KaniPrimitiveType},
+        abi::{i64_literal, scalar_limit_fields, KaniPrimitiveType},
         identity::CollectionKindIdentity,
     },
 };
@@ -42,20 +42,8 @@ fn binding(source: &mut String, binding: &LetBinding) {
             stage.message(),
         ),
         Init::ScalarMeter(limits) => {
-            let fields = [
-                ("integer_bits", limits.integer_bits),
-                ("decimal_digits", limits.decimal_digits),
-                ("scale_expansion", limits.scale_expansion),
-                ("text_input_bytes", limits.text_input_bytes),
-                ("text_scalars", limits.text_scalars),
-                ("normalized_scalars", limits.normalized_scalars),
-                ("unit_edges", limits.unit_edges),
-                ("value_occurrences", limits.value_occurrences),
-                ("work_units", limits.work_units),
-                ("result_units", limits.result_units),
-            ];
             let mut text = "rt::Meter::new(rt::ScalarLimits {\n".to_owned();
-            for (name, value) in fields {
+            for (name, value) in scalar_limit_fields(limits) {
                 let literal = if value == u64::MAX {
                     "u64::MAX".to_owned()
                 } else {
@@ -466,6 +454,33 @@ pub(super) mod tests {
                 },
             ],
         )
+    }
+
+    #[test]
+    fn scalar_meter_renders_every_typed_limit() {
+        let limits = crate::kani::abi::SCALAR_HARNESS_LIMITS;
+        let mut source = String::new();
+        binding(
+            &mut source,
+            &LetBinding {
+                name: "meter".into(),
+                ty: None,
+                mutable: true,
+                init: Init::ScalarMeter(limits),
+            },
+        );
+
+        let fields = source
+            .strip_prefix("let mut meter = rt::Meter::new(rt::ScalarLimits {\n")
+            .and_then(|literal| literal.strip_suffix("});\n"))
+            .expect("meter declaration");
+        let expected: Vec<_> = scalar_limit_fields(&limits)
+            .map(|(name, value)| {
+                assert_eq!(value, u64::MAX);
+                format!("{name}: u64::MAX,")
+            })
+            .collect();
+        assert_eq!(fields.lines().collect::<Vec<_>>(), expected);
     }
 
     #[trace(

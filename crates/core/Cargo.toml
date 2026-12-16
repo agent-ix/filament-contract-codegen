@@ -15,7 +15,7 @@ test-support = ["dep:fsl-model-intake"]
 [dependencies]
 ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
 filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "126fb3e343d1f54243a14b79f2c0b15b42639d64" }
-filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-ir", rev = "16811272e7d04b0434c698dd92d45cb2604c4f0a" }
+filament-contract-model = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-ir", rev = "07e740d708d162d68eb51402c1f7d34ea796dfad" }
 fsl-foundation.workspace = true
 fsl-package.workspace = true
 fsl-replay.workspace = true
