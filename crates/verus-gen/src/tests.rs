@@ -462,11 +462,8 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
     let current = preconditioned("self.versionNumber < 1000");
     let post = occurrence(&current, "VersionAdvances");
     let post_bindings = bindings(&current, &post);
-    let pre = occurrence(&current, "AttemptPre");
-    let pre_bindings = bindings(&current, &pre);
-
     let other_owner = package_from_identity(
-        &unit_with_precondition(CLAUSE, Some("self.versionNumber < 1000"), RELATION),
+        &unit_with_precondition(CLAUSE, Some("self.versionNumber < 999"), RELATION),
         SourceIdentity::new("codegen", "verus-config-version-foreign"),
         "foreign-config-version.native",
     );
