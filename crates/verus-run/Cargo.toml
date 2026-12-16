@@ -11,4 +11,6 @@ workspace = true
 [dependencies]
 filament-exact = { workspace = true }
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
+proc-macro2 = "1.0"
 serde_json = "1.0.151"
+syn = { version = "2.0.119", features = ["full"] }

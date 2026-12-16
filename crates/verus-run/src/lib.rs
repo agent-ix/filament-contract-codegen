@@ -108,6 +108,15 @@ fn run_verus_with(
     {
         return refused("Verus module and function selectors must be nonempty names");
     }
+    let lib = request.crate_dir.join("src/lib.rs");
+    let Ok(source) = std::fs::read_to_string(&lib) else {
+        return refused("generated Verus library source is unreadable");
+    };
+    if !source_binds_target(&source, &request.verify_module, &request.selected_function) {
+        return refused(
+            "selected Verus module/function is absent or ambiguous in generated source",
+        );
+    }
     let probe = execute(
         &request.executable,
         vec![OsString::from("--version")],
@@ -158,7 +167,7 @@ fn run_verus_with(
         OsString::from("--crate-type"),
         OsString::from("lib"),
         OsString::from("--output-json"),
-        request.crate_dir.join("src/lib.rs").into_os_string(),
+        lib.into_os_string(),
     ];
     let record = VerusRunRecord {
         version,
@@ -172,7 +181,7 @@ fn run_verus_with(
         request.cancel,
     );
     let outcome = match run {
-        Ok((Some(0), stdout, stderr))
+        Ok((Some(0), stdout, _stderr))
             if recognized_success(&stdout, &request.verify_module, &request.selected_function) =>
         {
             VerusRunOutcome::Proved
@@ -239,6 +248,22 @@ mod tests {
         assert!(!recognized_success(&exact, "store", ""));
     }
 
+    #[test]
+    fn source_selector_rejects_wrong_module_and_missing_exact_function() {
+        let source = "mod store { verus! { impl Version { fn attempt_update() {} fn attempt_update_extended() {} } } } mod unrelated { verus! { impl Other { fn attempt_update() {} } } }";
+        assert!(source_binds_target(source, "store", "attempt_update"));
+        assert!(!source_binds_target(source, "missing", "attempt_update"));
+        assert!(!source_binds_target(source, "store", "attempt_update_ext"));
+        assert!(source_binds_target(source, "unrelated", "attempt_update"));
+        // A Verus substring match can include both store methods; require its
+        // aggregate to report exactly one verified function or refuse evidence.
+        assert!(!recognized_success(
+            &output_json(2, 0, false),
+            "store",
+            "attempt_update"
+        ));
+    }
+
     fn output_json(verified: u64, errors: u64, entire_crate: bool) -> Vec<u8> {
         serde_json::json!({"verification-results": {
             "is-verifying-entire-crate": entire_crate,
@@ -253,7 +278,7 @@ mod tests {
     fn caller_deadline_is_shared_across_probe_and_proof() {
         use std::cell::Cell;
 
-        let path = fixture("proof fn identity() {} fn unrelated() {}\n");
+        let path = fixture("mod store { fn attempt_update() {} fn unrelated() {} }\n");
         let mut run = request(path.clone(), Duration::from_secs(60));
         run.verify_module = "store".into();
         run.selected_function = "attempt_update".into();
@@ -297,7 +322,7 @@ mod tests {
     fn version_mismatch_refuses_before_proof() {
         use std::cell::Cell;
 
-        let path = fixture("proof fn identity() {}\n");
+        let path = fixture("fn identity() {}\n");
         let started_proof = Cell::new(false);
         let start = Instant::now();
         let result = run_verus_with(
@@ -323,7 +348,7 @@ mod tests {
     fn unrepresentable_wall_clock_deadline_is_refused_without_panicking() {
         use std::cell::Cell;
 
-        let path = fixture("proof fn identity() {}\n");
+        let path = fixture("fn identity() {}\n");
         let calls = Cell::new(0);
         let result = run_verus_with(
             request(path.clone(), Duration::MAX),
@@ -574,6 +599,76 @@ fn recognized_success(stdout: &[u8], verify_module: &str, selected_function: &st
     results["is-verifying-entire-crate"] == false
         && results["verified"].as_u64() == Some(1)
         && results["errors"].as_u64() == Some(0)
+}
+
+fn source_binds_target(source: &str, module_path: &str, selected_function: &str) -> bool {
+    let Ok(file) = syn::parse_file(source) else {
+        return false;
+    };
+    let Some(items) = module_items(&file.items, module_path) else {
+        return false;
+    };
+    function_mentions(items, selected_function) == 1
+}
+
+fn module_items<'a>(items: &'a [syn::Item], module_path: &str) -> Option<&'a [syn::Item]> {
+    if module_path == "root" {
+        return Some(items);
+    }
+    let mut selected = items;
+    for segment in module_path.split("::") {
+        let mut modules = selected.iter().filter_map(|item| match item {
+            syn::Item::Mod(module) if module.ident == segment => Some(module),
+            _ => None,
+        });
+        let module = modules.next()?;
+        if modules.next().is_some() || !module.attrs.is_empty() {
+            return None;
+        }
+        selected = module.content.as_ref()?.1.as_slice();
+    }
+    Some(selected)
+}
+
+fn function_mentions(items: &[syn::Item], selected_function: &str) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            syn::Item::Fn(function) => usize::from(function.sig.ident == selected_function),
+            syn::Item::Impl(implementation) => implementation
+                .items
+                .iter()
+                .filter(|item| matches!(item, syn::ImplItem::Fn(function) if function.sig.ident == selected_function))
+                .count(),
+            syn::Item::Mod(module) => module
+                .content
+                .as_ref()
+                .map_or(0, |(_, items)| function_mentions(items, selected_function)),
+            syn::Item::Macro(mac) => token_function_mentions(mac.tokens.clone(), selected_function),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn token_function_mentions(tokens: proc_macro2::TokenStream, selected_function: &str) -> usize {
+    let trees = tokens.into_iter().collect::<Vec<_>>();
+    let local = trees
+        .windows(2)
+        .filter(|pair| {
+            matches!(&pair[0], proc_macro2::TokenTree::Ident(ident) if ident == "fn")
+                && matches!(&pair[1], proc_macro2::TokenTree::Ident(ident) if ident == selected_function)
+        })
+        .count();
+    local
+        + trees
+            .into_iter()
+            .filter_map(|tree| match tree {
+                proc_macro2::TokenTree::Group(group) => {
+                    Some(token_function_mentions(group.stream(), selected_function))
+                }
+                _ => None,
+            })
+            .sum::<usize>()
 }
 
 fn with_remaining_at(limits: RunLimits, deadline: Instant, now: Instant) -> RunLimits {

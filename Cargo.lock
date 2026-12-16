@@ -1013,15 +1013,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filament-codegen-verus-run"
-version = "0.1.0"
-dependencies = [
- "filament-exact",
- "filament-process-runner",
- "serde_json",
-]
-
-[[package]]
 name = "filament-codegen-verus-gen"
 version = "0.1.2"
 dependencies = [
@@ -1046,6 +1037,17 @@ dependencies = [
  "syn 2.0.119",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "filament-codegen-verus-run"
+version = "0.1.0"
+dependencies = [
+ "filament-exact",
+ "filament-process-runner",
+ "proc-macro2",
+ "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]
