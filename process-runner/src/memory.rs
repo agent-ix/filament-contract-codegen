@@ -1,6 +1,10 @@
 //! Memory observations and process-group memory sampling for bounded child execution.
 
-use std::{fmt::Debug, io, process::Command};
+use std::{
+    fmt::Debug,
+    io,
+    process::{Command, ExitStatus},
+};
 
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -14,6 +18,56 @@ pub(super) trait ProcessGroupMemorySource: Debug + Send + Sync {
 /// Resident-set sampler used when a caller selects a memory ceiling.
 #[derive(Debug)]
 pub(super) struct SystemProcessGroupMemory;
+
+/// Checks before a bounded Kani launch that the host's process-group RSS sampler is usable.
+pub fn require_process_group_memory_support() -> io::Result<()> {
+    require_process_group_memory_support_with("/bin/ps")
+}
+
+fn require_process_group_memory_support_with(program: &str) -> io::Result<()> {
+    let output = Command::new(program)
+        .args(["-A", "-o", "pgid=,rss="])
+        .output()?;
+    require_process_group_memory_output(output.status, &output.stdout)
+}
+
+fn require_process_group_memory_output(status: ExitStatus, stdout: &[u8]) -> io::Result<()> {
+    if !status.success() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "host process listing cannot enforce the Kani memory ceiling",
+        ));
+    }
+    let text = std::str::from_utf8(stdout).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "host process listing returned invalid memory data",
+        )
+    })?;
+    let mut rows = 0;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut fields = line.split_ascii_whitespace();
+        let group = fields.next().and_then(|field| field.parse::<u32>().ok());
+        let rss = fields.next().and_then(|field| field.parse::<u64>().ok());
+        if group.is_none() || rss.is_none() || fields.next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "host process listing returned an invalid memory row",
+            ));
+        }
+        rows += 1;
+    }
+    if rows == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "host process listing returned no process memory rows",
+        ));
+    }
+    Ok(())
+}
 
 impl ProcessGroupMemorySource for SystemProcessGroupMemory {
     #[implements("FR-045-AC-3")]
@@ -128,5 +182,28 @@ impl MemoryObservation {
             },
             None => Self::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn memory_enforcement_preflight_rejects_unusable_host_memory_output() {
+        assert!(require_process_group_memory_output(ExitStatus::from_raw(0), b"123 456\n").is_ok());
+        assert!(matches!(
+            require_process_group_memory_output(ExitStatus::from_raw(0), b"unknown row\n"),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported
+        ));
+        assert!(matches!(
+            require_process_group_memory_output(ExitStatus::from_raw(0), b""),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported
+        ));
+        assert!(matches!(
+            require_process_group_memory_support_with("/missing/ps"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        ));
     }
 }

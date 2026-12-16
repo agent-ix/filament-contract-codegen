@@ -120,7 +120,7 @@ test: fspec-preflight fspec-preflight-selftest
 tools:
 	rustup component add llvm-tools-preview
 	$(CARGO) install --locked cargo-llvm-cov
-	$(CARGO) install --locked kani-verifier
+	$(CARGO) install --locked kani-verifier --version 0.68.0
 	$(CARGO) kani setup
 
 KANI_LOCK ?= /tmp/agent-e-heavy-build.lock

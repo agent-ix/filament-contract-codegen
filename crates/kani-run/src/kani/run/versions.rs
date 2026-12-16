@@ -16,12 +16,17 @@ use filament_exact::Cancel;
 use serde::Serialize;
 
 use super::{
-    launch::{run_bounded_launcher, LaunchOutcome},
+    launch::{LaunchOutcome, run_bounded_launcher},
     tool::KaniInstallation,
 };
 
 /// The wall-clock budget of the version probe.
 const PROBE_BUDGET: Duration = Duration::from_secs(60);
+
+/// Kani release installed and accepted by Codegen.
+pub const PINNED_KANI_VERSION: &str = "0.68.0";
+/// CBMC release installed by the pinned Kani setup.
+pub const PINNED_CBMC_VERSION: &str = "6.11.0";
 
 /// What a run records of the tools that produced it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

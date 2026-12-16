@@ -43,9 +43,11 @@ it names the family's observables and gives composite equality's as the first. [
 them, composite equality over records and tuples (IR-264, FR-015-AC-69 to FR-015-AC-76), and
 [FR-018](../../oracle/functional/FR-018-composite-equality-oracles.md) states what the production
 oracle owes that family (FR-018-AC-21 and FR-018-AC-22). FR-028-AC-1, FR-028-AC-2 and FR-028-AC-4 to
-FR-028-AC-12 stay as they were; FR-028-AC-3 is retired and FR-028-AC-25 replaces it. The current contract, scalar and state-frame execution entries implement the resource-ceiling
-portion of AC-21 as it stood before [ADR-007](../../decisions/ADR-007-minimal-kani-run-ownership.md);
-IR-1661 supersedes ADR-007's environmental memory rule. Refinement executions remain planned, as
+FR-028-AC-12 stay as they were. IR-1661 restores FR-028-AC-3's runner-owned memory stop; FR-028-AC-25
+continues to classify external OOM reports. The current contract, scalar and state-frame execution
+entries implement the resource-ceiling portion of AC-21 as it stood before
+[ADR-007](../../decisions/ADR-007-minimal-kani-run-ownership.md); IR-1661 supersedes ADR-007's
+environmental memory rule. Refinement executions remain planned, as
 [TC-039 Status](../matrix/TC-039-bounded-proof-ceilings.md#status) records.
 
 A shadow is not a stub. A stub replaces a callee inside a proof of the production code, so the proof

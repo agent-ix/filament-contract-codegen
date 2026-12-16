@@ -76,6 +76,8 @@ pub struct KaniInstallation {
     scalar_native_launcher: PathBuf,
     versions: Arc<Mutex<Option<(LauncherIdentity, KaniToolVersions)>>>,
     observer: Option<Arc<dyn KaniLaunchObserver>>,
+    #[cfg(test)]
+    memory_enforcement_failure: Option<String>,
 }
 
 impl PartialEq for KaniInstallation {
@@ -109,6 +111,8 @@ impl KaniInstallation {
             scalar_native_launcher: PathBuf::from("cargo"),
             versions: Arc::new(Mutex::new(None)),
             observer: None,
+            #[cfg(test)]
+            memory_enforcement_failure: None,
         }
     }
 
@@ -156,6 +160,25 @@ impl KaniInstallation {
     /// The construction-time dependencies shared by every run of this installation.
     pub(super) fn owners(&self) -> &LaunchOwners {
         &self.owners
+    }
+
+    /// Verify before launch that this host can sample the process group used for enforcement.
+    pub(in crate::kani::run) fn require_memory_enforcement(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(detail) = &self.memory_enforcement_failure {
+            return Err(detail.clone());
+        }
+        crate::kani::run::memory::require_process_group_memory_support()
+            .map_err(|error| error.to_string())
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn with_memory_enforcement_failure_for_test(
+        mut self,
+        detail: impl Into<String>,
+    ) -> Self {
+        self.memory_enforcement_failure = Some(detail.into());
+        self
     }
 
     /// Inspects the launcher's current file kind and Unix execute bits before dispatch.

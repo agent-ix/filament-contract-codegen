@@ -4,13 +4,13 @@
 use std::{
     fmt, io,
     io::{Read, Write},
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     os::{fd::AsFd, unix::process::ExitStatusExt},
     path::Path,
     process::{ChildStdin, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -28,9 +28,9 @@ use process_wrap::std::ChildWrapper;
 
 use rustix::{
     event::{PollFd, PollFlags},
-    fs::{fcntl_getfl, fcntl_setfl, OFlags},
+    fs::{OFlags, fcntl_getfl, fcntl_setfl},
     io::Errno,
-    process::{waitid, Pid, WaitId, WaitIdOptions},
+    process::{Pid, WaitId, WaitIdOptions, waitid},
     time::Timespec,
 };
 
@@ -75,6 +75,10 @@ pub enum LaunchOutcome {
     /// The budget elapsed before the process exited. The launcher's whole process group has been
     /// killed and the launcher reaped.
     TimedOut,
+    /// The process group exceeded its selected resident-memory ceiling.
+    MemoryLimitExceeded,
+    /// The host stopped providing process-group memory readings during enforcement.
+    MemoryObservationFailed { detail: String },
     /// The caller-owned handle stopped the run with this retained source.
     Cancelled { source: CancelCause },
     /// A stream carried more than `limit` bytes. The run was stopped and the launcher's whole
@@ -201,6 +205,17 @@ pub struct BoundedLaunch {
     pub outcome: LaunchOutcome,
     /// Peak memory supplied by the launch environment.
     pub memory: MemoryObservation,
+    /// Why the process-group memory monitor stopped this launch, when it did.
+    pub memory_stop: Option<MemoryStop>,
+}
+
+/// Result from the launcher's process-group memory enforcement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MemoryStop {
+    /// Process-group resident memory exceeded the selected limit.
+    Exceeded { resident_bytes: u64 },
+    /// The host could not sample process-group memory during the run.
+    ObservationFailed { detail: String },
 }
 
 /// The operation that failed before a complete child outcome was available.
@@ -259,12 +274,8 @@ pub(crate) struct SharedLaunch {
     pub(crate) partial_stderr: Option<Vec<u8>>,
     /// The memory enforcement result, separate from wall-clock outcomes.
     pub(crate) memory_stop: Option<MemoryStop>,
-}
-
-#[derive(Debug)]
-pub(crate) enum MemoryStop {
-    Exceeded,
-    ObservationFailed { detail: String },
+    /// Highest process-group RSS sample collected while enforcing a limit.
+    pub(crate) memory_peak_bytes: Option<u64>,
 }
 
 impl SharedLaunch {
@@ -277,6 +288,7 @@ impl SharedLaunch {
             partial_stdout: None,
             partial_stderr: None,
             memory_stop: None,
+            memory_peak_bytes: None,
         }
     }
 }
@@ -320,25 +332,50 @@ pub fn run_bounded_launcher(
     cancel: &Cancel,
     owners: &LaunchOwners,
 ) -> io::Result<BoundedLaunch> {
+    run_bounded_launcher_with_memory_limit(
+        command, wall_clock, harnesses, deadline, cancel, owners, None,
+    )
+}
+
+/// Run a backend while enforcing an optional resident-memory ceiling on its whole process group.
+pub fn run_bounded_launcher_with_memory_limit(
+    command: Command,
+    wall_clock: Duration,
+    harnesses: NonZeroUsize,
+    deadline: Option<Instant>,
+    cancel: &Cancel,
+    owners: &LaunchOwners,
+    memory_limit_bytes: Option<NonZeroU64>,
+) -> io::Result<BoundedLaunch> {
+    if memory_limit_bytes.is_some() {
+        crate::memory::require_process_group_memory_support()?;
+    }
     let run = run_monitored_with(
         command,
         wall_clock,
         deadline,
         cancel,
         owners,
-        None,
+        memory_limit_bytes.map(NonZeroU64::get),
         CAPTURE_LIMIT.saturating_mul(harnesses.get()),
         harnesses,
         None,
     )?;
-    let memory = match run.launcher {
-        Some(launcher) => MemoryObservation::observe(owners.peak.as_ref(), launcher),
-        None => MemoryObservation::default(),
+    let memory = match run.memory_peak_bytes {
+        Some(peak_resident_bytes) => MemoryObservation {
+            source: Some("process_group_rss".to_owned()),
+            peak_resident_bytes: Some(peak_resident_bytes),
+        },
+        None => match run.launcher {
+            Some(launcher) => MemoryObservation::observe(owners.peak.as_ref(), launcher),
+            None => MemoryObservation::default(),
+        },
     };
     Ok(BoundedLaunch {
         launcher: run.launcher,
         outcome: run.outcome,
         memory,
+        memory_stop: run.memory_stop,
     })
 }
 
@@ -470,7 +507,8 @@ fn run_monitored_with(
         match writer.join() {
             Ok(Err(error)) => input_failure = Some(error.to_string()),
             Err(_) => input_failure = Some("the stdin writer panicked".to_owned()),
-            Ok(Ok(false)) if matches!(exited.as_ref(), Ok(WaitConclusion::Completed)) => {
+            Ok(Ok(false)) if matches!(exited.as_ref(), Ok(wait) if matches!(&wait.conclusion, WaitConclusion::Completed)) =>
+            {
                 input_failure = Some("stdin was not written whole before process exit".to_owned());
             }
             Ok(Ok(_)) => {}
@@ -478,8 +516,14 @@ fn run_monitored_with(
     }
     let exited =
         exited.map_err(|error| staged_error(LaunchFailurePhase::Wait, error, shared_process))?;
+    let WaitResult {
+        conclusion: exited,
+        memory_peak_bytes,
+    } = exited;
     let memory_stop = match &exited {
-        WaitConclusion::MemoryLimitExceeded => Some(MemoryStop::Exceeded),
+        WaitConclusion::MemoryLimitExceeded { resident_bytes } => Some(MemoryStop::Exceeded {
+            resident_bytes: *resident_bytes,
+        }),
         WaitConclusion::MemoryObservationFailed { detail } => Some(MemoryStop::ObservationFailed {
             detail: detail.clone(),
         }),
@@ -503,6 +547,7 @@ fn run_monitored_with(
                 partial_stdout,
                 partial_stderr,
                 memory_stop,
+                memory_peak_bytes,
             });
         }
     }
@@ -523,8 +568,9 @@ fn run_monitored_with(
         },
         WaitConclusion::TimedOut => LaunchOutcome::TimedOut,
         WaitConclusion::Cancelled { source } => LaunchOutcome::Cancelled { source },
-        WaitConclusion::MemoryLimitExceeded | WaitConclusion::MemoryObservationFailed { .. } => {
-            LaunchOutcome::TimedOut
+        WaitConclusion::MemoryLimitExceeded { .. } => LaunchOutcome::MemoryLimitExceeded,
+        WaitConclusion::MemoryObservationFailed { detail } => {
+            LaunchOutcome::MemoryObservationFailed { detail }
         }
     };
     Ok(SharedLaunch {
@@ -535,6 +581,7 @@ fn run_monitored_with(
         partial_stdout,
         partial_stderr,
         memory_stop,
+        memory_peak_bytes,
     })
 }
 
@@ -580,8 +627,14 @@ enum WaitConclusion {
     Completed,
     TimedOut,
     Cancelled { source: CancelCause },
-    MemoryLimitExceeded,
+    MemoryLimitExceeded { resident_bytes: u64 },
     MemoryObservationFailed { detail: String },
+}
+
+#[derive(Debug)]
+struct WaitResult {
+    conclusion: WaitConclusion,
+    memory_peak_bytes: Option<u64>,
 }
 
 /// Polls the unreaped launcher until it exits, the deadline passes, a capture fails or the
@@ -596,36 +649,63 @@ fn wait_until(
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
     memory_source: &dyn ProcessGroupMemorySource,
-) -> io::Result<WaitConclusion> {
+) -> io::Result<WaitResult> {
     let pid = i32::try_from(child.id())
         .ok()
         .and_then(Pid::from_raw)
         .ok_or_else(|| io::Error::other("the launcher's process id is not a valid pid"))?;
+    let mut memory_peak_bytes = None;
     loop {
         // An exited launcher cannot turn an already elapsed ceiling into completion.
         if failed.load(Ordering::Acquire)
             || deadline.is_some_and(|deadline| Instant::now() >= deadline)
         {
-            return Ok(WaitConclusion::TimedOut);
+            return Ok(WaitResult {
+                conclusion: WaitConclusion::TimedOut,
+                memory_peak_bytes,
+            });
         }
         if let Some(source) = observed_cancellation(cancel) {
-            return Ok(WaitConclusion::Cancelled { source });
+            return Ok(WaitResult {
+                conclusion: WaitConclusion::Cancelled { source },
+                memory_peak_bytes,
+            });
         }
         match waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
-            Ok(Some(_)) => return Ok(WaitConclusion::Completed),
+            Ok(Some(_)) => {
+                return Ok(WaitResult {
+                    conclusion: WaitConclusion::Completed,
+                    memory_peak_bytes,
+                });
+            }
             Ok(None) => {
                 if let Some(limit) = memory_limit_bytes {
                     match memory_source.resident_bytes(child.id()) {
                         Ok(resident_bytes) if resident_bytes > limit => {
-                            return Ok(WaitConclusion::MemoryLimitExceeded);
+                            let peak = memory_peak_bytes
+                                .map_or(resident_bytes, |peak: u64| peak.max(resident_bytes));
+                            return Ok(WaitResult {
+                                conclusion: WaitConclusion::MemoryLimitExceeded {
+                                    resident_bytes: peak,
+                                },
+                                memory_peak_bytes: Some(peak),
+                            });
                         }
-                        Ok(_) => {}
+                        Ok(resident_bytes) => {
+                            memory_peak_bytes = Some(
+                                memory_peak_bytes
+                                    .map_or(resident_bytes, |peak: u64| peak.max(resident_bytes)),
+                            );
+                        }
                         Err(error) => {
-                            return Ok(WaitConclusion::MemoryObservationFailed {
-                                detail: error.to_string(),
+                            return Ok(WaitResult {
+                                conclusion: WaitConclusion::MemoryObservationFailed {
+                                    detail: error.to_string(),
+                                },
+                                memory_peak_bytes,
                             });
                         }
                     }
@@ -779,7 +859,7 @@ fn capture<R: Read + AsFd>(
             Err(errno) => {
                 return Err(CaptureFailure::Unread {
                     detail: format!("poll failed: {errno}"),
-                })
+                });
             }
         }
         match pipe.read(&mut chunk) {
@@ -795,7 +875,7 @@ fn capture<R: Read + AsFd>(
             Err(error) => {
                 return Err(CaptureFailure::Unread {
                     detail: format!("read failed: {error}"),
-                })
+                });
             }
         }
     }
@@ -818,6 +898,7 @@ mod tests {
         io::Write,
         ops::Deref,
         path::{Path, PathBuf},
+        sync::atomic::{AtomicUsize, Ordering},
     };
 
     use super::super::owners::LaunchTeardown;
@@ -856,12 +937,14 @@ mod tests {
         let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
         // Wait for a positive exit signal without reaping it. This models completion during
         // observation, after the zero ceiling elapsed; it needs no scheduling assumption.
-        assert!(waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-        )
-        .unwrap()
-        .is_some());
+        assert!(
+            waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            )
+            .unwrap()
+            .is_some()
+        );
         let owners = LaunchOwners::real();
         let conclusion = wait_until(
             &child,
@@ -1791,6 +1874,80 @@ mod tests {
             peak: Arc::clone(&real.peak),
             process_group_memory: Arc::clone(&real.process_group_memory),
         }
+    }
+
+    #[derive(Debug)]
+    struct SequenceMemory {
+        readings: Vec<u64>,
+        index: AtomicUsize,
+    }
+
+    impl ProcessGroupMemorySource for SequenceMemory {
+        fn resident_bytes(&self, _process_group: u32) -> io::Result<u64> {
+            let index = self.index.fetch_add(1, Ordering::Relaxed);
+            Ok(self.readings[index.min(self.readings.len() - 1)])
+        }
+    }
+
+    fn owners_with_memory_readings(readings: Vec<u64>) -> LaunchOwners {
+        let real = LaunchOwners::real();
+        LaunchOwners {
+            stdout: Arc::clone(&real.stdout),
+            stderr: Arc::clone(&real.stderr),
+            teardown: Arc::clone(&real.teardown),
+            peak: Arc::clone(&real.peak),
+            process_group_memory: Arc::new(SequenceMemory {
+                readings,
+                index: AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    #[trace("FR-028-AC-3", "FR-028-AC-21", "TC-039")]
+    #[test]
+    fn memory_enforcement_stops_over_limit_and_records_the_sampled_peak() {
+        let owners = owners_with_memory_readings(vec![2, 7, 3, 5]);
+        let mut command = Command::new("sh");
+        command.arg("-c").arg("sleep 0.2");
+        let completed = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(2),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(10),
+        )
+        .unwrap();
+        assert!(matches!(completed.outcome, LaunchOutcome::Completed { .. }));
+        assert_eq!(
+            completed.memory.source.as_deref(),
+            Some("process_group_rss")
+        );
+        assert_eq!(completed.memory.peak_resident_bytes, Some(7));
+
+        let owners = owners_with_memory_readings(vec![4, 11]);
+        let mut command = Command::new("sh");
+        command.arg("-c").arg("sleep 5");
+        let stopped = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(2),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(10),
+        )
+        .unwrap();
+        assert!(matches!(
+            stopped.outcome,
+            LaunchOutcome::MemoryLimitExceeded
+        ));
+        assert_eq!(stopped.memory.peak_resident_bytes, Some(11));
+        assert!(matches!(
+            stopped.memory_stop,
+            Some(MemoryStop::Exceeded { resident_bytes: 11 })
+        ));
     }
 
     /// On a timeout, and on a launcher that exits on its own, the group is signalled before the

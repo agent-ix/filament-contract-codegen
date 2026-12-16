@@ -21,18 +21,18 @@ use std::{
 };
 
 use filament_contract_codegen::{
-    execute_kani_concrete_playback, execute_kani_obligation, negotiate_kani_native_obligations,
     KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
     KaniInconclusiveReason, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
     KaniRunOutcome, KaniV2ClauseObligationHarness, MemoryObservation, MemoryUnit, ObligationItem,
-    PeakMemorySource, PeakReading, ProofCeilings,
+    PeakMemorySource, PeakReading, ProofCeilings, execute_kani_concrete_playback,
+    execute_kani_obligation, negotiate_kani_native_obligations,
 };
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 use crate::scratch_crate::{
-    agreement_target, lock_agreement_build, resolve_seeded_lock, runtime_dependency,
-    write_manifest, TemporaryDirectory,
+    TemporaryDirectory, agreement_target, lock_agreement_build, resolve_seeded_lock,
+    runtime_dependency, write_manifest,
 };
 
 pub(crate) const SUBJECT: &str = "crate::subject::check";
@@ -479,10 +479,12 @@ fn assert_record_wording(printed: &str) {
     assert_eq!(value["symbolic_proof"], false);
     assert_eq!(value["domain"], "Int[0, 1000]");
     assert_eq!(value["domain_size"], 1001);
-    assert!(value["wording"]
-        .as_str()
-        .unwrap()
-        .contains("enumeration evidence"));
+    assert!(
+        value["wording"]
+            .as_str()
+            .unwrap()
+            .contains("enumeration evidence")
+    );
 }
 
 /// The enumeration of one scratch crate: builds it, runs the 1001 values, prints and returns its
@@ -712,7 +714,9 @@ fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the
     let other_lib = format!(
         "{}{HOST_KANI}{}",
         host_source(&with_bare_test),
-        subject_module("filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)")
+        subject_module(
+            "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)"
+        )
     );
     let other = ScratchCrate::new("ir1509-playback-other-check", &other_lib, None);
     let (success, output) = other.host_test("playback_999");
@@ -1329,7 +1333,7 @@ fn tc_027_kani_playback_at_999_passes_the_healthy_clause() {
     assert!(succeeded, "{stdout}");
     assert!(stdout.contains("playback_999_healthy ... ok"), "{stdout}");
     assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
-    assert_eq!(memory.source.as_deref(), Some("cgroup-memory.peak"));
+    assert_eq!(memory.source.as_deref(), Some("process_group_rss"));
     assert!(memory.peak_resident_bytes.is_some_and(|peak| peak > 0));
 }
 
@@ -1358,7 +1362,7 @@ fn tc_027_kani_playback_at_999_fails_the_arithmetic_assertion_under_the_plus_one
         format!("{stdout}{stderr}").contains(ARITHMETIC_MESSAGE),
         "the panic names the generated arithmetic assertion:\n{stdout}\n{stderr}"
     );
-    assert_eq!(memory.source.as_deref(), Some("cgroup-memory.peak"));
+    assert_eq!(memory.source.as_deref(), Some("process_group_rss"));
     assert!(memory.peak_resident_bytes.is_some_and(|peak| peak > 0));
 }
 
@@ -1509,8 +1513,8 @@ fn the_matrix_status_of_the_enumeration_rows_says_enumeration_evidence_without_p
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_070_real_kani_runs_the_clause_the_table_lets_through_and_refuses_the_measured_bad_multiply() {
     use filament_contract_codegen::{
-        negotiate_kani_obligations_with_options, GenerationOptions, IntegerRoute,
-        GENERATOR_VERSION, KERNEL_VERSION,
+        GENERATOR_VERSION, GenerationOptions, IntegerRoute, KERNEL_VERSION,
+        negotiate_kani_obligations_with_options,
     };
     let scratch = TemporaryDirectory::new("ir1526-kani-table");
     let table = scratch.path.join("table.json");

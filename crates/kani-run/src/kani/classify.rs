@@ -6,13 +6,13 @@ use serde::Serialize;
 
 use crate::kani::{
     identity::{
-        refinement::{ProofSubject, RefinementClass, RefinementSummary},
         ObligationKind,
+        refinement::{ProofSubject, RefinementClass, RefinementSummary},
     },
     output::{
         playback::{
-            parse_assertion_playback, CounterexamplePlayback, Playback, PlaybackRefusal,
-            WitnessDecodeLimits,
+            CounterexamplePlayback, Playback, PlaybackRefusal, WitnessDecodeLimits,
+            parse_assertion_playback,
         },
         report::{
             KaniCheckResult, KaniHarnessReport, KaniHarnessStatus, KaniMemberReport,
@@ -45,6 +45,8 @@ pub enum KaniInconclusiveReason {
     /// A loop-unwinding check failed: the loop bound was exhausted before the property
     /// could be decided, so no failure is a counterexample.
     UnwindBoundExhausted,
+    /// The run exceeded Codegen's product-wide 16 GiB process-group resident-memory ceiling.
+    MemoryExhausted,
     /// The run did not conclude within
     /// [`ProofCeilings::wall_clock`](crate::kani::identity::ProofCeilings::wall_clock).
     /// The launcher and every
@@ -344,7 +346,7 @@ pub fn proof_strength(
 mod synthetic {
     use super::*;
     use crate::kani::output::playback::select_counterexample;
-    use crate::kani::test_support::{report, COVER_NO, COVER_OK, PASSED};
+    use crate::kani::test_support::{COVER_NO, COVER_OK, PASSED, report};
     use ix_trace_rs::trace;
 
     const COVER_PLAYBACK: &str = "Concrete playback unit test for `m::h`:\n```\n/// Test generated for harness `m::h` that checks contract for `c`\n///\n/// Check for `cover`: \"contract assumptions are jointly satisfiable\"\n\n#[test]\nfn kani_concrete_playback_h_1() {\n    let concrete_vals: Vec<Vec<u8>> = vec![vec![0, 0, 0, 0, 0, 0, 0, 0]];\n    kani::concrete_playback_run(concrete_vals, h);\n}\n```\n";
@@ -431,7 +433,10 @@ mod synthetic {
             // A failed run with no failed property is not a counterexample, whatever it printed.
             (
                 false,
-                Some(report("Failure", &[("Undetermined", "assertion"), COVER_OK])),
+                Some(report(
+                    "Failure",
+                    &[("Undetermined", "assertion"), COVER_OK],
+                )),
                 ASSERTION_PLAYBACK,
                 KaniInconclusiveReason::FailedWithoutCounterexample,
             ),
@@ -443,7 +448,12 @@ mod synthetic {
                 KaniInconclusiveReason::NoVerdict,
             ),
             // A report of success from a process that exited unsuccessfully is not success.
-            (false, Some(verified.clone()), "", KaniInconclusiveReason::NoVerdict),
+            (
+                false,
+                Some(verified.clone()),
+                "",
+                KaniInconclusiveReason::NoVerdict,
+            ),
             (
                 true,
                 Some(report("Success", &[PASSED])),
@@ -471,8 +481,8 @@ mod synthetic {
     /// even with every cover satisfied.
     #[trace("FR-017-AC-61", "TC-027")]
     #[test]
-    fn a_report_with_no_successful_check_is_inconclusive_not_verified_even_with_every_cover_satisfied(
-    ) {
+    fn a_report_with_no_successful_check_is_inconclusive_not_verified_even_with_every_cover_satisfied()
+     {
         let vacuous = report("Success", &[COVER_OK]);
         let result = classify_kani_run(true, Some(&vacuous), "", None).unwrap();
         assert_eq!(
@@ -911,12 +921,13 @@ mod real_capture {
             None,
         )
         .unwrap();
-        assert!(run
-            .checks
-            .iter()
-            .any(|check| check.class == KaniCheckClass::Unwind
-                && check.status == KaniCheckStatus::Failure
-                && check.location.line == Some(24)));
+        assert!(
+            run.checks
+                .iter()
+                .any(|check| check.class == KaniCheckClass::Unwind
+                    && check.status == KaniCheckStatus::Failure
+                    && check.location.line == Some(24))
+        );
     }
 
     /// A location Kani leaves unknown has no line; a line that is neither a number nor Kani's

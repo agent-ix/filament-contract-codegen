@@ -24,7 +24,7 @@ use fsl_replay_base::{
         Certification, DeclineCode, InconclusiveCause, ProofBasis, ProofRefusalCause,
         TerminalValue, UnavailabilityCause,
     },
-    result::{terminal_data::IncompleteCause, DisagreementCause, ReplayResult, WitnessSettlement},
+    result::{DisagreementCause, ReplayResult, WitnessSettlement, terminal_data::IncompleteCause},
 };
 use ix_trace_rs::implements;
 
@@ -245,6 +245,12 @@ pub fn run_terminal_value(
         ) => TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
         (
             Inconclusive {
+                reason: Reason::MemoryExhausted,
+            },
+            None,
+        ) => TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
+        (
+            Inconclusive {
                 reason: Reason::NoVerdict | Reason::MissingCoverSummary | Reason::WitnessDisagreed,
             },
             None,
@@ -268,7 +274,7 @@ pub fn run_terminal_value(
         (Falsified { .. }, Some(settlement)) => settled(settlement),
         (Falsified { .. }, None) => return Err(TerminalPairError::MissingSettlement),
         (Verified | CoverUnsatisfied { .. } | Inconclusive { .. } | Cancelled { .. }, Some(_)) => {
-            return Err(TerminalPairError::UnexpectedSettlement)
+            return Err(TerminalPairError::UnexpectedSettlement);
         }
     })
 }

@@ -9,8 +9,8 @@ use std::{
 };
 
 use crate::launch::{
-    failure_phase, run_bounded_process_internal, CaptureStream, LaunchFailurePhase, LaunchOutcome,
-    MemoryStop,
+    CaptureStream, LaunchFailurePhase, LaunchOutcome, MemoryStop, failure_phase,
+    run_bounded_process_internal,
 };
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
@@ -201,7 +201,7 @@ fn run_bounded_process_with_owners(
             return Err(ProcessError::Io {
                 phase: ProcessFailurePhase::Selection,
                 source: io::Error::other("selected executable is not a file"),
-            })
+            });
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(finish(false, ProcessOutcome::MissingTool, None, None));
@@ -210,7 +210,7 @@ fn run_bounded_process_with_owners(
             return Err(ProcessError::Io {
                 phase: ProcessFailurePhase::Selection,
                 source: error,
-            })
+            });
         }
     }
     let deadline = Instant::now()
@@ -243,7 +243,7 @@ fn run_bounded_process_with_owners(
         source: error,
     })?;
     let (outcome, completed_streams) = match run.memory_stop {
-        Some(MemoryStop::Exceeded) => (ProcessOutcome::MemoryLimitExceeded, None),
+        Some(MemoryStop::Exceeded { .. }) => (ProcessOutcome::MemoryLimitExceeded, None),
         Some(MemoryStop::ObservationFailed { detail }) => {
             (ProcessOutcome::MemoryObservationFailed { detail }, None)
         }
@@ -280,6 +280,10 @@ fn run_bounded_process_with_owners(
                 (ProcessOutcome::InputUnread { detail }, None)
             }
             (LaunchOutcome::TimedOut, None) => (ProcessOutcome::TimedOut, None),
+            (LaunchOutcome::MemoryLimitExceeded, _) => (ProcessOutcome::MemoryLimitExceeded, None),
+            (LaunchOutcome::MemoryObservationFailed { detail }, _) => {
+                (ProcessOutcome::MemoryObservationFailed { detail }, None)
+            }
         },
     };
     let (stdout, stderr) = match completed_streams {
@@ -292,8 +296,8 @@ fn run_bounded_process_with_owners(
 #[cfg(test)]
 mod tests {
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
     };
 
     use super::*;
@@ -356,10 +360,12 @@ mod tests {
             .lock()
             .expect("group lock")
             .expect("the owned group was sampled");
-        assert!(rustix::process::test_kill_process_group(
-            rustix::process::Pid::from_raw(group as i32).expect("valid process-group id")
-        )
-        .is_err());
+        assert!(
+            rustix::process::test_kill_process_group(
+                rustix::process::Pid::from_raw(group as i32).expect("valid process-group id")
+            )
+            .is_err()
+        );
     }
 
     #[trace("FR-045-AC-3", "TC-059")]
@@ -488,10 +494,11 @@ mod tests {
             }
         ));
         assert_eq!(run.stdout.as_ref().map(Vec::len), Some(64));
-        assert!(run
-            .stdout
-            .as_ref()
-            .is_some_and(|bytes| bytes.starts_with(b"y\n")));
+        assert!(
+            run.stdout
+                .as_ref()
+                .is_some_and(|bytes| bytes.starts_with(b"y\n"))
+        );
     }
 
     #[trace("FR-045-AC-3")]

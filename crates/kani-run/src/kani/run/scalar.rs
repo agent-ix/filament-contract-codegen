@@ -27,11 +27,11 @@ use crate::{
         output::report::{KaniCheckClass, KaniCheckStatus, KaniFailureCause},
         run::{
             execute::{
-                execute_kani_obligation_library, KaniExecutionEvidence, KaniExecutionRefusal,
-                KaniExecutionRequest,
+                KaniExecutionEvidence, KaniExecutionRefusal, KaniExecutionRequest,
+                execute_kani_obligation_library,
             },
             harness::KaniExecutableHarness,
-            launch::{run_bounded_launcher, LaunchOutcome},
+            launch::{LaunchOutcome, run_bounded_launcher},
             tool::KaniInstallation,
         },
     },
@@ -403,6 +403,7 @@ fn proof_failure_class(
             | KaniInconclusiveReason::VacuousProof
             | KaniInconclusiveReason::UnwindBoundExhausted => CompletionRefusal,
             KaniInconclusiveReason::TimedOut
+            | KaniInconclusiveReason::MemoryExhausted
             | KaniInconclusiveReason::NoVerdict
             | KaniInconclusiveReason::WitnessDisagreed => EnvironmentFault,
             KaniInconclusiveReason::FailedWithoutCounterexample => match cause {
@@ -806,8 +807,12 @@ fn write_observer(
         ScalarIntegerRepresentation::Native => "value.value()",
     };
     let stop_arms = match representation {
-        ScalarIntegerRepresentation::General => "   Err(generated::OracleStop::IllTyped(_)) => println!(\"IR791_NATIVE_V1\\toracle_stop\\till_typed\"),\n   Err(generated::OracleStop::InvalidConstant) => println!(\"IR791_NATIVE_V1\\toracle_stop\\tinvalid_constant\"),\n   Err(generated::OracleStop::OperandWidth) => println!(\"IR791_NATIVE_V1\\toracle_stop\\toperand_width\"),",
-        ScalarIntegerRepresentation::Native => "   Err(generated::OracleStop::NativeAdmission(reason)) => { let _ = reason; println!(\"IR791_NATIVE_V1\\toracle_stop\\tnative_admission\"); },",
+        ScalarIntegerRepresentation::General => {
+            "   Err(generated::OracleStop::IllTyped(_)) => println!(\"IR791_NATIVE_V1\\toracle_stop\\till_typed\"),\n   Err(generated::OracleStop::InvalidConstant) => println!(\"IR791_NATIVE_V1\\toracle_stop\\tinvalid_constant\"),\n   Err(generated::OracleStop::OperandWidth) => println!(\"IR791_NATIVE_V1\\toracle_stop\\toperand_width\"),"
+        }
+        ScalarIntegerRepresentation::Native => {
+            "   Err(generated::OracleStop::NativeAdmission(reason)) => { let _ = reason; println!(\"IR791_NATIVE_V1\\toracle_stop\\tnative_admission\"); },"
+        }
     };
     let limits = [
         "integer_bits",
@@ -962,7 +967,13 @@ fn decode_native_output(
                 ))
             })?)
         }
-        ["IR791_NATIVE_V1", "refused", "integer_out_of_domain", lower, upper] => {
+        [
+            "IR791_NATIVE_V1",
+            "refused",
+            "integer_out_of_domain",
+            lower,
+            upper,
+        ] => {
             let parse_bound = |bound: &str| {
                 bound.parse::<Integer>().map_err(|error| {
                     KaniScalarNativeError::NativeResult(format!(
@@ -979,65 +990,67 @@ fn decode_native_output(
             })
         }
         ["IR791_NATIVE_V1", "undefined", reason] => Outcome::Undefined(parse_undefined(reason)?),
-        ["IR791_NATIVE_V1", "incomplete", kind, limit, consumed, next, point] => {
-            Outcome::Incomplete(Incomplete {
-                limit_kind: LimitKind::ALL
-                    .into_iter()
-                    .find(|item| item.as_str() == *kind)
-                    .ok_or_else(|| {
-                        KaniScalarNativeError::NativeResult("unknown incomplete limit kind".into())
-                    })?,
-                limit: parse_u64(limit)?,
-                consumed: parse_u64(consumed)?,
-                next_charge: next.parse::<Integer>().map_err(|error| {
-                    KaniScalarNativeError::NativeResult(format!(
-                        "invalid incomplete charge: {error}"
-                    ))
+        [
+            "IR791_NATIVE_V1",
+            "incomplete",
+            kind,
+            limit,
+            consumed,
+            next,
+            point,
+        ] => Outcome::Incomplete(Incomplete {
+            limit_kind: LimitKind::ALL
+                .into_iter()
+                .find(|item| item.as_str() == *kind)
+                .ok_or_else(|| {
+                    KaniScalarNativeError::NativeResult("unknown incomplete limit kind".into())
                 })?,
-                charge_point: ChargePoint::ALL
-                    .into_iter()
-                    .find(|item| item.as_str() == *point)
-                    .ok_or_else(|| {
-                        KaniScalarNativeError::NativeResult(
-                            "unknown incomplete charge point".into(),
-                        )
-                    })?,
-            })
-        }
+            limit: parse_u64(limit)?,
+            consumed: parse_u64(consumed)?,
+            next_charge: next.parse::<Integer>().map_err(|error| {
+                KaniScalarNativeError::NativeResult(format!("invalid incomplete charge: {error}"))
+            })?,
+            charge_point: ChargePoint::ALL
+                .into_iter()
+                .find(|item| item.as_str() == *point)
+                .ok_or_else(|| {
+                    KaniScalarNativeError::NativeResult("unknown incomplete charge point".into())
+                })?,
+        }),
         ["IR791_NATIVE_V1", "oracle_stop", "ill_typed"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::IllTyped,
-            ))
+            ));
         }
         ["IR791_NATIVE_V1", "oracle_stop", "invalid_constant"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::InvalidConstant,
-            ))
+            ));
         }
         ["IR791_NATIVE_V1", "oracle_stop", "operand_width"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::OperandWidth,
-            ))
+            ));
         }
         ["IR791_NATIVE_V1", "oracle_stop", "native_admission"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::NativeAdmission,
-            ))
+            ));
         }
         ["IR791_NATIVE_V1", "unsupported"] => {
             return Err(KaniScalarNativeError::NativeResult(
                 "unsupported runtime result".into(),
-            ))
+            ));
         }
         ["IR791_NATIVE_V1", kind, _] => {
             return Err(KaniScalarNativeError::NativeResult(format!(
                 "unsupported runtime result kind {kind}"
-            )))
+            )));
         }
         _ => {
             return Err(KaniScalarNativeError::NativeResult(
                 "malformed native result record".into(),
-            ))
+            ));
         }
     };
     let limits_line = single_record(text, "IR791_LIMITS_V1")?;
@@ -1158,7 +1171,7 @@ fn generate_lockfile(
         outcome => {
             return Err(KaniScalarNativeError::NativeLaunch(format!(
                 "lockfile generation did not complete successfully: {outcome:?}"
-            )))
+            )));
         }
     };
     Ok(())
@@ -1488,20 +1501,22 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
             .success()
     );
     ensure_snapshot_matches(root, &entries).unwrap();
-    assert!(run(
-        root,
-        &args(&[
-            "build",
-            "--offline",
-            "--locked",
-            "--manifest-path",
-            "observer/Cargo.toml",
-            "--example",
-            "ir791_native"
-        ])
-    )
-    .status
-    .success());
+    assert!(
+        run(
+            root,
+            &args(&[
+                "build",
+                "--offline",
+                "--locked",
+                "--manifest-path",
+                "observer/Cargo.toml",
+                "--example",
+                "ir791_native"
+            ])
+        )
+        .status
+        .success()
+    );
     ensure_snapshot_matches(root, &entries).unwrap();
     let output = run(
         root,
@@ -1529,7 +1544,12 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     assert_eq!(bounded_outcome, outcome);
     assert_eq!(bounded_observation, observation);
     ensure_snapshot_matches(root, &entries).unwrap();
-    eprintln!("sealed direct and bounded native outcome {outcome:?}; limits {:?}; counters {:?}; ordered charges {:?}", observation.limits(), observation.consumed(), observation.admitted_charges());
+    eprintln!(
+        "sealed direct and bounded native outcome {outcome:?}; limits {:?}; counters {:?}; ordered charges {:?}",
+        observation.limits(),
+        observation.consumed(),
+        observation.admitted_charges()
+    );
 
     // An independent negative package changes only the dev feature and resolves its own locks.
     let negative = PrivateSnapshot::create().unwrap();
@@ -1589,7 +1609,9 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
         proof.status.success(),
         "production proof-target compilation failed; no verification was requested"
     );
-    eprintln!("production library and proof target compiled without observer test-support; no backend proof or paired receipt");
+    eprintln!(
+        "production library and proof target compiled without observer test-support; no backend proof or paired receipt"
+    );
 }
 
 #[cfg(test)]
@@ -1959,8 +1981,14 @@ mod tests {
     }
 
     fn helper_output(values: &[u64]) -> String {
-        format!("IR791_NATIVE_V1\tcompleted\t5\nIR791_LIMITS_V1\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\tinteger-arithmetic.result-retain\n",
-            values.iter().map(ToString::to_string).collect::<Vec<_>>().join("\t"))
+        format!(
+            "IR791_NATIVE_V1\tcompleted\t5\nIR791_LIMITS_V1\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\tinteger-arithmetic.result-retain\n",
+            values
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\t")
+        )
     }
 
     #[trace("FR-017-AC-43", "FR-017-AC-50")]
@@ -2260,6 +2288,7 @@ mod tests {
             KaniInconclusiveReason::VacuousProof => R,
             KaniInconclusiveReason::UnwindBoundExhausted => R,
             KaniInconclusiveReason::TimedOut => F,
+            KaniInconclusiveReason::MemoryExhausted => F,
             KaniInconclusiveReason::WitnessDisagreed => F,
         }
     }
@@ -2798,9 +2827,11 @@ mod tests {
             args[10..],
             limits_array(limits).map(|value| value.to_string())
         );
-        assert!(!args
-            .iter()
-            .any(|arg| arg.contains("features") || arg.contains("test-support")));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("features") || arg.contains("test-support"))
+        );
     }
 
     #[cfg(unix)]
