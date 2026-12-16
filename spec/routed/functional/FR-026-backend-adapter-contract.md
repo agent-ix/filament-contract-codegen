@@ -46,9 +46,15 @@ driver's plugin host owns its process adapter (FSL ADR-029 PV-4).
 - The generator shall implement that trait once for each linked `BackendKind` variant.
 - The generator shall not implement a CG adapter for `Process(BackendId)`; its
   generation arm returns empty `KindOutput::Process` as FR-022 states.
-- The generator shall reach a linked adapter from settlement, routed generation, execution and the
-  terminal-record map ([FR-029](../../kani/functional/FR-029-run-outcome-terminal-record.md)) only through an
-  exhaustive match on `BackendKind` with no catch-all arm.
+- The generator shall reach a linked adapter from settlement, routed generation,
+  execution and terminal dispatch through exhaustive matches on `BackendKind`.
+- Kani terminal dispatch uses the Kani-specific
+  [FR-029](../../kani/functional/FR-029-run-outcome-terminal-record.md) map.
+  The Verus terminal arm sends its typed `VerusExecutionEvidence` or typed
+  execution refusal through Driver to the owning FSL FR-331 settlement.
+  Codegen's Verus arm produces no `TerminalValue`, Kani outcome or proof
+  basis. FSL applies the result and certification rules to the associated
+  Verus evidence.
 - The generator shall register no adapter at run time.
 - The generator shall define every backend-specific item, namely the printed-output wording, the playback typing and the witness rendering, inside that backend's
   adapter module.
@@ -65,6 +71,7 @@ driver's plugin host owns its process adapter (FSL ADR-029 PV-4).
 | FR-026-AC-1 | PLANNED (IR-1316; IR-629). The Kani adapter implements the adapter trait, and a function generic over that trait reaches the Kani adapter's generation arm, execution, transcript parser and witness renderer through it. | Test (TC-037) |
 | FR-026-AC-4 | PLANNED (IR-1316; IR-629). The execution evidence type is an associated type of the adapter trait, and the Kani adapter's is `KaniExecutionEvidence`. | Test (TC-037) |
 | FR-026-AC-5 | PLANNED (IR-629). `Process(id)` has no CG adapter trait implementation or CG execution path; an inspection of all adapter implementations and execution dispatch arms finds no process arm. | Analysis |
+| FR-026-AC-6 | The production Verus path reaches generation, execution and terminal evidence dispatch through the closed kind. Its typed successful and failed-obligation evidence reaches the Driver and FSL, which settles the terminal result. The Kani FR-029 map is reached only for Kani. | Test |
 
 ## Dependencies
 

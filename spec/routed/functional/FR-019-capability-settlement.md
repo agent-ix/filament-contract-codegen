@@ -243,11 +243,11 @@ that precondition; CG's typed refusal defends it rather than establishing it.
   advertised-mode settlement.
 - CG shall expose `BackendKind::from_descriptor(&BackendDescriptor) ->
   Option<BackendKind>` as its public descriptor-to-kind conversion. It shall
-  return `Some(Kani)` for a linked descriptor whose identity is the built-in
-  `kani`, `None` for an unknown linked identity, and `Some(Process(id))` for a
-  process-origin descriptor with its exact identity even when that text is
-  `kani`. It shall read origin and identity, never infer process origin from
-  identity text.
+  dispatch on origin first. The linked-origin branch uses the built-in
+  `BackendKind::from_identity` conversion (`kani` to `Some(Kani)`, `verus`
+  to `Some(Verus)`, unknown to `None`). The process-origin branch returns
+  `Some(Process(id))` with the exact descriptor identity, including `kani`
+  or `verus` text.
 - When a request names a registered process descriptor, CG shall classify that
   named candidate with `from_descriptor` and reach its `Process(id)` arm.
 - CG shall not classify a named process descriptor with the built-in
@@ -333,15 +333,16 @@ generator entry and generation routing remain AD-004's and FR-022's concern.
 
 ### The process-provider kind (FSL ADR-029 PV-4)
 
-- The generator shall give the closed backend kind one variant for process providers, beside `Kani`.
-- The generator shall list the finite built-in kinds only in `BackendKind::ALL`. A process
+- The closed backend kind shall include `Kani`, `Verus` and `Process(BackendId)`.
+- The generator shall list the finite built-in kinds in `BackendKind::ALL` in
+  the order `[Kani, Verus]`. A process
   identity is data in `Process(BackendId)`, so the generator shall enumerate
   process candidates from the request's descriptors, not from `ALL`.
 - CG shall represent the `BackendId` inside `Process(id)` with its own backend
   identity string, the same value held by `Candidate.identity`; it shall not
-  import FSL's Rust `BackendId` type. `BackendKind::index` shall return `0` for
-  Kani and `1` for any Process identity as a category sort key, not as an
-  enumeration of process identities.
+  import FSL's Rust `BackendId` type. `BackendKind::index` shall return `0`
+  for `Kani`, `1` for `Verus` and `2` for any `Process` identity. These are
+  category sort keys independent of registration order.
 - The generator shall settle an item whose candidate is a process-provider backend in that variant's
   `negotiate_*` arm.
 - The generator shall settle such an item in no other place.
@@ -549,10 +550,12 @@ name a candidate.
 When the negotiated registration is linked Verus, the closed-kind arm SHALL
 apply the typed item scope of [FR-059](FR-059-linked-verus-operation-contract.md)
 to the selected implementation `operation-contract` request after the shared
-capability checks. The checked form and exact occurrence determine the
-selection under the `operation-contract` and `unbounded` descriptor pair.
-A valid authored loop-invariant selection is unsupported for this
-delivery. The entry representation interval belongs to the artifact's proof
+capability checks. Under FSpec FR-483, the arm admits the exact FR-485
+`clause`/`postcondition` occurrence that meets FR-059's initial scope, and
+refuses other well-formed claim forms before generation. It retains the
+FR-485 extent and checks the `operation-contract` and `unbounded` descriptor
+pair. The local Rust loop annotation request is handled at FR-059's local
+generation boundary. The entry representation interval belongs to the artifact's proof
 premises and supplies no substitute for an FR-331 proof bound. Negotiation
 preserves an existing typed binding or option refusal on its own item and
 produces no artifact or run evidence.
@@ -576,7 +579,7 @@ produces no artifact or run evidence.
 | FR-019-AC-53 | Given an admitted package with bound driver items at driver indexes 0 and 2 around an excluded accounting-only position at index 1 whose accounting is `lowered` with a Kani-supported form, an FR-331 envelope with exactly two items settles the bound items without an `EnvelopeItemCount` refusal. Both `ContractItemSettlement.request_index` and its nested `ItemSettlement.request_index` equal 0 and 2 respectively, not envelope indexes 0 and 1. The excluded position produces no settlement or claim, and its own classifier-call and Kani-preflight-read counts are both zero. An envelope with fewer or more than two items returns the typed `EnvelopeItemCount` refusal. A context-only root changes neither count nor driver indexes. | Test (TC-030) |
 | FR-019-AC-54 | A `Refused(refusal)` outcome from the Kani oracle-function preflight reader produces `Err(EnvelopeRefusal::ContractPackageReadRefused { refusal: ContractPackageRefusalProjection })` for the whole request, copying the reader's `code`, nonempty ordered typed `loci` including paths and source regions, `cause`, `locus`, `contract_version`, `document_pointer`, `extension_detail` and `protocol_detail` without loss or reinterpretation. The obsolete `path`, `expected` and `actual` projection members are absent. No item settlement or artifact is returned. Distinct extension and protocol refusals retain their exact detail payloads. | Test (TC-030) |
 | FR-019-AC-55 | Over the checked package of `function Small using v(n: Int[0, 9]): Boolean pure { n <= 9 }` under the routed lowering profile, a `V2ValueClause` item for the function's body root at its `claim` or `declaration` occurrence settles `unsupported` with a Kani form refusal `V2ValueClauseNotRendered` naming that node, never `invalid-request`; the same node as a `V2ScalarClaim` item keeps its scalar-form `invalid-request` refusal, and as a `V2ValueClause` at its `expression` occurrence, or at a `claim`/`declaration` ordinal the node does not carry, settles `invalid-request` `ValueClauseOccurrenceMismatch`. A node absent from the package settles `invalid-request` `UnknownNode`, a node that is not an `expression` node (a function declaration, for one) settles `ValueClauseNotExpression`, and a function whose body root is not Boolean settles `invalid-request` `ValueClauseNotBoolean`. | Test (TC-030) |
-| FR-019-AC-56 | The exact admitted `VersionAdvances` item explicitly selecting `backend: "verus"` with a fitting linked descriptor settles `supported`, preserves its occurrence and request index, and produces no artifact or run. An unnamed item with the same options retains its existing candidates. A selected loop invariant in a sibling item settles `unsupported`, naming its own form, while the supported postcondition and Kani results are unchanged. | Test |
+| FR-019-AC-56 | The exact admitted FR-485 `VersionAdvances` `clause`/`postcondition` item explicitly selecting `backend: "verus"` with its linked descriptor settles `supported`, preserves its unbounded extent, occurrence and request index, and produces no artifact or run. An unnamed item with the same options retains its existing candidates. The built-in lookup maps `verus` to `Verus`, while the descriptor conversion independently maps process-origin `verus` to `Process("verus")`. The category order is Kani, Verus, Process for either registration order. | Test |
 | FR-019-AC-7 | An envelope whose `capability_vocabulary` is not exactly `filament.capability-kind/v1`, or is absent, is refused as `invalid_capability`/`unsupported-version` with none of its kinds read. | Test (TC-030) |
 | FR-019-AC-8 | An item with an absent extent classification settles `invalid-request` with `invalid_capability`/`absent-extent`, and an absent or unknown kind settles before the candidate table is consulted. | Test (TC-030) |
 | FR-019-AC-9 | A backend kind added without a negotiation arm does not compile: the dispatch is an exhaustive `match` over the closed kind with no catch-all arm. | Analysis |

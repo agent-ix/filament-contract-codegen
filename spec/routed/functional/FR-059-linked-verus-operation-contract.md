@@ -22,6 +22,8 @@ relationships:
     type: depends_on
   - target: ix://agent-ix/filament-specification/FR-353
     type: depends_on
+  - target: ix://agent-ix/filament-specification/FR-483
+    type: depends_on
   - target: ix://agent-ix/filament-specification/FR-833
     type: depends_on
 ---
@@ -43,9 +45,13 @@ that clause under the recorded representation domain.
 - The same occurrence's complete owner-exported abstraction bindings from
   FSL FR-307, including the concrete Rust spellings of the operation,
   receiver and referenced field.
-- The resolved `crate` and `toolchain` paths from the FR-833 item options,
-  and the original caller deadline,
-  cancellation and bounded process limits.
+- For the routed case, the original FR-833 admitted package manifest, its
+  one library target and the admitted verifier selection, which names an
+  executable or installation entry point. Execution also takes the original
+  caller deadline, cancellation and bounded process limits.
+- For the local generation entry only, the typed `VerusEmissionKind` selection
+  and checked occurrence, with the bound Rust function identified separately
+  for `RustLoopInvariant`.
 
 ## Outputs
 
@@ -72,13 +78,16 @@ occurrence. A membership-only result does not establish the Rust spelling
 of an operation or field. Codegen SHALL preserve the FR-353 unbound-item
 refusal with the names and owning model identities from the exporter.
 
-The `crate` option SHALL identify the actual package's `Cargo.toml`, resolved
-once by the native request owner under FR-833. The `toolchain` option SHALL
-identify the explicit Verus executable within its installation, resolved by
-the same rule. FR-833 owns the separate refusals for unknown options and
-missing `crate` or `toolchain` before generation. Codegen SHALL resolve exactly one
-library target of that package and exactly one definition of the binding's Rust
-function in that target. The first delivery admits an inherent method with
+FR-833 admits and resolves the `crate` and `toolchain` options once under the
+native request path rule. It owns option diagnostics and selects the one
+library target of the manifest. Codegen SHALL consume the original admitted
+target and executable or installation entry point from the Driver. It SHALL
+check their association with the routed occurrence and generated artifact
+before using them. Codegen uses that entry point and the matching compiler
+identified by the selection probe. It performs no second native path resolution,
+library target selection or verifier search. Within the admitted library,
+Codegen SHALL resolve exactly one definition of the binding's Rust function.
+The first delivery admits an inherent method with
 an identified `&mut self` receiver, no other parameters and a Boolean return.
 Use the same named-subject addressing as the Kani generator, with the subject
 path taken from the checked operation binding. Emission SHALL annotate the
@@ -89,18 +98,28 @@ implementation body supplies no proof for this target.
 
 If a referenced model field has no authored mapping in the object binding,
 the item SHALL refuse `missing_declaration`/`missing-name`, naming the
-effective field, its owning model identity and the referring locus. If an
-authored path, receiver or field cannot resolve uniquely in the selected Rust
-target, or resolves to the wrong Rust role, the item SHALL refuse
-`invalid_model_binding`/`malformed-declaration`, naming the binding and the
-attempted target. These refusals occur before verification. Unresolved, stale
-or mismatched inputs SHALL produce no proof-bearing artifact or run result.
-A valid selection of a **loop invariant** is out of scope for the first
-delivery and SHALL settle item-local `unsupported` as
-`unsupported_projection`/`unsupported-requested-capability`, with form
-`loop-invariant` and reason `rust-loop-addressing`. A loop requires a checked
-binding to an actual loop statement and its observations. A line number,
-source order or occurrence in the model does not identify that statement.
+effective field, its owning model identity and the referring checked locus.
+If an authored path, receiver or field cannot resolve uniquely in the
+selected Rust target, or resolves to the wrong Rust role, the item SHALL
+refuse `invalid_model_binding`/`malformed-declaration`, naming the authored
+binding and attempted Rust target at the referring locus. These refusals
+occur before verification. Unresolved, stale or mismatched inputs produce no
+proof-bearing artifact or run result.
+
+### Local loop annotation exclusion
+
+The local generation entry takes `VerusEmissionKind` with two values,
+`Postcondition` and `RustLoopInvariant`. It accepts a real checked state
+invariant occurrence and an explicitly bound Rust function as the selection
+for `RustLoopInvariant`. That mode SHALL refuse the item before lowering or
+looking up an actual loop, with `unsupported_projection`/
+`unsupported-requested-capability`, form `loop-invariant`, reason
+`rust-loop-addressing`, and the selected invariant's referring locus. It
+emits no artifact. An independent `Postcondition` request over the same
+checked package keeps its result. This typed input is local; the FR-483
+native route only supplies `Postcondition`. An authored state invariant
+does not itself designate a Rust loop, and native prove has no loop
+annotation selection.
 
 ### Integer representation and emitted clauses
 
@@ -109,8 +128,9 @@ that `number` is `i64` and that the entire checked closed interval `[0, 1000]`
 is exactly representable. Convert entry and exit `i64` values to mathematical
 integers before comparison or addition. A domain with values outside the Rust
 range, or a projection whose value cannot be preserved exactly, SHALL refuse
-the item as `unsupported_projection`/`unsupported-requested-capability`,
-with form `postcondition` and reason `inexact-integer-representation`. An
+the item as `unsupported_projection`/`unsupported-requested-capability`
+at that projection's checked field-read locus, with form `postcondition`
+and reason `inexact-integer-representation`. An
 intersection, truncation or clamping is not a bound.
 
 The selected authored clause is an `ensures`. Since `i64` by itself permits
@@ -120,6 +140,16 @@ bound already established by the representation needs no additional assumption.
 Codegen SHALL retain the entry range as a representation premise in the
 artifact's evidence. An unselected model precondition, an assumed post-state
 bound and a narrower premise such as `number <= 999` are forbidden.
+
+The first slice establishes satisfiability with the concrete entry
+`store::Version { number: 0_i64 }`. The generator SHALL check that this is
+a constructible receiver in the admitted target, that its field projects
+exactly to model integer `0`, and that it satisfies the complete emitted
+entry premise. It SHALL retain that evidence with the artifact. A receiver
+or a premise for which this check fails provides no eligible proof evidence.
+The check establishes one inhabitant of the premise; the method run still
+checks the postcondition over the entire admitted domain. This evidence is
+separate from the FR-331 Verus basis.
 
 Write the postcondition against three observations: `p` is the field at entry,
 `q` the field at exit and `r` the Boolean return. The entry premise is
@@ -135,37 +165,54 @@ require their own evidence.
 ### Bounded run and evidence handoff
 
 The run entry SHALL check association with the exact original package and
-occurrence, resolved target and function, generated bytes, and execution
-selection before launch. It SHALL invoke the selected Verus executable on the
-annotated target using the actual package's build context. The probe of that
-executable supplies its actual version and matching Rust toolchain, which the
-runner SHALL use for the target and its dependencies. The runner SHALL retain
-the effective verifier option strings in argument order, excluding the
-executable and positional inputs, and retain the complete invocation in run
-evidence. The runner SHALL use the existing bounded child-process mechanism,
-apply the original
-deadline across probes and verification, preserve capture and cancellation
-causes, and terminate its owned process group on stop. There is no ambient
-crate, toolchain or alternative verifier selection. The proof run SHALL enable
-checking of the selected body and all of its generated obligations.
+occurrence, admitted target and function, generated bytes, and original
+execution selection before probing. Under FSpec FR-290 and FR-331, after
+successful generation a bounded selection probe of the admitted entry point
+records the exact expected Verus version and identifies its matching Rust
+toolchain. A second bounded pre-run probe of the same entry point reads the
+observed version independently and checks it against that selection. The
+final probe also confirms the selected Rust toolchain still matches and its
+compiler is available. Only a passing pre-run
+probe permits verification of the associated annotated target, using the
+selected verifier and that compiler for the target and dependencies. The
+proof run SHALL check the body and all generated obligations. The runner
+SHALL retain effective verifier option strings in argument order, excluding
+the executable and positional inputs, and retain the complete invocation.
+
+The runner SHALL use the existing bounded child-process mechanism. The
+original caller deadline and cancellation apply across both probes and
+verification, and a stop terminates the owned process group. Both probes
+and verification consume the same original caller budget. A probe's own
+bound is distinguished from caller cancellation or expiration of the
+original caller deadline.
 
 Only a complete successful run that identifies the selected function as
 verified and reports no verification errors supplies positive evidence. A
 successful process exit with zero functions verified, or a summary that
 cannot be attributed to the selected function, supplies no such evidence. A
 completed check reporting an attributable failed obligation supplies failure
-evidence. Crate or toolchain refusal, unavailable Verus, incomplete output,
-timeout, cancellation, compilation error and verifier failure each retain
-their typed cause. An unavailable Verus yields `unsupported` with a warning
-naming the capability and backend. FR-350's existing SMT-settled case keeps
-its settlement and certification with the Verus availability warning.
+evidence. The adapter SHALL retain the following typed phase evidence and
+pass it to FSL through Driver for the corresponding settlement.
+
+| Observed phase and outcome | FR-331 settlement |
+| --- | --- |
+| Either probe finds the verifier or matching compiler missing, reports an error or exhausts its own bound, or the pre-run probe observes a different verifier version. | `unsupported` with `unsupported_projection`/`tool-unavailable`, naming `operation-contract` and `verus`. A mismatch includes `expected_version` and `observed_version`. The `supported` disposition and emitted artifact are retained. No verification process starts. |
+| Verifier or matching compiler becomes unavailable after a passing pre-run probe. | `failed` with `unsupported_projection`/`tool-unavailable` naming the same kind and backend, retaining the `supported` disposition and artifact. |
+| Verification reaches a time or resource limit. | `incomplete` with the original timeout or resource-exhaustion cause, keeping the artifact. |
+
+Caller cancellation, caller deadline, incomplete output, ordinary compilation
+error and verifier failure retain their original typed causes. No stop yields
+a basis or counterexample. The adapter launches no fallback candidate, mode,
+verifier or compiler. FR-350's VER-01 keeps the prior SMT settlement and
+certification with the Verus availability warning.
 
 The run evidence SHALL retain the exact claim and selected Rust function,
 artifact and invocation identities, declared domain and effective assumptions,
 the observed tool, version and toolchain, effective options, bounded tool
 output and typed outcome. These are producer facts under
 [FR-036](../../evidence/functional/FR-036-source-obligation-census.md).
-For a successful checked function, the Driver uses FR-331's `verus` proof
+For a successful checked function, FR-483 delegates to FR-350 and the FSL
+settlement uses FR-331's `verus` proof
 basis with the Rust path components and the actual `tool` (`name`,
 `version`, ordered `options`). It settles `proved`, `uncertified`. That
 settlement cannot satisfy `require_certified`.
@@ -180,11 +227,11 @@ remains open for this delivery.
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-059-AC-1 | The FSpec ConfigVersion fixture with the full checked relation selects the `VersionAdvances` occurrence. Generation puts the exact entry-domain premise and scoped postcondition on `store::Version::attempt_update` in the selected library source. Equal inputs yield byte-equal artifacts. A same-named function elsewhere is unchanged. | Test |
-| FR-059-AC-2 | Removing the operation binding or the `versionNumber` field mapping refuses the item as unbound. Renaming only the concrete Rust field, changing its type, losing the full domain on the target type or changing the selected crate to one with an absent or ambiguous target yields the corresponding typed refusal before verification. Each control leaves a supported sibling's result unchanged. | Test |
-| FR-059-AC-3 | The emitted logic admits entry `1000`, checks exit `1000` for an unchanged `false` return, and rejects exit `1001` for a `true` return from entry `1000`. The postcondition's increment is exact mathematical addition. Inspection of the generated function finds no `pre <= 999` premise or exit-domain assumption. | Test |
-| FR-059-AC-4 | A selected loop invariant refuses as unsupported with a diagnostic naming that form. A postcondition on a different supported item keeps its result, with no loop annotation emitted. | Test |
-| FR-059-AC-5 | A selected real Verus run over the false-returning unchanged implementation verifies the exact annotated method and yields evidence for FR-331 `proved`, `uncertified`. With only the method body changed to return `true` while leaving `number` unchanged, the attributable failed obligation yields `inconclusive` without a replayed counterexample. | Test |
-| FR-059-AC-6 | A swapped occurrence, changed target or artifact bytes cannot supply evidence for the original item. Exit zero with no verified function, ambiguous attribution, malformed or truncated output, and solver or process stops supply no successful proof evidence. Captured versions, options and causes come from the associated tool probe and bounded verification run. | Test |
+| FR-059-AC-2 | The accepted installation entry point selects the original library and matching compiler even with ambient decoys. Removing the operation or effective field mapping yields `missing_declaration`/`missing-name` with its model owner and referring locus. An unresolved or wrong-role Rust target yields `invalid_model_binding`/`malformed-declaration` with the binding, attempted target and referring locus. Replacing `i64` storage with `i8` yields `unsupported_projection`/`unsupported-requested-capability`, `postcondition`, `inexact-integer-representation` at the field read. A workspace-only manifest or a package without a unique library target yields FR-833 `invalid_capability`/`invalid-option-value` for `crate` at option admission, before the adapter. Refused items start no verification and preserve sibling results. | Test |
+| FR-059-AC-3 | The emitted logic admits entry `1000` and checks exit `1000` for an unchanged `false` return. A mutant increments the `i64` field and returns `true` throughout the admitted interval. At entry `1000` it reaches exit `1001` and violates only the exit-domain conjunct, while the mathematical equation holds for every admitted entry value. Inspection finds no `pre <= 999` premise or exit-domain assumption. | Test |
+| FR-059-AC-4 | A local `RustLoopInvariant` request with the checked `ParentOrder` invariant and bound `store::Version::attempt_update` returns item-local `unsupported_projection`/`unsupported-requested-capability`, `loop-invariant`, `rust-loop-addressing` at the invariant locus, before loop lookup. It produces no artifact and leaves an independent `Postcondition` request's artifact unchanged. | Test |
+| FR-059-AC-5 | The closed Verus adapter route verifies the selected false-returning unchanged body, records `store::Version { number: 0_i64 }` satisfying the complete generated entry premise, and hands typed evidence via Driver to FSL for FR-331 `proved`, `uncertified`. A mutant returning `true` with the field unchanged yields `inconclusive`/`verus-obligation-unproved` without a replayed counterexample. This evidence and basis contain no Kani cover result. | Test |
+| FR-059-AC-6 | Separate controls for either probe's missing verifier or matching compiler, error or own bound exhaustion, and pre-run version mismatch settle `unsupported` with `unsupported_projection`/`tool-unavailable`. The mismatch retains the exact expected and observed versions. Tool loss after passing the pre-run probe settles `failed` with the same cause. Verification limit stops settle `incomplete` with their original causes. Each retains the artifact and supported disposition with no fallback, basis or counterexample. A swapped occurrence, changed target or artifact, zero verified functions, ambiguous attribution and malformed or truncated evidence give no successful proof. | Test |
 
 ## Dependencies
 

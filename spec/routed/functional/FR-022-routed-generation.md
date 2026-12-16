@@ -474,17 +474,31 @@ IR-815.
     any oracle or harness artifact.
   - `requirement` (private): the `RoutedRequirement` the driver binds with
     `with_requirement(requirement)`; `None` until bound.
+  - `verus_selection` (private): for `Verus`, the original checked package
+    and exact FR-483 routed postcondition occurrence, with the identity of the
+    original FR-833 target and verifier admission. The driver attaches this
+    typed selection with `with_verus_selection`. CG checks it against the
+    admitted bound position and source correspondence. The context map
+    supplies the matching data and cannot select a different claim or target.
   The constructor refuses a backend identity different from
   `descriptor.identity` as typed
   `RoutedItemConstructionError::DescriptorBackendMismatch { backend,
   descriptor }`. A linked descriptor with no built-in kind refuses as
   `RoutedItemConstructionError::UnknownLinkedBackend { backend }`.
-- `GenerationContexts`: the optional Kani generation context and exhaustive
-  kind handling required by this entry point. The `kani` field holds a
+- `GenerationContexts`: the optional `kani` and `verus` generation contexts
+  and exhaustive kind handling required by this entry point. The `kani` field holds a
   `KaniGenerationContext`:
   - `subject_path` and `unwind`, with FR-015's meanings;
   - `requirement_records`: `&RequirementRecords` for the checked package. An
     empty map is the explicit statement that no record exists.
+
+  The `verus` field holds a `VerusGenerationContext` keyed by the original
+  driver request index. Each entry supplies the original checked package and
+  occurrence, the owner-admitted checked clause and complete FSL FR-307
+  binding projection for that occurrence, and the original owner-admitted
+  FR-833 library target and verifier entry point. These are typed in-process
+  inputs. An entry with no full projection holds explicit absence. A
+  membership-only answer cannot fill the projection.
 
   The caller supplies the Kani context when routing Kani items. `Process` needs
   no generation context because its output is empty. Adding a `BackendKind`
@@ -528,6 +542,9 @@ IR-815.
     matching `claim_map`.
 - `KindOutput` has a `PackageRefused` outcome for an IR-refused position, plus
   one variant per `BackendKind`. `KindOutput::Process` is empty.
+  `KindOutput::Verus` carries one FR-059 `VerusArtifact` or typed item-local
+  refusal. The owning `RoutedItemOutput` retains the route's original index,
+  backend and admitted source correspondence in either case.
   `KindOutput::Kani` carries
   the item's FR-015 `ObligationRecord` and its
   `Option<KaniScalarObligationHarness>`. Every request index inside that
@@ -544,7 +561,9 @@ IR-815.
   `BackendKind`, with no catch-all arm, so that a backend kind with no
   generation arm fails to compile.
 - The generator shall group routed items without relying on `BackendKind::ALL`
-  to enumerate dynamic `Process(id)` values. It shall produce the specified
+  to enumerate dynamic `Process(id)` values. The category order is Kani,
+  Verus, then Process, with process identities ordered bytewise within their
+  category. It shall produce the specified
   request-index-ordered output for every permutation of the routed-item slice.
 - The generator shall take each item's backend and backend kind from its
   routed input.
@@ -559,6 +578,7 @@ IR-815.
 - CG shall require the public constructor above for a caller to create a
   routed item.
 - For a linked descriptor named `kani`, CG's constructor shall select `Kani`.
+- For a linked descriptor named `verus`, CG's constructor shall select `Verus`.
 - For a process-origin descriptor, CG's constructor shall select
   `Process(descriptor.identity)`, regardless of identity text.
 - For a linked descriptor whose identity has no built-in kind, CG's
@@ -673,15 +693,22 @@ IR-815.
 
 ### Linked Verus generation
 
-The Verus generation arm SHALL pass the original route, exact checked
-postcondition occurrence, full occurrence-bound abstraction projection and
-resolved Rust target to [FR-059](FR-059-linked-verus-operation-contract.md).
-When the existing package-facing entry has only item accounting or binding
-membership, its input does not establish the Verus context. The Verus arm
-SHALL retain the route's request index and backend with the generated artifact
-or the typed item-local refusal. It SHALL produce no verifier verdict or new
-disposition. This arm does not affect Kani's generation or Process's empty
-output.
+The `generate_routed` Verus arm SHALL look up its own context by the route's
+original driver request index. Missing context or row yields local
+`MissingVerusContext`. Missing full projection, including membership-only
+input, yields local `MissingVerusBindings`. A different checked package,
+occurrence or admitted target association yields local `VerusContextMismatch`.
+These refusals name the original index, selected occurrence and available
+source locus. They produce no artifact and leave siblings' outputs intact.
+Optional Verus context is checked inside its item arm. It does not trigger
+the whole-call Kani `MissingKindContext` check.
+
+With matched context, the arm SHALL pass the original route and its exact
+checked projection and admitted Rust target to
+[FR-059](FR-059-linked-verus-operation-contract.md) in `Postcondition` mode.
+The arm SHALL preserve the route's request index and backend with the artifact
+or the typed refusal. Generation produces no verifier verdict or new
+disposition.
 
 ## Acceptance Criteria
 
@@ -726,7 +753,7 @@ output.
 | FR-022-AC-37 | Over the RR-16 input of FR-022-AC-26: an input with a `ScalarSelectionMismatch` at the higher request index and a `RecordMissing` at the lower one refuses as `ScalarSelectionMismatch` naming the higher index; in the FR-022-AC-30 plain-read package, giving the view-independent integer item a requirement with no record, beside the view-dependent item that alone refuses as `UnauthenticatedOperationView`, refuses as `RequirementRecord` (`RecordMissing` for an `OwnResult` selection, `OccurrenceNotSelected` for `NotApplicable`). In one item, a wrong result bound together with a wrong path condition refuses with `ResultBoundMismatch`; an occurrence ordinal changed to the other recorded occurrence's ordinal together with a wrong conversion context refuses with `ApplicationMismatch`, while an ordinal with no record refuses with `RecordMissing`. Per item, in the IR-304 guarded package: `if p then x + m else 0` with a plain-Integer `m` settles `requires_bound`, and `if flag then true else n >= 0` (`n >= 0` under `(flag, holds=false)`) settles `operation_not_rendered`, rather than a guard reason; `j`'s `x + 100`, under `[(x > 20, holds=true), (x + 1 > 5, holds=true)]`, settles `path_guard_not_lowered` rather than `path_condition_unsatisfiable`. | Test (TC-033) |
 | FR-022-AC-38 | ~~Retired by IR-304 slice (b): the interim `guard_lowering_not_implemented` settlement of slice (a) no longer exists. Its replacement outcomes are FR-022-AC-27 and FR-022-AC-33.~~ | Inspection |
 | FR-022-AC-39 | A routed generation may be persisted only through its owner serialization, within the declared byte, nesting, item, artifact-count, and output-byte limits. Reading requires both the original generation authority and the matching admitted package; it must match the owner's serialized record exactly and restore the retained authority from that owner. The record retains the supplied Kani subject path, unwind and ceilings so a different generation context cannot validate it. Missing or mismatched context, changed record data, unavailable original authority, and limit violations produce typed refusals. Reading from a source distinguishes cancellation and operational I/O errors from malformed or over-limit records and preserves the original source error. JSON fields, identities, or digests alone never recreate authority. | Test (TC-033) |
-| FR-022-AC-40 | The linked Verus arm returns one artifact or typed refusal for each routed Verus item at its original request index and backend, with no negotiation rerun. Swapping the bound occurrence or supplying only binding membership yields a refusal at that item's position. A routed Kani item in the same control retains its output. | Test |
+| FR-022-AC-40 | Construct mixed routes through `RoutedGenerationItem::from_descriptor`. A linked `verus` item with matched context reaches `KindOutput::Verus` with its artifact, original index and backend. Separate process-origin `verus` reaches empty `KindOutput::Process`. Omitting a Verus row, supplying only binding membership or swapping the bound occurrence yields `MissingVerusContext`, `MissingVerusBindings` or `VerusContextMismatch`, respectively, only for that item. Request order and the Kani sibling's output remain stable under routed input permutations, with no negotiation rerun. | Test |
 
 ## Dependencies
 

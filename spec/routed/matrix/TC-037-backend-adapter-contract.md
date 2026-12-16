@@ -27,55 +27,93 @@ its actual Rust method, and retains the outcome of the associated Verus run.
 2. Read the Kani adapter's associated execution evidence type.
 3. Select `VersionAdvances` from the FSpec
    [ConfigVersion conformance case](ix://agent-ix/filament-specification/TC-267)
-   with the full checked relation and a selected Verus executable. Use a
+   with the full checked relation and an admitted Verus installation entry
+   point. Use a native request outside the working directory with valid
+   relative `crate` and `toolchain` options. Put decoy crates and tool names
+   in the working directory or on the ambient executable path. Use a
    library crate with the case's `store::Version::attempt_update` method
    returning `false` without changing `number`. Include a function with the
-   same unqualified name in another module. Negotiate and generate twice
-   with explicit selection of `verus`. Compare with the same item and
-   options without a named backend, observing the unchanged candidate set.
-   Assert byte equality, the exact routed identity, annotation placement, the
-   full entry and exit interval checks and the observation ordering from
-   [FR-059](../functional/FR-059-linked-verus-operation-contract.md). Compare
-   the output for an independently supported Kani item with and without the
-   Verus selection in the same route.
-4. In separate controls, remove the operation binding, remove the field map,
-   remove the concrete field, change its Rust type, give the wider model
-   interval that does not fit that type, select an absent or ambiguous library
-   target, substitute only binding membership for the full projection, and
-   swap the occurrence. Select an authored loop invariant in a sibling item.
-   Assert distinct typed item accounting, unchanged supported sibling output,
-   and zero Verus runs on refused items.
-5. Use installed Verus to check the `false`-returning body from step 3 and,
-   separately, a copy whose only body change is to return `true`. Check the
-   interval boundary with a body that increments from `1000` to `1001` and
-   returns `true`, and verify the generated premise allows entry `1000`.
-   Compare evidence with the exact invoked function, artifact, tool version,
-   toolchain, options and output. Confirm FSL's certified-proof guard
-   rejects the positive proof as evidence of certification.
-6. Run separate evidence controls for a changed generated artifact, a swapped
-   routed claim, zero verified functions with status zero, output that leaves
-   the selected function ambiguous, solver or compiler failure, absent Verus,
-   a timeout, cancellation and output beyond the capture limit. Assert typed
-   causes and invocation isolation. Those controls cannot qualify the live
-   success from step 5.
+   same unqualified name in another module. Negotiate with explicit `verus`
+   and compare with the unnamed item carrying the same options. Run the
+   public `RoutedGenerationItem::from_descriptor` and `generate_routed` path
+   twice across both routed item orders with an independently supported Kani
+   item in the mixed input. Construct a separate process-origin descriptor
+   whose identity text is `verus` and route that case independently. Repeat
+   the mixed Verus/Kani generation with a missing Verus context row, an
+   absent full projection after a membership-only lookup, and the projection
+   of another occurrence. Compare the Kani output to its independent run.
+4. Run the item-refusal controls below at their listed owner boundaries.
+   Observe the checked locus and typed diagnostic and count verifier starts.
+   For the local loop case compare with a separate local `Postcondition`
+   request for `VersionAdvances` over the same checked package.
+5. Run the installed verifier selected in step 3 through the closed Verus
+   adapter execution and terminal dispatch, carrying its typed evidence via
+   Driver to FSL settlement. Record the two probes, the actual compiler used,
+   and the invocation on the exact annotated method. Compare the verified
+   baseline, a mutant whose only body change is returning `true` without a
+   field update, and a body that adds one to `number` and returns `true` for
+   every admitted entry. In the increment case examine the result at `1000`.
+   Confirm FSL's certified-proof guard rejects the baseline as certified.
+6. After successful generation, use separate controls for a missing verifier
+   and missing matching compiler at each probe, an error and own-budget
+   exhaustion at each probe, and probes of the same entry point reporting
+   versions `A` then `B`. After matching, passing probes, separately lose the
+   verifier and the matching compiler before verification completes. Then
+   bound the verification run's elapsed time or resources and exercise
+   caller cancellation and deadline as distinct paths. Compare disposition,
+   artifact, terminal category, diagnostic and process counts, including
+   ambient decoys. Run independent association and completeness controls for
+   changed generated bytes, swapped claim or target, zero verified with exit
+   zero, ambiguous attribution and malformed or truncated output.
+
+### Item-refusal controls
+
+| Control | Boundary | Expected diagnostic and locus |
+| --- | --- | --- |
+| Remove the authored operation binding, or remove only the `versionNumber` field mapping. | FSL FR-307 export for the operation and FR-353 binding check for the field map, before artifact generation. | `missing_declaration`/`missing-name`, naming the operation or effective field and its owning model identity at the referring checked claim/member. |
+| Keep the mapping and rename the concrete Rust field. In another case give the matched function the wrong receiver role. | Bound Rust target check before emission. | `invalid_model_binding`/`malformed-declaration`, naming the authored binding and attempted Rust target at the referring checked locus. |
+| Leave the field mapped and replace `i64` with `i8`. | Integer representation check before emission. | `unsupported_projection`/`unsupported-requested-capability`, form `postcondition`, reason `inexact-integer-representation` at the checked `versionNumber` field read. |
+| Supply a workspace-only manifest or a selected package without a unique library target. | FR-833 option admission, before routing or Codegen invocation for that item. | `invalid_capability`/`invalid-option-value` with that request index, backend `verus`, option `crate` and its submitted value. |
+| Pass the original checked `ParentOrder` state invariant occurrence and the explicitly bound `store::Version::attempt_update` method to the local generation entry in `RustLoopInvariant` mode. | Local FR-059 generation entry, before loop lookup. | `unsupported_projection`/`unsupported-requested-capability`, form `loop-invariant`, reason `rust-loop-addressing`, at the checked `ParentOrder` occurrence. |
 
 ## Expected Results
 
 1. Each part is reached through the trait (FR-026-AC-1).
 2. It is `KaniExecutionEvidence` (FR-026-AC-4).
-3. The closed-kind arm retains the routed index and claim occurrence. Only
-   `store::Version::attempt_update` carries the postcondition and its exact
-   representation obligations (FR-019-AC-56, FR-022-AC-40, FR-059-AC-1,
-   FR-059-AC-3).
-4. Each refusal and the excluded loop-invariant selection affect only their
-   own item and no refused item starts verification (FR-019-AC-56,
-   FR-022-AC-40, FR-059-AC-2, FR-059-AC-4).
-5. A verified selected function supplies evidence for the `verus` basis with
-   `uncertified`. The mutants fail the selected obligation with no replayed
-   counterexample and settle inconclusive. The run does not supply test credit
-   for the open FR-350-AC-4 (FR-059-AC-3, FR-059-AC-5).
-6. Changed, ambiguous, failed, absent, and stopped runs yield no positive
-   proof evidence (FR-059-AC-6).
+3. Linked `verus` constructs `Verus`, isolated process-origin `verus`
+   constructs `Process("verus")` and returns empty process generation, and
+   the finite/grouping order is Kani, Verus, Process. Equal associated Verus
+   inputs emit byte-equal artifacts. Each permutation returns outputs in
+   original request-index order. `MissingVerusContext`, `MissingVerusBindings`,
+   and `VerusContextMismatch` respectively affect only the controlled item,
+   naming its index, occurrence and locus. The Kani sibling retains its
+   output. The annotated method is `store::Version::attempt_update` in the
+   admitted library. The request-relative target and installation entry point
+   are used, including the entry point's matching compiler, despite the
+   ambient decoys (FR-019-AC-56, FR-022-AC-40, FR-059-AC-1, FR-059-AC-2).
+4. Every control gives its listed refusal with no verifier start and preserves
+   the supported sibling. The local loop request produces no annotation and
+   the independent local postcondition artifact remains byte-equal
+   (FR-059-AC-2, FR-059-AC-4).
+5. The baseline has a concrete satisfiable entry at `number = 0` and returns
+   `verus`/`uncertified` through FSL. The exact tool and options come from the
+   run, with no Kani cover, check count or FR-029 mapping. The unchanged-field
+   `true` mutant violates its result-implies equation. The increment mutant
+   satisfies the arithmetic relation throughout `[0, 1000]` and at `1000`
+   violates only exit membership, with no hidden `number <= 999` premise.
+   Both mutants are `inconclusive`/`verus-obligation-unproved` without a
+   replayed counterexample. FR-350-AC-4 stays open
+   (FR-026-AC-6, FR-059-AC-3, FR-059-AC-5).
+6. A probe failure or probe-only stop keeps the supported disposition and
+   artifact and settles `unsupported` with `unsupported_projection`/
+   `tool-unavailable`, `kind: operation-contract`, `backend: verus`. The
+   mismatch carries `expected_version: A` and `observed_version: B`. Tool
+   loss after the passing pre-run probe keeps the same cause and settles
+   `failed`. Verification limit stops retain `incomplete` and the original
+   cause. No fallback candidate, mode, verifier or compiler starts. No
+   control produces a basis or counterexample. The FR-350 VER-01 case keeps
+   its existing SMT proof and certification with the availability warning
+   (FR-059-AC-6).
 
 ## Status
 
