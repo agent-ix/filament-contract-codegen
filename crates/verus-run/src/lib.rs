@@ -685,7 +685,11 @@ abstraction A using v {
     fn real_verus_proves_checked_generator_artifact_from_private_staging() {
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().join("lib.rs");
-        fs::write(&library, implementation("self.number += 1; true")).unwrap();
+        fs::write(
+            &library,
+            implementation("if self.number < 1000 { self.number += 1; true } else { false }"),
+        )
+        .unwrap();
         let package = checked_package();
         let occurrence = occurrence(&package, "VersionAdvances");
         let bindings = export_bindings(&package, std::slice::from_ref(&occurrence))
