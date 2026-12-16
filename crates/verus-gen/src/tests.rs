@@ -75,9 +75,22 @@ fn package_from(source: &str) -> CheckedPackage {
 }
 
 fn package_from_identity(source: &str, identity: SourceIdentity, path: &str) -> CheckedPackage {
-    let model =
-        filament_specification::published_file(MODEL_PATH).expect("published ConfigVersion model");
-    let packages = fsl_model_intake::package_input([model]).expect("model package intake");
+    package_from_identity_with_models(source, identity, path, &[])
+}
+
+fn package_from_identity_with_models(
+    source: &str,
+    identity: SourceIdentity,
+    path: &str,
+    additional_models: &[&str],
+) -> CheckedPackage {
+    let mut models =
+        vec![filament_specification::published_file(MODEL_PATH)
+            .expect("published ConfigVersion model")];
+    models.extend(additional_models.iter().map(|model| {
+        filament_specification::published_file(model).expect("published secondary model")
+    }));
+    let packages = fsl_model_intake::package_input(models).expect("model package intake");
     let parsed = fsl_cst::parse(
         &fsl_cst::ParserContext::new(),
         identity,
@@ -486,13 +499,26 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
             if occurrence == foreign_pre
     ));
 
+    let relation_other_context = format!(
+        "{} type Other::Counter to \"store::Version\" {{ value to \"number\"; }}; operation Other::Counter::inc to \"store::Version::other_inc\" receiver \"self\" (); }}",
+        RELATION.trim_end().strip_suffix('}').unwrap()
+    );
     let source_other_context = unit_with_precondition_target(
         CLAUSE,
-        "self.versionNumber < 1000",
-        "Config::ConfigVersion at current",
-        RELATION,
+        "self.value < 20",
+        "Other::Counter::inc",
+        &relation_other_context,
+    )
+    .replace(
+        "model Config = \"example/config-version\";",
+        "model Config = \"example/config-version\";\nmodel Other = \"example/plan-counter\";",
     );
-    let other_context = package_from(&source_other_context);
+    let other_context = package_from_identity_with_models(
+        &source_other_context,
+        SourceIdentity::new("codegen", "verus-other-context"),
+        "other-context.native",
+        &["proposals/planning-v1/fixtures/counter/model.semantic-ir.json"],
+    );
     let post = occurrence(&other_context, "VersionAdvances");
     let post_bindings = bindings(&other_context, &post);
     let pre = occurrence(&other_context, "AttemptPre");
