@@ -6,8 +6,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::oracle::operator_catalog::{OperandOrder, Operator, ScalarKaniOperator};
 
-/// The accounting limits supplied to every generated scalar harness meter.
-pub const SCALAR_HARNESS_LIMITS: filament_exact::ScalarLimits = filament_exact::ScalarLimits {
+// Construct and destructure the Exact type exhaustively so an added field must be rendered.
+macro_rules! scalar_harness_limits {
+    ($($field:ident: $value:expr),+ $(,)?) => {
+        /// The accounting limits supplied to every generated scalar harness meter.
+        pub const SCALAR_HARNESS_LIMITS: filament_exact::ScalarLimits =
+            filament_exact::ScalarLimits { $($field: $value),+ };
+
+        pub(crate) fn scalar_limit_fields(
+            limits: &filament_exact::ScalarLimits,
+        ) -> impl Iterator<Item = (&'static str, u64)> {
+            let filament_exact::ScalarLimits { $($field),+ } = *limits;
+            [$( (stringify!($field), $field) ),+].into_iter()
+        }
+    };
+}
+
+scalar_harness_limits! {
     integer_bits: u64::MAX,
     decimal_digits: u64::MAX,
     scale_expansion: u64::MAX,
@@ -19,7 +34,7 @@ pub const SCALAR_HARNESS_LIMITS: filament_exact::ScalarLimits = filament_exact::
     work_units: u64::MAX,
     result_units: u64::MAX,
     projection_bytes: u64::MAX,
-};
+}
 
 /// Operand count for the catalog's integer scalar Kani profile.
 ///
