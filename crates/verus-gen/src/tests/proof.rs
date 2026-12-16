@@ -316,7 +316,7 @@ fn real_verus_checks_both_entry_endpoints_and_the_independent_exit_range() {
     );
 }
 
-#[trace("FR-059-AC-7", "FSpec-FR-350-AC-7")]
+#[trace("FR-059-AC-7")]
 #[test]
 #[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
 fn real_verus_checks_selected_authored_preconditions_and_callers() {
