@@ -41,6 +41,8 @@ relationships:
     type: satisfied_by
   - target: ix://agent-ix/filament-contract-codegen/FR-025
     type: satisfied_by
+  - target: ix://agent-ix/filament-contract-codegen/FR-059
+    type: satisfied_by
 ---
 # StR-001: Traceable multi-backend contract generation
 
@@ -63,4 +65,4 @@ inconclusive or unsupported state visible to human decision makers.
 | StR-001-VC-1 | Repeated generation of one package produces byte-identical bundles whose artifacts name the requirement and clause they were generated from. | Demonstration |
 | StR-001-VC-2 | Executable, proptest, Kani, and vacuity outputs retain the same requirement identity and agree on the shared bounded corpus. | Demonstration |
 | StR-001-VC-3 | A proof counterexample is reported as a contract failure only after native replay of that counterexample reproduces it, and a malformed, out-of-domain or disagreeing counterexample is reported as exactly that. | Demonstration |
-| StR-001-VC-4 | A proof result is claimed only for an obligation that was settled once, generated for its routed backend, and observed verifying with its non-vacuity cover satisfied. | Demonstration |
+| StR-001-VC-4 | A proof result is claimed only for an obligation settled once, generated for its routed backend, and observed verifying under satisfiable premises. For Kani the non-vacuity cover is satisfied. For the Verus case [FR-059](../../routed/functional/FR-059-linked-verus-operation-contract.md) checks a concrete representable entry state against the generated premises. | Demonstration |
