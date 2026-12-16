@@ -38,8 +38,8 @@ ADR-011 T-13 driver step 7 and §9 scenario 7). FR-019 is the `negotiate_*`
 arm of the same seam. The two are separate requirements because settling a
 disposition and generating for a settled item are different claims: a
 settlement names a backend, and generation returns the backend kind's output.
-The linked Kani arm may produce an artifact; the process-provider arm produces
-none (FSL ADR-029 PV-4).
+The linked Kani and planned linked Verus arms may produce artifacts. The
+process-provider arm produces none (FSL ADR-029 PV-4).
 
 For the production FR-330 boundary,
 [FR-039](../../core/functional/FR-039-contract-package-consumption.md) makes
@@ -671,6 +671,18 @@ IR-815.
 - The generator shall render a harness whose bytes and identity are
   independent of the item's request index and of which candidate of its backend routed it.
 
+### Linked Verus generation
+
+The Verus generation arm SHALL pass the original route, exact checked
+postcondition occurrence, full occurrence-bound abstraction projection and
+resolved Rust target to [FR-059](FR-059-linked-verus-operation-contract.md).
+When the existing package-facing entry has only item accounting or binding
+membership, its input does not establish the Verus context. The Verus arm
+SHALL retain the route's request index and backend with the generated artifact
+or the typed item-local refusal. It SHALL produce no verifier verdict or new
+disposition. This arm does not affect Kani's generation or Process's empty
+output.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -714,6 +726,7 @@ IR-815.
 | FR-022-AC-37 | Over the RR-16 input of FR-022-AC-26: an input with a `ScalarSelectionMismatch` at the higher request index and a `RecordMissing` at the lower one refuses as `ScalarSelectionMismatch` naming the higher index; in the FR-022-AC-30 plain-read package, giving the view-independent integer item a requirement with no record, beside the view-dependent item that alone refuses as `UnauthenticatedOperationView`, refuses as `RequirementRecord` (`RecordMissing` for an `OwnResult` selection, `OccurrenceNotSelected` for `NotApplicable`). In one item, a wrong result bound together with a wrong path condition refuses with `ResultBoundMismatch`; an occurrence ordinal changed to the other recorded occurrence's ordinal together with a wrong conversion context refuses with `ApplicationMismatch`, while an ordinal with no record refuses with `RecordMissing`. Per item, in the IR-304 guarded package: `if p then x + m else 0` with a plain-Integer `m` settles `requires_bound`, and `if flag then true else n >= 0` (`n >= 0` under `(flag, holds=false)`) settles `operation_not_rendered`, rather than a guard reason; `j`'s `x + 100`, under `[(x > 20, holds=true), (x + 1 > 5, holds=true)]`, settles `path_guard_not_lowered` rather than `path_condition_unsatisfiable`. | Test (TC-033) |
 | FR-022-AC-38 | ~~Retired by IR-304 slice (b): the interim `guard_lowering_not_implemented` settlement of slice (a) no longer exists. Its replacement outcomes are FR-022-AC-27 and FR-022-AC-33.~~ | Inspection |
 | FR-022-AC-39 | A routed generation may be persisted only through its owner serialization, within the declared byte, nesting, item, artifact-count, and output-byte limits. Reading requires both the original generation authority and the matching admitted package; it must match the owner's serialized record exactly and restore the retained authority from that owner. The record retains the supplied Kani subject path, unwind and ceilings so a different generation context cannot validate it. Missing or mismatched context, changed record data, unavailable original authority, and limit violations produce typed refusals. Reading from a source distinguishes cancellation and operational I/O errors from malformed or over-limit records and preserves the original source error. JSON fields, identities, or digests alone never recreate authority. | Test (TC-033) |
+| FR-022-AC-40 | The linked Verus arm returns one artifact or typed refusal for each routed Verus item at its original request index and backend, with no negotiation rerun. Swapping the bound occurrence or supplying only binding membership yields a refusal at that item's position. A routed Kani item in the same control retains its output. | Test |
 
 ## Dependencies
 
@@ -731,7 +744,8 @@ IR-815.
 
 ## Out of Scope
 
-- Linked backend kinds other than Kani. The process-provider variant returns
+- Linked backend kinds other than Kani and the planned Verus slice of
+  [FR-059](FR-059-linked-verus-operation-contract.md). The process-provider variant returns
   empty output under FSL ADR-029 PV-4. The
   crate's other generators (FR-002 tri-state harnesses and strategies, FR-008
   to FR-013 bound strategies, and the FR-014, FR-018 and FR-021 oracles) are

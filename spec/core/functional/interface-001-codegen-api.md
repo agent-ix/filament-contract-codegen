@@ -219,6 +219,16 @@ operations:
     inputs: [admitted ContractPackageV1, complete ContractRequestPosition list, function-position usize list aligned with ExactFunctionDeclaration list, ExactFunctionDeclaration list, item-position usize list aligned with ExactFunctionItem list, ExactFunctionItem list]
     output: ExactFunctionOracles | OracleGenerationError
     semantics: function-application oracles over the declared functions selected from one admitted FR-330 package, plus a typed claim map; exact request-position accounting is checked before generation, per-item problems are refusals, and only a whole-generation failure is an error (FR-021, FR-039)
+  - name: generate_verus_operation_contract
+    status: planned under FR-059
+    inputs: [VerusGenerationRequest with the original routed item and admitted checked occurrence, full occurrence-bound abstraction projection from FSL FR-307, and the resolved library target from the FR-833 item options]
+    output: VerusArtifact | typed item-local refusal
+    semantics: emit the exact selected implementation postcondition with its representation-domain obligations on the named Rust method; retain the original item and target association and check it when running; no provider reselection or run during generation (FR-022, FR-059)
+  - name: execute_verus_operation_contract
+    status: planned under FR-059
+    inputs: [VerusExecutionRequest with associated generated VerusArtifact, resolved toolchain selection, caller deadline, process limits and cancellation]
+    output: VerusExecutionEvidence | typed execution refusal
+    semantics: verify the exact associated artifact and selected method with the actual selected Verus installation; return tool, version, actual Rust toolchain, effective options, associated run and outcome evidence for FR-331 settlement (FR-059)
   - name: decode_falsification
     inputs: [harness symbol, module symbol, ObligationBinding list, Kani playback transcript]
     output: named fsl-replay WitnessValue list | DecodeFailure (code, source_id, context)

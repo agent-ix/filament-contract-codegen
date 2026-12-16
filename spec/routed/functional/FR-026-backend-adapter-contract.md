@@ -28,7 +28,8 @@ driver's plugin host owns its process adapter (FSL ADR-029 PV-4).
 ## Inputs
 
 - The closed `BackendKind` enum ([FR-019](./FR-019-capability-settlement.md)).
-- One adapter per linked `BackendKind` variant. Kani is the linked adapter here.
+- One adapter per linked `BackendKind` variant. Kani and the planned
+  [Verus slice](FR-059-linked-verus-operation-contract.md) use this seam.
 
 ## Outputs
 
@@ -52,6 +53,10 @@ driver's plugin host owns its process adapter (FSL ADR-029 PV-4).
 - The generator shall define every backend-specific item, namely the printed-output wording, the playback typing and the witness rendering, inside that backend's
   adapter module.
 - Each adapter shall own its own execution evidence type.
+- When a linked run produces no usable counterexample, the witness path SHALL
+  return the absence documented by that adapter. The first Verus delivery
+  carries failed-obligation evidence without a witness and follows FR-059's
+  inconclusive rule.
 
 ## Acceptance Criteria
 
