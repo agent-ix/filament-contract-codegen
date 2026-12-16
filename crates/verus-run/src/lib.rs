@@ -28,7 +28,9 @@ pub struct RunLimits {
 pub struct VerusRunRequest {
     pub executable: PathBuf,
     pub crate_dir: PathBuf,
-    /// Fully qualified generated proof function selected for this invocation.
+    /// Exact Verus module path selected for this invocation.
+    pub verify_module: String,
+    /// Selected function name within `verify_module`.
     pub selected_function: String,
     pub limits: RunLimits,
     pub cancel: Cancel,
@@ -93,14 +95,18 @@ fn run_verus_with(
     ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome>,
     mut now: impl FnMut() -> Instant,
 ) -> VerusRunResult {
-    let deadline = now() + request.limits.wall_clock;
+    let Some(deadline) = now().checked_add(request.limits.wall_clock) else {
+        return refused("caller wall-clock duration cannot be represented as a deadline");
+    };
     if !request.crate_dir.is_absolute() || !request.crate_dir.join("Cargo.toml").is_file() {
         return refused("crate directory must be absolute and contain Cargo.toml");
     }
-    if request.selected_function.is_empty()
+    if request.verify_module.is_empty()
+        || request.verify_module.chars().any(char::is_whitespace)
+        || request.selected_function.is_empty()
         || request.selected_function.chars().any(char::is_whitespace)
     {
-        return refused("selected Verus function must be a nonempty qualified name");
+        return refused("Verus module and function selectors must be nonempty names");
     }
     let probe = execute(
         &request.executable,
@@ -145,10 +151,13 @@ fn run_verus_with(
     }
 
     let arguments = vec![
+        OsString::from("--verify-only-module"),
+        OsString::from(&request.verify_module),
         OsString::from("--verify-function"),
         OsString::from(&request.selected_function),
         OsString::from("--crate-type"),
         OsString::from("lib"),
+        OsString::from("--output-json"),
         request.crate_dir.join("src/lib.rs").into_os_string(),
     ];
     let record = VerusRunRecord {
@@ -164,7 +173,7 @@ fn run_verus_with(
     );
     let outcome = match run {
         Ok((Some(0), stdout, stderr))
-            if recognized_success(&stdout, &stderr, &request.selected_function) =>
+            if recognized_success(&stdout, &request.verify_module, &request.selected_function) =>
         {
             VerusRunOutcome::Proved
         }
@@ -197,37 +206,47 @@ mod tests {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
-    fn success_summary_requires_positive_coherent_verification() {
-        assert!(recognized_success(
-            b"verification results:: 1 verified, 0 errors",
-            b"",
-            "identity"
+    fn summary_accepts_only_one_selected_module_function() {
+        let exact = output_json(1, 0, false);
+        assert!(recognized_success(&exact, "store", "attempt_update"));
+        assert!(!recognized_success(
+            &output_json(0, 0, false),
+            "other",
+            "attempt_update"
         ));
         assert!(!recognized_success(
-            b"verification results:: 0 verified, 0 errors",
-            b"",
-            "identity"
+            &output_json(0, 1, false),
+            "store",
+            "unrelated"
         ));
         assert!(!recognized_success(
-            b"verification results:: 1 verified, 0 errors\nverification results:: 1 verified, 2 errors",
-            b"",
-            "identity"
+            &output_json(2, 0, false),
+            "store",
+            "attempt_update"
         ));
         assert!(!recognized_success(
-            b"verification results:: 1 verified",
-            b"",
-            "identity"
+            &output_json(1, 2, false),
+            "store",
+            "attempt_update"
         ));
         assert!(!recognized_success(
-            b"unattributed: verification results:: 1 verified, 0 errors",
-            b"",
-            "identity"
+            &output_json(1, 0, true),
+            "store",
+            "attempt_update"
         ));
-        assert!(!recognized_success(
-            b"verification results:: unrelated::helper: 1 verified, 0 errors",
-            b"",
-            "identity"
-        ));
+        assert!(!recognized_success(b"not json", "store", "attempt_update"));
+        assert!(!recognized_success(&exact, "", "attempt_update"));
+        assert!(!recognized_success(&exact, "store", ""));
+    }
+
+    fn output_json(verified: u64, errors: u64, entire_crate: bool) -> Vec<u8> {
+        serde_json::json!({"verification-results": {
+            "is-verifying-entire-crate": entire_crate,
+            "verified": verified,
+            "errors": errors
+        }})
+        .to_string()
+        .into_bytes()
     }
 
     #[test]
@@ -236,7 +255,8 @@ mod tests {
 
         let path = fixture("proof fn identity() {} fn unrelated() {}\n");
         let mut run = request(path.clone(), Duration::from_secs(60));
-        run.selected_function = "identity".into();
+        run.verify_module = "store".into();
+        run.selected_function = "attempt_update".into();
         let start = Instant::now();
         let elapsed = Cell::new(Duration::ZERO);
         let mut observed = Vec::new();
@@ -254,14 +274,15 @@ mod tests {
                 } else {
                     assert!(args.windows(2).any(|w| w
                         == [
-                            OsString::from("--verify-function"),
-                            OsString::from("identity")
+                            OsString::from("--verify-only-module"),
+                            OsString::from("store")
                         ]));
-                    Ok((
-                        Some(0),
-                        b"verification results:: 1 verified, 0 errors".to_vec(),
-                        vec![],
-                    ))
+                    assert!(args.windows(2).any(|w| w
+                        == [
+                            OsString::from("--verify-function"),
+                            OsString::from("attempt_update")
+                        ]));
+                    Ok((Some(0), output_json(1, 0, false), vec![]))
                 }
             },
             || start + elapsed.get(),
@@ -269,6 +290,53 @@ mod tests {
         assert_eq!(result.outcome, VerusRunOutcome::Proved);
         assert_eq!(observed[0].1, Duration::from_secs(60));
         assert_eq!(observed[1].1, Duration::from_secs(30));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn version_mismatch_refuses_before_proof() {
+        use std::cell::Cell;
+
+        let path = fixture("proof fn identity() {}\n");
+        let started_proof = Cell::new(false);
+        let start = Instant::now();
+        let result = run_verus_with(
+            request(path.clone(), Duration::from_secs(10)),
+            |_, args, _, _| {
+                if args == [OsString::from("--version")] {
+                    Ok((Some(0), b"Version: 0.1900.01.01.wrong".to_vec(), vec![]))
+                } else {
+                    started_proof.set(true);
+                    Ok((Some(0), output_json(1, 0, false), vec![]))
+                }
+            },
+            || start,
+        );
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("unsupported Verus version"))
+        );
+        assert!(!started_proof.get());
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn unrepresentable_wall_clock_deadline_is_refused_without_panicking() {
+        use std::cell::Cell;
+
+        let path = fixture("proof fn identity() {}\n");
+        let calls = Cell::new(0);
+        let result = run_verus_with(
+            request(path.clone(), Duration::MAX),
+            |_, _, _, _| {
+                calls.set(calls.get() + 1);
+                Err(VerusRunOutcome::MissingTool)
+            },
+            Instant::now,
+        );
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("cannot be represented"))
+        );
+        assert_eq!(calls.get(), 0);
         fs::remove_dir_all(path).unwrap();
     }
 
@@ -370,6 +438,7 @@ mod tests {
         VerusRunRequest {
             executable: executable(),
             crate_dir,
+            verify_module: "root".into(),
             selected_function: "identity".into(),
             limits: RunLimits {
                 wall_clock,
@@ -490,38 +559,21 @@ fn map_stop(outcome: ProcessOutcome) -> Option<VerusRunOutcome> {
     Some(VerusRunOutcome::Stopped { cause })
 }
 
-fn recognized_success(stdout: &[u8], stderr: &[u8], selected_function: &str) -> bool {
-    if selected_function.is_empty() || selected_function.chars().any(char::is_whitespace) {
+fn recognized_success(stdout: &[u8], verify_module: &str, selected_function: &str) -> bool {
+    if verify_module.is_empty()
+        || verify_module.chars().any(char::is_whitespace)
+        || selected_function.is_empty()
+        || selected_function.chars().any(char::is_whitespace)
+    {
         return false;
     }
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(stdout),
-        String::from_utf8_lossy(stderr)
-    );
-    let mut summaries = Vec::new();
-    for line in text
-        .lines()
-        .filter(|line| line.trim_start().starts_with("verification results::"))
-    {
-        let Some(summary) = parse_summary(line) else {
-            return false;
-        };
-        summaries.push(summary);
-    }
-    // Verus prints a crate aggregate. The invocation scopes that aggregate using
-    // --verify-function, and the exact selected function is retained in its record.
-    summaries.len() == 1 && summaries[0].0 > 0 && summaries[0].1 == 0
-}
-
-fn parse_summary(line: &str) -> Option<(u64, u64)> {
-    let rest = line.trim().strip_prefix("verification results::")?.trim();
-    let (verified, rest) = rest.split_once(" verified, ")?;
-    let (errors, tail) = rest.split_once(" errors")?;
-    if !tail.trim().is_empty() || verified.is_empty() || errors.is_empty() {
-        return None;
-    }
-    Some((verified.parse().ok()?, errors.parse().ok()?))
+    let Ok(summary) = serde_json::from_slice::<serde_json::Value>(stdout) else {
+        return false;
+    };
+    let results = &summary["verification-results"];
+    results["is-verifying-entire-crate"] == false
+        && results["verified"].as_u64() == Some(1)
+        && results["errors"].as_u64() == Some(0)
 }
 
 fn with_remaining_at(limits: RunLimits, deadline: Instant, now: Instant) -> RunLimits {

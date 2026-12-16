@@ -11,3 +11,4 @@ workspace = true
 [dependencies]
 filament-exact = { workspace = true }
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
+serde_json = { workspace = true }
