@@ -359,7 +359,6 @@ pub fn run_bounded_launcher_with_memory_limit(
         None,
         CAPTURE_LIMIT.saturating_mul(harnesses.get()),
         harnesses,
-        None,
         memory_limit_bytes.map(NonZeroU64::get),
     )?;
     let memory = match run.memory_peak_bytes {
