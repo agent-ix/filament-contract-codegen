@@ -757,7 +757,9 @@ fn function_name_mentions(items: &[syn::Item], selected_name: &str) -> (usize, u
                     .iter()
                     .fold((0, 0), |sum, item| match item {
                         syn::ImplItem::Fn(function) => {
-                            sum + name_mentions(&function.sig.ident.to_string(), selected_name)
+                            let found =
+                                name_mentions(&function.sig.ident.to_string(), selected_name);
+                            (sum.0 + found.0, sum.1 + found.1)
                         }
                         _ => sum,
                     })
