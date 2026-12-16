@@ -134,23 +134,28 @@ fn evaluated(outcome: Outcome<Value>, location: &sv::location::ExpressionLocatio
     };
     eval::Evaluation { outcome: FamilyOutcome::Evaluated(outcome), location, losses: Vec::new(), frame_depth: 0, peak_live_occurrences: 0 }
 }
-#[cfg(kani)]
+#[cfg(any(kani, test))]
 fn rebuilt<T, E>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
         Err(_) => {
-            kani::assert(false, "descriptor rebuild failed");
-            loop {}
+            #[cfg(kani)]
+            {
+                kani::assert(false, "descriptor rebuild failed");
+                loop {}
+            }
+            #[cfg(not(kani))]
+            panic!("descriptor rebuild failed");
         }
     }
 }
-#[cfg(kani)]
+#[cfg(any(kani, test))]
 enum ShapeDescriptor {
     Record(Vec<(&'static str, exact::ValueType, exact::Presence)>),
     Tuple(Vec<exact::ValueType>),
     Union(Vec<(&'static str, exact::NodeKey, Vec<exact::ValueType>)>),
 }
-#[cfg(kani)]
+#[cfg(any(kani, test))]
 struct DeclarationDescriptor {
     key: exact::NodeKey,
     name: &'static str,
@@ -200,7 +205,7 @@ impl PreparedFunction {
     }
     /// Rebuild the prepared function from host-emitted literal descriptors through the
     /// genuine environment constructors. A descriptor that does not rebuild fails the proof.
-    #[cfg(kani)]
+    #[cfg(any(kani, test))]
     fn from_descriptors(
         declarations: Vec<DeclarationDescriptor>,
         parameters: Vec<exact::ValueType>,
