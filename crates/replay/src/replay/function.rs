@@ -2540,7 +2540,7 @@ mod tests {
         );
         assert_eq!(readback.obligation_identity(), obligation);
 
-        let generated = ScalarOutcome::Value(Value::Integer(Integer::from(5_i64)));
+        let generated = ScalarOutcome::Value(Box::new(Value::Integer(Integer::from(5_i64))));
         let report = replay_value_parity(
             wire,
             &fsl_model_intake::ModelPackageInput::new(),
