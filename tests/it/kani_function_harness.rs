@@ -1,8 +1,9 @@
 //! IR-1244 S1: the emitted Kani function harness rebuilds its prepared function from
 //! host-emitted descriptors under `cfg(kani)`, compiled and run as a real scratch crate.
 //!
-//! `cfg(kani)` is applied to the emitted crate alone (`cargo rustc -- --cfg kani`), so the
-//! dependencies are the normally built ones. The rebuilt environment, parameters, result
+//! `cfg(kani)` and `cfg(host_kani_stub)` are applied to the emitted crate alone for the
+//! host compile, so the dependencies are the normally built ones. The stub cfg is never
+//! enabled for Kani instrumentation. The rebuilt environment, parameters, result
 //! and location are compared by `Debug` with a host re-implementation of the genuine path: the
 //! test assembles the environment from the same owner views itself. It does not run the emitted
 //! `PreparedFunction::new`; that real host run is the embedded differential of FR-021-AC-45 (S2).
@@ -50,7 +51,7 @@ const COMPOSITE: &str = concat!(
 /// The host has no `kani` crate; this stands in for the function the emitted rebuild helper
 /// calls, with an abort where Kani reports a failed assertion.
 const HOST_KANI_STUB: &str = r#"
-#[cfg(kani)]
+#[cfg(host_kani_stub)]
 mod kani {
     pub fn assert(condition: bool, _message: &'static str) {
         if !condition { std::process::abort() }
@@ -241,8 +242,12 @@ fn run_probe(label: &str, source: &str, name: &str, probe: &str) -> (String, Str
             "--",
             "--cfg",
             "kani",
+            "--cfg",
+            "host_kani_stub",
             "--check-cfg",
             "cfg(kani)",
+            "--check-cfg",
+            "cfg(host_kani_stub)",
         ])
         .env("CARGO_TARGET_DIR", super::scratch_crate::agreement_target())
         .env_remove("RUSTFLAGS")
