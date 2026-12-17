@@ -1794,7 +1794,10 @@ fn unsupported_condition_operator<'a>(
                     if !view.integer_conversion(arguments, result_type)
                         || (value_clause && !literal_narrow)
                     {
-                        return Some(ClauseRefusal::Operator(identity.to_owned()));
+                        return Some(ClauseRefusal::Operator {
+                            operation_identity: identity.to_owned(),
+                            node: current.node.clone(),
+                        });
                     }
                 }
                 if identity == "filament.op.record.project" {
@@ -1843,7 +1846,17 @@ fn unsupported_condition_operator<'a>(
                 }
                 if identity == "filament.op.state.pre" {
                     // A pre-state field read needs the same finite declaration as a current read.
-                    terms.extend(arguments.iter().rev().map(|argument| (argument, None)));
+                    for argument in arguments.iter().rev() {
+                        push_term(
+                            argument,
+                            None,
+                            current.package,
+                            &current.package_identity,
+                            &current.parameters,
+                            current.value_clause,
+                            &current.functions,
+                        );
+                    }
                     continue;
                 }
                 if identity == "filament.op.model.deref" {
