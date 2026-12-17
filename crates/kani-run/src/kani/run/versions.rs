@@ -480,10 +480,14 @@ mod tests {
     fn installed_kani_version_is_selected_and_confirmed_through_the_product_route() {
         let installation = super::KaniInstallation::discover().expect("cargo-kani is installed");
         let cancel = filament_exact::Cancel::new();
-        let selection = super::select_version(&installation, &cancel, None)
-            .expect("installed Kani and CBMC versions are supported");
-        let observed = super::confirm_version(selection, &installation, &cancel, None)
-            .expect("the independent final Kani version probe agrees");
+        let selection = match super::select_version(&installation, &cancel, None) {
+            Ok(selection) => selection,
+            Err(_) => panic!("installed Kani and CBMC versions are supported"),
+        };
+        let observed = match super::confirm_version(selection, &installation, &cancel, None) {
+            Ok(observed) => observed,
+            Err(_) => panic!("the independent final Kani version probe agrees"),
+        };
 
         assert_eq!(
             observed,
