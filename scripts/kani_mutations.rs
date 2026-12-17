@@ -50,6 +50,20 @@ struct Mutant {
     anchor: String,
     replacement: String,
     proof: String,
+    #[serde(default)]
+    tool: ProverTool,
+    #[serde(default)]
+    expected_failure: Option<String>,
+    #[serde(default)]
+    package: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ProverTool {
+    #[default]
+    Kani,
+    Verus,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,7 +142,7 @@ pub fn run(args: &[String]) -> Result<(), Stop> {
     let start = Instant::now();
     let mut outcomes = Vec::with_capacity(mutants.len());
     for mutant in &mutants {
-        let (outcome, detail) = if available {
+        let (outcome, detail) = if available || mutant.tool == ProverTool::Verus {
             evaluate(mutant, &config, start, &scratch)
         } else {
             (Outcome::Unavailable, "cargo-kani is not on PATH".into())
@@ -247,15 +261,93 @@ fn evaluate(
         Ok(Run::Exited { status, output }) => {
             if status.success() {
                 (Outcome::Fail, explain_failure(&status, &output))
-            } else if has_marker_line(&output) {
+            } else if expected_rejection(mutant, &output) {
                 (Outcome::Pass, String::new())
             } else {
-                (Outcome::Fail, explain_failure(&status, &output))
+                let expected = mutant
+                    .expected_failure
+                    .as_deref()
+                    .unwrap_or(REJECTION_MARKER);
+                (
+                    Outcome::Fail,
+                    format!(
+                        "the owning test failed without its expected {expected:?} rejection evidence; {}",
+                        explain_failure(&status, &output)
+                    ),
+                )
             }
         }
         Ok(Run::TimedOut) => (Outcome::Fail, "the run timed out".into()),
         Ok(Run::Interrupted) => (Outcome::Fail, "the run was interrupted".into()),
         Err(error) => (Outcome::Fail, format!("could not run the mutant: {error}")),
+    }
+}
+
+fn expected_rejection(mutant: &Mutant, output: &str) -> bool {
+    match mutant.tool {
+        ProverTool::Kani => has_marker_line(output),
+        ProverTool::Verus => {
+            output
+                .lines()
+                .any(|line| line.contains(&mutant.proof) && line.trim_end().ends_with("FAILED"))
+                && mutant
+                    .expected_failure
+                    .as_deref()
+                    .is_some_and(|marker| output.lines().any(|line| line.trim() == marker))
+        }
+    }
+}
+
+#[cfg(test)]
+mod result_classifier_tests {
+    use super::*;
+
+    fn mutant(tool: ProverTool, expected_failure: Option<&str>) -> Mutant {
+        Mutant {
+            file: "src/lib.rs".into(),
+            anchor: "wrong".into(),
+            replacement: "right".into(),
+            proof: "tests::proof::real_verus_owner".into(),
+            tool,
+            expected_failure: expected_failure.map(str::to_owned),
+            package: None,
+        }
+    }
+
+    #[test]
+    fn kani_needs_its_exact_verification_failure_line() {
+        let mutant = mutant(ProverTool::Kani, None);
+        assert!(expected_rejection(&mutant, "VERIFICATION:- FAILED\n"));
+        assert!(!expected_rejection(
+            &mutant,
+            "panic: embedded VERIFICATION:- FAILED text\n"
+        ));
+        assert!(!expected_rejection(&mutant, "VERIFICATION:- SUCCESSFUL\n"));
+    }
+
+    #[test]
+    fn verus_needs_its_owner_test_and_exact_typed_reason() {
+        let mutant = mutant(ProverTool::Verus, Some("left: PostconditionRejected"));
+        assert!(expected_rejection(
+            &mutant,
+            "running 1 test\ntest tests::proof::real_verus_owner ... FAILED\nleft: PostconditionRejected\nright: Verified\n"
+        ));
+        assert!(!expected_rejection(
+            &mutant,
+            "error[E0425]: cannot find value `x`\nleft: PostconditionRejected\n"
+        ));
+        assert!(!expected_rejection(
+            &mutant,
+            "running 0 tests\nleft: PostconditionRejected\n"
+        ));
+        assert!(!expected_rejection(
+            &mutant,
+            "running 1 test\ntest tests::proof::other_test ... FAILED\nleft: PostconditionRejected\n"
+        ));
+        assert!(!expected_rejection(
+            &mutant,
+            "running 1 test\ntest tests::proof::real_verus_owner ... FAILED\nleft: CompileRejected\n"
+        ));
     }
 }
 
@@ -341,8 +433,29 @@ fn inject_and_run(
     let log_path = scratch.path().join("run.log");
     let log = File::create(&log_path)?;
     let mut command = Command::new(&config.command[0]);
+    let args = match mutant.tool {
+        ProverTool::Kani => config.command[1..].to_vec(),
+        ProverTool::Verus => vec![
+            "test".to_owned(),
+            "--locked".to_owned(),
+            "-j".to_owned(),
+            "4".to_owned(),
+            "-p".to_owned(),
+            mutant
+                .package
+                .as_deref()
+                .unwrap_or("filament-codegen-verus-gen")
+                .to_owned(),
+            "--lib".to_owned(),
+            "--".to_owned(),
+            "--ignored".to_owned(),
+            "--test-threads=1".to_owned(),
+            "--nocapture".to_owned(),
+            "--exact".to_owned(),
+        ],
+    };
     command
-        .args(&config.command[1..])
+        .args(args)
         .arg(&mutant.proof)
         .current_dir(&tree)
         .env("CARGO_TARGET_DIR", scratch.path().join("target"))

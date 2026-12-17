@@ -29,6 +29,10 @@ help:
 	@echo "  make fspec-preflight  - Verify the explicit FSpec fixture root"
 	@echo "  make build            - Release build"
 	@echo "  make kani             - Run the Kani obligation lane serially"
+	@echo "  make kani-private     - Run private-library Kani controls serially"
+	@echo "  make kani-bounded-controls - Run bounded installed-Kani controls serially"
+	@echo "  make kani-measurements - Run Kani measurements and expected-timeout controls"
+	@echo "  make verus            - Run real-Verus proof and runner lanes serially"
 	@echo "  make kani-scope       - Show whether changed paths require the real-Kani lane"
 	@echo "  make kani-gate        - Run and verify the full real-Kani lane"
 	@echo "  make kani-mutations   - Require every declared mutant to fail its owning proof (standalone merge gate)"
@@ -133,6 +137,19 @@ KANI_LOCK ?= /tmp/agent-e-heavy-build.lock
 # docs/qualification/ir854-general-route-division-measurements.md).
 KANI_FILTERS := kani_obligations kani_obligations_symbolic_domains skeleton_spine kani_stdout_capture bounded_kani_corpus kani_generation kani_batching enum_scalar_harness float_scalar_harness shadow_kani native_constant_divisor_8_bit native_div_floor_mutants
 KANI_TEST := $(CARGO) test $(LOCKED) -j 4 --test it --target-dir target-codex-backends -- --ignored --test-threads=1 $(KANI_FILTERS)
+KANI_PRIVATE_LIB_FILTERS := kani_render_private kani_graph_private kani_graph_field_private kani_graph_domain_private
+KANI_PRIVATE_TEST := $(CARGO) test $(LOCKED) -j 4 --lib --target-dir target-codex-backends -- --ignored --test-threads=1 $(KANI_PRIVATE_LIB_FILTERS)
+KANI_PRIVATE_ROUTED_FILTERS := scalar_native_private scalar_replay_real_kani_private
+KANI_PRIVATE_ROUTED_TEST := $(CARGO) test $(LOCKED) -j 4 -p filament-codegen-routed --lib --target-dir target-codex-backends -- --ignored --test-threads=1 $(KANI_PRIVATE_ROUTED_FILTERS)
+ifeq ($(shell uname -s),Linux)
+KANI_PRIVATE_ROUTED_LANE := flock $(KANI_LOCK) $(KANI_PRIVATE_ROUTED_TEST)
+else
+KANI_PRIVATE_ROUTED_LANE := :
+endif
+KANI_BOUNDED_FILTERS := installed_small_method_controls
+KANI_BOUNDED_TEST := $(CARGO) test $(LOCKED) -j 4 --test it --target-dir target-codex-backends -- --ignored --test-threads=1 $(KANI_BOUNDED_FILTERS)
+KANI_MEASUREMENT_FILTERS := ir1526_probe_wide_integer_multiply_under_installed_kani ir1526_probe_native_route_under_installed_kani ir1530_probe_general_route_four_bit_subtraction ir1530_probe_general_route_two_bit_add general_route_constant_divisor_8_bit_floor_div_times_out general_route_symbolic_divisor_4_bit_floor_div_times_out general_route_symbolic_divisor_4_bit_euclidean_rem_times_out general_route_symbolic_divisor_4_bit_euclidean_mod_times_out general_route_zero_completing_mutant_times_out
+KANI_MEASUREMENTS_TEST := $(CARGO) test $(LOCKED) -j 4 --test it --target-dir target-codex-backends -- --ignored --test-threads=1 $(KANI_MEASUREMENT_FILTERS)
 
 # Opt-in live-solver lane (TC-059, FR-045-AC-4/5): real cvc5 proofs through the refinement
 # adapter. The test is #[ignore]d because it needs a cvc5 binary; run it with
@@ -143,9 +160,30 @@ live-solver-test:
 	@test -n "$(FILAMENT_CVC5_BIN)" || { echo 'FILAMENT_CVC5_BIN must name a cvc5 binary' >&2; exit 2; }
 	FILAMENT_CVC5_BIN="$(FILAMENT_CVC5_BIN)" $(CARGO) test $(LOCKED) --lib -- --ignored --test-threads=1 production_refinement_live_solver_handoff_reaches_fsl_checker
 
-.PHONY: kani kani-scope kani-gate
+.PHONY: kani kani-private kani-bounded-controls kani-measurements verus kani-scope kani-gate
 kani:
 	flock $(KANI_LOCK) $(KANI_TEST)
+
+# Private library-mounted integration controls and bounded controls have different selection
+# and resource contracts from the standard Kani proof lane.
+kani-private:
+	flock $(KANI_LOCK) $(KANI_PRIVATE_TEST)
+	$(KANI_PRIVATE_ROUTED_LANE)
+
+kani-bounded-controls:
+	flock $(KANI_LOCK) $(KANI_BOUNDED_TEST)
+
+# Probes are measurements; the division reproducers are expected timeouts. This lane records those
+# outcomes without counting them as proof passes.
+kani-measurements:
+	flock $(KANI_LOCK) $(KANI_MEASUREMENTS_TEST)
+
+# Both crates use the selected host binary through CODEGEN_TEST_VERUS. One serial lane owns all
+# real-Verus cases, including the runner's resource-limit and compiler-error controls.
+verus:
+	@test -n "$(CODEGEN_TEST_VERUS)" || { echo 'CODEGEN_TEST_VERUS must name the selected Verus executable' >&2; exit 2; }
+	CODEGEN_TEST_VERUS="$(CODEGEN_TEST_VERUS)" $(CARGO) test $(LOCKED) -j 4 -p filament-codegen-verus-gen --lib real_verus_ -- --ignored --test-threads=1
+	CODEGEN_TEST_VERUS="$(CODEGEN_TEST_VERUS)" $(CARGO) test $(LOCKED) -j 4 -p filament-codegen-verus-run --lib real_verus_ -- --ignored --test-threads=1
 
 kani-scope: $(GATES_BIN)
 	$(GATES_BIN) kani-scope

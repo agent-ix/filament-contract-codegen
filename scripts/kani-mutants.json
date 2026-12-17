@@ -16,5 +16,14 @@
     "anchor": "Statement::Assert { condition: expr(\"sound\".to_owned())?",
     "replacement": "Statement::Assert { condition: expr(\"!sound\".to_owned())?",
     "proof": "kani_obligations::tc_027_attested_scalar_receipt_binds_real_proof_and_native_result"
+  },
+  {
+    "file": "crates/verus-gen/src/lower.rs",
+    "anchor": "self.binary(node.at(*left), \"-\", node.at(*right), observation)?,",
+    "replacement": "self.binary(node.at(*left), \"+\", node.at(*right), observation)?,",
+    "proof": "tests::proof::real_verus_proves_unit_withdrawal_and_rejects_body_and_translation_mutants",
+    "tool": "verus",
+    "expected_failure": "left: PostconditionRejected",
+    "package": "filament-codegen-verus-gen"
   }
 ]
