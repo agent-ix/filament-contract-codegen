@@ -332,6 +332,7 @@ pub(super) fn lower(
             l.value_occurrences,
             l.work_units,
             l.result_units,
+            l.projection_bytes,
         ],
         oracles: std::iter::once(&prepared.safety)
             .chain(prepared.constraint.iter())

@@ -1606,10 +1606,10 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
                 repeated_terminal(|| Inconclusive(InconclusiveCause::KaniVacuousProof))
             }
             R::TimedOut => repeated_terminal(|| Incomplete(IncompleteCause::TimedOut)),
-            R::MemoryExhausted => {
+            R::UnwindBoundExhausted => {
                 repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
             }
-            R::UnwindBoundExhausted => {
+            R::MemoryExhausted => {
                 repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
             }
             R::NoVerdict | R::MissingCoverSummary | R::WitnessDisagreed => {
