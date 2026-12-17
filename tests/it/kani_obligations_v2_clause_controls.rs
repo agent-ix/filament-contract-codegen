@@ -1494,7 +1494,7 @@ fn tc_036_real_kani_runner_falsifies_an_out_of_domain_produced_result() {
 #[test]
 #[ignore = "kani lane: focused native result-predicate control"]
 fn tc_036_real_kani_runner_falsifies_an_in_domain_result_predicate() {
-    let run = run_result_predicate("ir1669-result-predicate-in-domain", "result >= 1", 0);
+    let run = run_result_predicate("ir948-result-predicate", "result >= 1", 0);
     let KaniRunOutcome::Falsified { counterexample } = &run.evidence.outcome else {
         panic!(
             "expected predicate Falsified, got {:?}",
