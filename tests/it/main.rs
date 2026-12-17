@@ -415,6 +415,7 @@ mod kani_obligations_v2_profiles;
 mod kani_probes;
 mod kani_run_scan;
 mod kani_stdout_capture;
+mod kani_test_inventory;
 mod kani_tractability;
 mod kani_verus_record;
 mod layout;
