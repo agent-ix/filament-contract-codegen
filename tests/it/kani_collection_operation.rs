@@ -366,7 +366,7 @@ const NUMERIC_COLLECTION_CLAUSES: &[(&str, &str)] = &[
 ];
 
 #[test]
-#[trace("TC-025", "FR-015-AC-181")]
+#[trace("TC-025", "FR-015-AC-186")]
 fn linked_numeric_collection_sums_generate_from_fsl() {
     let document = result_document();
     for &(kind, body) in NUMERIC_COLLECTION_CLAUSES {
@@ -392,7 +392,7 @@ fn result_document() -> Value {
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-182", "FR-015-AC-184")]
+#[trace("TC-025", "FR-015-AC-186", "FR-015-AC-187", "FR-015-AC-184")]
 fn linked_bounded_collection_expressions_generate_from_fsl() {
     let document = result_document();
     for &(name, body) in FLAT_COLLECTION_CLAUSES
@@ -483,7 +483,7 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-185")]
+#[trace("TC-025", "FR-015-AC-186", "FR-015-AC-185")]
 fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserves_float_bits() {
     let body = "let s: Sequence<Integer>[1,1] = sequence[1] in if contains(s, 2) then convert<Integer>(result) = 0 else convert<Integer>(result) = 2";
     let package = fixture_with_body(&result_document(), "", body);
@@ -547,7 +547,7 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
 
 #[test]
 #[ignore = "kani lane: run through ix-build with installed Kani"]
-#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-185")]
+#[trace("TC-025", "FR-015-AC-186", "FR-015-AC-185")]
 fn linked_collection_expressions_verify_and_falsify_user_results() {
     verify_linked_collection_controls(&[
         (
@@ -600,7 +600,7 @@ fn linked_collection_expressions_verify_and_falsify_user_results() {
 
 #[test]
 #[ignore = "kani lane: run through ix-build with installed Kani"]
-#[trace("TC-025", "FR-015-AC-182", "FR-015-AC-185")]
+#[trace("TC-025", "FR-015-AC-187", "FR-015-AC-185")]
 fn linked_unordered_collection_expressions_verify_and_falsify_user_results() {
     verify_linked_collection_controls(UNORDERED_COLLECTION_CLAUSES);
 }
@@ -672,7 +672,7 @@ fn verify_linked_collection_controls(cases: &[(&str, &str)]) {
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-182")]
+#[trace("TC-025", "FR-015-AC-187")]
 fn linked_unordered_collections_execute_authored_conditions() {
     let document = result_document();
     for &(name, body) in UNORDERED_COLLECTION_CLAUSES {
@@ -697,7 +697,7 @@ fn linked_unordered_collections_execute_authored_conditions() {
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-182")]
+#[trace("TC-025", "FR-015-AC-187")]
 fn linked_unordered_state_fields_preserve_kind_and_occurrences() {
     for (kind, unique, draws, canonical_order) in [
         (
@@ -1097,7 +1097,7 @@ if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-181")]
+#[trace("TC-025", "FR-015-AC-186")]
 fn linked_remove_one_preserves_opposite_signed_zero() {
     let package = fixture_with_body(
         &result_document(),

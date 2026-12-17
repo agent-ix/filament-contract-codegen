@@ -398,7 +398,7 @@ fn check_integer_accumulators<const N: usize>() {
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-182", "FR-015-AC-184")]
+#[trace("TC-025", "FR-015-AC-186", "FR-015-AC-187", "FR-015-AC-184")]
 fn native_collection_definitions_match_small_exact_cases() {
     assert_eq!(
         render_native_collection_agreement_operations(),
@@ -419,7 +419,7 @@ fn native_collection_definitions_match_small_exact_cases() {
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-182", "FR-015-AC-184")]
+#[trace("TC-025", "FR-015-AC-186", "FR-015-AC-187", "FR-015-AC-184")]
 fn native_collection_readback_and_traversal_reject_invalid_values_in_order() {
     for (kind, values) in [
         (CgKind::OrderedSet, vec![1, 2, 1]),
