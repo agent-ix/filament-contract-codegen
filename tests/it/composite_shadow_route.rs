@@ -1117,7 +1117,7 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
         ("bounds", &by_bounds, false),
         ("accounting limits", &by_accounting, false),
         ("stage limit", &by_stage, true),
-        ("replay limits", &by_replay_limits, false),
+        ("replay limits", &by_replay_limits, true),
     ] {
         let settlement = settle_artifact(artifact);
         let expected_refusal = if context_mismatch {
