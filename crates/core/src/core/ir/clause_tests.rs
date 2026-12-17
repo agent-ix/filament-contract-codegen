@@ -22,6 +22,7 @@ fn reader<'a, 'view>(
 ) -> Reader<'a, 'view> {
     Reader {
         package,
+        package_identity: package.name().to_owned(),
         nodes,
         self_id: Some(allowed[0].clone()),
         current_node_id: None,

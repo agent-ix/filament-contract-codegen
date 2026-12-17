@@ -321,7 +321,7 @@ fn execute_snapshot(
     })
 }
 
-#[implements("FR-017-AC-74", "FR-015-AC-181")]
+#[implements("FR-017-AC-74", "FR-015-AC-186")]
 fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str, exact: bool) -> io::Result<()> {
     let package = user.package_name();
     let name = if package == "filament-kani-proof" {

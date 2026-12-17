@@ -4201,6 +4201,7 @@ mod tests {
                     cause: Cause::KaniFormRefused {
                         refusal: crate::kani::generate::outcome::UnsupportedObligation::V2ClauseOperatorNotSupported {
                             node_id, operation_identity,
+                            ..
                         }, ..
                     }
                 } if node_id == &root && operation_identity == "filament.op.numeric.narrow"

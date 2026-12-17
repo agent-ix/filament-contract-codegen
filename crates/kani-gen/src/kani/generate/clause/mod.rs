@@ -37,10 +37,10 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            option_payload, option_shape, read_clause, union_members, union_payload_scalar,
-            ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
-            OptionLeaf, OptionShape, CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS,
-            OPTION_PRESENT, OPTION_VALUE,
+            option_payload, option_payload_in, option_shape, read_clause, union_members,
+            union_payload_scalar, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide,
+            ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape, CONTROL_CASE, CONTROL_IF, CONTROL_LET,
+            MAX_CONDITION_TERMS, OPTION_PRESENT, OPTION_VALUE,
         },
     },
     kani::{
@@ -67,8 +67,9 @@ use crate::{
         },
     },
     oracle::clause::{
-        clause_operation_features, generate_v2_clause_native_oracle_with_view,
-        generate_v2_clause_oracle_with_view, V2ClauseOracle,
+        admitted_literal_narrow, clause_operation_features,
+        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
+        V2ClauseOracle,
     },
 };
 
@@ -365,9 +366,13 @@ fn lower_with_census<'a>(
         node_id: clause.clone(),
     };
     match unsupported_checked_clause_operator(view, clause, kind) {
-        Some(ClauseRefusal::Operator(operation_identity)) => {
+        Some(ClauseRefusal::Operator {
+            operation_identity,
+            node: operator_node_id,
+        }) => {
             return Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
                 node_id: clause.clone(),
+                operator_node_id,
                 operation_identity,
             }
             .into());
@@ -418,6 +423,7 @@ fn lower_with_census<'a>(
     if let Some(operation_identity) = unsupported_clause_operator(&condition.term) {
         return Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
             node_id: clause.clone(),
+            operator_node_id: None,
             operation_identity: operation_identity.to_owned(),
         }
         .into());
@@ -1721,7 +1727,10 @@ fn clause_union_payload_groups(
 
 /// The first refusal the depth-first, left-to-right walk of a clause body meets.
 enum ClauseRefusal {
-    Operator(String),
+    Operator {
+        operation_identity: String,
+        node: Option<CheckedNodeId>,
+    },
     RequiresBound(CheckedNodeId),
     Control {
         reason: V2ClauseControlReason,
@@ -1739,6 +1748,15 @@ enum ClauseRefusal {
     },
 }
 
+struct FunctionTarget<'a> {
+    package: &'a CheckedPackageV2,
+    package_id: String,
+    node_id: CheckedNodeId,
+    function_name: String,
+    body: CheckedNodeId,
+    parameters: Vec<CheckedNodeId>,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Family {
     Boolean,
@@ -1752,8 +1770,12 @@ impl Family {
     }
 }
 
-fn type_family(view: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> Family {
-    match view.kind(type_node) {
+fn type_family(
+    view: &ClauseGraphView<'_>,
+    package: &CheckedPackageV2,
+    type_node: &CheckedNodeId,
+) -> Family {
+    match view.kind_in(package, type_node) {
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) => Family::Boolean,
         Some(
             CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)
@@ -1767,17 +1789,23 @@ fn type_family(view: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> Family 
 
 /// The value family of a checked term: a literal's own kind, an application's result type and a
 /// referenced node's semantic type.
-fn term_family(view: &ClauseGraphView<'_>, term: &CheckedTerm) -> Family {
+fn term_family(
+    view: &ClauseGraphView<'_>,
+    package: &CheckedPackageV2,
+    term: &CheckedTerm,
+) -> Family {
     match term {
         CheckedTerm::Literal { value_kind, .. } => match value_kind {
             LiteralKind::Boolean => Family::Boolean,
             LiteralKind::Integer => Family::Integer,
             _ => Family::Other,
         },
-        CheckedTerm::Reference { target } => view
-            .node(target)
-            .map_or(Family::Other, |node| type_family(view, &node.semantic_type)),
-        CheckedTerm::Application { result_type, .. } => type_family(view, result_type),
+        CheckedTerm::Reference { target } => {
+            view.node_in(package, target).map_or(Family::Other, |node| {
+                type_family(view, package, &node.semantic_type)
+            })
+        }
+        CheckedTerm::Application { result_type, .. } => type_family(view, package, result_type),
         _ => Family::Other,
     }
 }
@@ -1787,19 +1815,21 @@ fn term_family(view: &ClauseGraphView<'_>, term: &CheckedTerm) -> Family {
 /// source order.
 fn control_operands<'a>(
     view: &ClauseGraphView<'a>,
+    package: &'a CheckedPackageV2,
     identity: &str,
     arguments: &'a [CheckedTerm],
     parameters: &[CheckedNodeId],
 ) -> Result<Vec<&'a CheckedTerm>, V2ClauseControlReason> {
     match (identity, arguments) {
         (CONTROL_LET, [CheckedTerm::Binding { value, .. }, body]) => {
-            if !term_family(view, value).native_scalar() {
+            if !term_family(view, package, value).native_scalar() {
                 return Err(V2ClauseControlReason::LetValueNotNativeScalar);
             }
             Ok(vec![value.as_ref(), body])
         }
         (CONTROL_IF, [_, then, other]) => {
-            if !term_family(view, then).native_scalar() || !term_family(view, other).native_scalar()
+            if !term_family(view, package, then).native_scalar()
+                || !term_family(view, package, other).native_scalar()
             {
                 return Err(V2ClauseControlReason::IfBranchNotNativeScalar);
             }
@@ -1814,10 +1844,10 @@ fn control_operands<'a>(
                 return Err(V2ClauseControlReason::CaseScrutineeNotParameter);
             };
             let semantic_type = &view
-                .node(scrutinee_id)
+                .node_in(package, scrutinee_id)
                 .ok_or(V2ClauseControlReason::CaseScrutineeNotParameter)?
                 .semantic_type;
-            let declared = union_members(view.package(), view, semantic_type);
+            let declared = union_members(package, view, semantic_type);
             let Some(members) = declared else {
                 return Err(V2ClauseControlReason::CaseScrutineeNotParameter);
             };
@@ -1844,7 +1874,7 @@ fn control_operands<'a>(
                     let [binder] = binders.as_slice() else {
                         return None;
                     };
-                    union_payload_scalar(view, binder, semantic_type, member).filter(
+                    union_payload_scalar(package, view, binder, semantic_type, member).filter(
                         |(_, lower, upper)| {
                             lower <= upper
                                 && i64::try_from(*lower).is_ok()
@@ -1867,7 +1897,7 @@ fn control_operands<'a>(
                 let [_, body] = parts.as_slice() else {
                     continue;
                 };
-                if !term_family(view, body).native_scalar() {
+                if !term_family(view, package, body).native_scalar() {
                     return Err(V2ClauseControlReason::CaseArmNotNativeScalar);
                 }
                 bodies.push(body);
@@ -1917,6 +1947,7 @@ fn unsupported_checked_clause_operator(
 /// remain on the generic unsupported-operator path.
 #[implements("FR-054-AC-24")]
 fn option_tuple_projection(
+    package: &CheckedPackageV2,
     view: &ClauseGraphView<'_>,
     operation: &filament_contract_model::CheckedApplicationOperation,
     arguments: &[CheckedTerm],
@@ -1930,7 +1961,7 @@ fn option_tuple_projection(
         return false;
     };
     let read = match tuple_value {
-        CheckedTerm::Reference { target } => view.package().term(target),
+        CheckedTerm::Reference { target } => package.term(target),
         other => Some(other),
     };
     let Some(CheckedTerm::Application {
@@ -1950,44 +1981,87 @@ fn option_tuple_projection(
     let Some(option_id) = reference(option_value) else {
         return false;
     };
-    let Some(option_node) = view.node(option_id) else {
+    let Some(option_node) = view.node_in(package, option_id) else {
         return false;
     };
-    option_payload(view, &option_node.semantic_type) == Some(declaration)
+    option_payload_in(package, view, &option_node.semantic_type) == Some(declaration)
 }
 
-#[implements("FR-015-AC-181", "FR-015-AC-183")]
-fn unsupported_condition_operator(
-    view: &ClauseGraphView<'_>,
-    condition: &CheckedTerm,
+#[implements("FR-015-AC-190", "FR-015-AC-183")]
+fn unsupported_condition_operator<'a>(
+    view: &ClauseGraphView<'a>,
+    condition: &'a CheckedTerm,
     node: Option<&CheckedNodeId>,
     parameters: &[CheckedNodeId],
     value_clause: bool,
 ) -> Option<ClauseRefusal> {
-    let mut terms = vec![(condition, node.cloned())];
+    struct Pending<'a> {
+        package: &'a CheckedPackageV2,
+        package_identity: String,
+        term: &'a CheckedTerm,
+        node: Option<CheckedNodeId>,
+        parameters: Vec<CheckedNodeId>,
+        value_clause: bool,
+        functions: Vec<(String, CheckedNodeId)>,
+    }
+    let mut terms = vec![Pending {
+        package: view.package(),
+        package_identity: view.package().name().to_owned(),
+        term: condition,
+        node: node.cloned(),
+        parameters: parameters.to_vec(),
+        value_clause,
+        functions: Vec::new(),
+    }];
     let mut visited = BTreeSet::new();
     let mut visits = 0;
-    while let Some((term, node)) = terms.pop() {
+    while let Some(current) = terms.pop() {
         if visits >= MAX_CONDITION_TERMS {
             return None;
         }
         visits += 1;
-        match term {
+        let mut push_term = |term: &'a CheckedTerm,
+                             node: Option<CheckedNodeId>,
+                             package: &'a CheckedPackageV2,
+                             package_identity: &str,
+                             parameters: &[CheckedNodeId],
+                             value_clause: bool,
+                             functions: &[(String, CheckedNodeId)]| {
+            terms.push(Pending {
+                package,
+                package_identity: package_identity.to_owned(),
+                term,
+                node,
+                parameters: parameters.to_vec(),
+                value_clause,
+                functions: functions.to_vec(),
+            });
+        };
+        match current.term {
             CheckedTerm::Reference { target } => {
-                if visited.insert(target) {
-                    if !value_clause
-                        && parameters.contains(target)
-                        && view
-                            .package()
+                let visit_key = (current.package_identity.clone(), target.clone());
+                if visited.insert(visit_key) {
+                    if !current.value_clause
+                        && current.parameters.contains(target)
+                        && current
+                            .package
                             .parameter_declaration(target)
                             .is_ok_and(|decl| decl.name.as_ref() != "result")
                     {
-                        let ty = &view.node(target)?.semantic_type;
+                        let ty = &view.node_in(current.package, target)?.semantic_type;
                         if unbounded_integer(view, ty) {
                             return Some(ClauseRefusal::RequiresBound(ty.clone()));
                         }
                     }
-                    terms.push((view.package().term(target)?, Some(target.clone())));
+                    push_term(
+                        current.package.term(target)?,
+                        Some(target.clone()),
+                        current.package,
+                        &current.package_identity,
+                        &current.parameters,
+                        current.value_clause,
+                        &current.functions,
+                    );
                 }
             }
             CheckedTerm::Application {
@@ -2004,7 +2078,7 @@ fn unsupported_condition_operator(
                     let literal_narrow = identity == "filament.op.numeric.narrow"
                         && match arguments.as_slice() {
                             [CheckedTerm::Reference { target }] => matches!(
-                                view.package().term(target),
+                                current.package.term(target),
                                 Some(CheckedTerm::Literal {
                                     value_kind: LiteralKind::Integer,
                                     ..
@@ -2016,10 +2090,15 @@ fn unsupported_condition_operator(
                             }] => true,
                             _ => false,
                         };
-                    if !view.integer_conversion(arguments, result_type)
-                        || (value_clause && !literal_narrow)
+                    if !view.integer_conversion_in(current.package, arguments, result_type)
+                        || (value_clause
+                            && identity == "filament.op.numeric.narrow"
+                            && !literal_narrow)
                     {
-                        return Some(ClauseRefusal::Operator(identity.to_owned()));
+                        return Some(ClauseRefusal::Operator {
+                            operation_identity: identity.to_owned(),
+                            node: current.node.clone(),
+                        });
                     }
                 }
                 if identity == "filament.op.record.project" {
@@ -2029,7 +2108,7 @@ fn unsupported_condition_operator(
                     // A projection of an option payload (FR-054-AC-8) walks its option read.
                     if let [argument] = arguments.as_slice() {
                         let read = match argument {
-                            CheckedTerm::Reference { target } => view.package().term(target),
+                            CheckedTerm::Reference { target } => current.package.term(target),
                             other => Some(other),
                         };
                         if matches!(
@@ -2037,71 +2116,163 @@ fn unsupported_condition_operator(
                             Some(CheckedTerm::Application { operation, .. })
                                 if operation.identity() == Some(OPTION_VALUE)
                         ) {
-                            terms.push((argument, None));
+                            push_term(
+                                argument,
+                                None,
+                                current.package,
+                                &current.package_identity,
+                                &current.parameters,
+                                current.value_clause,
+                                &current.functions,
+                            );
                         }
                     }
                     continue;
                 }
                 if identity == "filament.op.tuple.project"
-                    && option_tuple_projection(view, operation, arguments)
+                    && option_tuple_projection(current.package, view, operation, arguments)
                 {
-                    terms.extend(arguments.iter().rev().map(|term| (term, None)));
+                    for term in arguments.iter().rev() {
+                        push_term(
+                            term,
+                            None,
+                            current.package,
+                            &current.package_identity,
+                            &current.parameters,
+                            current.value_clause,
+                            &current.functions,
+                        );
+                    }
                     continue;
                 }
                 if identity == "filament.op.state.pre" {
                     // A pre-state field read needs the same finite declaration as a current read.
-                    terms.extend(arguments.iter().rev().map(|argument| (argument, None)));
+                    for argument in arguments.iter().rev() {
+                        push_term(
+                            argument,
+                            None,
+                            current.package,
+                            &current.package_identity,
+                            &current.parameters,
+                            current.value_clause,
+                            &current.functions,
+                        );
+                    }
                     continue;
                 }
                 if identity == "filament.op.model.deref" {
                     continue;
                 }
                 if identity.starts_with("filament.op.option.") {
-                    if let Some(refusal) = option_refusal(view, identity, arguments, node.as_ref())
-                    {
+                    if let Some(refusal) = option_refusal(
+                        view,
+                        current.package,
+                        identity,
+                        arguments,
+                        current.node.as_ref(),
+                    ) {
                         return Some(refusal);
                     }
                 }
                 if identity == "filament.op.function.call" {
-                    if let Some(refusal) = function_call_refusal(view, arguments) {
-                        return Some(refusal);
-                    }
-                    let CheckedTerm::Reference { target } = arguments.first()? else {
-                        return Some(ClauseRefusal::Operator(identity.to_owned()));
+                    let target = match resolve_function_target(
+                        view,
+                        current.package,
+                        &current.package_identity,
+                        arguments,
+                    ) {
+                        Ok(target) => target,
+                        Err((function_name, reason)) => {
+                            return Some(ClauseRefusal::Function {
+                                function_name,
+                                reason,
+                            });
+                        }
                     };
-                    let callable = view
-                        .package()
-                        .source_callable(target, MAX_CONDITION_TERMS as u64)
-                        .ok()?
-                        .callable()?
-                        .clone();
-                    terms.extend(arguments.iter().skip(1).rev().map(|term| (term, None)));
-                    if let Some(body) = view.package().term(&callable.body) {
-                        terms.push((body, Some(callable.body)));
+                    let function_identity = (target.package_id.clone(), target.node_id.clone());
+                    if current.functions.contains(&function_identity) {
+                        return Some(ClauseRefusal::Function {
+                            function_name: target.function_name,
+                            reason: V2ClauseFunctionRefusalReason::Recursive,
+                        });
+                    }
+                    let mut functions = current.functions.clone();
+                    functions.push(function_identity);
+                    // The worklist is LIFO. Push the body first so each call-site argument is
+                    // visited, left to right, before entering the callee body.
+                    push_term(
+                        target.package.term(&target.body)?,
+                        Some(target.body),
+                        target.package,
+                        &target.package_id,
+                        &target.parameters,
+                        true,
+                        &functions,
+                    );
+                    for argument in arguments.iter().skip(1).rev() {
+                        push_term(
+                            argument,
+                            None,
+                            current.package,
+                            &current.package_identity,
+                            &current.parameters,
+                            current.value_clause,
+                            &current.functions,
+                        );
                     }
                     continue;
                 }
                 if matches!(identity, CONTROL_LET | CONTROL_IF | CONTROL_CASE) {
-                    match control_operands(view, identity, arguments, parameters) {
+                    match control_operands(
+                        view,
+                        current.package,
+                        identity,
+                        arguments,
+                        &current.parameters,
+                    ) {
                         Ok(operands) => {
-                            terms.extend(operands.into_iter().rev().map(|term| (term, None)));
+                            for term in operands.into_iter().rev() {
+                                push_term(
+                                    term,
+                                    None,
+                                    current.package,
+                                    &current.package_identity,
+                                    &current.parameters,
+                                    current.value_clause,
+                                    &current.functions,
+                                );
+                            }
                             continue;
                         }
                         Err(reason) => {
                             return Some(ClauseRefusal::Control {
                                 reason,
                                 operation_identity: identity.to_owned(),
-                                node: node.clone(),
+                                node: current.node.clone(),
                             });
                         }
                     }
                 }
                 if !supported_clause_operator(identity)
-                    && !(value_clause && identity == "filament.op.integer.div")
+                    && !(current.value_clause && matches!(identity, "filament.op.integer.div"))
+                    && identity != "filament.op.numeric.narrow"
                 {
-                    return Some(ClauseRefusal::Operator(identity.to_owned()));
+                    return Some(ClauseRefusal::Operator {
+                        operation_identity: identity.to_owned(),
+                        node: current.node.clone(),
+                    });
                 }
-                terms.extend(arguments.iter().rev().map(|term| (term, None)));
+                for argument in arguments.iter().rev() {
+                    push_term(
+                        argument,
+                        None,
+                        current.package,
+                        &current.package_identity,
+                        &current.parameters,
+                        current.value_clause,
+                        &current.functions,
+                    );
+                }
             }
             _ => {}
         }
@@ -2139,6 +2310,7 @@ fn option_symbolics(name: &str, leaves: &[OptionLeaf]) -> Vec<(ClauseLeaf, Strin
 /// refused later by the generic `V2ClauseConditionNotRendered` because of its clause context.
 fn option_refusal(
     view: &ClauseGraphView<'_>,
+    package: &CheckedPackageV2,
     identity: &str,
     arguments: &[CheckedTerm],
     node: Option<&CheckedNodeId>,
@@ -2156,7 +2328,7 @@ fn option_refusal(
     };
     // A record field read through a projection admits the `null` state besides present and absent.
     let read = match operand {
-        CheckedTerm::Reference { target } => view.package().term(target)?,
+        CheckedTerm::Reference { target } => package.term(target)?,
         other => other,
     };
     if let CheckedTerm::Application { operation, .. } = read {
@@ -2168,8 +2340,8 @@ fn option_refusal(
         }
     }
     let target = reference(operand)?;
-    let node = view.node(target)?;
-    match option_shape(view, &node.semantic_type)? {
+    let node = view.node_in(package, target)?;
+    match crate::core::ir::clause::option_shape_in(package, view, &node.semantic_type)? {
         OptionShape::Unbounded(unbounded_type) => {
             Some(ClauseRefusal::RequiresBound(unbounded_type))
         }
@@ -2177,56 +2349,136 @@ fn option_refusal(
     }
 }
 
+#[cfg(test)]
 fn function_call_refusal(
     view: &ClauseGraphView<'_>,
     arguments: &[CheckedTerm],
 ) -> Option<ClauseRefusal> {
-    let callee = arguments.first()?;
-    match callee {
-        CheckedTerm::DependencyReference { node, .. } => Some(ClauseRefusal::Function {
-            function_name: node
-                .path
-                .iter()
-                .rev()
-                .find_map(|segment| match segment {
-                    filament_contract_model::CheckedNodePathSegment::Name(name) => {
-                        Some(name.to_string())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| format!("{}#{}", node.package, node.ordinal)),
-            reason: V2ClauseFunctionRefusalReason::Imported,
-        }),
-        CheckedTerm::Reference { target } => {
-            let node = view.node(target)?;
-            let function_name = node
-                .declaration
-                .as_ref()
-                .map(|declaration| {
-                    declaration
-                        .qualified_name
-                        .iter()
-                        .map(AsRef::as_ref)
-                        .collect::<Vec<_>>()
-                        .join("::")
-                })
-                .unwrap_or_else(|| format!("{}#{}", target.package, target.ordinal));
-            (node.recursion_group.is_some()
-                || view.kind(target)
-                    == Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction)))
-            .then_some(ClauseRefusal::Function {
-                function_name,
-                reason: V2ClauseFunctionRefusalReason::Recursive,
+    resolve_function_target(view, view.package(), view.package().name(), arguments)
+        .err()
+        .map(|refusal| ClauseRefusal::Function {
+            function_name: refusal.0,
+            reason: refusal.1,
+        })
+}
+
+fn require_evaluable_function(
+    function_name: String,
+    callable: Option<filament_contract_model::CheckedCallable>,
+) -> Result<filament_contract_model::CheckedCallable, (String, V2ClauseFunctionRefusalReason)> {
+    callable.ok_or((
+        function_name,
+        V2ClauseFunctionRefusalReason::CallNotEvaluable,
+    ))
+}
+
+fn resolve_function_target<'a>(
+    view: &ClauseGraphView<'a>,
+    caller: &'a CheckedPackageV2,
+    caller_package_id: &str,
+    arguments: &[CheckedTerm],
+) -> Result<FunctionTarget<'a>, (String, V2ClauseFunctionRefusalReason)> {
+    let target_name = |node: &CheckedNodeId| {
+        node.path
+            .iter()
+            .rev()
+            .find_map(|segment| match segment {
+                filament_contract_model::CheckedNodePathSegment::Name(name) => {
+                    Some(name.to_string())
+                }
+                _ => None,
             })
+            .unwrap_or_else(|| format!("{}#{}", node.package, node.ordinal))
+    };
+    let callee = arguments.first().ok_or_else(|| {
+        (
+            "<missing-callee>".to_owned(),
+            V2ClauseFunctionRefusalReason::TargetNotAdmitted,
+        )
+    })?;
+    let (package, package_id, node_id) = match callee {
+        CheckedTerm::Reference { target } => (caller, caller_package_id.to_owned(), target),
+        CheckedTerm::DependencyReference { package, node } => {
+            let dependency = view.dependency(caller, package).ok_or_else(|| {
+                (
+                    target_name(node),
+                    V2ClauseFunctionRefusalReason::DependencyNotSelected,
+                )
+            })?;
+            (dependency, package.to_string(), node)
         }
-        _ => None,
+        _ => {
+            return Err((
+                "<invalid-callee>".to_owned(),
+                V2ClauseFunctionRefusalReason::TargetNotAdmitted,
+            ));
+        }
+    };
+    let function_node = view.node_in_exact(package, node_id).ok_or_else(|| {
+        (
+            target_name(node_id),
+            V2ClauseFunctionRefusalReason::TargetNotAdmitted,
+        )
+    })?;
+    let function_name = function_node
+        .declaration
+        .as_ref()
+        .map(|declaration| {
+            declaration
+                .qualified_name
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join("::")
+        })
+        .unwrap_or_else(|| target_name(node_id));
+    match view.kind_in_exact(package, node_id) {
+        Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
+            if function_node.recursion_group.is_some() =>
+        {
+            return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+        }
+        Some(CheckedNodeKind::Function(FunctionForm::PureFunction | FunctionForm::Predicate))
+            if function_node.recursion_group.is_none() => {}
+        Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction)) => {
+            return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+        }
+        _ => {
+            return Err((
+                function_name,
+                V2ClauseFunctionRefusalReason::TargetNotAdmitted,
+            ));
+        }
     }
+    let callable = package
+        .source_callable(node_id, MAX_CONDITION_TERMS as u64)
+        .ok()
+        .and_then(|read| read.callable().cloned());
+    let callable = require_evaluable_function(function_name.clone(), callable)?;
+    Ok(FunctionTarget {
+        package,
+        package_id,
+        node_id: node_id.clone(),
+        function_name,
+        body: callable.body,
+        parameters: callable.parameters,
+    })
 }
 
 #[cfg(test)]
 mod function_call_refusal_tests {
     use super::*;
 
+    #[test]
+    fn signature_only_callee_is_typed_as_not_evaluable() {
+        assert!(matches!(
+            require_evaluable_function("UnderOne".to_owned(), None),
+            Err((function_name, V2ClauseFunctionRefusalReason::CallNotEvaluable))
+                if function_name == "UnderOne"
+        ));
+    }
+
+    #[ix_trace_rs::trace("FR-015-AC-190", "TC-025")]
     #[test]
     fn imported_callee_refusal_retains_its_function_name() {
         let (package, _) =
@@ -2249,7 +2501,7 @@ mod function_call_refusal_tests {
             function_call_refusal(&view, &arguments),
             Some(ClauseRefusal::Function {
                 function_name,
-                reason: V2ClauseFunctionRefusalReason::Imported,
+                reason: V2ClauseFunctionRefusalReason::DependencyNotSelected,
             }) if function_name == "same"
         ));
     }
@@ -4083,13 +4335,17 @@ enum NativeTerm {
 
 #[derive(Default)]
 struct FunctionHelpers {
-    source: BTreeMap<String, String>,
-    integer_bounds: BTreeMap<String, (i128, i128)>,
+    source: BTreeMap<(String, CheckedNodeId), (String, String)>,
+    integer_bounds: BTreeMap<(String, CheckedNodeId), (i128, i128)>,
 }
 
 impl FunctionHelpers {
     fn rendered_source(&self) -> String {
-        self.source.values().cloned().collect::<Vec<_>>().join("\n")
+        self.source
+            .values()
+            .map(|(_, source)| source.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -5696,7 +5952,8 @@ mod control_shape_tests {
         } else {
             Vec::new()
         };
-        control_operands(&view, identity, arguments, &parameters).map(|operands| operands.len())
+        control_operands(&view, &package, identity, arguments, &parameters)
+            .map(|operands| operands.len())
     }
 
     #[trace("FR-015-AC-154", "TC-025")]

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use crate::core::ir::clause::{
-    read_clause, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf,
-    ClauseTerm,
+    ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
+    read_clause,
 };
 use crate::core::source_map::SourceProbe;
 
@@ -1312,6 +1312,7 @@ fn substitute_function_parameters(
         ClauseTerm::FunctionCall {
             call_node_id,
             function_node_id,
+            function_package_id,
             function_name,
             helper_name,
             parameters,
@@ -1321,6 +1322,7 @@ fn substitute_function_parameters(
         } => ClauseTerm::FunctionCall {
             call_node_id: call_node_id.clone(),
             function_node_id: function_node_id.clone(),
+            function_package_id: function_package_id.clone(),
             function_name: function_name.clone(),
             helper_name: helper_name.clone(),
             parameters: parameters.clone(),
@@ -1606,7 +1608,10 @@ fn render_step(
                     operator: BooleanOperator::Not,
                     ..
                 } => {
-                    format!("let operand = {};\n    let outcome = scalar_{index}(operand, meter).map_err({oracle_stop})?;", arg(0)?)
+                    format!(
+                        "let operand = {};\n    let outcome = scalar_{index}(operand, meter).map_err({oracle_stop})?;",
+                        arg(0)?
+                    )
                 }
                 ExactScalarOperation::Boolean { operator, .. } => {
                     let decided = match operator {
@@ -1615,13 +1620,20 @@ fn render_step(
                         BooleanOperator::Implies => "!left",
                         BooleanOperator::Not => return Err(V2ClauseRefusal::Render),
                     };
-                    format!("let left = {};\n    let right = if {decided} {{ false }} else {{ {} }};\n    let outcome = scalar_{index}(left, |_| rt::Outcome::Completed(right), meter).map_err({oracle_stop})?;", arg(0)?, arg(1)?)
+                    format!(
+                        "let left = {};\n    let right = if {decided} {{ false }} else {{ {} }};\n    let outcome = scalar_{index}(left, |_| rt::Outcome::Completed(right), meter).map_err({oracle_stop})?;",
+                        arg(0)?,
+                        arg(1)?
+                    )
                 }
                 ExactScalarOperation::IntegerArithmetic {
                     operator: crate::oracle::operator_catalog::IntegerOperator::Negate,
                     ..
                 } => {
-                    format!("let operand = {};\n    let outcome = scalar_{index}(&operand, meter).map_err({oracle_stop})?;", arg(0)?)
+                    format!(
+                        "let operand = {};\n    let outcome = scalar_{index}(&operand, meter).map_err({oracle_stop})?;",
+                        arg(0)?
+                    )
                 }
                 ExactScalarOperation::IntegerArithmetic { .. }
                 | ExactScalarOperation::IntegerModulo { .. }
@@ -1631,13 +1643,21 @@ fn render_step(
                     operands: EqualityOperandKind::Integer,
                     ..
                 } => {
-                    format!("let left = {};\n    let right = {};\n    let outcome = scalar_{index}(&left, &right, meter).map_err({oracle_stop})?;", arg(0)?, arg(1)?)
+                    format!(
+                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(&left, &right, meter).map_err({oracle_stop})?;",
+                        arg(0)?,
+                        arg(1)?
+                    )
                 }
                 ExactScalarOperation::Equality {
                     operands: EqualityOperandKind::Boolean,
                     ..
                 } => {
-                    format!("let left = {};\n    let right = {};\n    let outcome = scalar_{index}(left, right, meter).map_err({oracle_stop})?;", arg(0)?, arg(1)?)
+                    format!(
+                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(left, right, meter).map_err({oracle_stop})?;",
+                        arg(0)?,
+                        arg(1)?
+                    )
                 }
                 _ => return Err(V2ClauseRefusal::Render),
             };
@@ -1739,12 +1759,14 @@ mod tests {
             .unwrap_or_else(|_| panic!("{value} is inside [{low}, {high}]"));
             assert!(matches!(&edge[0].term, StepTerm::Integer(kept) if kept == value));
         }
-        assert!(lower(
-            &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
-            &BTreeMap::new(),
-            &mut Vec::new()
-        )
-        .is_err());
+        assert!(
+            lower(
+                &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
+                &BTreeMap::new(),
+                &mut Vec::new()
+            )
+            .is_err()
+        );
 
         for refused in [
             narrow("-1", Some((0, 1000))),
