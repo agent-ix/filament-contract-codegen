@@ -693,12 +693,11 @@ fn run_monitored_with(
     };
     let mut memory_enforcement_error = None;
     let scope_teardown_error = match (memory_cleanup_error, scope_teardown_error) {
-        (Some(memory_error), Some(final_error)) => Some(format!(
-            "{memory_error}; final scope cleanup also failed: {final_error}"
-        )),
-        (Some(error), None) => Some(error),
-        (None, Some(error)) => Some(error.to_string()),
-        (None, None) => None,
+        (Some(prior), Some(final_error)) => Some(io::Error::other(format!(
+            "final scope cleanup failed: {final_error}; prior settlement cleanup also failed: {prior}"
+        ))),
+        (Some(_), None) => None,
+        (None, final_error) => final_error,
     };
     if let Some(error) = scope_teardown_error {
         memory_stop = match memory_stop {
@@ -2211,6 +2210,7 @@ mod tests {
     struct DeterministicMemoryScope {
         result: Result<bool, &'static str>,
         cleanup_error: Option<&'static str>,
+        final_cleanup_error: Option<&'static str>,
         applied_limit: std::sync::atomic::AtomicU64,
         launch_arguments: Mutex<Vec<String>>,
     }
@@ -2283,7 +2283,10 @@ mod tests {
         }
 
         fn cleanup_scope(&self, _scope: &crate::memory::MemoryScope) -> io::Result<()> {
-            Ok(())
+            match self.final_cleanup_error {
+                Some(error) => Err(io::Error::other(error)),
+                None => Ok(()),
+            }
         }
 
         fn cleanup_unconfirmed(&self, _unit: &str) -> io::Result<()> {
@@ -2301,10 +2304,19 @@ mod tests {
         result: Result<bool, &'static str>,
         cleanup_error: Option<&'static str>,
     ) -> (Arc<LaunchOwners>, Arc<DeterministicMemoryScope>) {
+        owners_with_deterministic_memory_scope_with_final_cleanup(result, cleanup_error, None)
+    }
+
+    fn owners_with_deterministic_memory_scope_with_final_cleanup(
+        result: Result<bool, &'static str>,
+        cleanup_error: Option<&'static str>,
+        final_cleanup_error: Option<&'static str>,
+    ) -> (Arc<LaunchOwners>, Arc<DeterministicMemoryScope>) {
         let real = LaunchOwners::real();
         let control = Arc::new(DeterministicMemoryScope {
             result,
             cleanup_error,
+            final_cleanup_error,
             applied_limit: std::sync::atomic::AtomicU64::new(0),
             launch_arguments: Mutex::new(Vec::new()),
         });
@@ -2483,10 +2495,38 @@ mod tests {
 
     #[trace("FR-028-AC-21", "TC-039")]
     #[test]
-    fn public_launch_retains_oom_evidence_when_scope_cleanup_fails() {
-        let detail = "terminal scope cleanup could not be confirmed";
+    fn public_launch_resolves_transient_settlement_cleanup_after_final_cleanup_succeeds() {
+        let detail = "transient settlement cleanup could not be confirmed";
         let (owners, _) =
             owners_with_deterministic_memory_scope_and_cleanup(Ok(true), Some(detail));
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -KILL $$"]);
+        let launch = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(5),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(16 * 1024 * 1024 * 1024),
+        )
+        .unwrap();
+
+        assert!(matches!(launch.outcome, LaunchOutcome::MemoryLimitExceeded));
+        assert!(matches!(
+            launch.memory_stop,
+            Some(MemoryStop::Exceeded { .. })
+        ));
+    }
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn public_launch_retains_unconfirmed_oom_when_final_cleanup_fails() {
+        let (owners, _) = owners_with_deterministic_memory_scope_with_final_cleanup(
+            Ok(true),
+            Some("transient settlement cleanup failed"),
+            Some("final scope cleanup could not be confirmed"),
+        );
         let mut command = Command::new("sh");
         command.args(["-c", "kill -KILL $$"]);
         let launch = run_bounded_launcher_with_memory_limit(
@@ -2504,12 +2544,12 @@ mod tests {
             launch.outcome,
             LaunchOutcome::MemoryObservationFailed { ref detail }
                 if detail.contains("memory limit was exceeded")
-                    && detail.contains("terminal scope cleanup could not be confirmed")
+                    && detail.contains("final scope cleanup could not be confirmed")
         ));
         assert!(matches!(
             launch.memory_stop,
             Some(MemoryStop::ExceededTeardownUnconfirmed { ref detail, .. })
-                if detail.contains("terminal scope cleanup could not be confirmed")
+                if detail.contains("final scope cleanup could not be confirmed")
         ));
     }
 
