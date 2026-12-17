@@ -1389,7 +1389,11 @@ fn dispatch_checked_rule<'a>(
             Err(reason) => return Ok(refuse_typed_value(rule, reason)),
         }
     };
-    if !matches!(
+    let decimal_not_lowered = !matches!(rule.kind, CheckedRuleKind::ValueClause)
+        && typed_values
+            .iter()
+            .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Decimal { .. }));
+    let enum_not_lowered = !matches!(
         rule.kind,
         CheckedRuleKind::Condition
             | CheckedRuleKind::Record
@@ -1397,8 +1401,8 @@ fn dispatch_checked_rule<'a>(
             | CheckedRuleKind::Collection
     ) && typed_values
         .iter()
-        .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Enum(_)))
-    {
+        .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Enum(_)));
+    if decimal_not_lowered || enum_not_lowered {
         return Ok(refuse_typed_value(
             rule,
             TypedValueViewRefusal::KindNotLowered,
