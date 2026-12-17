@@ -10,6 +10,15 @@ pub mod sample {
             self.value % 2 == 0
         }
 
+        pub fn step_result(&mut self, delta: i64) -> Result<i64, i8> {
+            self.value += delta;
+            if delta > 0 {
+                Err(1)
+            } else {
+                Ok(self.value)
+            }
+        }
+
         pub fn exit_without_record(&mut self, _delta: i64) -> bool {
             let args = std::env::args_os().collect::<Vec<_>>();
             assert_eq!(args.len(), 2, "only the child selector is passed in argv");
