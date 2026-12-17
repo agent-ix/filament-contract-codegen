@@ -155,6 +155,12 @@ pub struct ConstrainedMethodIdentity {
     /// Canonical content digests of every complete generated owner oracle, including
     /// general fallback and operation preconditions; declaration IDs alone do not bind bodies.
     pub oracle_contents: Vec<(CheckedNodeId, [u8; 32])>,
+    /// Checked input and output type invariants of the named operations.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub type_invariants: Vec<(
+        String,
+        Vec<crate::kani::generate::outcome::TypeInvariantAttribution>,
+    )>,
     /// Generated module symbol.
     pub module_symbol: String,
     /// Exact backend options.

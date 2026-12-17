@@ -5,7 +5,7 @@
 use filament_contract_model::{
     CheckedModelFieldsError, CheckedNodeId, CheckedNodeTag, CheckedOccurrence,
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageV2,
-    CheckedSourceMapEntry, CheckedTraversalBudgetError, ContractPackageV1,
+    CheckedSourceMapEntry, CheckedTraversalBudgetError, ContractPackageV1, TypeInvariantFormRow,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -326,6 +326,98 @@ pub enum OptionNotLoweredReason {
     OptionOperationNotLowered,
 }
 
+/// A linked operation slot to which a checked type invariant applies.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeInvariantSlot {
+    /// The method's linked receiver.
+    Receiver,
+    /// An argument named in the admitted operation declaration.
+    Argument(String),
+    /// The operation's returned value.
+    Result,
+}
+
+/// The original admitted invariant and the linked slot checked by a proof.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct TypeInvariantAttribution {
+    /// Admitted owner, clause, body, receiver parameter and effective applicability.
+    pub invariant: TypeInvariantFormRow,
+    /// Original clause identity in the selected model document.
+    pub clause_identity: String,
+    /// Source occurrences of the original checked expression.
+    pub source_map: Vec<CheckedSourceMapEntry>,
+    /// Slot in the linked operation.
+    pub slot: TypeInvariantSlot,
+}
+
+/// Why the selected rule's type invariants could not be rendered.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeInvariantRefusal {
+    /// The admitted package did not supply a complete type-invariant table.
+    Unavailable,
+    /// The caller's original traversal stopped before a complete read.
+    Budget {
+        /// Original exhausted charge or cancellation, with its locus and paid prefix.
+        #[serde(serialize_with = "serialize_invariant_budget")]
+        source: Box<CheckedTraversalBudgetError>,
+    },
+    /// An admitted allocation could not be made.
+    Allocation {
+        /// Requested bytes.
+        bytes: usize,
+    },
+    /// The named invariant does not have a supported linked value or expression.
+    Unsupported(Box<TypeInvariantAttribution>),
+}
+
+fn serialize_invariant_budget<S: Serializer>(
+    error: &CheckedTraversalBudgetError,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+    use CheckedTraversalBudgetError::{Cancelled, Exhausted, ReadStorageExhausted};
+
+    let mut held = serializer.serialize_struct("CheckedTraversalBudgetError", 6)?;
+    match error {
+        Exhausted {
+            denied,
+            bound,
+            paid,
+            locus,
+        } => {
+            held.serialize_field("code", "exhausted")?;
+            held.serialize_field("resource", &format!("{:?}", denied.kind))?;
+            held.serialize_field("requested", &denied.amount.to_string())?;
+            held.serialize_field("bound", bound)?;
+            held.serialize_field("paid", &(paid.work, paid.storage))?;
+            held.serialize_field("locus", &format!("{locus:?}"))?;
+        }
+        ReadStorageExhausted {
+            requested,
+            bound,
+            paid,
+            read_storage_paid,
+            locus,
+        } => {
+            held.serialize_field("code", "read_storage_exhausted")?;
+            held.serialize_field("requested", &requested.to_string())?;
+            held.serialize_field("bound", bound)?;
+            held.serialize_field("paid", &(paid.work, paid.storage))?;
+            held.serialize_field("read_storage_paid", read_storage_paid)?;
+            held.serialize_field("locus", &format!("{locus:?}"))?;
+        }
+        Cancelled { cause, paid, locus } => {
+            held.serialize_field("code", "cancelled")?;
+            held.serialize_field("cause", &format!("{cause:?}"))?;
+            held.serialize_field("paid", &(paid.work, paid.storage))?;
+            held.serialize_field("locus", &format!("{locus:?}"))?;
+        }
+    }
+    held.end()
+}
+
 /// Why a well-formed item has no harness.
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -351,6 +443,13 @@ pub enum UnsupportedObligation {
     RuleFunction {
         /// The failing linkage step and the name of its element.
         source: filament_codegen_rule_function::ResolveError,
+    },
+    /// Type invariants were unavailable or could not be checked for this operation.
+    TypeInvariant {
+        /// Selected model operation or rule name.
+        operation: String,
+        /// The original refusal, including the invariant and slot when available.
+        reason: TypeInvariantRefusal,
     },
     /// The method cannot preserve its complete domain or owning oracle semantics.
     ConstrainedMethod {

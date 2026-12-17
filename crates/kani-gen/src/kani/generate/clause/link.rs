@@ -1,15 +1,24 @@
 //! Checked model domains and the shared Rust implementation link for a clause call.
 
-use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
-use filament_contract_model::{CheckedMemberType, CheckedNodeId, CheckedPackageV2};
+use filament_codegen_rule_function::{
+    AggregatePassing, IntegerRange, RangeFacts, ResolveCode, ResolvedAggregate,
+};
+use filament_contract_model::{
+    CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
+    CheckedNativeTraversalBudget, CheckedNodeId, CheckedPackageV2, NativeJoinBudget,
+    NativeJoinLocus, NativeJoinLocusSource,
+};
+use filament_exact::Cancel;
 use ix_trace_rs::implements;
 
+use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
 use super::{
     binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
-    MachineScalar, StateRead, Statement, UnsupportedObligation, V2ClauseObligationClaim,
-    V2ClauseStateField,
+    MachineScalar, ScalarObligationArgument, StateRead, Statement, UnsupportedObligation,
+    V2ClauseObligationClaim, V2ClauseStateField,
 };
 use crate::kani::{
+    generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
     generate::rule_function::{
         check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
         RuleFunctionLink,
@@ -21,7 +30,28 @@ pub(super) struct LinkedClause {
     pub(super) function: String,
     receiver: String,
     fields: Vec<Field>,
-    parameters: Vec<(String, String)>,
+    parameters: Vec<Parameter>,
+    result: Option<Aggregate>,
+    argument_invariants: Vec<ArgumentInvariants>,
+    receiver_invariants: Vec<LinkedInvariant>,
+    result_invariants: Vec<LinkedInvariant>,
+}
+
+struct ArgumentInvariants {
+    forms: Vec<LinkedInvariant>,
+    mutable: bool,
+}
+
+struct Parameter {
+    model: String,
+    rust_type: String,
+    aggregate: Option<Aggregate>,
+}
+
+struct Aggregate {
+    path: String,
+    passing: AggregatePassing,
+    fields: Vec<Field>,
 }
 
 struct Field {
@@ -39,16 +69,19 @@ fn refuse(code: ResolveCode, name: &str) -> UnsupportedObligation {
 }
 
 impl LoweredV2Clause {
-    #[implements("FR-015-AC-174")]
-    pub(in crate::kani::generate) fn bind_link(
+    #[implements("FR-015-AC-174", "FR-015-AC-175")]
+    pub(in crate::kani::generate) fn bind_link_with_budget(
         &mut self,
         package: &CheckedPackageV2,
         claim: &V2ClauseObligationClaim,
         link: Option<RuleFunctionLink<'_>>,
+        budget: &mut NativeJoinBudget,
+        cancel: &Cancel,
     ) -> Result<(), UnsupportedObligation> {
         if self.kind != ObligationKind::Postcondition {
             return Ok(());
         }
+        let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
         let signature = self.result_postcondition.as_ref().ok_or_else(|| {
             refuse(
                 ResolveCode::InvalidFunction,
@@ -56,6 +89,11 @@ impl LoweredV2Clause {
             )
         })?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, &signature.operation))?;
+        let invariant_refused = |reason| UnsupportedObligation::TypeInvariant {
+            operation: signature.operation.clone(),
+            reason,
+        };
+        let invariant_facts = InvariantFacts::read(package, budget).map_err(invariant_refused)?;
         let model_fields = package
             .model_object_fields(&signature.context)
             .map_err(|_| refuse(ResolveCode::InvalidReceiver, &signature.operation))?;
@@ -139,7 +177,27 @@ impl LoweredV2Clause {
                     .iter()
                     .find(|parameter| parameter.name == rust.model_name)
                     .ok_or_else(|| refuse(ResolveCode::InvalidFunction, &rust.model_name))?;
+                let aggregate = match &parameter.scalar {
+                    MachineScalar::Aggregate {
+                        declaration,
+                        reference,
+                    } => {
+                        let slot = TypeInvariantSlot::Argument(parameter.name.clone());
+                        link_aggregate(
+                            package,
+                            declaration,
+                            *reference,
+                            rust.aggregate.as_ref(),
+                            &invariant_facts,
+                            slot,
+                            budget,
+                        )
+                        .map_err(invariant_refused)?
+                    }
+                    _ => None,
+                };
                 let valid = match &parameter.scalar {
+                    MachineScalar::Aggregate { .. } => aggregate.is_some(),
                     MachineScalar::Boolean => rust.rust_type == "bool",
                     MachineScalar::Integer { .. } => rust
                         .model_range
@@ -171,19 +229,99 @@ impl LoweredV2Clause {
                 if !valid {
                     return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
                 }
-                Ok((parameter.name.clone(), rust.rust_type.clone()))
+                Ok(Parameter {
+                    model: parameter.name.clone(),
+                    rust_type: rust.rust_type.clone(),
+                    aggregate,
+                })
             })
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
-        match (&signature.result, resolved.return_type.as_deref()) {
-            (None, None) | (Some(MachineScalar::Boolean), Some("bool")) => {}
-            (Some(MachineScalar::Integer { .. }), Some("i8" | "i16" | "i32" | "i64" | "i128")) => {}
+        let result = match (&signature.result, resolved.return_type.as_deref()) {
+            (None, None) | (Some(MachineScalar::Boolean), Some("bool")) => None,
+            (Some(MachineScalar::Integer { .. }), Some("i8" | "i16" | "i32" | "i64" | "i128")) => {
+                None
+            }
+            (
+                Some(MachineScalar::Aggregate {
+                    declaration,
+                    reference,
+                }),
+                _,
+            ) => {
+                let result = link_aggregate(
+                    package,
+                    declaration,
+                    *reference,
+                    resolved.return_aggregate.as_ref(),
+                    &invariant_facts,
+                    TypeInvariantSlot::Result,
+                    budget,
+                )
+                .map_err(invariant_refused)?;
+                if result.is_none() {
+                    return Err(refuse(ResolveCode::InvalidDomain, &signature.operation));
+                }
+                result
+            }
             _ => return Err(refuse(ResolveCode::InvalidFunction, &signature.operation)),
+        };
+        let mut argument_invariants = Vec::new();
+        let mut result_invariants = Vec::new();
+        let select = |target, slot, fields: &[Field], value: &str, budget: &mut Budget<'_>| {
+            invariant_facts
+                .for_slot(target, slot, Some(&invariant_fields(fields, value)), budget)
+                .map_err(invariant_refused)
+        };
+        let receiver_invariants = select(
+            &signature.context,
+            TypeInvariantSlot::Receiver,
+            &fields,
+            "linked_state",
+            budget,
+        )?;
+        for (index, parameter) in parameters.iter().enumerate() {
+            let Some(aggregate) = &parameter.aggregate else {
+                continue;
+            };
+            let declaration = signature
+                .parameters
+                .iter()
+                .find_map(|candidate| match &candidate.scalar {
+                    MachineScalar::Aggregate { declaration, .. }
+                        if candidate.name == parameter.model =>
+                    {
+                        Some(declaration)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| refuse(ResolveCode::InvalidFunction, &parameter.model))?;
+            let value = format!("linked_argument_{index}");
+            let slot = TypeInvariantSlot::Argument(parameter.model.clone());
+            argument_invariants.push(ArgumentInvariants {
+                forms: select(declaration, slot, &aggregate.fields, &value, budget)?,
+                mutable: aggregate.passing == AggregatePassing::Mutable,
+            });
+        }
+        if let (Some(aggregate), Some(MachineScalar::Aggregate { declaration, .. })) =
+            (&result, &signature.result)
+        {
+            result_invariants = select(
+                declaration,
+                TypeInvariantSlot::Result,
+                &aggregate.fields,
+                "subject_result",
+                budget,
+            )?;
         }
         self.linked = Some(LinkedClause {
             function: crate_path(&resolved.function),
             receiver,
             fields,
             parameters,
+            result,
+            argument_invariants,
+            receiver_invariants,
+            result_invariants,
         });
         Ok(())
     }
@@ -202,6 +340,152 @@ impl LoweredV2Clause {
 }
 
 impl LinkedClause {
+    #[implements("FR-015-AC-177")]
+    pub(super) fn record(
+        &self,
+        module: &str,
+        identity: &super::V2ClauseObligationIdentity,
+        rust: &crate::core::artifact::Artifact,
+    ) -> Result<crate::core::artifact::Artifact, UnsupportedObligation> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct LinkedIdentity<'a> {
+            #[serde(flatten)]
+            clause: &'a super::V2ClauseObligationIdentity,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            assumed_type_invariants: Vec<&'a TypeInvariantAttribution>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            asserted_type_invariants: Vec<&'a TypeInvariantAttribution>,
+        }
+        super::record(
+            module,
+            &LinkedIdentity {
+                clause: identity,
+                assumed_type_invariants: self
+                    .input_invariants()
+                    .map(|invariant| &invariant.attribution)
+                    .collect(),
+                asserted_type_invariants: self
+                    .output_invariants()
+                    .map(|invariant| &invariant.attribution)
+                    .collect(),
+            },
+            rust,
+        )
+    }
+
+    #[implements("FR-015-AC-176")]
+    pub(super) fn assume_type_invariants(
+        &self,
+        body: &mut Vec<Statement>,
+        arguments: &mut Vec<ScalarObligationArgument>,
+    ) -> Result<(), UnsupportedObligation> {
+        for (index, parameter) in self.parameters.iter().enumerate() {
+            let Some(aggregate) = &parameter.aggregate else {
+                continue;
+            };
+            let prefix = format!("linked_argument_{index}");
+            let mut members = Vec::new();
+            for (field_index, field) in aggregate.fields.iter().enumerate() {
+                let name = format!("{prefix}_field_{field_index}");
+                let domain = (field.range.lower.into(), field.range.upper.into());
+                body.push(Statement::Input {
+                    name: name.clone(),
+                    ty: if field.width.is_some() {
+                        KaniPrimitiveType::I64
+                    } else {
+                        KaniPrimitiveType::Boolean
+                    },
+                    domain,
+                    then: Vec::new(),
+                });
+                let value = field.width.map_or_else(
+                    || name.clone(),
+                    |width| cast_argument(name.clone(), &format!("i{width}")),
+                );
+                members.push(format!("{}: {value}", field.rust));
+                arguments.push(ScalarObligationArgument {
+                    identifier: name,
+                    minimum: field.range.lower,
+                    maximum: field.range.upper,
+                });
+            }
+            body.push(binding(
+                &prefix,
+                Init::Expression(expression(format!(
+                    "{} {{ {} }}",
+                    aggregate.path,
+                    members.join(", ")
+                ))?),
+                aggregate.passing == AggregatePassing::Mutable,
+            ));
+        }
+        for invariant in self.input_invariants() {
+            body.push(Statement::Assume {
+                condition: expression(&invariant.condition)?,
+            });
+        }
+        Ok(())
+    }
+
+    #[implements("FR-015-AC-176", "FR-015-AC-177")]
+    pub(super) fn assert_type_invariants(
+        &self,
+        body: &mut Vec<Statement>,
+    ) -> Result<(), UnsupportedObligation> {
+        if self.has_type_invariants() {
+            body.push(binding(
+                "linked_operation_reached",
+                Init::Expression(expression("true")?),
+                false,
+            ));
+        }
+        if let Some(result) = &self.result {
+            result.assert_domains(body, "subject_result")?;
+        }
+        for (index, parameter) in self.parameters.iter().enumerate() {
+            if let Some(aggregate) = &parameter.aggregate {
+                if aggregate.passing == AggregatePassing::Mutable {
+                    aggregate.assert_domains(body, &format!("linked_argument_{index}"))?;
+                }
+            }
+        }
+        for invariant in self.output_invariants() {
+            body.push(Statement::ProducedResultDomainAssert {
+                condition: expression(&invariant.condition)?,
+                message: invariant.message(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_type_invariants(&self) -> bool {
+        !self.receiver_invariants.is_empty()
+            || !self.result_invariants.is_empty()
+            || self
+                .argument_invariants
+                .iter()
+                .any(|argument| !argument.forms.is_empty())
+    }
+
+    fn input_invariants(&self) -> impl Iterator<Item = &LinkedInvariant> {
+        self.receiver_invariants
+            .iter()
+            .chain(self.argument_invariants.iter().flat_map(|arg| &arg.forms))
+    }
+
+    fn output_invariants(&self) -> impl Iterator<Item = &LinkedInvariant> {
+        self.receiver_invariants
+            .iter()
+            .chain(&self.result_invariants)
+            .chain(
+                self.argument_invariants
+                    .iter()
+                    .filter(|arg| arg.mutable)
+                    .flat_map(|arg| &arg.forms),
+            )
+    }
+
     pub(super) fn draw_fields(
         &self,
         body: &mut Vec<Statement>,
@@ -267,7 +551,21 @@ impl LinkedClause {
         argument: impl Fn(&str) -> Option<String>,
     ) -> Result<String, UnsupportedObligation> {
         let mut arguments = vec!["&mut linked_state".to_owned()];
-        for (model, rust_type) in &self.parameters {
+        for (index, parameter) in self.parameters.iter().enumerate() {
+            let Parameter {
+                model,
+                rust_type,
+                aggregate,
+            } = parameter;
+            if let Some(aggregate) = aggregate {
+                let borrow = match aggregate.passing {
+                    AggregatePassing::Value => "",
+                    AggregatePassing::Shared => "&",
+                    AggregatePassing::Mutable => "&mut ",
+                };
+                arguments.push(format!("{borrow}linked_argument_{index}"));
+                continue;
+            }
             if let Some(payload) = rust_type
                 .strip_prefix("Option<")
                 .and_then(|tail| tail.strip_suffix('>'))
@@ -314,6 +612,181 @@ impl LinkedClause {
             }
         }
         Ok(())
+    }
+}
+
+impl Aggregate {
+    fn assert_domains(
+        &self,
+        body: &mut Vec<Statement>,
+        value: &str,
+    ) -> Result<(), UnsupportedObligation> {
+        for field in &self.fields {
+            if field.width.is_some() {
+                let observed = format!("i128::from({value}.{})", field.rust);
+                body.push(Statement::ProducedResultDomainAssert {
+                    condition: expression(format!(
+                        "{observed} >= {}_i128 && {observed} <= {}_i128",
+                        field.range.lower, field.range.upper,
+                    ))?,
+                    message: "the produced V2 aggregate field lies in its admitted domain"
+                        .to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn invariant_fields<'a>(fields: &'a [Field], value: &str) -> Vec<InvariantField<'a>> {
+    fields
+        .iter()
+        .map(|field| InvariantField {
+            declaring: &field.declaring,
+            model_name: &field.model,
+            rust_value: format!("{value}.{}", field.rust),
+            bounds: field.width.map(|_| (field.range.lower, field.range.upper)),
+        })
+        .collect()
+}
+
+fn link_aggregate(
+    package: &CheckedPackageV2,
+    declaration: &CheckedNodeId,
+    reference: bool,
+    rust: Option<&ResolvedAggregate>,
+    invariants: &InvariantFacts<'_>,
+    slot: TypeInvariantSlot,
+    budget: &mut Budget<'_>,
+) -> Result<Option<Aggregate>, TypeInvariantRefusal> {
+    if let Some(rust) = rust.filter(|rust| reference == (rust.passing != AggregatePassing::Value)) {
+        if let Some(fields) = aggregate_fields(package, declaration, reference, rust, budget)? {
+            return Ok(Some(Aggregate {
+                path: crate_path(&rust.path),
+                passing: rust.passing,
+                fields,
+            }));
+        }
+    }
+    // An unsupported representation still needs the original applicable clause by name.
+    invariants.for_slot(declaration, slot, None, budget)?;
+    Ok(None)
+}
+
+fn aggregate_fields(
+    package: &CheckedPackageV2,
+    declaration: &CheckedNodeId,
+    reference: bool,
+    rust: &ResolvedAggregate,
+    budget: &mut Budget<'_>,
+) -> Result<Option<Vec<Field>>, TypeInvariantRefusal> {
+    let locus = NativeJoinLocus {
+        source: NativeJoinLocusSource::Package,
+        form: "kani_linked_aggregate_fields",
+    };
+    let object;
+    let record;
+    let model: Vec<_> = if reference {
+        object = match package.model_object_fields_with_budget(declaration, budget, locus) {
+            Ok(fields) => fields,
+            Err(error) => return field_read_refusal(error),
+        };
+        object
+            .fields()
+            .iter()
+            .map(|field| {
+                (
+                    field.declaring_node_id(),
+                    field.name(),
+                    field.member_type(),
+                    false,
+                )
+            })
+            .collect()
+    } else {
+        record = match package.model_record_fields_with_budget(declaration, budget, locus) {
+            Ok(fields) => fields,
+            Err(error) => return field_read_refusal(error),
+        };
+        record
+            .fields()
+            .iter()
+            .map(|field| {
+                (
+                    declaration,
+                    field.name(),
+                    field.member_type(),
+                    field.optional(),
+                )
+            })
+            .collect()
+    };
+    if model.len() != rust.fields.len() {
+        return Ok(None);
+    }
+    let mut fields = Vec::new();
+    for (declaring, name, member, optional) in model {
+        let Some(member) = member.filter(|_| !optional) else {
+            return Ok(None);
+        };
+        let mut selected = None;
+        for field in &rust.fields {
+            budget
+                .charge(filament_contract_model::CheckedTraversalCharge::Work {
+                    units: 1 + name.len() as u128 + field.rust_name.len() as u128,
+                    locus,
+                })
+                .map_err(invariant::budget_refusal)?;
+            if field.rust_name == name {
+                selected = Some(field);
+                break;
+            }
+        }
+        let Some(rust_field) = selected else {
+            return Ok(None);
+        };
+        let range = match (
+            member
+                .read(budget, locus)
+                .map_err(invariant::budget_refusal)?,
+            rust_field.rust_width,
+        ) {
+            (CheckedMemberTypeView::Boolean, None) if rust_field.rust_type == "bool" => {
+                IntegerRange { lower: 0, upper: 1 }
+            }
+            (CheckedMemberTypeView::IntRange { lower, upper }, Some(width)) => {
+                let (Ok(lower), Ok(upper)) = (i64::try_from(lower), i64::try_from(upper)) else {
+                    return Ok(None);
+                };
+                let range = IntegerRange { lower, upper };
+                if !fits_width(range, width) {
+                    return Ok(None);
+                }
+                range
+            }
+            _ => return Ok(None),
+        };
+        fields.push(Field {
+            declaring: declaring.clone(),
+            model: name.to_owned(),
+            rust: rust_field.rust_name.clone(),
+            range,
+            width: rust_field.rust_width,
+        });
+    }
+    Ok(Some(fields))
+}
+
+fn field_read_refusal<T>(
+    error: CheckedModelFieldReadError<filament_contract_model::CheckedTraversalBudgetError>,
+) -> Result<Option<T>, TypeInvariantRefusal> {
+    match error {
+        CheckedModelFieldReadError::Budget(source) => Err(invariant::budget_refusal(source)),
+        CheckedModelFieldReadError::Compare(source) => Err(invariant::comparison_refusal(source)),
+        CheckedModelFieldReadError::Allocation { requested } => {
+            Err(TypeInvariantRefusal::Allocation { bytes: requested })
+        }
+        CheckedModelFieldReadError::Object(_) | CheckedModelFieldReadError::Record(_) => Ok(None),
     }
 }
 

@@ -1114,12 +1114,14 @@ fn classify<'a>(
         ObligationItem::ConstrainedMethod { request: method } => {
             let lookup = checked_lookup(checked_lookups, method.safety.package, context, index)?;
             let source_map = lookup.occurrences(method.safety.clause);
-            let (identity, outcome) = match super::constrained::lower(
+            let (identity, outcome) = match super::constrained::lower_with_budget(
                 method,
                 ceilings,
                 unwind,
                 native,
                 lookup.clause(context, index)?,
+                context.budget,
+                context.cancel,
             ) {
                 Ok(lowered) => (
                     Some(ItemIdentity::ConstrainedMethod {
@@ -1134,6 +1136,7 @@ fn classify<'a>(
                         | R::Census { .. }
                         | R::RuleFunction { .. }
                         | R::Condition
+                        | R::TypeInvariant { .. }
                         | R::Render => {
                             Outcome::Unsupported(UnsupportedObligation::ConstrainedMethod {
                                 reason,
@@ -1655,7 +1658,9 @@ fn classify_v2_clause<'a>(
     // links still participate in the normal sibling precondition accounting.
     match &mut outcome {
         Outcome::LoweredV2Clause(lowered) => {
-            lowered.link_refusal = lowered.bind_link(package, claim, link).err();
+            lowered.link_refusal = lowered
+                .bind_link_with_budget(package, claim, link, context.budget, context.cancel)
+                .err();
         }
         Outcome::LoweredCollectionOperation(lowered) => {
             if let Err(refusal) = lowered.bind_link(package, claim, link) {

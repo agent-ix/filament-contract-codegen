@@ -65,6 +65,30 @@ pub struct ResolvedParameter {
     pub rust_position: usize,
     /// Checked model range, if this parameter participates in numeric lowering.
     pub model_range: Option<IntegerRange>,
+    /// A finite local struct represented by the parameter's linked Rust ABI.
+    pub aggregate: Option<ResolvedAggregate>,
+}
+
+/// How the operation receives a finite linked struct.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AggregatePassing {
+    /// The operation owns the argument value.
+    Value,
+    /// The operation holds a shared borrow for the call.
+    Shared,
+    /// The operation can change the borrowed argument.
+    Mutable,
+}
+
+/// A finite linked Rust struct made up of public primitive fields.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedAggregate {
+    /// The absolute crate-relative type path.
+    pub path: Vec<String>,
+    /// Whether the linked Rust ABI borrows the value.
+    pub passing: AggregatePassing,
+    /// The complete Rust field list in declaration order.
+    pub fields: Vec<ResolvedField>,
 }
 
 /// A Rust receiver and function selected by one FSL `BoundItem`.
@@ -86,6 +110,8 @@ pub struct ResolvedFunction {
     pub parameters: Vec<ResolvedParameter>,
     /// The concrete Rust return type, or `None` for unit.
     pub return_type: Option<String>,
+    /// The finite linked return struct, when the method returns one.
+    pub return_aggregate: Option<ResolvedAggregate>,
     /// Range assumptions the checked lowering path supplied to this resolver.
     pub assumed_ranges: Vec<IntegerRange>,
     /// Original source contents, retained for source-preserving generation.
@@ -298,6 +324,7 @@ fn resolve_source(
         syn::ReturnType::Default => None,
         syn::ReturnType::Type(_, ty) => Some(ty.as_ref()),
     };
+    let mut return_aggregate = None;
     let return_type = match return_ty {
         None => None,
         Some(Type::Tuple(unit)) if !verus_profile && unit.elems.is_empty() => None,
@@ -311,8 +338,15 @@ fn resolve_source(
             Some(ty.to_token_stream_string())
         }
         Some(ty) => {
-            let (spelling, _) = abi_type(ty, false, items)
+            let (spelling, _, aggregate) = method_abi(ty, false, items, modules)
                 .ok_or_else(|| fail(ResolveCode::InvalidFunction, frame.function.as_str()))?;
+            if aggregate
+                .as_ref()
+                .is_some_and(|shape| shape.passing != AggregatePassing::Value)
+            {
+                return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+            }
+            return_aggregate = aggregate;
             Some(spelling)
         }
     };
@@ -350,8 +384,8 @@ fn resolve_source(
             syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some((index, argument)),
             _ => None,
         }).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
-        let (rust_type, rust_width) =
-            abi_type(&argument.ty, verus_profile, items).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
+        let (rust_type, rust_width, aggregate) = method_abi(&argument.ty, verus_profile, items, modules)
+            .ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
         Ok(ResolvedParameter {
             model_name: name.as_str().to_owned(),
             rust_name: spelling.to_owned(),
@@ -359,6 +393,7 @@ fn resolve_source(
             rust_width,
             rust_position,
             model_range: ranges.parameters.get(name.as_str()).copied(),
+            aggregate,
         })
     }).collect::<Result<Vec<_>, ResolveError>>()?;
     let expected_args = 1 + parameters.len();
@@ -390,6 +425,7 @@ fn resolve_source(
         fields,
         parameters,
         return_type,
+        return_aggregate,
         assumed_ranges: ranges.assumed.clone(),
         source: selected.source,
         receiver_span: receiver_struct.span().byte_range(),
@@ -512,6 +548,88 @@ fn named_field<'a>(receiver: &'a ItemStruct, name: &str) -> Option<&'a Field> {
             .iter()
             .filter(|field| field.ident.as_ref().is_some_and(|ident| ident == name)),
     )
+}
+
+fn method_abi(
+    ty: &Type,
+    verus_profile: bool,
+    items: &[Item],
+    modules: &[String],
+) -> Option<(String, Option<u32>, Option<ResolvedAggregate>)> {
+    if let Some((spelling, width)) = abi_type(ty, verus_profile, items) {
+        return Some((spelling, width, None));
+    }
+    if verus_profile {
+        return None;
+    }
+    let (ty, passing) = match ty {
+        Type::Reference(reference) if reference.lifetime.is_none() => (
+            reference.elem.as_ref(),
+            if reference.mutability.is_some() {
+                AggregatePassing::Mutable
+            } else {
+                AggregatePassing::Shared
+            },
+        ),
+        _ => (ty, AggregatePassing::Value),
+    };
+    let name = plain_type_path(ty)?.get_ident()?;
+    let mut structs = items.iter().filter_map(|item| match item {
+        Item::Struct(item) if item.ident == *name => Some(item),
+        _ => None,
+    });
+    let item = structs.next()?;
+    if structs.next().is_some()
+        || !matches!(item.vis, syn::Visibility::Public(_))
+        || !item.generics.params.is_empty()
+        || item.generics.where_clause.is_some()
+        || item
+            .attrs
+            .iter()
+            .any(|attr| !(attr.path().is_ident("derive") || attr.path().is_ident("doc")))
+    {
+        return None;
+    }
+    let Fields::Named(named) = &item.fields else {
+        return None;
+    };
+    let fields = named
+        .named
+        .iter()
+        .map(|field| {
+            if !matches!(field.vis, syn::Visibility::Public(_))
+                || field
+                    .attrs
+                    .iter()
+                    .any(|attribute| !attribute.path().is_ident("doc"))
+            {
+                return None;
+            }
+            let rust_name = field.ident.as_ref()?.to_string();
+            let (rust_type, rust_width) = abi_type(&field.ty, false, items)?;
+            if rust_type != "bool" && rust_width.is_none() {
+                return None;
+            }
+            Some(ResolvedField {
+                model_name: rust_name.clone(),
+                rust_name,
+                rust_type,
+                rust_width,
+                model_range: None,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut path = modules.to_vec();
+    path.push(name.to_string());
+    Some((
+        name.to_string(),
+        None,
+        Some(ResolvedAggregate {
+            path,
+            passing,
+            fields,
+        }),
+    ))
 }
 
 fn abi_type(ty: &Type, verus_profile: bool, items: &[Item]) -> Option<(String, Option<u32>)> {

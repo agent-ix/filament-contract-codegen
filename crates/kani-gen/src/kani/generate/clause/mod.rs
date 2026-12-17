@@ -1,5 +1,6 @@
 //! Bounded harnesses for admitted V2 scalar clauses (FR-015).
 
+pub(super) mod invariant;
 mod link;
 
 #[cfg(test)]
@@ -93,6 +94,10 @@ enum MachineScalar {
     /// An option parameter (FR-054): a presence draw and the payload leaves in ascending path order.
     Option {
         leaves: Vec<OptionLeaf>,
+    },
+    Aggregate {
+        declaration: CheckedNodeId,
+        reference: bool,
     },
 }
 
@@ -672,7 +677,12 @@ fn state_parameters(signature: &ResultPostcondition) -> Option<Vec<StateParamete
     signature
         .parameters
         .iter()
-        .filter(|parameter| !matches!(parameter.scalar, MachineScalar::Option { .. }))
+        .filter(|parameter| {
+            !matches!(
+                parameter.scalar,
+                MachineScalar::Option { .. } | MachineScalar::Aggregate { .. }
+            )
+        })
         .map(|parameter| {
             let MachineScalar::Integer { minimum, maximum } = parameter.scalar else {
                 return None;
@@ -788,7 +798,9 @@ fn read_state_postcondition(
                 Some(MachineScalar::Integer { minimum, maximum }) => {
                     !input.boolean && (input.lower, input.upper) == (minimum.into(), maximum.into())
                 }
-                Some(MachineScalar::Option { .. }) | None => false,
+                Some(MachineScalar::Option { .. } | MachineScalar::Aggregate { .. }) | None => {
+                    false
+                }
             };
             if !matches_result || input.leaf != ClauseLeaf::Whole {
                 return Err(refusal());
@@ -1034,6 +1046,12 @@ fn machine_scalar(member: &CheckedMemberType) -> Option<MachineScalar> {
                 maximum: i64::try_from(*upper).ok()?,
             })
         }
+        CheckedMemberType::Record(declaration) | CheckedMemberType::Reference(declaration) => {
+            Some(MachineScalar::Aggregate {
+                declaration: declaration.clone(),
+                reference: matches!(member, CheckedMemberType::Reference(_)),
+            })
+        }
         _ => None,
     }
 }
@@ -1047,6 +1065,16 @@ fn binder_matches_scalar(
         return false;
     };
     match scalar {
+        MachineScalar::Aggregate {
+            declaration,
+            reference,
+        } => {
+            if *reference {
+                self_binder_matches_context(view, binder, declaration)
+            } else {
+                &node.semantic_type == declaration
+            }
+        }
         MachineScalar::Option { leaves } => matches!(
             option_shape(view, &node.semantic_type),
             Some(OptionShape::Leaves(actual)) if actual == *leaves
@@ -1703,6 +1731,7 @@ impl LoweredV2Clause {
                     let (minimum, maximum) = match parameter.scalar {
                         MachineScalar::Boolean | MachineScalar::Option { .. } => (0, 1),
                         MachineScalar::Integer { minimum, maximum } => (minimum, maximum),
+                        MachineScalar::Aggregate { .. } => continue,
                     };
                     selection.parameters.push(V2ClauseParameter {
                         name: parameter.name.clone(),
@@ -2224,6 +2253,9 @@ fn render_result_postcondition(
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
     drawn_parameters.sort_by(|left, right| left.name.cmp(&right.name));
     for parameter in drawn_parameters {
+        if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
+            continue;
+        }
         let oracle_name = format!("parameter_{}", parameter.name);
         let symbolic = format!("{oracle_name}_current");
         if syn::parse_str::<syn::Ident>(&symbolic).is_err() {
@@ -2241,7 +2273,7 @@ fn render_result_postcondition(
             continue;
         }
         let (ty, domain, then) = match &parameter.scalar {
-            MachineScalar::Option { .. } => return Err(refusal()),
+            MachineScalar::Option { .. } | MachineScalar::Aggregate { .. } => return Err(refusal()),
             MachineScalar::Boolean => (
                 KaniPrimitiveType::Boolean,
                 (0, 1),
@@ -2281,7 +2313,7 @@ fn render_result_postcondition(
         oracle_bindings.insert(oracle_name);
     }
     let result_domain = match signature.result {
-        Some(MachineScalar::Boolean) => None,
+        Some(MachineScalar::Boolean | MachineScalar::Aggregate { .. }) => None,
         Some(MachineScalar::Integer { minimum, maximum }) => Some((minimum, maximum)),
         Some(MachineScalar::Option { .. }) | None => return Err(refusal()),
     };
@@ -2293,8 +2325,11 @@ fn render_result_postcondition(
         ));
     }
     linked.init_receiver(&mut body, &state_fields)?;
+    linked.assume_type_invariants(&mut body, &mut arguments)?;
     let call = linked.call(|parameter| Some(format!("parameter_{parameter}_current")))?;
     append_linked_result(&mut body, call, result_domain)?;
+    linked.post_fields(&mut body, &[])?;
+    linked.assert_type_invariants(&mut body)?;
     if lowered
         .oracle
         .descriptor
@@ -2312,7 +2347,9 @@ fn render_result_postcondition(
                 Some(MachineScalar::Integer { .. }) => {
                     "rt::Integer::from(subject_result)".to_owned()
                 }
-                Some(MachineScalar::Option { .. }) | None => return Err(refusal()),
+                Some(MachineScalar::Option { .. } | MachineScalar::Aggregate { .. }) | None => {
+                    return Err(refusal())
+                }
             })?),
             false,
         ));
@@ -2401,7 +2438,9 @@ fn render_result_postcondition(
         ProofKind::Proof,
         body,
         vec![Cover {
-            condition: expression(if direct_boolean {
+            condition: expression(if linked.has_type_invariants() {
+                "linked_operation_reached".to_owned()
+            } else if direct_boolean {
                 "outcome".to_owned()
             } else {
                 format!(
@@ -2443,7 +2482,7 @@ fn render_result_postcondition(
         options: spec.options().to_vec(),
         witness_options: spec.witness_options().to_vec(),
     };
-    let record = record(&lowered.module_symbol, &identity, &rust)?;
+    let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
     Ok(KaniV2ClauseObligationHarness::generated(
         identity,
         lowered.obligation.clone(),
@@ -2470,6 +2509,9 @@ fn render_result_postcondition_machine(
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
     drawn_parameters.sort_by(|left, right| left.name.cmp(&right.name));
     for parameter in drawn_parameters {
+        if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
+            continue;
+        }
         if let MachineScalar::Option { leaves } = &parameter.scalar {
             draw_option(
                 true,
@@ -2488,7 +2530,7 @@ fn render_result_postcondition_machine(
                 KaniPrimitiveType::I64,
                 (i128::from(minimum), i128::from(maximum)),
             ),
-            MachineScalar::Option { .. } => return Err(refusal()),
+            MachineScalar::Option { .. } | MachineScalar::Aggregate { .. } => return Err(refusal()),
         };
         body.push(Statement::Input {
             name: symbolic.clone(),
@@ -2510,12 +2552,16 @@ fn render_result_postcondition_machine(
     }
     let (result_domain, is_boolean_result) = match signature.result {
         Some(MachineScalar::Boolean) => (None, true),
+        Some(MachineScalar::Aggregate { .. }) => (None, false),
         Some(MachineScalar::Integer { minimum, maximum }) => (Some((minimum, maximum)), false),
         Some(MachineScalar::Option { .. }) | None => return Err(refusal()),
     };
     linked.init_receiver(&mut body, &state_fields)?;
+    linked.assume_type_invariants(&mut body, &mut arguments)?;
     let call = linked.call(|parameter| Some(format!("parameter_{parameter}_current")))?;
     append_linked_result(&mut body, call, result_domain)?;
+    linked.post_fields(&mut body, &[])?;
+    linked.assert_type_invariants(&mut body)?;
     if lowered
         .oracle
         .descriptor
@@ -2574,7 +2620,9 @@ fn render_result_postcondition_machine(
         ProofKind::Proof,
         body,
         vec![Cover {
-            condition: expression(if is_boolean_result {
+            condition: expression(if linked.has_type_invariants() {
+                "linked_operation_reached".to_owned()
+            } else if is_boolean_result {
                 format!("({completed_prefix}) && (subject_result == expected)")
             } else {
                 format!("({completed_prefix}) && expected")
@@ -2610,7 +2658,7 @@ fn render_result_postcondition_machine(
         options: spec.options().to_vec(),
         witness_options: spec.witness_options().to_vec(),
     };
-    let record = record(&lowered.module_symbol, &identity, &rust)?;
+    let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
     Ok(KaniV2ClauseObligationHarness::generated(
         identity,
         lowered.obligation.clone(),
@@ -2640,6 +2688,9 @@ fn render_state_postcondition(
     let linked = lowered.linked()?;
     let state_fields = linked.draw_fields(&mut body, &state.reads);
     for parameter in &signature.parameters {
+        if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
+            continue;
+        }
         if let MachineScalar::Option { leaves } = &parameter.scalar {
             draw_option(
                 true,
@@ -2721,6 +2772,7 @@ fn render_state_postcondition(
         }
     }
     linked.init_receiver(&mut body, &state_fields)?;
+    linked.assume_type_invariants(&mut body, &mut arguments)?;
     let call = linked.call(|name| {
         state
             .parameters
@@ -2735,13 +2787,16 @@ fn render_state_postcondition(
             mutable: false,
             init: Init::Expression(expression(call)?),
         })),
-        Some(MachineScalar::Boolean) => append_linked_result(&mut body, call, None)?,
+        Some(MachineScalar::Boolean | MachineScalar::Aggregate { .. }) => {
+            append_linked_result(&mut body, call, None)?;
+        }
         Some(MachineScalar::Integer { minimum, maximum }) => {
             append_linked_result(&mut body, call, Some((minimum, maximum)))?;
         }
         Some(MachineScalar::Option { .. }) => return Err(refusal()),
     }
     linked.post_fields(&mut body, &state.reads)?;
+    linked.assert_type_invariants(&mut body)?;
     // The expectation reads the produced state, so it follows the call.
     body.push(binding(
         "expected",
@@ -2774,7 +2829,11 @@ fn render_state_postcondition(
     body.extend(sibling_meters.into_iter().map(Statement::Forget));
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {
-        condition: expression(format!("({completed_prefix}) && ({condition})"))?,
+        condition: expression(if linked.has_type_invariants() {
+            "linked_operation_reached".to_owned()
+        } else {
+            format!("({completed_prefix}) && ({condition})")
+        })?,
         message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
     }];
     let spec = if state
@@ -2856,7 +2915,7 @@ fn render_state_postcondition(
         options: spec.options().to_vec(),
         witness_options: spec.witness_options().to_vec(),
     };
-    let record = record(&lowered.module_symbol, &identity, &rust)?;
+    let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
     Ok(KaniV2ClauseObligationHarness::generated(
         identity,
         lowered.obligation.clone(),
@@ -2931,6 +2990,11 @@ fn render_postcondition(
     let mut body = Vec::new();
     let linked = lowered.linked()?;
     let state_fields = linked.draw_fields(&mut body, &[]);
+    let mut arguments = vec![ScalarObligationArgument {
+        identifier: symbolic.to_owned(),
+        minimum,
+        maximum,
+    }];
     body.push(Statement::Input {
         name: symbolic.to_owned(),
         ty: KaniPrimitiveType::I64,
@@ -2946,6 +3010,18 @@ fn render_postcondition(
             }]
         },
     });
+    linked.init_receiver(&mut body, &state_fields)?;
+    linked.assume_type_invariants(&mut body, &mut arguments)?;
+    let call =
+        linked.call(|parameter| (parameter == input.declared_name).then(|| symbolic.to_owned()))?;
+    body.push(Statement::Let(LetBinding {
+        name: "subject".to_owned(),
+        ty: Some(LetType::Unit),
+        mutable: false,
+        init: Init::Expression(expression(call)?),
+    }));
+    linked.post_fields(&mut body, &[])?;
+    linked.assert_type_invariants(&mut body)?;
     if lowered.native_integer {
         body.push(binding(
             "expected",
@@ -2967,15 +3043,6 @@ fn render_postcondition(
             ],
         });
     }
-    linked.init_receiver(&mut body, &state_fields)?;
-    let call =
-        linked.call(|parameter| (parameter == input.declared_name).then(|| symbolic.to_owned()))?;
-    body.push(Statement::Let(LetBinding {
-        name: "subject".to_owned(),
-        ty: Some(LetType::Unit),
-        mutable: false,
-        init: Init::Expression(expression(call)?),
-    }));
     let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
     if lowered.native_integer {
         body.push(Statement::Assert {
@@ -3008,7 +3075,9 @@ fn render_postcondition(
     );
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {
-        condition: expression(if lowered.native_integer {
+        condition: expression(if linked.has_type_invariants() {
+            "linked_operation_reached".to_owned()
+        } else if lowered.native_integer {
             format!("({completed_prefix}) && expected")
         } else {
             format!(
@@ -3060,11 +3129,7 @@ fn render_postcondition(
             "oracle_clause".to_owned()
         },
         subject_path: linked.function.clone(),
-        arguments: vec![ScalarObligationArgument {
-            identifier: symbolic.to_owned(),
-            minimum,
-            maximum,
-        }],
+        arguments,
         state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
@@ -3073,7 +3138,7 @@ fn render_postcondition(
         options: spec.options().to_vec(),
         witness_options: spec.witness_options().to_vec(),
     };
-    let record = record(&lowered.module_symbol, &identity, &rust)?;
+    let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
     Ok(KaniV2ClauseObligationHarness::generated(
         identity,
         lowered.obligation.clone(),

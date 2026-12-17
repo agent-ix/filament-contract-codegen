@@ -1573,6 +1573,482 @@ fn tc_025_real_kani_runner_reports_an_impossible_precondition_as_cover_unsatisfi
     );
 }
 
+#[path = "../state_frame_support/export_link.rs"]
+mod invariant_link;
+
+const LINKED_INVARIANT_RELATION: &str = r#"
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" (amount to "amount");
+}
+"#;
+
+fn invariant_domain(invariant: Option<&str>) -> Vec<u8> {
+    use serde_json::{json, Value};
+
+    let twin = Twin::with_bounded_amount_implication().with_record_field_amount(false, false);
+    let (_, _, _, bytes) = twin.link_fixture_inputs();
+    let mut domain: Value = serde_json::from_slice(bytes).expect("domain document");
+    let types = domain["types"].as_array_mut().expect("domain types");
+    let account = types
+        .iter_mut()
+        .find(|ty| ty["identity"] == "ix://test/bank/Account")
+        .expect("account declaration");
+    let mut base = account.clone();
+    base["identity"] = json!("ix://test/bank/BaseAccount");
+    base["displayName"] = json!("BaseAccount");
+    base["fields"] = json!([]);
+    base["operations"] = json!([]);
+    account["supertypes"] = json!(["ix://test/bank/BaseAccount"]);
+    let fields = account["fields"].as_array_mut().expect("account fields");
+    let balance = fields
+        .iter()
+        .position(|field| field["name"] == "balance")
+        .expect("balance");
+    let mut balance = fields.remove(balance);
+    balance["identity"] = json!("ix://test/bank/BaseAccount/balance");
+    base["fields"] = json!([balance]);
+    let operations = account["operations"].as_array_mut().expect("operations");
+    operations.retain(|operation| operation["name"] == "deposit");
+    let [deposit] = operations.as_mut_slice() else {
+        panic!("the control model has one deposit operation");
+    };
+    deposit["frame"]["modifies"] = json!(["ix://test/bank/BaseAccount/balance"]);
+    deposit["returns"]["typeRef"] = json!("ix://test/bank/Receipt");
+    let pair = types
+        .iter_mut()
+        .find(|ty| ty["identity"] == "ix://test/bank/Pair")
+        .expect("argument");
+    let mut receipt = pair.clone();
+    receipt["identity"] = json!("ix://test/bank/Receipt");
+    receipt["displayName"] = json!("Receipt");
+    receipt["fields"][0]["identity"] = json!("ix://test/bank/Receipt/f");
+    if let Some(receiver) = invariant {
+        let clause = |owner, id, text| {
+            let identity = format!("ix://test/bank/{owner}/{id}");
+            json!([{
+                "identity": identity,
+                "clauseId": id,
+                "language": "filament",
+                "text": text,
+                "origin": {"generated": {
+                    "generatorIdentity": identity,
+                    "generatorVersion": "1.0.0",
+                    "inputIdentities": [identity],
+                }},
+            }])
+        };
+        base["clauses"] = clause("BaseAccount", "NonZeroBalance", receiver);
+        pair["clauses"] = clause("Pair", "NonZeroAmount", "self.f >= 1");
+        receipt["clauses"] = clause("Receipt", "MaximumReceipt", "self.f <= 10");
+    }
+    types.extend([base, receipt]);
+    serde_json::to_vec(&domain).expect("fixture domain encodes")
+}
+
+fn invariant_subject(result: &str) -> String {
+    format!(
+        "extern crate self as filament_user_crate;
+        pub struct Account {{ pub balance: i64, pub audit: i64 }}
+        pub struct Pair {{ pub f: i64 }}
+        pub struct Receipt {{ pub f: i64 }}
+        impl Account {{
+            pub fn deposit(&mut self, amount: Pair) -> Receipt {{ Receipt {{ f: {result} }} }}
+        }}"
+    )
+}
+
+struct TypeInvariantControl {
+    package: filament_contract_model::CheckedPackageV2,
+    clause: filament_contract_model::CheckedNodeId,
+    requires: Option<filament_contract_model::CheckedNodeId>,
+    link: filament_contract_codegen::OwnedRuleFunctionLink,
+    budget: filament_contract_model::NativeJoinBudget,
+}
+
+impl TypeInvariantControl {
+    fn generate(&mut self, cancel: &filament_exact::Cancel) -> KaniObligationOutcome {
+        self.try_generate(cancel)
+            .expect("funded linked clause negotiates")
+    }
+
+    fn try_generate(
+        &mut self,
+        cancel: &filament_exact::Cancel,
+    ) -> Result<KaniObligationOutcome, filament_contract_codegen::KaniObligationError> {
+        use filament_contract_codegen::kani::generate::context::GenerationContext;
+
+        let clauses = std::iter::once(&self.clause)
+            .chain(self.requires.iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        let claims = crate::common::v2_claim::claims_for(&self.package, &clauses);
+        let items = clauses
+            .iter()
+            .zip(&claims)
+            .map(|(clause, claim)| ObligationItem::V2Clause {
+                package: &self.package,
+                clause,
+                claim,
+                link: (clause == &self.clause).then(|| self.link.as_link()),
+                dependencies: None,
+            })
+            .collect::<Vec<_>>();
+        negotiate_kani_native_obligations(
+            &mut GenerationContext::new(&mut self.budget, cancel),
+            &KaniObligationRequest {
+                ceilings: ProofCeilings {
+                    memory_bytes: std::num::NonZeroU64::new(4 * 1024 * 1024 * 1024).unwrap(),
+                    wall_clock: Duration::from_secs(60),
+                },
+                items: &items,
+                unwind: 3,
+            },
+        )
+    }
+}
+
+fn type_invariant_control(
+    receiver: Option<&str>,
+    impossible: bool,
+    unavailable: bool,
+    scratch: &ScratchCrate,
+) -> TypeInvariantControl {
+    use filament_contract_model::{
+        CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
+        CheckedPackageV2BudgetedReadResult, NativeJoinBudget,
+    };
+    use fsl_replay::{
+        call_site, CallSiteUnit, ClauseName, DependencyInput, Identifier, RequestClocks,
+    };
+
+    let twin = Twin::with_bounded_amount_implication();
+    let (identity, name, _, _) = twin.link_fixture_inputs();
+    let domain = invariant_domain(receiver);
+    let requires = if impossible {
+        "pre StartsAtZero using v on Bank::Account::deposit { self.balance < 1 }"
+    } else {
+        ""
+    };
+    let unit = format!(
+        "language \"ix:native\" edition \"1-draft\";
+         profile v = \"filament.value.complete/v1\";
+         profile links = \"filament.model.complete/v1\";
+         model Bank = \"test/bank\";
+         {requires}
+         post DepositResult using v on Bank::Account::deposit {{ self.audit >= 0 }}
+         {LINKED_INVARIANT_RELATION}"
+    );
+    let models = fsl_model_intake::package_input([domain.as_slice()]).expect("model package");
+    let locate = |clause| {
+        call_site(
+            &fsl_cst::ParserContext::new(),
+            identity.clone(),
+            CallSiteUnit::new(name.to_owned(), name, unit.as_bytes()),
+            &models,
+            &DependencyInput::default(),
+            &RequestClocks::default(),
+            &ClauseName(Identifier::new(clause).unwrap()),
+        )
+        .expect("compiled type-invariant control")
+    };
+    let deposit = locate("DepositResult");
+    let pre = impossible.then(|| locate("StartsAtZero"));
+    let mut evidence = CheckedPackageEvidence::new();
+    evidence
+        .insert_domain_package_document("test/bank", domain.clone())
+        .unwrap();
+    let mut wire: serde_json::Value = serde_json::from_slice(&deposit.package).unwrap();
+    for feature in wire["lock"]["required_features"].as_array().unwrap() {
+        evidence.support_feature(feature.as_str().unwrap());
+    }
+    let bytes = if unavailable {
+        assert_eq!(
+            wire.as_object_mut().unwrap().remove("type_invariant_forms"),
+            Some(serde_json::json!([]))
+        );
+        filament_canonical::to_vec(&wire, filament_canonical::Limits::new(1 << 20))
+            .expect("canonical absent-table mutation")
+    } else {
+        deposit.package.to_vec()
+    };
+    let mut budget =
+        NativeJoinBudget::new(20_000_000, 2_000_000).with_read_storage_limit(64 * 1024 * 1024);
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) = CheckedPackageV2::read_with_budget(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut budget,
+    ) else {
+        panic!("the funded FSL package admits");
+    };
+    let node = |key| {
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                package.structural_key(&node.node_id).is_some_and(|id| {
+                    super::kani_obligations_state_frame::native_twin::node_matches_site(id, key)
+                })
+            })
+            .expect("FSL selects an admitted node")
+            .node_id
+            .clone()
+    };
+    let clause = node(deposit.site.node.view());
+    let requires = pre.as_ref().map(|located| node(located.site.node.view()));
+    let link = invariant_link::export_from_source(
+        identity,
+        name,
+        &unit,
+        &domain,
+        &["DepositResult"],
+        &scratch.directory.path,
+    )
+    .remove(0);
+    TypeInvariantControl {
+        package: *package,
+        clause,
+        requires,
+        link,
+        budget,
+    }
+}
+
+fn linked_invariant_harness(outcome: KaniObligationOutcome) -> KaniV2ClauseObligationHarness {
+    let records = outcome.records();
+    assert!(
+        records.iter().all(|record| matches!(
+            record.disposition,
+            filament_contract_codegen::ObligationDisposition::Supported { .. }
+        )),
+        "{records:?}"
+    );
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        ..
+    } = outcome
+    else {
+        panic!("type-invariant control should emit");
+    };
+    v2_clause_harnesses
+        .into_iter()
+        .find(|harness| {
+            harness.identity.kind == filament_contract_codegen::ObligationKind::Postcondition
+        })
+        .expect("linked postcondition")
+}
+
+#[trace("FR-015-AC-175", "FR-015-AC-176", "TC-025")]
+#[test]
+fn ir1675_linked_invariants_retain_owner_and_use_the_linked_slots() {
+    let scratch = ScratchCrate::new_native(
+        "ir1675-linked-facts",
+        &invariant_subject("amount.f.min(10)"),
+    );
+    let mut control = type_invariant_control(Some("self.balance >= 1"), false, false, &scratch);
+    let harness = linked_invariant_harness(control.generate(&filament_exact::Cancel::new()));
+    let record: serde_json::Value = serde_json::from_str(&harness.record.contents).unwrap();
+    let assumed = record["identity"]["assumedTypeInvariants"]
+        .as_array()
+        .unwrap();
+    let asserted = record["identity"]["assertedTypeInvariants"]
+        .as_array()
+        .unwrap();
+    assert_eq!(assumed.len(), 2);
+    assert_eq!(asserted.len(), 2);
+    let inherited = &assumed[0];
+    assert_eq!(inherited["invariant"]["clause"], "NonZeroBalance");
+    assert_eq!(
+        inherited["invariant"]["applies_to"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(inherited["slot"], "receiver");
+    assert_eq!(inherited, &asserted[0]);
+    assert_eq!(assumed[1]["invariant"]["clause"], "NonZeroAmount");
+    assert_eq!(assumed[1]["slot"]["argument"], "amount");
+    assert_eq!(asserted[1]["invariant"]["clause"], "MaximumReceipt");
+    assert_eq!(asserted[1]["slot"], "result");
+    for entry in assumed.iter().chain(asserted) {
+        assert!(
+            !entry["source_map"].as_array().unwrap().is_empty(),
+            "{entry:?}"
+        );
+    }
+    let source = &harness.rust.contents;
+    let call = source
+        .find("::filament_user_crate::Account::deposit(")
+        .unwrap();
+    let pre = source
+        .find("kani::assume((i128::from(linked_state.balance)")
+        .unwrap();
+    let argument = source
+        .find("kani::assume((i128::from(linked_argument_0.f)")
+        .unwrap();
+    let returned = source
+        .find("type invariant ix://test/bank/Receipt/MaximumReceipt on result")
+        .unwrap();
+    assert!(pre < call && argument < call && call < returned, "{source}");
+
+    use filament_contract_model::{
+        CheckedTraversalBudgetError, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+    };
+
+    let remaining = control.budget.work_limit() - control.budget.consumed().work;
+    control
+        .budget
+        .accounted_charge(
+            NativeJoinChargeKind::Work,
+            u128::from(remaining - 2),
+            NativeJoinLocus {
+                source: NativeJoinLocusSource::Package,
+                form: "other caller work",
+            },
+        )
+        .expect("charge the retained caller ledger");
+    let denied = control
+        .try_generate(&filament_exact::Cancel::new())
+        .unwrap_err();
+    assert!(
+        matches!(
+            denied,
+            filament_contract_codegen::KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, .. })
+                if locus.form == "type_invariant_forms"
+        ),
+        "{denied:?}"
+    );
+}
+
+#[trace("FR-015-AC-175", "TC-025")]
+#[test]
+fn ir1675_refuses_the_named_unsupported_invariant_and_distinguishes_unavailable() {
+    use filament_codegen_kani_gen::kani::generate::outcome::{
+        TypeInvariantRefusal, TypeInvariantSlot,
+    };
+    use filament_contract_codegen::{ObligationDisposition, UnsupportedObligation};
+
+    let scratch = ScratchCrate::new_native(
+        "ir1675-refused-facts",
+        &invariant_subject("amount.f.min(10)"),
+    );
+    let cancel = filament_exact::Cancel::new();
+    let mut unsupported = type_invariant_control(
+        Some("(if self.balance = 0 then 0 else 1) = 1"),
+        false,
+        false,
+        &scratch,
+    );
+    let outcome = unsupported.generate(&cancel);
+    match &outcome.records()[0].disposition {
+        ObligationDisposition::Unsupported {
+            reason:
+                UnsupportedObligation::TypeInvariant {
+                    operation,
+                    reason: TypeInvariantRefusal::Unsupported(original),
+                },
+        } => {
+            assert_eq!(operation, "deposit");
+            assert_eq!(original.invariant.clause.as_ref(), "NonZeroBalance");
+            assert_eq!(original.slot, TypeInvariantSlot::Receiver);
+        }
+        other => panic!("expected the original invariant refusal, got {other:?}"),
+    }
+    let mut empty = type_invariant_control(None, false, false, &scratch);
+    let cancelled = filament_exact::Cancel::new();
+    cancelled.cancel(filament_exact::CancelCause::Requested);
+    assert!(matches!(
+        empty.try_generate(&cancelled),
+        Err(filament_contract_codegen::KaniObligationError::Stopped(
+            filament_contract_model::CheckedTraversalBudgetError::Cancelled {
+                cause: filament_exact::CancelCause::Requested,
+                ..
+            }
+        ))
+    ));
+    let emitted = linked_invariant_harness(empty.generate(&cancel));
+    assert!(!emitted.record.contents.contains("assumedTypeInvariants"));
+    let mut absent = type_invariant_control(None, false, true, &scratch);
+    let outcome = absent.generate(&cancel);
+    assert!(
+        matches!(
+            &outcome.records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::TypeInvariant { operation, reason: TypeInvariantRefusal::Unavailable },
+            } if operation == "deposit"
+        ),
+        "{:?}",
+        outcome.records()
+    );
+}
+
+fn run_type_invariant_control(
+    control: &mut TypeInvariantControl,
+    scratch: &ScratchCrate,
+    subject: &str,
+) -> (InstalledRun, KaniV2ClauseObligationHarness) {
+    let harness = linked_invariant_harness(control.generate(&filament_exact::Cancel::new()));
+    fs::write(
+        scratch.directory.path.join("src/lib.rs"),
+        format!("{}\n{subject}", harness.rust.contents),
+    )
+    .unwrap();
+    let proof = run_installed(scratch, &harness);
+    (proof, harness)
+}
+
+#[trace("FR-015-AC-176", "FR-015-AC-177", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn ir1675_real_kani_requires_a_reachable_call_and_refutes_a_return_invariant_mutant() {
+    for (label, result, impossible) in [
+        ("ir1675-healthy", "amount.f.min(10)", false),
+        ("ir1675-empty-intersection", "amount.f.min(10)", true),
+        (
+            "ir1675-result-mutant",
+            "if amount.f > 10 { 11 } else { amount.f }",
+            false,
+        ),
+    ] {
+        let subject = invariant_subject(result);
+        let scratch = ScratchCrate::new_native(label, &subject);
+        let mut control =
+            type_invariant_control(Some("self.balance >= 1"), impossible, false, &scratch);
+        let (run, harness) = run_type_invariant_control(&mut control, &scratch, &subject);
+        match label {
+            "ir1675-healthy" => assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified),
+            "ir1675-empty-intersection" => assert!(
+                matches!(
+                    run.evidence.outcome,
+                    KaniRunOutcome::CoverUnsatisfied { .. }
+                ),
+                "{:?}",
+                run.evidence.outcome,
+            ),
+            _ => {
+                let playback = assert_two_phase_structure(
+                    &run,
+                    &harness,
+                    "type invariant ix://test/bank/Receipt/MaximumReceipt on result",
+                );
+                let values = playback_values(playback);
+                assert!(!values.is_empty());
+                assert_eq!(values.len() % 3, 0);
+                assert!(
+                    values
+                        .chunks_exact(3)
+                        .all(|draw| (11..=1000).contains(&draw[2])),
+                    "{values:?}"
+                );
+            }
+        }
+    }
+}
+
 #[trace("FR-015-AC-132", "FR-017-AC-64", "TC-025")]
 #[test]
 fn the_matrix_status_of_the_enumeration_rows_says_enumeration_evidence_without_proof_wording() {
