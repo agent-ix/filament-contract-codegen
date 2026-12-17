@@ -1036,8 +1036,8 @@ impl ReplayPackage {
         let packet = backend_function_packet(
             self,
             obligation.clone(),
-            identity.function.clone(),
-            identity.declaration.clone(),
+            self.site.site.function.clone(),
+            self.site.site.declaration.clone(),
             EnvelopeSource::Witness(witness),
         );
         let envelope = WitnessEnvelope::reconstruct(packet.clone(), self.inputs.replay_limits)

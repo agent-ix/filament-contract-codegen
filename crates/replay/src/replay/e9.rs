@@ -4,8 +4,8 @@ use fsl_model_intake::ModelPackageInput;
 use fsl_replay::{FrameReplayResult, ReplayRefusal, ReplayRequestWire, StateClauseReplayResult};
 use fsl_replay_base::{
     bounds::ReplayLimits,
-    result::{FrameCounterexample, ReplayResult, StateClauseCounterexample},
-    witness::{NoPayload, WitnessEnvelope},
+    result::{ReplayResult, StateClauseCounterexample},
+    witness::{FrameCounterexample, NoPayload, WitnessEnvelope},
 };
 
 use crate::kani::terminal::ReplaySettlement;
@@ -114,12 +114,34 @@ pub fn replay_settlement(result: &Result<ReplayE9Result, ReplayRefusal>) -> Repl
 fn function_settlement(result: &ReplayResult) -> ReplaySettlement<'static> {
     match result {
         ReplayResult::Witness(arm) => {
-            let verdict = crate::replay::function::verdict_of(
-                arm.settlement(),
-                arm.category(),
-                arm.disagreement().cloned(),
-            );
-            verdict.into()
+            match (arm.settlement(), arm.category(), arm.disagreement()) {
+                (
+                    fsl_replay_base::result::WitnessSettlement::ReproducedWithEvaluatedWitness,
+                    filament_semantic_value::catalog::Category::Violation,
+                    _,
+                ) => ReplaySettlement::Reproduced,
+                (
+                    fsl_replay_base::result::WitnessSettlement::Inconclusive,
+                    _,
+                    Some(fsl_replay_base::result::DisagreementCause::Verdicts { proved, replayed }),
+                ) => ReplaySettlement::Disagreement(
+                    fsl_replay_base::result::DisagreementCause::Verdicts {
+                        proved: *proved,
+                        replayed: *replayed,
+                    },
+                ),
+                (
+                    fsl_replay_base::result::WitnessSettlement::Inconclusive,
+                    _,
+                    Some(fsl_replay_base::result::DisagreementCause::NoValue { proved, replayed }),
+                ) => ReplaySettlement::Disagreement(
+                    fsl_replay_base::result::DisagreementCause::NoValue {
+                        proved: *proved,
+                        replayed: *replayed,
+                    },
+                ),
+                _ => ReplaySettlement::CgDefect,
+            }
         }
         ReplayResult::Input(_)
         | ReplayResult::ObservedTemporal(_)
