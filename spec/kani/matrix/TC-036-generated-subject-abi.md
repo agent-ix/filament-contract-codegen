@@ -160,6 +160,14 @@ yield no harness.
     declaration, ordered member list and index bounds `0..member_count`; a valid index replays as the member
     at that declared position, and each out-of-range, missing, duplicate or foreign binding refuses with a
     typed reason and no replay (FR-025-AC-19, PARTIAL, IR-1447: linked i64 union drawing and B playback are exercised. The separate malformed-playback fixture matrix remains open).
+20. For a payload union input, assert the fixed selector-then-member-then-component layout against
+    the sealed identity and generated `kani::any` source. Verify active declared-domain assumptions,
+    inactive canonical values, exact-count playback and reconstruction of every component. Missing,
+    extra, duplicate, foreign, reordered, crossed-member, wrong-type, wrong-bound and noncanonical
+    inactive draws each refuse with no replay (FR-025-AC-20).
+21. For a linked postcondition result union, verify that the returned tagged value is the scrutinee,
+    is not drawn, and stays distinct from the independent case expectation. A changed returned tag or
+    payload falsifies the clause, and a wrong result declaration or component is refused (FR-025-AC-21).
 
 ## Status
 
