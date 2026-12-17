@@ -1066,7 +1066,7 @@ fn tc_039_a_failed_probe_is_not_remembered() {
 #[test]
 fn tc_039_a_clone_with_another_launcher_reports_that_launchers_versions() {
     let first = versioned("tool-versions-first", VERSION_OUTPUT, verifying_body());
-    assert_eq!(verified_run(&first).tool_versions, reported());
+    assert!(select_version(&first.installation, &first.cancel, None).is_ok());
     let second = versioned(
         "tool-versions-second",
         &VERSION_OUTPUT.replace("0.68.0", "1.1.1"),
@@ -1074,14 +1074,19 @@ fn tc_039_a_clone_with_another_launcher_reports_that_launchers_versions() {
     );
     let mut moved = first;
     moved.installation.launcher = second.installation.launcher.clone();
-    let evidence = verified_run(&moved);
-    assert_eq!(
-        evidence.tool_versions,
-        KaniToolVersions::Reported {
-            kani: "1.1.1".to_owned(),
-            cbmc: "6.11.0".to_owned()
-        }
+    let selection = select_version(&moved.installation, &moved.cancel, None)
+        .unwrap_or_else(|_| panic!("the launcher has a parseable reported version"));
+    let result = admit_version_then(
+        selection,
+        &moved.installation,
+        &moved.cancel,
+        None,
+        |_| Ok(()),
     );
+    assert!(matches!(result, Err(KaniExecutionRefusal::ToolVersionMismatch { observed, .. })
+        if observed.iter().any(|version| matches!(version,
+            KaniToolVersionObservation::Reported { kani, .. } if kani == "1.1.1"))));
+    assert!(moved.calls().is_empty(), "unsupported launchers never reach proof");
 }
 
 /// FR-028-AC-23: the probe never writes into the caller's working directory.

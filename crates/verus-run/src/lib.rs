@@ -339,6 +339,17 @@ fn run_source_with(
             }
         }
     }
+    let source_after_final_probe = match read_bounded_source(artifact.source_path) {
+        Ok(source) => source,
+        Err(reason) => {
+            return refused(format!(
+                "artifact source changed or became unreadable during final version probe: {reason}"
+            ))
+        }
+    };
+    if <[u8; 32]>::from(Sha256::digest(&source_after_final_probe)) != *artifact.source_sha256 {
+        return refused("artifact source changed during final version probe");
+    }
     let record = VerusRunRecord {
         version,
         rust_toolchain,
@@ -1342,6 +1353,41 @@ abstraction A using v {
             result.record.as_ref().unwrap().rust_toolchain,
             SUPPORTED_VERUS_RUST_TOOLCHAIN
         );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    #[trace("FR-059-AC-9", "TC-072")]
+    fn source_changed_during_final_version_probe_skips_proof_and_record() {
+        let (path, digest) = fixture("fn f() {}\n");
+        let function = vec!["root".into(), "f".into()];
+        let mut version_probes = 0;
+        let result = run_source_with(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: "fn f() {}",
+            },
+            limits(Duration::from_secs(10)),
+            Cancel::new(),
+            |_, args, _, _| {
+                if args == [OsString::from("--version")] {
+                    version_probes += 1;
+                    if version_probes == 2 {
+                        fs::write(&path, "fn f() { /* changed */ }\n").unwrap();
+                    }
+                    Ok((Some(0), format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(), vec![]))
+                } else {
+                    panic!("source changed during final probe; proof must not launch")
+                }
+            },
+            Instant::now,
+        );
+        assert!(result.record.is_none());
+        assert!(matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("final version probe")));
+        assert_eq!(version_probes, 2);
         let _ = fs::remove_file(path);
     }
 

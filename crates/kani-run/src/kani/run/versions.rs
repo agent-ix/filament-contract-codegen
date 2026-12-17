@@ -209,6 +209,11 @@ fn probe_version(
     }
     let caller_deadline_limited = remaining.is_some_and(|duration| duration <= probe_budget);
     let budget = remaining.map_or(probe_budget, |duration| duration.min(probe_budget));
+    let probe_deadline = Instant::now().checked_add(budget);
+    let stop_deadline = match (deadline, probe_deadline) {
+        (Some(caller), Some(probe)) => Some(caller.min(probe)),
+        (caller, probe) => caller.or(probe),
+    };
     let mut command = Command::new(&installation.launcher);
     command.arg("--version");
     command.current_dir(
@@ -222,7 +227,7 @@ fn probe_version(
         command,
         budget,
         NonZeroUsize::MIN,
-        deadline,
+        stop_deadline,
         cancel,
         installation.owners(),
     )

@@ -147,6 +147,8 @@ pub enum KaniExecutionRefusal {
     },
     /// The installed backend could not be located or started.
     Tool(KaniToolError),
+    /// The launcher was absent before version admission began.
+    ToolUnavailableBeforeAdmission(KaniToolError),
     /// The host cannot enforce Codegen's product-wide Kani memory ceiling.
     MemoryEnforcementUnavailable { detail: String },
     /// The host could not confirm the memory scope's enforcement result or teardown.
@@ -279,6 +281,7 @@ impl KaniExecutionRefusal {
             Self::WrongMethodExecutionRoute
             | Self::BatchCancelled { .. }
             | Self::Tool(_)
+            | Self::ToolUnavailableBeforeAdmission(_)
             | Self::MemoryEnforcementUnavailable { .. }
             | Self::MemoryEnforcementFailed { .. }
             | Self::ToolVersionMismatch { .. }
@@ -309,6 +312,9 @@ impl fmt::Display for KaniExecutionRefusal {
                 "the {members}-harness group was cancelled by {source:?}"
             ),
             Self::Tool(error) => write!(formatter, "{error}"),
+            Self::ToolUnavailableBeforeAdmission(error) => {
+                write!(formatter, "Kani is unavailable before version admission: {error}")
+            }
             Self::MemoryEnforcementUnavailable { detail } => write!(
                 formatter,
                 "cannot enforce the Kani memory ceiling of 16 GiB before launch: {detail}"
@@ -835,7 +841,10 @@ fn start(
     }
     let deadline = Instant::now().checked_add(timeout);
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        request.installation.require_executable()?;
+        request
+            .installation
+            .require_executable()
+            .map_err(KaniExecutionRefusal::ToolUnavailableBeforeAdmission)?;
     }
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         if let Err(error) = request
@@ -2859,7 +2868,7 @@ mod tests {
             super::super::versions::select_version_with_budget(
                 &stand_in.installation,
                 &Cancel::new(),
-                None,
+                Some(Instant::now() + Duration::from_secs(10)),
                 Duration::from_millis(250)
             ),
             Err(KaniVersionCheckFailure::Unavailable {
@@ -2875,6 +2884,29 @@ mod tests {
             1
         );
         assert!(!proof_calls.exists());
+    }
+
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn earlier_caller_deadline_stops_probe_as_caller_owned() {
+        let stand_in = StandIn::scaffold("kani-version-caller-deadline-before-probe-budget");
+        write_launcher(
+            &stand_in.installation.launcher,
+            "if [ \"$1\" = --version ]; then sleep 5; printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0 (cbmc-6.11.0)\\n'; exit 0; fi\n",
+        );
+        assert!(matches!(
+            super::super::versions::select_version_with_budget(
+                &stand_in.installation,
+                &Cancel::new(),
+                Some(Instant::now() + Duration::from_millis(250)),
+                Duration::from_secs(5)
+            ),
+            Err(KaniVersionCheckFailure::Stopped {
+                point: filament_process_runner::version::VersionProbePoint::Selection,
+                ..
+            })
+        ));
+        assert!(stand_in.calls().is_empty());
     }
 
     /// FR-331-AC-93: loss after both accepted probes is a proof-launch failure, not preflight
@@ -2908,6 +2940,25 @@ mod tests {
             2,
             "proof launch loss occurs after both version observations were admitted"
         );
+    }
+
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn absent_launcher_before_admission_has_unavailable_phase() {
+        let mut stand_in = StandIn::scaffold("kani-version-launch-absent-before-admission");
+        stand_in.installation.launcher = stand_in.directory.join("missing-launcher");
+        let harness = member("a", "one", 4);
+        let request = stand_in.request(&harness, T);
+        let command = Command::new(&request.installation.launcher);
+        let result = start(&request, command, T, NonZeroUsize::MIN);
+        assert!(matches!(
+            result,
+            Err(KaniExecutionRefusal::ToolUnavailableBeforeAdmission(
+                KaniToolError::Io { .. }
+            ))
+        ));
+        assert!(!stand_in.directory.join("version-calls").exists());
+        assert!(stand_in.calls().is_empty());
     }
 
     /// FR-331-AC-93: a reused installation is probed again, including its CBMC release.
