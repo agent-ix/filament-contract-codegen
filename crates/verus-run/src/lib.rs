@@ -379,6 +379,7 @@ fn validate_user_source(source: &str) -> Result<(), String> {
         modules: Vec::new(),
         current_impl: None,
         function_bindings: Vec::new(),
+        constant_context_depth: 0,
     };
     audit.visit_file(&parsed);
     match audit.refusal {
@@ -510,6 +511,7 @@ struct SourceAudit {
     modules: Vec<String>,
     current_impl: Option<String>,
     function_bindings: Vec<HashSet<String>>,
+    constant_context_depth: usize,
 }
 
 impl SourceAudit {
@@ -661,29 +663,6 @@ impl<'ast> Visit<'ast> for FunctionBindings {
     }
 }
 
-#[derive(Default)]
-struct CallExpressionFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for CallExpressionFinder {
-    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        self.found = true;
-        syn::visit::visit_expr_call(self, call);
-    }
-
-    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        self.found = true;
-        syn::visit::visit_expr_method_call(self, call);
-    }
-}
-
-fn contains_call_expression(expression: &syn::Expr) -> bool {
-    let mut finder = CallExpressionFinder::default();
-    finder.visit_expr(expression);
-    finder.found
-}
-
 impl<'ast> Visit<'ast> for SourceAudit {
     fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
         if attribute.path().segments.len() == 2
@@ -701,6 +680,16 @@ impl<'ast> Visit<'ast> for SourceAudit {
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if (self.function_bindings.is_empty() || self.constant_context_depth > 0)
+            && self.refusal.is_none()
+        {
+            self.refusal =
+                Some("unsupported user source: call is outside an audited function body");
+        }
+        if self.function_bindings.is_empty() || self.constant_context_depth > 0 {
+            syn::visit::visit_expr_call(self, call);
+            return;
+        }
         let target = match call.func.as_ref() {
             syn::Expr::Path(path) if path.qself.is_none() => Some(&path.path),
             _ => None,
@@ -748,6 +737,16 @@ impl<'ast> Visit<'ast> for SourceAudit {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if (self.function_bindings.is_empty() || self.constant_context_depth > 0)
+            && self.refusal.is_none()
+        {
+            self.refusal =
+                Some("unsupported user source: call is outside an audited function body");
+        }
+        if self.function_bindings.is_empty() || self.constant_context_depth > 0 {
+            syn::visit::visit_expr_method_call(self, call);
+            return;
+        }
         let is_self = matches!(call.receiver.as_ref(), syn::Expr::Path(path) if path.qself.is_none() && path.path.is_ident("self"));
         let owned = is_self
             && self.current_impl.as_ref().is_some_and(|type_name| {
@@ -765,31 +764,42 @@ impl<'ast> Visit<'ast> for SourceAudit {
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.visit_visibility(&item.vis);
+        self.visit_signature(&item.sig);
         self.function_bindings
             .push(FunctionBindings::for_signature_and_body(
                 &item.sig,
                 &item.block,
             ));
-        syn::visit::visit_item_fn(self, item);
+        self.visit_block(&item.block);
         self.function_bindings.pop();
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        if contains_call_expression(&item.expr) && self.refusal.is_none() {
-            self.refusal = Some(
-                "unsupported user source: calls in const initializers have no resolved local owner",
-            );
-        }
+        self.constant_context_depth += 1;
         syn::visit::visit_item_const(self, item);
+        self.constant_context_depth -= 1;
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        if contains_call_expression(&item.expr) && self.refusal.is_none() {
-            self.refusal = Some(
-                "unsupported user source: calls in static initializers have no resolved local owner",
-            );
-        }
+        self.constant_context_depth += 1;
         syn::visit::visit_item_static(self, item);
+        self.constant_context_depth -= 1;
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        self.constant_context_depth += 1;
+        syn::visit::visit_impl_item_const(self, item);
+        self.constant_context_depth -= 1;
+    }
+
+    fn visit_expr_const(&mut self, expression: &'ast syn::ExprConst) {
+        self.constant_context_depth += 1;
+        syn::visit::visit_expr_const(self, expression);
+        self.constant_context_depth -= 1;
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
@@ -854,12 +864,17 @@ impl<'ast> Visit<'ast> for SourceAudit {
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.visit_visibility(&item.vis);
+        self.visit_signature(&item.sig);
         self.function_bindings
             .push(FunctionBindings::for_signature_and_body(
                 &item.sig,
                 &item.block,
             ));
-        syn::visit::visit_impl_item_fn(self, item);
+        self.visit_block(&item.block);
         self.function_bindings.pop();
     }
 
@@ -1488,23 +1503,38 @@ abstraction A using v {
         for (items, body, expected) in [
             (
                 "",
-                "mod helper { fn run() {} } fn nested() { helper::run(); } nested(); if self.number < 1000 { self.number += 1; true } else { false }",
+                "mod helper { fn run() {} } fn nested() { helper::run(); } if self.number < 1000 { self.number += 1; true } else { false }",
                 "shadowed by a lexical binding",
             ),
             (
                 "",
-                "const fn helper() {} fn nested() { helper(); } nested(); if self.number < 1000 { self.number += 1; true } else { false }",
+                "const fn helper() {} fn nested() { helper(); } if self.number < 1000 { self.number += 1; true } else { false }",
                 "shadowed by a lexical binding",
             ),
             (
                 "const fn compute() -> bool { true } const VALUE: bool = compute();",
                 "if self.number < 1000 { self.number += 1; true } else { false }",
-                "calls in const initializers",
+                "outside an audited function body",
             ),
             (
                 "const fn compute() -> bool { true } static VALUE: bool = compute();",
                 "if self.number < 1000 { self.number += 1; true } else { false }",
-                "calls in static initializers",
+                "outside an audited function body",
+            ),
+            (
+                "const fn compute() -> bool { true } impl Version { const VALUE: bool = compute(); }",
+                "if self.number < 1000 { self.number += 1; true } else { false }",
+                "outside an audited function body",
+            ),
+            (
+                "const fn compute() -> isize { 1 } enum Values { One = compute() }",
+                "if self.number < 1000 { self.number += 1; true } else { false }",
+                "outside an audited function body",
+            ),
+            (
+                "",
+                "let _ = const { helper() }; if self.number < 1000 { self.number += 1; true } else { false }",
+                "outside an audited function body",
             ),
         ] {
             let directory = tempfile::tempdir().unwrap();
