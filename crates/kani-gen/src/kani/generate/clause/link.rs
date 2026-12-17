@@ -13,6 +13,7 @@ use filament_exact::Cancel;
 use ix_trace_rs::implements;
 
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
+use super::union::{self, NominalUnion};
 use super::{
     binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
     MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
@@ -38,6 +39,7 @@ pub(super) struct LinkedClause {
     parameters: Vec<Parameter>,
     result: Option<Aggregate>,
     enum_result: Option<EnumAdapter>,
+    result_union: Option<NominalUnion>,
     argument_invariants: Vec<ArgumentInvariants>,
     receiver_invariants: Vec<LinkedInvariant>,
     result_invariants: Vec<LinkedInvariant>,
@@ -56,6 +58,7 @@ struct Parameter {
     optional_record: Option<Aggregate>,
     enumeration: Option<EnumAdapter>,
     optional_tuple: bool,
+    union: Option<NominalUnion>,
 }
 
 struct Aggregate {
@@ -117,6 +120,7 @@ impl LoweredV2Clause {
         self.linked = Some(LinkedClause::bind(
             package,
             signature,
+            (&self.argument_groups, self.result_union.as_ref()),
             budget,
             |facts, enums| {
                 link.resolve_for_occurrence_with_enums(
@@ -125,10 +129,10 @@ impl LoweredV2Clause {
                     facts,
                     enums,
                 )
-                .map(|function| ResolvedPreservationFunction {
-                    function,
-                    error_type: None,
-                })
+                    .map(|function| ResolvedPreservationFunction {
+                        function,
+                        error_type: None,
+                    })
             },
         )?);
         Ok(())
@@ -139,6 +143,10 @@ impl LinkedClause {
     pub(super) fn bind(
         package: &CheckedPackageV2,
         signature: &ResultPostcondition,
+        (union_parameters, union_result): (
+            &[V2ClauseArgumentGroup],
+            Option<&V2ClauseArgumentGroup>,
+        ),
         budget: &mut Budget<'_>,
         resolve: impl FnOnce(
             &RangeFacts,
@@ -163,7 +171,10 @@ impl LinkedClause {
                 return Err(refuse(ResolveCode::WrongSelection, name));
             }
         }
-        let mut facts = RangeFacts::default();
+        let mut facts = RangeFacts {
+            nominal_union_abi: !union_parameters.is_empty() || union_result.is_some(),
+            ..Default::default()
+        };
         for field in model_fields.fields() {
             if let Some(CheckedMemberType::IntRange { lower, upper }) = field.member_type() {
                 let (Ok(lower), Ok(upper)) = (i64::try_from(*lower), i64::try_from(*upper)) else {
@@ -292,17 +303,42 @@ impl LinkedClause {
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
         let mut ordered = resolved.parameters.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|parameter| parameter.rust_position);
-        if ordered.len() != signature.parameters.len() {
+        if ordered.len() != signature.parameters.len()
+            || ordered
+                .iter()
+                .enumerate()
+                .any(|(position, parameter)| parameter.rust_position != position)
+        {
             return Err(refuse(ResolveCode::InvalidFunction, &signature.operation));
         }
         let parameters = ordered
             .into_iter()
             .map(|rust| {
-                let parameter = signature
+                let (slot, parameter) = signature
                     .parameters
                     .iter()
-                    .find(|parameter| parameter.name == rust.model_name)
+                    .enumerate()
+                    .find(|(_, parameter)| parameter.name == rust.model_name)
                     .ok_or_else(|| refuse(ResolveCode::InvalidFunction, &rust.model_name))?;
+                let union_group = union_parameters.iter().find(|group| {
+                    matches!(group, V2ClauseArgumentGroup::Union {
+                        parameter_node_id: Some(id), parameter_slot: Some(checked_slot), ..
+                    } if Some(id) == parameter.node_id.as_ref() && *checked_slot == slot)
+                });
+                let union = match (union_group, rust.union.as_ref()) {
+                    (Some(group), Some(rust_union)) => {
+                        Some(NominalUnion::bind(group, rust_union).ok_or_else(|| {
+                            refuse(ResolveCode::UnsupportedParameterAbi, &parameter.name)
+                        })?)
+                    }
+                    (None, None) => None,
+                    _ => {
+                        return Err(refuse(
+                            ResolveCode::UnsupportedParameterAbi,
+                            &parameter.name,
+                        ))
+                    }
+                };
                 let aggregate = match &parameter.scalar {
                     MachineScalar::Aggregate {
                         declaration,
@@ -353,7 +389,7 @@ impl LinkedClause {
                     MachineScalar::Aggregate { .. } => aggregate.is_some(),
                     MachineScalar::Boolean => rust.rust_type == "bool",
                     MachineScalar::Integer { .. } if parameter.union.is_some() => {
-                        rust.rust_type == "i64"
+                        union.is_some() || rust.rust_type == "i64"
                     }
                     MachineScalar::Integer { .. } => rust
                         .model_range
@@ -412,6 +448,7 @@ impl LinkedClause {
                                     }),
                             }
                     }
+                    MachineScalar::Union { .. } => false,
                 };
                 if !valid {
                     return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
@@ -428,15 +465,31 @@ impl LinkedClause {
                         _ => None,
                     },
                     optional_tuple,
+                    union,
                 })
             })
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
+        let result_union = match (union_result, resolved.return_union.as_ref()) {
+            (Some(group), Some(rust_union)) if selection.error_type.is_none() => {
+                Some(NominalUnion::bind(group, rust_union).ok_or_else(|| {
+                    refuse(ResolveCode::UnsupportedResultAbi, &signature.operation)
+                })?)
+            }
+            (None, None) => None,
+            _ => {
+                return Err(refuse(
+                    ResolveCode::UnsupportedResultAbi,
+                    &signature.operation,
+                ))
+            }
+        };
         let result = match (&signature.result, resolved.return_type.as_deref()) {
             (Some(MachineScalar::Enum(_)), Some(_)) => None,
             (None, None) | (Some(MachineScalar::Boolean), Some("bool")) => None,
             (Some(MachineScalar::Integer { .. }), Some("i8" | "i16" | "i32" | "i64" | "i128")) => {
                 None
             }
+            (Some(MachineScalar::Union { .. }), Some(_)) if result_union.is_some() => None,
             (
                 Some(MachineScalar::Aggregate {
                     declaration,
@@ -537,6 +590,11 @@ impl LinkedClause {
                     .find(|linked| &linked.model == name)
                     .ok_or_else(|| refuse(ResolveCode::InvalidFunction, name))?;
                 if let Some((declaration, members)) = &parameter.union {
+                    if let Some(group) = union_parameters.iter().find(|group| {
+                        matches!(group, V2ClauseArgumentGroup::Union { parameter, .. } if parameter == name)
+                    }) {
+                        return Ok(Some(group.clone()));
+                    }
                     let declaration = package
                         .structural_key(declaration)
                         .ok_or_else(|| refuse(ResolveCode::InvalidDomain, name))?
@@ -546,6 +604,9 @@ impl LinkedClause {
                         draw: format!("parameter_{name}_current"),
                         declaration,
                         members: members.clone(),
+                        parameter_node_id: None,
+                        parameter_slot: None,
+                        payloads: None,
                     }));
                 }
                 let MachineScalar::Option {
@@ -635,6 +696,7 @@ impl LinkedClause {
                 }
                 _ => None,
             },
+            result_union,
             argument_invariants,
             receiver_invariants,
             result_invariants,
@@ -679,6 +741,31 @@ impl LinkedClause {
             })
             .collect();
         (self.argument_groups.clone(), booleans)
+    }
+
+    pub(super) fn draw_union_argument(
+        &self,
+        name: &str,
+        body: &mut Vec<Statement>,
+        arguments: &mut Vec<ScalarObligationArgument>,
+    ) -> Result<bool, UnsupportedObligation> {
+        let group = self.argument_groups.iter().find(|group| {
+            matches!(group, V2ClauseArgumentGroup::Union { parameter, payloads: Some(_), .. } if parameter == name)
+        });
+        if let Some(group) = group {
+            union::draw_argument(group, body, arguments)?;
+        }
+        Ok(group.is_some())
+    }
+
+    pub(super) fn bind_union_result(
+        &self,
+        body: &mut Vec<Statement>,
+    ) -> Result<(), UnsupportedObligation> {
+        if let Some(result) = &self.result_union {
+            result.bind_result(body)?;
+        }
+        Ok(())
     }
 
     #[implements("FR-015-AC-180")]
@@ -1033,7 +1120,12 @@ impl LinkedClause {
                 optional_record,
                 enumeration,
                 optional_tuple,
+                union,
             } = parameter;
+            if let Some(union) = union {
+                arguments.push(union.argument()?);
+                continue;
+            }
             if let Some(aggregate) = aggregate {
                 let borrow = match aggregate.passing {
                     AggregatePassing::Value => "",

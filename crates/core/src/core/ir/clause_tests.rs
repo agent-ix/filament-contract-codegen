@@ -87,14 +87,17 @@ fn a_case_reads_one_arm_per_member_in_declaration_order_whatever_the_source_orde
     let term = reader
         .case_term(arguments, ClauseInputSide::Current)
         .expect("an arity-0 union case reads");
-    let ClauseTerm::Case { scrutinee, arms } = term else {
+    let ClauseTerm::Case {
+        scrutinee, arms, ..
+    } = term
+    else {
         panic!("expected a case")
     };
     assert_eq!((scrutinee.lower, scrutinee.upper), (0, 2));
     assert_eq!(scrutinee.name, "k");
     let values: Vec<_> = arms
         .iter()
-        .map(|arm| match arm {
+        .map(|arm| match &arm.body {
             ClauseTerm::Integer(value) => value.as_str(),
             other => panic!("expected an integer arm, got {other:?}"),
         })
@@ -106,15 +109,65 @@ fn a_case_reads_one_arm_per_member_in_declaration_order_whatever_the_source_orde
     );
 }
 
+#[trace("FR-015-AC-162", "TC-025")]
+#[test]
+fn a_case_binds_finite_payload_components_in_declared_member_order() {
+    let package = package();
+    let view = ClauseGraphView::new(&package);
+    let arguments = case_arguments(&package, "finite_area");
+    let parameter = read_node(&arguments[0]);
+    let mut reader = reader(&package, &view, &[parameter], Vec::new());
+    let term = reader
+        .case_term(arguments, ClauseInputSide::Current)
+        .expect("bounded scalar union payloads are admitted");
+    let ClauseTerm::Case {
+        scrutinee,
+        payloads,
+        arms,
+    } = term
+    else {
+        panic!("expected a case")
+    };
+    assert_eq!(scrutinee.name, "s");
+    assert_eq!((scrutinee.lower, scrutinee.upper), (0, 2));
+    assert_eq!(payloads.len(), 3);
+    assert!(payloads[0].is_empty());
+    assert_eq!(
+        payloads[1],
+        [ClauseInput {
+            name: "s".to_owned(),
+            leaf: ClauseLeaf::UnionPayload {
+                parameter_node_id: parameter.clone(),
+                member: "Circle".to_owned(),
+                component: 0,
+            },
+            side: ClauseInputSide::Parameter,
+            declaring_node_id: None,
+            boolean: false,
+            lower: 0,
+            upper: 9,
+        }]
+    );
+    assert_eq!(
+        payloads[2]
+            .iter()
+            .map(|input| input.boolean)
+            .collect::<Vec<_>>(),
+        [true]
+    );
+    assert!(arms[1].binders.len() == 1 && arms[2].binders.len() == 1);
+}
+
 #[trace("FR-015-AC-154", "FR-015-AC-171", "TC-025")]
 #[test]
-fn a_case_is_refused_for_a_payload_a_duplicate_arm_a_wrong_side_or_a_foreign_scrutinee() {
+fn a_case_is_refused_for_an_unbounded_payload_a_duplicate_arm_a_wrong_side_or_a_foreign_scrutinee()
+{
     let package = package();
     let view = ClauseGraphView::new(&package);
     let pick = case_arguments(&package, "pick");
     let parameter = read_node(&pick[0]);
     let current = ClauseInputSide::Current;
-    // A payload-carrying member.
+    // An unbounded Integer payload has no finite physical draw domain.
     let area = case_arguments(&package, "area");
     let mut payload = reader(&package, &view, &[read_node(&area[0])], Vec::new());
     assert!(payload.case_term(area, current).is_none());

@@ -74,13 +74,14 @@ pub(super) fn lower<'a>(
         lock: view.package().lock().clone(),
     };
     let kind = ObligationKind::Postcondition;
-    let module_symbol = clause_module_symbol(&package, clause, &claim.record.occurrence, kind)?;
+    let (module_identity, module_symbol) = clause_module_identity(&package, clause, claim, kind)?;
     Ok(LoweredV2Clause {
         dependencies: Vec::new(),
         typed_values: typed_values
             .iter()
             .map(AdmittedTypedValue::identity)
             .collect(),
+        module_identity,
         package,
         node_id: clause.clone(),
         kind,
@@ -101,6 +102,8 @@ pub(super) fn lower<'a>(
         native_expectation: Some(expectation),
         function_helpers: helpers.rendered_source(),
         arithmetic,
+        argument_groups: Vec::new(),
+        result_union: None,
         symbolic_name: None,
         result_postcondition: Some(signature),
         state_postcondition: Some(state_postcondition),

@@ -1465,7 +1465,7 @@ impl Twin {
 
     /// Give `amount` a nominal union whose first case has the selected payload type.
     pub fn with_union_amount(self, payload: &str) -> Self {
-        self.with_variant_amount(Some(payload))
+        self.with_union_payloads(Some(payload), None, false)
     }
 
     /// Give `amount` a nominal enum with the declaration order A, B, C.
@@ -1510,6 +1510,15 @@ impl Twin {
     }
 
     fn with_variant_amount(self, payload: Option<&str>) -> Self {
+        self.with_union_payloads(payload, None, false)
+    }
+
+    fn with_union_payloads(
+        mut self,
+        payload: Option<&str>,
+        second: Option<&str>,
+        returns: bool,
+    ) -> Self {
         let identity = format!("ix://{PACKAGE}/Kind");
         let mut shape = construct("variant_type", "filament.meaning.model.variant-type/v1");
         shape["construct"]["shape"] = json!("enumeration");
@@ -1529,6 +1538,9 @@ impl Twin {
         if let Some(payload) = payload {
             cases[0]["payloadType"] = json!(payload);
         }
+        if let Some(second) = second {
+            cases[1]["payloadType"] = json!(second);
+        }
         let declaration = json!({
             "identity": identity,
             "displayName": identity,
@@ -1541,7 +1553,87 @@ impl Twin {
             "supertypes": [],
             "variants": cases,
         });
-        self.with_amount_type(vec![shape], vec![declaration], identity)
+        if returns {
+            let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+            domain["constructs"].as_array_mut().unwrap().push(shape);
+            let types = domain["types"].as_array_mut().unwrap();
+            let deposit = types
+                .iter_mut()
+                .find(|ty| ty["identity"] == account_type())
+                .unwrap()["operations"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|operation| operation["name"] == "deposit")
+                .unwrap();
+            deposit["returns"]["typeRef"] = json!(identity);
+            types.push(declaration);
+            self.domain = domain.to_string().into_bytes();
+            self
+        } else {
+            self.with_amount_type(vec![shape], vec![declaration], identity)
+        }
+    }
+
+    /// Use the positive bounded audit domain for A and Boolean for B.
+    pub fn with_finite_payload_union(self, returns: bool) -> Self {
+        let mut twin = self.with_union_payloads(
+            Some(&range_type("audit")),
+            Some("ix://filament/native/Boolean"),
+            returns,
+        );
+        let mut domain: Value = serde_json::from_slice(&twin.domain).expect("domain document");
+        let audit = domain["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["identity"] == range_type("audit"))
+            .unwrap();
+        let minimum = audit["constraints"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|bound| bound["keyword"] == "min")
+            .unwrap();
+        minimum["operands"]["value"] = json!("1");
+        twin.domain = domain.to_string().into_bytes();
+        twin
+    }
+
+    pub fn with_same_payload_union_argument(self) -> Self {
+        self.with_amount_type(Vec::new(), Vec::new(), format!("ix://{PACKAGE}/Kind"))
+    }
+
+    pub fn integer_field_view(&self, name: &str) -> String {
+        let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let Some(types) = document["types"].as_array() else {
+            return String::new();
+        };
+        let account = types
+            .iter()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account");
+        let field = account["fields"]
+            .as_array()
+            .and_then(|fields| fields.iter().find(|field| field["name"] == name));
+        let Some(declaration) =
+            field.and_then(|field| types.iter().find(|ty| ty["identity"] == field["typeRef"]))
+        else {
+            return String::new();
+        };
+        let bound = |keyword: &str| {
+            declaration["constraints"]
+                .as_array()?
+                .iter()
+                .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+                .as_str()?
+                .parse::<i64>()
+                .ok()
+        };
+        match (bound("min"), bound("max")) {
+            (Some(lower), Some(upper)) => format!(" means Int[{lower}, {upper}]"),
+            _ => String::new(),
+        }
     }
 
     /// Add a second operation parameter of type Option over the balance range.
