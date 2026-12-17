@@ -144,6 +144,7 @@ fn scalar_with_policy(
         generate_routed
     };
     let generation = generate(
+        crate::generation_context::generation_context!(),
         &package,
         &admitted,
         &positions,
@@ -175,7 +176,6 @@ fn scalar_with_policy(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings_with_wall_clock(wall_clock),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),

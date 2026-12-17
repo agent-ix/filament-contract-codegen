@@ -3,12 +3,18 @@
 
 use std::{fs, io, path::Path};
 
+use filament_codegen_kani_gen::kani::{
+    generate::{checked_rule::CheckedRuleHarness, outcome::KaniObligationOutcome},
+    identity::InvariantPreservationOperation,
+};
 use filament_codegen_user_source::{
     create_confined_launcher, SnapshotDigest, SnapshotError, UserProofBoundaryError,
     UserSourceSnapshot,
 };
 use filament_exact::Cancel;
 use ix_trace_rs::implements;
+
+use crate::kani::classify::{KaniInconclusiveReason, KaniRunOutcome};
 
 use super::{
     execute::{
@@ -19,8 +25,14 @@ use super::{
     tool::KaniInstallation,
 };
 
-/// Cargo dependency name that generated Rust uses as an absolute extern-prelude path.
-pub const USER_CRATE_ALIAS: &str = "filament_user_crate";
+pub use filament_codegen_kani_gen::kani::abi::USER_CRATE_ALIAS;
+
+mod invariant_replay;
+use invariant_replay::RetainedPreservationFailure;
+pub use invariant_replay::{
+    prepare_kani_invariant_playback, KaniInvariantReplayError, KaniPreservationInputValue,
+    KaniPreservationNamedInput, PreparedInvariantPlayback,
+};
 
 /// Inputs to a proof of a user library using an already generated harness.
 pub struct KaniUserProofRequest<'a> {
@@ -60,6 +72,139 @@ pub enum KaniUserProofError {
     /// The existing bounded Kani runner refused the proof.
     #[error(transparent)]
     Execution(#[from] KaniExecutionRefusal),
+    /// The generated item at the selected position has no preservation proof.
+    #[error("generated item {item_index} has no invariant preservation harnesses")]
+    InvariantItem { item_index: usize },
+    /// One of the selected invariant's operation proofs could not be executed.
+    #[error("could not prove invariant preservation for operation {operation}: {source}")]
+    InvariantOperation {
+        /// The operation whose proof did not run.
+        operation: String,
+        /// The ordinary user-proof failure.
+        source: Box<KaniUserProofError>,
+    },
+}
+
+/// Run the complete preservation obligation retained at one generated request index.
+pub struct KaniInvariantProofRequest<'a> {
+    /// Negotiated items and their original harnesses.
+    pub generated: &'a KaniObligationOutcome,
+    /// Request index of the retained invariant item.
+    pub item_index: usize,
+    /// Cargo.toml of the user's library package.
+    pub manifest_path: &'a Path,
+    /// The bounded Kani installation to invoke.
+    pub installation: &'a KaniInstallation,
+    /// Caller-owned cancellation signal shared by all operations.
+    pub cancel: &'a Cancel,
+    /// The caller's known home directory for existing diagnostic redaction.
+    pub home_directory: Option<&'a Path>,
+}
+
+/// Evidence for one operation within a retained invariant proof.
+#[derive(Debug)]
+pub struct KaniInvariantOperationEvidence {
+    /// Identity of the operation that ran.
+    pub operation: InvariantPreservationOperation,
+    /// Bounded execution and snapshot for that operation.
+    pub proof: KaniUserProofEvidence,
+}
+
+/// Settlement of one invariant item across its complete, ordered operation set.
+#[derive(Debug)]
+pub struct KaniInvariantProofEvidence {
+    /// Verified only when every operation was verified.
+    pub outcome: KaniRunOutcome,
+    /// Operation responsible for an item refusal or refutation, if any.
+    pub operation: Option<InvariantPreservationOperation>,
+    /// The operations that ran, in checked model order.
+    pub operations: Vec<KaniInvariantOperationEvidence>,
+    retained_failure: Option<RetainedPreservationFailure>,
+    user_source: UserSourceSnapshot,
+}
+
+/// Prove one retained invariant item using the same staged user snapshot for every operation.
+pub fn execute_kani_invariant_proof(
+    request: &KaniInvariantProofRequest<'_>,
+) -> Result<KaniInvariantProofEvidence, KaniUserProofError> {
+    let item_error = || KaniUserProofError::InvariantItem {
+        item_index: request.item_index,
+    };
+    let Some(CheckedRuleHarness::Invariant(harnesses)) =
+        request.generated.checked_rule_harness(request.item_index)
+    else {
+        return Err(item_error());
+    };
+    let Some(first) = harnesses.first() else {
+        return Err(item_error());
+    };
+    if harnesses.iter().any(|harness| {
+        !harness.has_valid_provenance()
+            || harness.obligation != first.obligation
+            || harness.identity.preservation_operation.is_none()
+            || harness.preservation_link().is_none()
+    }) {
+        return Err(item_error());
+    }
+    let user = UserSourceSnapshot::capture(request.manifest_path)?;
+    let mut evidence = KaniInvariantProofEvidence {
+        outcome: KaniRunOutcome::Verified,
+        operation: None,
+        operations: Vec::with_capacity(harnesses.len()),
+        retained_failure: None,
+        user_source: user,
+    };
+    for harness in harnesses {
+        let operation = harness
+            .identity
+            .preservation_operation
+            .as_ref()
+            .ok_or_else(item_error)?;
+        let proof = execute_snapshot(
+            &KaniUserProofRequest {
+                manifest_path: request.manifest_path,
+                harness: harness.into(),
+                installation: request.installation,
+                cancel: request.cancel,
+                home_directory: request.home_directory,
+            },
+            &evidence.user_source,
+            execute_kani_obligation_library,
+        )
+        .map_err(|source| KaniUserProofError::InvariantOperation {
+            operation: operation.name.clone(),
+            source: Box::new(source),
+        })?;
+        let outcome = &proof.execution.outcome;
+        if let KaniRunOutcome::Falsified { counterexample } = outcome {
+            evidence.retained_failure = Some(RetainedPreservationFailure {
+                item_index: request.item_index,
+                harness: harness.clone(),
+                playback: counterexample.clone(),
+            });
+        }
+        let stop = matches!(
+            outcome,
+            KaniRunOutcome::Falsified { .. } | KaniRunOutcome::Cancelled { .. }
+        );
+        if stop || (evidence.operation.is_none() && *outcome != KaniRunOutcome::Verified) {
+            evidence.operation = Some(operation.clone());
+            evidence.outcome = match outcome {
+                KaniRunOutcome::CoverUnsatisfied { .. } => KaniRunOutcome::Inconclusive {
+                    reason: KaniInconclusiveReason::VacuousProof,
+                },
+                outcome => outcome.clone(),
+            };
+        }
+        evidence.operations.push(KaniInvariantOperationEvidence {
+            operation: operation.clone(),
+            proof,
+        });
+        if stop {
+            break;
+        }
+    }
+    Ok(evidence)
 }
 
 /// Prove a generated harness from a private package with a dependency on the copied user library.
@@ -80,8 +225,18 @@ fn execute_with(
     ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal>,
 ) -> Result<KaniUserProofEvidence, KaniUserProofError> {
     let user = UserSourceSnapshot::capture(request.manifest_path)?;
+    execute_snapshot(request, &user, execute)
+}
+
+fn execute_snapshot(
+    request: &KaniUserProofRequest<'_>,
+    user: &UserSourceSnapshot,
+    execute: impl FnOnce(
+        &KaniExecutionRequest<'_>,
+    ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal>,
+) -> Result<KaniUserProofEvidence, KaniUserProofError> {
     let proof = user.create_proof_tree()?;
-    prepare(proof.path(), &user, &request.harness.view().rust.contents)?;
+    prepare(proof.path(), user, &request.harness.view().rust.contents)?;
     let target = proof.path().join("target");
     fs::create_dir_all(&target)?;
     let launcher = create_confined_launcher(proof.path(), &target, &request.installation.launcher)?;

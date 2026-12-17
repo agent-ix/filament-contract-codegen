@@ -249,8 +249,8 @@ fn noncanonical_literal_admission_and_runtime_fallback_remain_distinct() {
 // arithmetic claim. Its result type is an existing checked integer range.
 fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResult, CheckedNodeId) {
     let (result, clause) = reader_variant("(self.balance + 1) > 1000", |wire| {
-        let frame = fsl_package::wire_id::WireGraph::of_package_value(wire)
-            .expect("original holding rows");
+        let frame =
+            fsl_package::wire_id::WireGraph::of_package_value(wire).expect("original holding rows");
         let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
         let bound_position = nodes
             .iter()
@@ -322,14 +322,17 @@ fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() 
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: std::slice::from_ref(&item),
-        subject_path: "crate::request::unrelated",
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,

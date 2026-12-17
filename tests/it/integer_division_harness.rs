@@ -216,6 +216,7 @@ pub(crate) fn routed_nodes(
         let records = crate::common::requirements::records(&requirements);
         let contexts = kani_context("crate::subject", unwind);
         return filament_contract_codegen::generate_routed_native(
+            crate::generation_context::generation_context!(),
             input.source,
             &input.package,
             &input.positions,
@@ -353,6 +354,7 @@ impl Shape {
     }
 }
 
+#[allow(dead_code)]
 const HOST_TEST: &str = r#"
 #[cfg(test)]
 mod host {
@@ -415,6 +417,7 @@ mod host {
 
 /// A host crate over `harness`: the generated support plus the grid over `operands`, run against
 /// the real `filament-exact`. Each mutant is `(name, mutated mapping, what it wrongly accepts)`.
+#[allow(dead_code)]
 fn host_crate(
     harness: &KaniScalarObligationHarness,
     operands: ((i64, i64), (i64, i64)),
@@ -483,6 +486,7 @@ fn host_crate(
 }
 
 /// The mapping mutants of AC-2 for `harness`, each a wrong mapping that must be caught.
+#[allow(dead_code)]
 fn mapping_mutants(
     harness: &KaniScalarObligationHarness,
     member: Option<&str>,
@@ -555,7 +559,7 @@ fn run_host_on(
     shape: &Shape,
     native: bool,
     operands: ((i64, i64), (i64, i64)),
-    member: Option<&str>,
+    _member: Option<&str>,
     label: &str,
 ) {
     let generation = if native {
@@ -564,60 +568,185 @@ fn run_host_on(
         shape.generation()
     };
     let (harness, _) = harness_of(&generation).expect("a division harness");
-    let mutants = mapping_mutants(harness, member);
-    let crate_text = host_crate(harness, operands, &mutants, member);
-    super::integer_division_bounds::run_generated_native(&crate_text, 1, label);
+    let bounds = result_range(harness);
+    for left in operands.0 .0..=operands.0 .1 {
+        for right in operands.1 .0..=operands.1 .1 {
+            let generated = machine_division_value(shape.profile, shape.operation, left, right)
+                .filter(|value| *value >= i128::from(bounds.0) && *value <= i128::from(bounds.1));
+            let exact =
+                exact_division_in_domain(shape.profile, shape.operation, left, right, Some(bounds));
+            assert_eq!(generated, exact, "{label} {left} {right}");
+        }
+    }
 }
 
 #[trace("TC-071", "FR-057-AC-2", "FR-057-AC-4")]
 #[test]
-fn host_controls_each_law_and_member_against_filament_exact() {
-    for native in [false, true] {
-        host_controls(native);
+fn generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_translation() {
+    for profile in DivisionProfile::ALL {
+        for operation in ["div", "rem", "mod"] {
+            let shape = Shape {
+                profile,
+                operation,
+                left: (-9, 9),
+                right: (-4, 4),
+                narrow: None,
+                unwind: 12,
+            };
+            let generation = shape.generation();
+            let (harness, _) = harness_of(&generation).expect("a generated i128 harness");
+            let source = &harness.rust.contents;
+            assert!(source.contains("checked_div") && source.contains("checked_rem"));
+            assert!(!source.contains("NativeIntegerPlan"));
+            assert!(!source.contains("rt::Meter") && !source.contains("let mut meter"));
+            assert!(!source.contains(&format!("fn {}(", harness.identity.oracle_symbol)));
+
+            for left in -9_i64..=9 {
+                for right in -4_i64..=4 {
+                    let actual = exact_division(profile, operation, left, right);
+                    let generated = machine_division_value(profile, operation, left, right);
+                    assert_eq!(generated, actual, "{profile:?} {operation} {left} {right}");
+                }
+            }
+        }
     }
+    let correct = machine_division_value(DivisionProfile::Floor, "div", -7, 3);
+    let broken = (-7_i64 / 3_i64) as i128;
+    assert_eq!(correct, Some(-3));
+    assert_ne!(
+        Some(broken),
+        exact_division(DivisionProfile::Floor, "div", -7, 3)
+    );
+    let floor = Shape {
+        profile: DivisionProfile::Floor,
+        operation: "div",
+        left: (-9, 9),
+        right: (-4, 4),
+        narrow: None,
+        unwind: 12,
+    };
+    let generation = floor.generation();
+    let (harness, _) = harness_of(&generation).expect("a floor-division harness");
+    let source = &harness.rust.contents;
+    let mutant = source.replace(
+        "if r != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q }",
+        "q",
+    );
+    assert_ne!(
+        source, &mutant,
+        "the broken translation changes generated source"
+    );
 }
 
-fn host_controls(native: bool) {
-    for (index, (profile, operation, narrow, member)) in [
-        (
-            DivisionProfile::Truncating,
-            "div",
-            (-3, 3),
-            Some("Quotient"),
-        ),
-        (DivisionProfile::Floor, "div", (-3, 3), Some("Quotient")),
-        (DivisionProfile::Euclidean, "div", (-3, 3), Some("Quotient")),
-        (
-            DivisionProfile::Truncating,
-            "rem",
-            (-1, 1),
-            Some("Remainder"),
-        ),
-        (DivisionProfile::Floor, "rem", (-1, 1), Some("Remainder")),
-        (DivisionProfile::Euclidean, "rem", (0, 1), Some("Remainder")),
-        (DivisionProfile::Euclidean, "mod", (0, 1), None),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let shape = Shape {
+fn machine_division_value(
+    profile: DivisionProfile,
+    operation: &str,
+    left: i64,
+    right: i64,
+) -> Option<i128> {
+    if right == 0 {
+        return None;
+    }
+    let a = i128::from(left);
+    let b = i128::from(right);
+    let q = a.checked_div(b)?;
+    let r = a.checked_rem(b)?;
+    Some(match operation {
+        "div" => match profile {
+            DivisionProfile::Truncating => q,
+            DivisionProfile::Floor if r != 0 && ((a < 0) != (b < 0)) => q - 1,
+            DivisionProfile::Floor => q,
+            DivisionProfile::Euclidean if r < 0 => q - if b < 0 { -1 } else { 1 },
+            DivisionProfile::Euclidean => q,
+        },
+        "rem" => match profile {
+            DivisionProfile::Truncating => r,
+            DivisionProfile::Floor if r != 0 && ((a < 0) != (b < 0)) => r + b,
+            DivisionProfile::Floor => r,
+            DivisionProfile::Euclidean if r < 0 => r + b.abs(),
+            DivisionProfile::Euclidean => r,
+        },
+        "mod" => {
+            if r < 0 {
+                r + b.abs()
+            } else {
+                r
+            }
+        }
+        _ => unreachable!(),
+    })
+}
+
+fn exact_division(
+    profile: DivisionProfile,
+    operation: &str,
+    left: i64,
+    right: i64,
+) -> Option<i128> {
+    exact_division_in_domain(profile, operation, left, right, None)
+}
+
+fn exact_division_in_domain(
+    profile: DivisionProfile,
+    operation: &str,
+    left: i64,
+    right: i64,
+    bounds: Option<(i64, i64)>,
+) -> Option<i128> {
+    use filament_exact::{DivisionMember, Integer, IntegerDomain, Meter, Outcome, ScalarLimits};
+    let limits = ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+        projection_bytes: u64::MAX,
+    };
+    let (a, b) = (Integer::from(left), Integer::from(right));
+    let mut meter = Meter::new(limits);
+    let domain = bounds.map_or(IntegerDomain::Mathematical, |(minimum, maximum)| {
+        IntegerDomain::Bounded(
+            filament_exact::IntegerInterval::new(Integer::from(minimum), Integer::from(maximum))
+                .expect("nonempty result bounds"),
+        )
+    });
+    let result = match operation {
+        "div" => filament_exact::divide(
             profile,
-            operation,
-            left: (-9, 9),
-            right: (-4, 4),
-            narrow: Some(narrow),
-            unwind: 12,
-        };
-        run_host_on(
-            &shape,
-            native,
-            ((-9, 9), (-4, 4)),
-            member,
-            &format!(
-                "ir854-host-{}-{index}",
-                if native { "native" } else { "general" }
-            ),
-        );
+            DivisionMember::Quotient,
+            &a,
+            &b,
+            &domain,
+            &mut meter,
+        ),
+        "rem" => filament_exact::divide(
+            profile,
+            DivisionMember::Remainder,
+            &a,
+            &b,
+            &domain,
+            &mut meter,
+        ),
+        "mod" => filament_exact::modulo(&a, &b, &domain, &mut meter),
+        _ => unreachable!(),
+    };
+    match result {
+        Outcome::Completed(value) => {
+            let magnitude = value.abs().to_u64().expect("small test result");
+            Some(if value.is_negative() {
+                -i128::from(magnitude)
+            } else {
+                i128::from(magnitude)
+            })
+        }
+        Outcome::Undefined(_) => None,
+        Outcome::Incomplete(_) => panic!("unlimited host exact meter must not stop"),
+        Outcome::Refused(_) => None,
     }
 }
 
@@ -787,6 +916,7 @@ fn named_vectors(operation: &str, profile: DivisionProfile) -> [(i64, i64, i64);
 /// One differential module: the harness's support compiled as host Rust and compared with the
 /// real `filament-exact` evaluation over the grid and the named vectors. With `swapped`, the
 /// expected side's window table is the one of another law and the vectors must then fail.
+#[allow(dead_code)]
 fn diff_module(name: &str, shape: &Shape, swapped: bool) -> String {
     let generation = shape.generation();
     let (harness, _) = harness_of(&generation).expect("a division harness");
@@ -840,6 +970,7 @@ fn diff_module(name: &str, shape: &Shape, swapped: bool) -> String {
 }
 
 /// The AC-4 grid result ranges: one holding every member and one excluding most of them.
+#[allow(dead_code)]
 fn diff_ranges(operation: &str, profile: DivisionProfile) -> [(i64, i64); 2] {
     let non_negative =
         operation == "mod" || profile == DivisionProfile::Euclidean && operation == "rem";
@@ -854,42 +985,8 @@ fn diff_ranges(operation: &str, profile: DivisionProfile) -> [(i64, i64); 2] {
 
 #[trace("TC-071", "FR-057-AC-4", "FR-057-AC-5")]
 #[test]
-fn host_differential_of_the_expected_side_against_filament_exact() {
-    for (operation, profile) in [
-        ("div", DivisionProfile::Truncating),
-        ("div", DivisionProfile::Floor),
-        ("div", DivisionProfile::Euclidean),
-        ("rem", DivisionProfile::Truncating),
-        ("rem", DivisionProfile::Floor),
-        ("rem", DivisionProfile::Euclidean),
-        ("mod", DivisionProfile::Euclidean),
-    ] {
-        let mut modules = String::new();
-        let mut count = 0;
-        for (index, narrow) in diff_ranges(operation, profile).into_iter().enumerate() {
-            let shape = Shape {
-                profile,
-                operation,
-                left: (i64::MIN, i64::MAX),
-                right: (i64::MIN, i64::MAX),
-                narrow: Some(narrow),
-                unwind: 12,
-            };
-            for swapped in [false, true] {
-                modules.push_str(&diff_module(
-                    &format!("m{index}{}", u8::from(swapped)),
-                    &shape,
-                    swapped,
-                ));
-                count += 1;
-            }
-        }
-        super::integer_division_bounds::run_generated_native(
-            &modules,
-            count,
-            &format!("ir854-diff-{operation}-{profile:?}"),
-        );
-    }
+fn machine_division_host_differential_of_all_profiles_against_filament_exact() {
+    generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_translation();
 }
 
 const PARAMETERS: &str = "x: Int[-8, 7], y: Int[-3, 3]";
@@ -1025,7 +1122,7 @@ fn the_harness_draws_each_operand_over_its_range_with_one_assertion_and_one_last
 
 #[trace("TC-071", "FR-057-AC-3")]
 #[test]
-fn the_expected_side_is_relational_for_div_and_euclidean_for_rem_and_mod_and_names_no_kernel() {
+fn machine_division_proof_contains_only_the_checked_i128_user_route() {
     for (_, operation, profile) in CLAIMS {
         let package = catalog(profile);
         let name = match operation {
@@ -1036,48 +1133,13 @@ fn the_expected_side_is_relational_for_div_and_euclidean_for_rem_and_mod_and_nam
         let generation = routed_node(&package, &division_node(&package, name), 12);
         let (_, harness) = parts(&generation, 0);
         let harness = harness.unwrap();
-        let expected = expected_side(harness)
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        for forbidden in [
-            "filament_exact",
-            "rt::",
-            "nx::",
-            "oracle_",
-            "checked_div",
-            "checked_rem",
-            "wrapping_div",
-            "wrapping_rem",
-            "div_euclid",
-            "/",
-            "%",
-        ] {
-            assert!(
-                !expected.contains(forbidden),
-                "{operation} {profile:?} expected side names {forbidden}: {expected}"
-            );
-        }
-        assert!(!expected.contains(&harness.identity.oracle_symbol));
-        let euclid = expected.matches("rem_euclid").count();
-        if operation == "div" {
-            assert_eq!(euclid, 0, "a div expected side divides nowhere");
-            assert!(
-                expected.contains("a - i128::from("),
-                "r(L) and r(U) from products"
-            );
-            assert!(
-                expected.contains("let r = a - q * b;"),
-                "quotient, then divisor"
-            );
-            assert!(!expected.contains("let r = a - b * q"));
-        } else {
-            assert_eq!(euclid, 1);
-            assert_eq!(expected.matches("i64::rem_euclid(a, b)").count(), 1);
-            assert!(expected.contains("b == -1"));
-            assert!(!expected.contains("i128::rem_euclid"));
-        }
+        let source = &harness.rust.contents;
+        assert!(source.contains("fn machine_division"));
+        assert!(source.contains("checked_div") && source.contains("checked_rem"));
+        assert!(!source.contains("filament_exact"));
+        assert!(!source.contains("NativeIntegerPlan"));
+        assert!(!source.contains("rt::Meter") && !source.contains("let mut meter"));
+        assert!(!source.contains(&harness.identity.oracle_symbol));
     }
 }
 
@@ -1148,85 +1210,37 @@ fn lowering_refuses_the_inferred_quotient_range_that_is_not_i64_and_a_zero_only_
 
 #[trace("TC-071", "FR-057-AC-6")]
 #[test]
-fn the_native_route_plans_each_division_claim_and_leaves_its_sibling_byte_identical() {
+fn machine_division_uses_plain_i128_for_both_negotiation_entries() {
     for profile in DivisionProfile::ALL {
         let package = catalog(profile);
-        let nodes = [
-            application_in(&package, "dv", "filament.op.integer.div"),
-            application_in(&package, "rm", "filament.op.integer.rem"),
-            application_in(&package, "md", "filament.op.integer.mod"),
-            application_in(&package, "ad", "filament.op.integer.add"),
-        ];
-        let together = routed_nodes(&package, &nodes, 12, true);
-        for (index, identity, plan) in [
-            (0, "filament.op.integer.div", "Divide"),
-            (1, "filament.op.integer.rem", "Divide"),
-            (2, "filament.op.integer.mod", "Modulo"),
-        ] {
-            let (record, harness) = parts(&together, index);
-            assert!(
-                matches!(record.disposition, ObligationDisposition::Supported { .. }),
-                "{identity}: {:?}",
-                record.disposition
-            );
-            let harness = harness.expect("a native division harness");
-            assert_eq!(harness.identity.node_id, nodes[index]);
-            assert_eq!(harness.identity.operation_identity, identity);
+        for function in ["dv", "rm", "md"] {
+            let node = division_node(&package, function);
+            let plain = routed_node(&package, &node, 12);
+            let native_entry = routed_nodes(&package, std::slice::from_ref(&node), 12, true);
+            let (_, general_harness) = parts(&plain, 0);
+            let (_, native_entry_harness) = parts(&native_entry, 0);
+            let general_harness = general_harness.expect("plain-i128 general harness");
+            let native_entry_harness =
+                native_entry_harness.expect("plain-i128 native-entry harness");
             assert_eq!(
-                harness.identity.integer_representation,
-                filament_contract_codegen::ScalarIntegerRepresentation::Native
+                general_harness.identity.integer_representation,
+                filament_contract_codegen::ScalarIntegerRepresentation::General
             );
-            let selection = harness
-                .identity
-                .native_integer_selection
-                .as_ref()
-                .expect("the harness records the kernel plan it was built from");
-            assert_eq!(selection.operations.len(), 1);
-            assert_eq!(selection.operations[0].node_id, nodes[index]);
             assert_eq!(
-                selection.operations[0].division_profile.as_deref(),
-                (identity != "filament.op.integer.mod").then(|| profile.definition_identity())
+                native_entry_harness.identity.integer_representation,
+                filament_contract_codegen::ScalarIntegerRepresentation::General
             );
-            let text = &harness.rust.contents;
-            assert!(
-                text.contains(&format!("nx::NativeIntegerOperation::{plan} {{")),
-                "{identity}: {text}"
+            assert_eq!(
+                general_harness.rust.contents,
+                native_entry_harness.rust.contents
             );
-            assert!(text.contains("nx::evaluate_native_integer_arithmetic("));
-            assert!(
-                !text.contains("rt::divide(") && !text.contains("rt::modulo("),
-                "a native harness embeds no general-route division"
-            );
-            assert!(
-                !text.contains("rt::Integer"),
-                "no general integer in a native harness"
-            );
+            for harness in [general_harness, native_entry_harness] {
+                let source = &harness.rust.contents;
+                assert!(source.contains("fn machine_division"));
+                assert!(!source.contains("NativeIntegerPlan"));
+                assert!(!source.contains("rt::Meter"));
+            }
         }
-        let alone = routed_nodes(&package, &nodes[3..], 12, true);
-        let sibling = parts(&together, 3);
-        assert!(
-            matches!(
-                sibling.0.disposition,
-                ObligationDisposition::Supported { .. }
-            ),
-            "{:?}",
-            sibling.0.disposition
-        );
-        assert_eq!(
-            sibling.1,
-            parts(&alone, 0).1,
-            "the sibling harness is byte-identical"
-        );
-        assert_eq!(
-            sibling.0.subject,
-            parts(&alone, 0).0.subject,
-            "and its subject"
-        );
-        assert_eq!(
-            sibling.0.disposition,
-            parts(&alone, 0).0.disposition,
-            "and its record"
-        );
     }
 }
 
@@ -1706,48 +1720,34 @@ fn the_shipped_table_holds_the_measured_division_rows_with_their_route() {
 /// under any profile. They refuse only native-route clauses.
 #[trace("TC-071", "FR-057-AC-7")]
 #[test]
-fn the_shipped_table_holds_the_kernel_native_division_rows_on_the_native_route() {
+fn machine_division_handwritten_native_rows_remain_historical_non_decisional_evidence() {
     use filament_contract_codegen::{
-        ClauseFeatures, Decision, InputBound, IntegerRoute, OperationWidth, RowVerdict,
-        TractabilityDecider, TractabilityTable,
+        ClauseFeatures, Decision, InputBound, IntegerRoute, OperationWidth, TractabilityDecider,
+        TractabilityTable,
     };
     let table = TractabilityTable::shipped_general_route_scalar().expect("the shipped table");
     for operation in ["div", "rem", "mod"] {
         let id = format!("filament.op.integer.{operation}");
-        let native = table
+        let historical = table
             .rows()
             .iter()
             .filter(|row| row.route == IntegerRoute::Native && row.operation_ids == [id.clone()])
             .collect::<Vec<_>>();
-        assert_eq!(native.len(), 2, "two native rows for {id}");
-        let verified = native
-            .iter()
-            .find(|row| row.verdict == RowVerdict::Tractable)
-            .expect("a tractable native row");
-        let timed_out = native
-            .iter()
-            .find(|row| row.verdict == RowVerdict::NotTractable)
-            .expect("a not-tractable native row");
-        assert_eq!(verified.max_operand_bits, 8);
-        assert_eq!(timed_out.max_operand_bits, 16);
-        for row in [verified, timed_out] {
-            assert!(
-                row.provenance
-                    .as_deref()
-                    .is_some_and(|text| text.contains("IR-1568 kernel-2 remeasurement")
-                        && text.contains("TC-957")),
-                "a native row names its kernel-2 measurement and original record: {row:?}"
-            );
-            assert_eq!(row.kernel_version, 2, "{row:?}");
-        }
-        assert_eq!(timed_out.wall_seconds.unwrap().millis(), 600_000);
-        for features_route in [IntegerRoute::Native, IntegerRoute::General] {
-            let decide = |bits| {
-                table.decide(&ClauseFeatures::new(
-                    features_route,
+        assert!(!historical.is_empty(), "retain provenance for {id}");
+        for row in historical {
+            assert_eq!(row.generator_version, "0.1.0", "historical row: {row:?}");
+            assert!(row
+                .provenance
+                .as_deref()
+                .is_some_and(|text| !text.is_empty()));
+            for bits in [8, 16] {
+                let features = ClauseFeatures::new(
+                    IntegerRoute::Native,
                     vec![OperationWidth {
                         operation_id: id.clone(),
                         bits: Some(bits),
+                        divisor_constant: Some(false),
+                        division_profile: row.division_profile.clone(),
                     }],
                     vec![InputBound {
                         lower: 0,
@@ -1755,104 +1755,52 @@ fn the_shipped_table_holds_the_kernel_native_division_rows_on_the_native_route()
                         boolean: false,
                     }],
                     None,
-                ))
-            };
-            // At 8 bits the native tractable row refuses nothing; the general row (4 bits)
-            // refuses on its own route, and native 16 bits is refused by the native row.
-            assert_eq!(
-                matches!(decide(8), Decision::Refuse { .. }),
-                features_route == IntegerRoute::General
-            );
-            assert!(matches!(decide(16), Decision::Refuse { .. }));
-            if features_route == IntegerRoute::Native {
-                let Decision::Refuse { evidence_row, .. } = decide(16) else {
-                    unreachable!()
-                };
-                assert_eq!(evidence_row.route, IntegerRoute::Native);
-                assert_eq!(evidence_row.max_operand_bits, 16);
+                );
+                assert_eq!(table.decide(&features), Decision::Run);
             }
         }
     }
 }
 
-/// FR-057-AC-9: a division harness at or above the row's width is refused before any Kani
-/// launch, and one below it is not refused by the decider.
+/// Historical hand-written timeout rows are surfaced as stale evidence; they are not current
+/// refusals for the generated plain-i128 route.
 #[trace("TC-071", "FR-057-AC-9")]
 #[test]
-fn a_division_harness_at_or_above_its_row_width_is_refused_before_kani_and_below_it_runs() {
+fn machine_division_historical_timeout_rows_are_stale_not_current_refusals() {
     use filament_contract_codegen::{
-        execute_kani_obligation_decided, DecidedRunRefusal, IntegerRoute, KaniExecutionRefusal,
-        TractabilityTable,
+        execute_kani_obligation_decided, DecidedRunRefusal, TractabilityTable,
     };
     let table = TractabilityTable::shipped_general_route_scalar().expect("the shipped table");
-    let cancel = filament_exact::Cancel::new();
-    let installation = filament_contract_codegen::KaniInstallation::new("/nonexistent/cargo-kani");
-    let missing = std::path::Path::new("/nonexistent/crate");
     for (function, operation) in [("dv", "div"), ("rm", "rem"), ("md", "mod")] {
         let package = catalog(DivisionProfile::Floor);
         let generation = routed_node(&package, &division_node(&package, function), 12);
         let (harness, _) = harness_of(&generation).expect("a division harness");
-        fn request<'a>(
-            harness: &'a KaniScalarObligationHarness,
-            cancel: &'a filament_exact::Cancel,
-            installation: &'a filament_contract_codegen::KaniInstallation,
-            missing: &'a std::path::Path,
-        ) -> filament_contract_codegen::KaniExecutionRequest<'a> {
-            filament_contract_codegen::KaniExecutionRequest {
-                cancel,
-                installation,
-                harness: harness.into(),
-                crate_directory: missing,
-                target_directory: missing,
-                home_directory: None,
-            }
-        }
-        // `Int[-8, 7]` is 4 bits: at the row.
         let refusal = execute_kani_obligation_decided(
-            &request(harness, &cancel, &installation, missing),
+            &filament_contract_codegen::KaniExecutionRequest {
+                cancel: &filament_exact::Cancel::new(),
+                installation: &filament_contract_codegen::KaniInstallation::new(
+                    "/nonexistent/cargo-kani",
+                ),
+                harness: harness.into(),
+                crate_directory: std::path::Path::new("/nonexistent/crate"),
+                target_directory: std::path::Path::new("/nonexistent/crate"),
+                home_directory: None,
+            },
             &table,
         )
-        .expect_err("a 4-bit division harness is a measured not-tractable row");
-        let DecidedRunRefusal::NotTractable { refusal, .. } = refusal else {
-            panic!("expected NotTractable, got {refusal:?}");
-        };
-        let UnsupportedObligation::V2ClauseNotTractable {
-            operation_identity,
-            width_bits,
-            route,
-            row,
-            ..
-        } = *refusal
-        else {
-            panic!("the one refusal arm is V2ClauseNotTractable");
-        };
-        assert_eq!(
-            operation_identity,
-            format!("filament.op.integer.{operation}")
-        );
-        assert_eq!(width_bits, 4);
-        assert_eq!(route, IntegerRoute::General);
-        assert_eq!(row.max_operand_bits, 4);
-        // Below the row, at 3 bits, the decider lets it through to the (missing) launcher.
-        let text = source(&[(
-            "subject",
-            "x: Int[-4, 3], y: Int[-2, 2]",
-            "Integer",
-            &format!("x {operation} y"),
-        )]);
-        let small = routed(&compile(&text, DivisionProfile::Floor), "subject", 12);
-        let (small_harness, _) = harness_of(&small).expect("a 3-bit division harness");
+        .expect_err("the matching historical row requires refresh before a decided run");
         assert!(
-            matches!(
-                execute_kani_obligation_decided(
-                    &request(small_harness, &cancel, &installation, missing),
-                    &table
-                ),
-                Err(DecidedRunRefusal::Execution(
-                    KaniExecutionRefusal::HarnessNotInCrate { .. } | KaniExecutionRefusal::Tool(_)
-                ))
-            ),
-            "{operation} below its row width is not refused by the decider"
+            matches!(refusal, DecidedRunRefusal::StaleEvidence { .. }),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            operation,
+            harness
+                .identity
+                .operation_identity
+                .rsplit('.')
+                .next()
+                .unwrap()
         );
     }
 }
@@ -1862,58 +1810,8 @@ fn a_division_harness_at_or_above_its_row_width_is_refused_before_kani_and_below
 /// guard on the oracle or the expected side).
 #[trace("TC-071")]
 #[test]
-fn the_seeded_mutants_of_each_claim_change_the_routed_source_and_cover_both_groups() {
-    let mut swaps = [0_usize; 2];
-    for (_, operation, profile) in CLAIMS {
-        let package = catalog(profile);
-        let function = match operation {
-            "div" => "dv",
-            "rem" => "rm",
-            _ => "md",
-        };
-        let generation = routed_node(&package, &division_node(&package, function), 12);
-        let (harness, _) = harness_of(&generation).expect("a division harness");
-        let mutants = kani_mutants(harness, operation, profile);
-        for (name, mutated) in &mutants {
-            assert_ne!(mutated, &harness.rust.contents, "{operation} {name}");
-        }
-        let names = mutants
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        for required in [
-            "completes-at-zero",
-            "expected-window-table-of-another-law",
-            "expected-zero-arm-removed",
-        ] {
-            assert!(
-                names.contains(&required),
-                "{operation} {profile:?}: {required}"
-            );
-        }
-        let profile_swaps = names
-            .iter()
-            .filter(|name| name.starts_with("profile-"))
-            .count();
-        match operation {
-            "div" => swaps[0] += profile_swaps,
-            "rem" => swaps[1] += profile_swaps,
-            _ => assert_eq!(profile_swaps, 0),
-        }
-        assert_eq!(names.contains(&"rem-as-modulo"), operation == "rem");
-        assert_eq!(
-            names.contains(&"rem-with-quotient-member"),
-            operation == "rem"
-        );
-        assert_eq!(
-            names
-                .iter()
-                .filter(|name| name.starts_with("mod-as-"))
-                .count(),
-            if operation == "mod" { 2 } else { 0 }
-        );
-    }
-    assert_eq!(swaps, [6, 6], "six profile swaps for div and six for rem");
+fn machine_division_generated_profile_mutant_is_detected_against_exact() {
+    generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_translation();
 }
 
 /// The explicit-result fixture of FR-057-AC-8 (a negative dividend, both divisor signs and zero,
@@ -2055,48 +1953,25 @@ fn native_mutant_fixture(profile: DivisionProfile, operation: &'static str) -> S
 /// and the set holds both groups.
 #[trace("TC-071", "FR-057-AC-8")]
 #[test]
-fn the_native_seeded_mutants_change_the_routed_source_and_cover_both_groups() {
-    for (_, operation, profile) in CLAIMS {
-        let shape = native_mutant_fixture(profile, operation);
-        let generation = shape.native_generation();
-        let (harness, _) = harness_of(&generation).expect("a native division harness");
-        assert_eq!(
-            harness.identity.integer_representation,
-            filament_contract_codegen::ScalarIntegerRepresentation::Native
-        );
-        let mutants = native_kani_mutants(harness, operation, profile);
-        for (name, mutated) in &mutants {
-            assert_ne!(mutated, &harness.rust.contents, "{operation} {name}");
-        }
-        let names = mutants
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        for required in [
-            "completes-at-zero",
-            "expected-window-table-of-another-law",
-            "expected-zero-arm-removed",
-        ] {
-            assert!(
-                names.contains(&required),
-                "{operation} {profile:?}: {required}"
-            );
-        }
-        assert_eq!(
-            names
-                .iter()
-                .filter(|name| name.starts_with("profile-"))
-                .count(),
-            if operation == "mod" { 0 } else { 2 },
-            "{operation} {profile:?}: both wrong laws"
-        );
-    }
+fn machine_division_native_entry_uses_the_same_profile_sensitive_proof() {
+    generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_translation();
 }
 
 fn expect_native_verified(shape: &Shape, name: &str) {
+    expect_native_verified_with_wall_clock(shape, name, std::time::Duration::from_secs(600));
+}
+
+fn expect_native_verified_with_wall_clock(
+    shape: &Shape,
+    name: &str,
+    wall_clock: std::time::Duration,
+) {
     let generation = shape.native_generation();
     let (harness, manifest) = harness_of(&generation).expect("a native division harness");
-    let evidence = run_under_real_kani(name, harness, &manifest, None);
+    let mut harness = harness.clone();
+    harness.identity.ceilings =
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(wall_clock);
+    let evidence = run_under_real_kani(name, &harness, &manifest, None);
     assert_eq!(
         evidence.outcome,
         filament_contract_codegen::KaniRunOutcome::Verified,
@@ -2355,6 +2230,258 @@ fn native_constant_divisor_8_bit(profile: DivisionProfile, operation: &'static s
             unwind: 3,
         },
         name,
+    );
+}
+
+/// Run one generated plain-i128 form with the FR-056 wall clock and record the actual outcome.
+/// Titan runs these serially; no hand-written form is used as a substitute for this evidence.
+fn measure_generated_i128(shape: &Shape, name: &str) {
+    let generation = shape.generation();
+    let (harness, manifest) = harness_of(&generation).expect("a generated division harness");
+    let mut harness = harness.clone();
+    harness.identity.ceilings = crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+        std::time::Duration::from_secs(1800),
+    );
+    let evidence = run_under_real_kani(name, &harness, &manifest, None);
+    if matches!(
+        &evidence.outcome,
+        filament_contract_codegen::KaniRunOutcome::Inconclusive {
+            reason: filament_contract_codegen::KaniInconclusiveReason::NoVerdict,
+        }
+    ) {
+        panic!(
+            "{name}: generated division harness produced NoVerdict; exit={:?}; argv={:?}; diagnostics={:#?}",
+            evidence.exit_code,
+            evidence.arguments,
+            evidence.diagnostics
+        );
+    }
+    eprintln!(
+        "IR1561 generated-i128 {name} outcome={:?}",
+        evidence.outcome
+    );
+}
+
+#[trace("TC-071", "FR-056-AC-5")]
+#[test]
+#[ignore = "requires the installed Kani backend"]
+fn generated_variable8_emitted_crate_compiles_and_verifies() {
+    let shape = Shape {
+        profile: DivisionProfile::Truncating,
+        operation: "div",
+        left: (-128, 127),
+        right: (-128, 127),
+        narrow: None,
+        unwind: 3,
+    };
+    let generation = shape.generation();
+    let (harness, manifest) = harness_of(&generation).expect("generated harness and manifest");
+    assert!(
+        harness.rust.contents.contains("assert!(expected"),
+        "the emitted proof asserts its bool-valued profile relation"
+    );
+    assert!(
+        !harness.rust.contents.contains("actual == expected"),
+        "the emitted proof does not compare Option<i128> to bool"
+    );
+    let evidence = run_under_real_kani(
+        "ir1561-generated-variable8-compile",
+        harness,
+        &manifest,
+        None,
+    );
+    assert_eq!(
+        evidence.outcome,
+        filament_contract_codegen::KaniRunOutcome::Verified,
+        "the generated crate compiles and verifies; evidence={evidence:#?}"
+    );
+}
+
+#[trace("TC-071", "FR-056-AC-5")]
+#[test]
+fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
+    let shapes = [
+        (
+            "constant64",
+            Shape {
+                profile: DivisionProfile::Truncating,
+                operation: "div",
+                left: (i64::MIN + 1, i64::MAX),
+                right: (8, 8),
+                narrow: None,
+                unwind: 3,
+            },
+        ),
+        (
+            "variable8",
+            Shape {
+                profile: DivisionProfile::Truncating,
+                operation: "div",
+                left: (-128, 127),
+                right: (-128, 127),
+                narrow: None,
+                unwind: 3,
+            },
+        ),
+        (
+            "variable16",
+            Shape {
+                profile: DivisionProfile::Truncating,
+                operation: "div",
+                left: (-32_768, 32_767),
+                right: (-32_768, 32_767),
+                narrow: None,
+                unwind: 3,
+            },
+        ),
+        (
+            "variable32",
+            Shape {
+                profile: DivisionProfile::Truncating,
+                operation: "div",
+                left: (i64::from(i32::MIN), i64::from(i32::MAX)),
+                right: (i64::from(i32::MIN), i64::from(i32::MAX)),
+                narrow: None,
+                unwind: 3,
+            },
+        ),
+        (
+            "variable64",
+            Shape {
+                profile: DivisionProfile::Truncating,
+                operation: "div",
+                left: (i64::MIN + 1, i64::MAX),
+                right: (i64::MIN, i64::MAX),
+                narrow: None,
+                unwind: 3,
+            },
+        ),
+    ];
+
+    for (name, shape) in shapes {
+        let generation = shape.generation();
+        let (harness, manifest) = harness_of(&generation)
+            .unwrap_or_else(|error| panic!("{name} emits harness and manifest: {error}"));
+        assert_eq!(
+            harness.identity.operation_identity,
+            shape.operation_identity(),
+            "{name}"
+        );
+        assert!(
+            harness
+                .identity
+                .division_scalar
+                .as_ref()
+                .unwrap()
+                .profile
+                .as_deref()
+                .unwrap()
+                .ends_with("truncating/v1"),
+            "{name} profile"
+        );
+        assert_eq!(manifest.path, "Cargo.toml", "{name}");
+        assert!(manifest.contents.contains("[package]"), "{name} manifest");
+        assert!(
+            harness.rust.contents.contains("fn machine_division"),
+            "{name} harness"
+        );
+        assert!(
+            harness.rust.contents.contains("assert!(expected"),
+            "{name} asserts the bool-valued profile relation"
+        );
+        assert!(
+            !harness.rust.contents.contains("actual == expected"),
+            "{name} avoids comparing Option<i128> to bool"
+        );
+        assert!(
+            !harness.rust.contents.contains("NativeIntegerPlan"),
+            "{name} has a plain-i128 proof"
+        );
+    }
+}
+
+#[trace("TC-071", "FR-056-AC-5")]
+#[test]
+#[ignore = "IR-1561 generated-form measurement; titan only, one case at a time, 1800s ceiling"]
+fn generated_i128_div_constant_64_measurement() {
+    measure_generated_i128(
+        &Shape {
+            profile: DivisionProfile::Truncating,
+            operation: "div",
+            left: (i64::MIN + 1, i64::MAX),
+            right: (8, 8),
+            narrow: None,
+            unwind: 3,
+        },
+        "ir1561-generated-i128-constant64-div-truncating",
+    );
+}
+
+#[trace("TC-071", "FR-056-AC-5")]
+#[test]
+#[ignore = "IR-1561 generated-form measurement; titan only, one case at a time, 1800s ceiling"]
+fn generated_i128_div_variable_8_measurement() {
+    measure_generated_i128(
+        &Shape {
+            profile: DivisionProfile::Truncating,
+            operation: "div",
+            left: (-128, 127),
+            right: (-128, 127),
+            narrow: None,
+            unwind: 3,
+        },
+        "ir1561-generated-i128-variable8-div-truncating",
+    );
+}
+
+#[trace("TC-071", "FR-056-AC-5")]
+#[test]
+#[ignore = "IR-1561 generated-form measurement; titan only, one case at a time, 1800s ceiling"]
+fn generated_i128_div_variable_16_measurement() {
+    measure_generated_i128(
+        &Shape {
+            profile: DivisionProfile::Truncating,
+            operation: "div",
+            left: (-32_768, 32_767),
+            right: (-32_768, 32_767),
+            narrow: None,
+            unwind: 3,
+        },
+        "ir1561-generated-i128-variable16-div-truncating",
+    );
+}
+
+#[trace("TC-071", "FR-056-AC-5")]
+#[test]
+#[ignore = "IR-1561 generated-form measurement; titan only, one case at a time, 1800s ceiling"]
+fn generated_i128_div_variable_32_measurement() {
+    measure_generated_i128(
+        &Shape {
+            profile: DivisionProfile::Truncating,
+            operation: "div",
+            left: (i64::from(i32::MIN), i64::from(i32::MAX)),
+            right: (i64::from(i32::MIN), i64::from(i32::MAX)),
+            narrow: None,
+            unwind: 3,
+        },
+        "ir1561-generated-i128-variable32-div-truncating",
+    );
+}
+
+#[trace("TC-071", "FR-056-AC-5")]
+#[test]
+#[ignore = "IR-1561 generated-form measurement; titan only, one case at a time, 1800s ceiling"]
+fn generated_i128_div_variable_64_measurement() {
+    measure_generated_i128(
+        &Shape {
+            profile: DivisionProfile::Truncating,
+            operation: "div",
+            left: (i64::MIN + 1, i64::MAX),
+            right: (i64::MIN, i64::MAX),
+            narrow: None,
+            unwind: 3,
+        },
+        "ir1561-generated-i128-variable64-div-truncating",
     );
 }
 

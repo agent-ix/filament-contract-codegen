@@ -36,6 +36,10 @@ mod kani_render_private;
 mod kani_graph_private;
 
 #[cfg(test)]
+#[path = "../tests/common/generation_context.rs"]
+mod generation_context;
+
+#[cfg(test)]
 #[path = "../tests/it/kani_graph_field_private.rs"]
 mod kani_graph_field_private;
 
@@ -548,12 +552,12 @@ pub use kani::terminal::{
     scalar_run_terminal_value, ReplaySettlement, ScalarSettlement, TerminalPairError,
 };
 pub use routed::capability::{
-    negotiate_backend_provider, negotiate_contract_package, negotiate_item,
-    project_contract_package_incomplete, project_contract_package_refusal, BackendId, BackendKind,
-    BackendProviderEnvelope, Candidates, ContractItemSettlement, ContractNegotiationError,
-    ContractPackageIncompleteProjection, ContractPackageRefusalProjection, EnvelopeRefusal,
-    ItemSettlement, KaniForm, RequestItem, RequestedKind, BACKEND_PROVIDER_CONTRACT,
-    CAPABILITY_VOCABULARY,
+    negotiate_backend_provider, negotiate_backend_provider_with_context,
+    negotiate_contract_package, negotiate_item, project_contract_package_incomplete,
+    project_contract_package_refusal, BackendId, BackendKind, BackendProviderEnvelope, Candidates,
+    ContractItemSettlement, ContractNegotiationError, ContractPackageIncompleteProjection,
+    ContractPackageRefusalProjection, EnvelopeRefusal, ItemSettlement, KaniForm, RequestItem,
+    RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
 };
 pub use routed::generate::{
     generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,
@@ -583,12 +587,18 @@ pub use crate::core::native_integer::{
 };
 pub use crate::core::source_map::{SourceProbe, SourceRegion};
 pub use crate::oracle::clause::{
-    derive_v2_clause_descriptor, derive_v2_clause_operation_widths, generate_v2_clause_claim_map,
+    derive_v2_clause_descriptor, derive_v2_clause_operation_features,
+    derive_v2_clause_operation_widths, generate_v2_clause_claim_map,
     generate_v2_clause_native_oracle, generate_v2_clause_oracle, interval_bits, ClauseOracleInput,
     ClauseOracleStateField, NativeClauseCapabilityReason, V2ClauseClaim, V2ClauseCoverageRegion,
     V2ClauseDescriptor, V2ClauseOracle, V2ClauseRefusal,
 };
 pub use core::canonical::DigestError;
+pub use kani::generate::checked_rule::{
+    CheckedClauseInputs, CheckedInvariantInputs, CheckedInvariantOperationLink, CheckedRuleHarness,
+    CheckedRuleInputs, CheckedRuleKind, CheckedRuleRecord, SelectedCheckedRule,
+};
+pub use kani::generate::context::GenerationContext;
 pub use kani::generate::frame::{
     generate_state_frame_obligations, StateFrameObligations, StateFrameRequest,
     StateFrameRoleIdentities, StateFrameRoleIdentitiesError,
@@ -599,36 +609,40 @@ pub use kani::generate::negotiate::{
 };
 pub use kani::generate::outcome::{
     BoundNotResolvedCause, CollectionUnsupportedReason, DerivedDomain, GraphAccessorRefusal,
-    GraphPopulationRefusal, GraphUnsupportedReason, InvalidObligationItem, KaniObligationError,
-    KaniObligationOutcome, KaniObligationRequest, ModelMemberRangeReason, ObligationDisposition,
-    ObligationItem, ObligationRecord, ObligationSubject, OptionNotLoweredReason, PathGuardRefusal,
+    GraphPopulationRefusal, GraphUnsupportedReason, InvalidObligationItem,
+    InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
+    KaniObligationRequest, ModelMemberRangeReason, ObligationDisposition, ObligationItem,
+    ObligationRecord, ObligationSubject, OptionNotLoweredReason, PathGuardRefusal,
     StateFrameLoweringRefusal, StateFrameRefusal, StateFrameRole, UnsupportedFrameEffect,
     UnsupportedObligation, V2ClauseControlReason, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
 };
+pub use kani::generate::rule_function::{OwnedRuleFunctionLink, RuleFunctionLink};
 pub use kani::identity::{
     CollectionElementIdentity, CollectionIfBranch, CollectionKindIdentity,
     CollectionObjectFieldIdentity, CollectionObligationIdentity,
     CollectionOperationConditionIdentity, CollectionOperationIdentity,
     CollectionOperationValueIdentity, CollectionPreconditionIdentity, CollectionPredicateIdentity,
-    EmbeddedOracle, GraphEdgeIdentity, GraphObligationIdentity, KaniCollectionObligationHarness,
-    KaniGraphObligationHarness, KaniObligationHarness, KaniObligationIdentity,
-    KaniScalarObligationHarness, KaniV2ClauseObligationHarness, ObligationBinding, ObligationKind,
-    ScalarGuardDomain, ScalarGuardInput, ScalarIntegerRepresentation, ScalarObligationArgument,
-    ScalarObligationIdentity, ScalarOriginalLimitsError, StateComparison, StateFieldDomain,
-    StateFrameHarness, StateFrameIdentity, StateFrameProperty, StateFrameRecordError,
-    StateFrameScope, StateUnrangedField, StateUnrangedReason, V2ClauseClaimField,
+    EmbeddedOracle, GraphEdgeIdentity, GraphObligationIdentity, InvariantPreservationOperation,
+    KaniCollectionObligationHarness, KaniGraphObligationHarness, KaniObligationHarness,
+    KaniObligationIdentity, KaniScalarObligationHarness, KaniV2ClauseObligationHarness,
+    ObligationBinding, ObligationKind, ScalarGuardDomain, ScalarGuardInput,
+    ScalarIntegerRepresentation, ScalarObligationArgument, ScalarObligationIdentity,
+    ScalarOriginalLimitsError, StateComparison, StateFieldDomain, StateFrameHarness,
+    StateFrameIdentity, StateFrameProperty, StateFrameRecordError, StateFrameScope,
+    StateUnrangedField, StateUnrangedReason, V2ClauseArgumentGroup, V2ClauseClaimField,
     V2ClauseElementDomain, V2ClauseObligationClaim, V2ClauseObligationIdentity,
-    V2ClauseObligationRecord, V2ClauseParameter, V2ClauseRead, V2ClauseSelection,
-    V2ClauseStateField,
+    V2ClauseObligationRecord, V2ClauseOptionLeaf, V2ClauseParameter, V2ClauseRead,
+    V2ClauseSelection, V2ClauseStateField,
 };
 pub use kani::output::playback::{
     parse_assertion_playback, select_counterexample, CounterexamplePlayback, Playback,
     PlaybackRefusal, PlaybackRefusalCode, WitnessDecodeLimits,
 };
 pub use kani::tractability::{
-    ClauseFeatures, Decision, GenerationOptions, InputBound, IntegerRoute, NotTractable,
-    OperationWidth, RowVerdict, StaleNotTractable, TractabilityDecider, TractabilityLoadError,
-    TractabilityRow, TractabilityTable, VerusProof, WallSeconds, GENERATOR_VERSION, KERNEL_VERSION,
+    ClauseFeatures, Decision, GenerationOptions, InputBound, IntegerDivisionProfile, IntegerRoute,
+    NotTractable, OperationWidth, RowVerdict, StaleNotTractable, TractabilityDecider,
+    TractabilityLoadError, TractabilityRow, TractabilityTable, VerusProof, WallSeconds,
+    GENERATOR_VERSION, KERNEL_VERSION,
 };
 pub use publication::publish::{write_bundle_atomic, PublishedBundleIdentity};
 pub use replay::composite::{
@@ -669,12 +683,12 @@ pub use replay::function::{
     SpineReplayError,
 };
 pub use replay::obligation::ObligationIdentityError;
+#[cfg(any(test, feature = "test-support"))]
+pub use replay::retained_frame::replay_retained_frame;
 pub use replay::retained_frame::{
     prepare_retained_frame, RetainedFrameMember, RetainedFrameReplayError,
     RetainedFrameReplayRequest,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use replay::retained_frame::replay_retained_frame;
 pub use replay::scalar::{
     decode_enum_falsification, decode_float_falsification, decode_scalar_falsification,
     EnumWitness, FloatWitness, SCALAR_PLAYBACK_BYTES,

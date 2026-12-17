@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The constrained method request and refusal vocabulary imports no family implementation.
+use crate::kani::generate::rule_function::RuleFunctionLink;
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use fsl_semantics::model::observation::SnapshotValue;
 use serde::Serialize;
@@ -20,8 +21,8 @@ pub struct ConstrainedOperationBinding<'a> {
     pub declaring_node: &'a CheckedNodeId,
     /// Effective operation name in the requested context.
     pub name: &'a str,
-    /// Typed Rust function receiving all state fields, then the declared binders.
-    pub subject_path: &'a str,
+    /// FSL binding export and directory of the user crate.
+    pub link: RuleFunctionLink<'a>,
 }
 
 /// One finite, source-backed method request; a constraint is not an obligation.
@@ -79,12 +80,26 @@ pub enum ConstrainedMethodRefusal {
     /// Missing, repeated or extra operation implementation binding.
     #[error("operation bindings disagree with the complete census")]
     OperationBindings,
+    /// One requested operation has no valid FSL/Rust implementation link.
+    #[error("{source}")]
+    RuleFunction {
+        /// The failing linkage step and the name of its element.
+        source: filament_codegen_rule_function::ResolveError,
+    },
     /// An initial field is missing, extra or outside its admitted domain.
     #[error("initial state is not the complete admitted object")]
     InitialState,
     /// The owner oracle cannot render the checked condition.
     #[error("checked owner condition is unsupported")]
     Condition,
+    /// An operation's applicable type invariants could not be checked.
+    #[error("type invariants could not be checked for operation {operation}")]
+    TypeInvariant {
+        /// Selected operation.
+        operation: String,
+        /// Original invariant or table read refusal.
+        reason: super::TypeInvariantRefusal,
+    },
     /// A Rust path, unwind or horizon is invalid.
     #[error("invalid method execution provision")]
     Provision,

@@ -34,7 +34,6 @@ use ix_trace_rs::trace;
 
 /// The message of the generated invariant assertion, as Kani prints it between two quote layers.
 const ASSERTION: &str = "\"the V2 invariant holds for every admitted state\"";
-const SUBJECT: &str = "crate::request::unrelated";
 
 /// A generated V2 clause harness over a FSL-emitted package.
 struct Fixture {
@@ -80,17 +79,20 @@ fn fixture_of(
     if let Some(identity) = identity {
         claims[0].obligation = identity.clone();
     }
-    let outcome = negotiate(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: &[ObligationItem::V2Clause {
-            package: &package,
-            clause: &node,
-            claim: &claims[0],
-            dependencies: None,
-        }],
-        subject_path: SUBJECT,
-        unwind: 4,
-    })
+    let outcome = negotiate(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &node,
+                claim: &claims[0],
+                link: None,
+                dependencies: None,
+            }],
+            unwind: 4,
+        },
+    )
     .expect("a well-formed request");
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
@@ -915,13 +917,17 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
     let (frame_package, frame_clause) = frame_twin.emitted_package("BalanceNeverDrops");
     let frames: StateFrameObligations =
         filament_contract_codegen::generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &StateFrameRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 package: &frame_package,
                 clause: &frame_clause,
-                state_path: "crate::subject::Account",
-                state_fields: &["balance", "audit"],
-                subject_path: "crate::subject::deposit_debiting_within_range",
+                link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                    &frame_package,
+                    &frame_clause,
+                    "deposit_debiting_within_range",
+                )
+                .as_link(),
                 unwind: 4,
             },
             crate::common::state_frame_identities::roles(),
@@ -1550,13 +1556,17 @@ fn tc_035_a_different_obligation_identity_is_refused_before_the_harness_members(
     let frame_twin = Twin::new();
     let (frame_package, frame_clause) = frame_twin.emitted_package("BalanceNeverDrops");
     let frames = filament_contract_codegen::generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             package: &frame_package,
             clause: &frame_clause,
-            state_path: "crate::subject::Account",
-            state_fields: &["balance", "audit"],
-            subject_path: "crate::subject::deposit_debiting_within_range",
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &frame_package,
+                &frame_clause,
+                "deposit_debiting_within_range",
+            )
+            .as_link(),
             unwind: 4,
         },
         crate::common::state_frame_identities::roles(),

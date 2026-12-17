@@ -59,14 +59,10 @@ use serde_json::json;
 /// time-heavy on these small obligations; this is a ceiling against a genuine hang, not a
 /// performance target.
 pub(crate) const REAL_KANI_TIMEOUT: Duration = Duration::from_secs(600);
-fn request<'a>(
-    items: &'a [ObligationItem<'a>],
-    subject_path: &'a str,
-) -> KaniObligationRequest<'a> {
+fn request<'a>(items: &'a [ObligationItem<'a>], _subject_path: &str) -> KaniObligationRequest<'a> {
     KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(REAL_KANI_TIMEOUT),
         items,
-        subject_path,
         unwind: 4,
     }
 }
@@ -120,8 +116,13 @@ pub(crate) fn guard_sources() -> Vec<(&'static str, String)> {
         claim_index: claim_index(&claim_map, &node),
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     }];
-    let (_, scalar_harnesses) =
-        emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+    let (_, scalar_harnesses) = emitted_scalar(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
+    );
     scalar_harnesses
         .into_iter()
         .map(|harness| ("scalar", harness.rust.contents))
@@ -358,7 +359,10 @@ pub(super) fn boolean_implies_scalars_from(
         wall_clock: Duration::from_secs(120),
     };
     requested.unwind = 3;
-    let (_, harnesses) = emitted_scalar(negotiate_kani_obligations(&requested).unwrap());
+    let (_, harnesses) = emitted_scalar(
+        negotiate_kani_obligations(crate::generation_context::generation_context!(), &requested)
+            .unwrap(),
+    );
     let oracle_crate = oracles
         .artifacts
         .iter()
@@ -608,10 +612,13 @@ fn scalar_records(
                 &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
         })
         .collect::<Vec<_>>();
-    negotiate_kani_obligations(&request(&items, "crate::subject"))
-        .unwrap()
-        .records()
-        .to_vec()
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request(&items, "crate::subject"),
+    )
+    .unwrap()
+    .records()
+    .to_vec()
 }
 
 // ---- default lane ------------------------------------------------------------
@@ -640,8 +647,13 @@ fn tc_025_symbolic_bounds_equal_ir_domains_and_every_option_is_identity() {
         claim_index: claim_index(&claim_map, &node_1001),
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     }];
-    let (records, scalar_harnesses) =
-        emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+    let (records, scalar_harnesses) = emitted_scalar(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
+    );
     assert!(matches!(
         records[0].disposition,
         ObligationDisposition::Supported { .. }
@@ -674,8 +686,14 @@ fn tc_025_symbolic_bounds_equal_ir_domains_and_every_option_is_identity() {
     witness.extend(["--concrete-playback".to_owned(), "print".to_owned()]);
     assert_eq!(identity.witness_options, witness);
     assert!(!scalar_harnesses[0].rust.contents.contains("kani::unwind"));
-    let repeated =
-        emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap()).1;
+    let repeated = emitted_scalar(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
+    )
+    .1;
     assert_eq!(repeated, scalar_harnesses);
     assert_eq!(
         identity
@@ -709,8 +727,13 @@ fn tc_047_bounded_addition_playback_derives_an_out_of_result_range_exact_value()
         claim_index: claim_index(&claim_map, &node_1001),
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     }];
-    let (_, scalar_harnesses) =
-        emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+    let (_, scalar_harnesses) = emitted_scalar(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
+    );
     let harness = &scalar_harnesses[0];
     // The fixture ranges are asserted before any witness is read.
     assert_eq!(
@@ -787,8 +810,13 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         claim_index: claim_index(&claim_map, &node_1001),
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     }];
-    let (_, scalar_harnesses) =
-        emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+    let (_, scalar_harnesses) = emitted_scalar(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
+    );
     let source = &scalar_harnesses[0].rust.contents;
     let graph = fsl_package::wire_id::WireGraph::new(
         scalar
@@ -921,8 +949,13 @@ fn tc_025_every_rendered_operation_states_its_own_native_relation() {
                 &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
         })
         .collect::<Vec<_>>();
-    let (_, harnesses) =
-        emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+    let (_, harnesses) = emitted_scalar(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
+    );
     for (identity, line) in EXACT {
         let rendered = harnesses
             .iter()
@@ -1058,10 +1091,13 @@ fn tc_025_scalar_source_lookup_preserves_multiple_occurrences_per_node() {
                 &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
         })
         .collect::<Vec<_>>();
-    let records = negotiate_kani_obligations(&request(&items, "crate::subject"))
-        .unwrap()
-        .records()
-        .to_vec();
+    let records = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request(&items, "crate::subject"),
+    )
+    .unwrap()
+    .records()
+    .to_vec();
     assert_eq!(records.len(), nodes.len());
     for (record, node_id) in records.iter().zip(&nodes) {
         let expected = admitted
@@ -1128,7 +1164,11 @@ fn tc_025_a_quantity_conversion_claim_is_unrendered_with_no_harness() {
         graph_harnesses,
         v2_clause_harnesses,
         constrained_harnesses,
-    } = negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap()
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request(&items, "crate::subject"),
+    )
+    .unwrap()
     else {
         panic!("a refused claim settles per item");
     };
@@ -1155,10 +1195,10 @@ fn tc_025_a_quantity_conversion_claim_is_unrendered_with_no_harness() {
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     };
     let (_, control_harnesses) = emitted_scalar(
-        negotiate_kani_obligations(&request(
-            std::slice::from_ref(&control_item),
-            "crate::subject",
-        ))
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(std::slice::from_ref(&control_item), "crate::subject"),
+        )
         .unwrap(),
     );
     assert_eq!(control_harnesses.len(), 1);
@@ -1238,7 +1278,11 @@ fn tc_025_a_present_node_with_an_unrecognized_kind_is_refused_rather_than_silent
         claim_index: claim_index(&claim_map, &node_id),
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     }];
-    let outcome = negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap();
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request(&items, "crate::subject"),
+    )
+    .unwrap();
     let KaniObligationOutcome::Emitted {
         records,
         scalar_harnesses,
@@ -1361,7 +1405,11 @@ fn tc_025_a_claim_naming_a_node_absent_from_the_graph_is_refused_not_silently_su
         claim_index: claim_index(&claim_map, &missing_node_id),
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     }];
-    let outcome = negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap();
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request(&items, "crate::subject"),
+    )
+    .unwrap();
     let KaniObligationOutcome::Rejected { records } = &outcome else {
         panic!(
             "a claim naming a node absent from the graph must not be silently supported: \
@@ -1438,8 +1486,13 @@ fn tc_025_every_confirmed_operation_is_rendered_or_honestly_refused() {
                 result_selection: &ContractDriverResultSelection::NotApplicable,
             })
             .collect::<Vec<_>>();
-        let (records, scalar_harnesses) =
-            emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+        let (records, scalar_harnesses) = emitted_scalar(
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &request(&items, "crate::subject"),
+            )
+            .unwrap(),
+        );
         assert_eq!(records.len(), generated.len());
         let expected_rendered = generated
             .iter()
@@ -1507,8 +1560,13 @@ fn admitted_integer_division_renders_its_division_harness() {
         claim_index: claim_index(&claim_map, &division.node_id),
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     }];
-    let (records, harnesses) =
-        emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+    let (records, harnesses) = emitted_scalar(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
+    );
     assert_eq!(records.len(), 1);
     assert!(matches!(
         records[0].disposition,
@@ -1581,8 +1639,13 @@ fn tc_025_a_caller_declared_operation_is_refused_with_no_harness() {
             result_selection:
                 &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
         }];
-        let (records, scalar_harnesses) =
-            emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+        let (records, scalar_harnesses) = emitted_scalar(
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &request(&items, "crate::subject"),
+            )
+            .unwrap(),
+        );
         assert!(scalar_harnesses.is_empty());
         match unsupported(&records[0]) {
             UnsupportedObligation::CallerDeclaredOperation {
@@ -1630,8 +1693,13 @@ fn tc_033_an_unsatisfiable_bound_precedes_the_guard_refusal() {
             result_selection:
                 &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
         }];
-        let (records, harnesses) =
-            emitted_scalar(negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap());
+        let (records, harnesses) = emitted_scalar(
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &request(&items, "crate::subject"),
+            )
+            .unwrap(),
+        );
         assert!(harnesses.is_empty());
         assert!(
             matches!(
@@ -1700,7 +1768,11 @@ fn tc_025_every_item_is_accounted_before_any_harness_is_exposed() {
             result_selection: &ContractDriverResultSelection::NotApplicable,
         },
     ];
-    let outcome = negotiate_kani_obligations(&request(&items, "crate::withdraw")).unwrap();
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request(&items, "crate::withdraw"),
+    )
+    .unwrap();
     let KaniObligationOutcome::Rejected { records } = &outcome else {
         panic!("an invalid item must reject the request: {outcome:?}");
     };
@@ -1770,7 +1842,11 @@ fn tc_025_every_item_is_accounted_before_any_harness_is_exposed() {
         claim_index: 0,
         result_selection: &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
     }];
-    let outcome = negotiate_kani_obligations(&request(&items, "crate::subject")).unwrap();
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request(&items, "crate::subject"),
+    )
+    .unwrap();
     assert_eq!(
         outcome.records()[0].disposition,
         ObligationDisposition::InvalidRequest {
@@ -1784,12 +1860,6 @@ fn tc_025_every_item_is_accounted_before_any_harness_is_exposed() {
             "crate::withdraw",
             4,
             KaniObligationError::EmptyRequest,
-        ),
-        (
-            &items[..],
-            "not a path",
-            4,
-            KaniObligationError::InvalidSubjectPath,
         ),
         (
             &items[..],
@@ -1808,13 +1878,19 @@ fn tc_025_every_item_is_accounted_before_any_harness_is_exposed() {
     ] {
         let mut value = request(items, subject);
         value.unwind = unwind;
-        assert_eq!(negotiate_kani_obligations(&value), Err(expected));
+        assert_eq!(
+            negotiate_kani_obligations(crate::generation_context::generation_context!(), &value),
+            Err(expected)
+        );
     }
 
     // The item ceiling is a request-level refusal too: nothing is accounted.
     let over_limit = vec![items[0]; MAX_OBLIGATION_ITEMS + 1];
     assert_eq!(
-        negotiate_kani_obligations(&request(&over_limit, "crate::withdraw")),
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&over_limit, "crate::withdraw")
+        ),
         Err(KaniObligationError::TooManyItems {
             count: MAX_OBLIGATION_ITEMS + 1
         })
@@ -2279,6 +2355,10 @@ fn native_scalar_increment_keeps_original_profile_and_checked_capacity() {
     );
     assert!(native.rust.contents.contains("nx::NativeIntegerPlan::new"));
     assert!(native
+        .rust
+        .contents
+        .contains("nx::evaluate_native_integer_non_division"));
+    assert!(!native
         .rust
         .contents
         .contains("nx::evaluate_native_integer_arithmetic"));

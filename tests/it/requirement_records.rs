@@ -85,12 +85,14 @@ fn direct_outcome_guarded(code: u32, guard: Option<u32>) -> KaniObligationOutcom
         claim_index: 0,
         result_selection: selection,
     }];
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: &items,
-        subject_path: "crate::subject",
-        unwind: 1,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &items,
+            unwind: 1,
+        },
+    )
     .expect("FR-015 accepts the request")
 }
 
@@ -356,6 +358,7 @@ impl Scenario {
     ) -> Result<RoutedGeneration, RoutedGenerationError> {
         let records = RequirementRecords::new(records);
         generate_routed(
+            crate::generation_context::generation_context!(),
             &self.checked,
             &self.package,
             &self.positions,
@@ -363,7 +366,6 @@ impl Scenario {
             &GenerationContexts {
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    subject_path: "crate::subject",
                     unwind: 1,
                     requirement_records: &records,
                 }),
@@ -928,6 +930,7 @@ fn not_applicable_items_with_records_are_refused() {
         }
         let records = RequirementRecords::new(records.clone());
         generate_routed(
+            crate::generation_context::generation_context!(),
             &scenario.checked,
             &package,
             &positions,
@@ -935,7 +938,6 @@ fn not_applicable_items_with_records_are_refused() {
             &GenerationContexts {
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    subject_path: "crate::subject",
                     unwind: 1,
                     requirement_records: &records,
                 }),
@@ -977,6 +979,7 @@ fn not_applicable_items_with_records_are_refused() {
         .with_scalar_selection(&package, ContractDriverResultSelection::NotApplicable);
     let records = RequirementRecords::new(records);
     let generation = generate_routed(
+        crate::generation_context::generation_context!(),
         &scenario.checked,
         &package,
         &[ContractRequestPosition::DriverItem {
@@ -987,7 +990,6 @@ fn not_applicable_items_with_records_are_refused() {
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 1,
                 requirement_records: &records,
             }),
@@ -1786,15 +1788,15 @@ fn a_guard_inside_the_closure_but_not_a_requested_root_is_not_lowered() {
         claim_index: 0,
         result_selection: selection,
     }];
-    let KaniObligationOutcome::Emitted { records, .. } =
-        negotiate_kani_obligations(&KaniObligationRequest {
+    let KaniObligationOutcome::Emitted { records, .. } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            subject_path: "crate::subject",
             unwind: 1,
-        })
-        .expect("FR-015 accepts the request")
-    else {
+        },
+    )
+    .expect("FR-015 accepts the request") else {
         panic!("the request is rejected");
     };
     let disposition = json(&records[0].disposition);
@@ -1874,6 +1876,7 @@ pub(crate) fn ac35_native_harness(
     );
     let records = RequirementRecords::new(scenario.records());
     let generation = filament_contract_codegen::generate_routed_native(
+        crate::generation_context::generation_context!(),
         &scenario.checked,
         &scenario.package,
         &scenario.positions,
@@ -1881,7 +1884,6 @@ pub(crate) fn ac35_native_harness(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),

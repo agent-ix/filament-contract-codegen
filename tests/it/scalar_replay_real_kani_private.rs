@@ -154,6 +154,7 @@ fn native_fixture() -> Fixture {
     .with_scalar_selection(&admitted, selection)
     .with_requirement(requirement);
     let generated = generate_routed_native(
+        crate::generation_context::generation_context!(),
         &checked,
         &admitted,
         &positions,
@@ -161,7 +162,6 @@ fn native_fixture() -> Fixture {
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings_with_wall_clock(Duration::from_secs(600)),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),

@@ -35,6 +35,7 @@ use crate::{
     core::requirement::{
         RequirementOccurrence, RequirementRecordMismatch, RequirementRecords, RoutedRequirement,
     },
+    kani::generate::context::GenerationContext,
     kani::generate::negotiate::{negotiate_kani_native_obligations, negotiate_kani_obligations},
     kani::generate::outcome::{
         InvalidObligationItem, KaniObligationError, KaniObligationOutcome, KaniObligationRequest,
@@ -141,8 +142,6 @@ impl RoutedGenerationItem {
 pub struct KaniGenerationContext<'a> {
     /// Resource ceilings recorded by every generated harness.
     pub ceilings: crate::kani::identity::ProofCeilings,
-    /// Rust path of the customer subject.
-    pub subject_path: &'a str,
     /// Loop unwind bound.
     pub unwind: u32,
     /// The checked package's requirement records, keyed by occurrence. An empty map states that
@@ -230,7 +229,6 @@ pub struct RoutedGeneration {
     origin_digest: Option<[u8; 32]>,
     /// Kani options supplied for this generation, retained to reject cache records from a
     /// different subject or execution bound even when a particular output does not embed them.
-    kani_subject_path: Option<String>,
     kani_unwind: Option<u32>,
     kani_ceilings: Option<crate::kani::identity::ProofCeilings>,
 }
@@ -303,7 +301,7 @@ impl Serialize for RoutedGeneration {
         state.serialize_field("rejected", &self.rejected)?;
         state.serialize_field("claimMap", &self.claim_map)?;
         state.serialize_field("oracleArtifacts", &self.oracle_artifacts)?;
-        state.serialize_field("kaniSubjectPath", &self.kani_subject_path)?;
+        state.serialize_field("kaniSubjectPath", &Option::<String>::None)?;
         state.serialize_field("kaniUnwind", &self.kani_unwind)?;
         state.serialize_field("kaniCeilings", &self.kani_ceilings)?;
         state.end()
@@ -713,13 +711,16 @@ struct ArmItemOutput {
 // Implements: FR-022
 #[implements("FR-022-AC-39")]
 pub fn generate_routed(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
     routed: &[RoutedGenerationItem],
     contexts: &GenerationContexts<'_>,
 ) -> Result<RoutedGeneration, RoutedGenerationError> {
-    generate_routed_with_integer_policy(source, package, positions, routed, contexts, false, None)
+    generate_routed_with_integer_policy(
+        generation, source, package, positions, routed, contexts, false, None,
+    )
 }
 
 /// Generate routed Kani scalar claims with the owner route's admitted context, so an enum
@@ -728,6 +729,7 @@ pub fn generate_routed(
 /// [`generate_routed_native`]) produces it.
 #[implements("FR-022-AC-39")]
 pub fn generate_routed_admitted(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -737,6 +739,7 @@ pub fn generate_routed_admitted(
     native: bool,
 ) -> Result<RoutedGeneration, RoutedGenerationError> {
     generate_routed_with_integer_policy(
+        generation,
         source,
         package,
         positions,
@@ -751,17 +754,21 @@ pub fn generate_routed_admitted(
 /// policy. Capacity ineligibility retains a typed unsupported disposition.
 #[implements("FR-022-AC-39")]
 pub fn generate_routed_native(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
     routed: &[RoutedGenerationItem],
     contexts: &GenerationContexts<'_>,
 ) -> Result<RoutedGeneration, RoutedGenerationError> {
-    generate_routed_with_integer_policy(source, package, positions, routed, contexts, true, None)
+    generate_routed_with_integer_policy(
+        generation, source, package, positions, routed, contexts, true, None,
+    )
 }
 
 #[implements("FR-022-AC-39")]
 fn generate_routed_with_integer_policy(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -893,6 +900,7 @@ fn generate_routed_with_integer_policy(
         let arm = match &kind {
             BackendKind::Kani => {
                 let (arm, kani_claim_map, kani_artifacts) = generate_kani(
+                    generation,
                     source,
                     package,
                     positions,
@@ -947,7 +955,6 @@ fn generate_routed_with_integer_policy(
         source: Some(package.wire().package.source.clone()),
         package_context: package_context_digest(package),
         origin_digest: None,
-        kani_subject_path: contexts.kani.map(|context| context.subject_path.to_owned()),
         kani_unwind: contexts.kani.map(|context| context.unwind),
         kani_ceilings: contexts.kani.map(|context| context.ceilings),
     };
@@ -1123,6 +1130,7 @@ fn refuse_inconsistent_routing(
 
 /// The Kani arm, and the claim map and oracle crate it derived: one `negotiate_kani_obligations` call over `group`, in ascending request index.
 fn generate_kani(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -1198,13 +1206,12 @@ fn generate_kani(
     let request = KaniObligationRequest {
         ceilings: context.ceilings,
         items: &items,
-        subject_path: context.subject_path,
         unwind: context.unwind,
     };
     let outcome = if native {
-        negotiate_kani_native_obligations(&request)
+        negotiate_kani_native_obligations(generation, &request)
     } else {
-        negotiate_kani_obligations(&request)
+        negotiate_kani_obligations(generation, &request)
     }
     .map_err(RoutedGenerationError::Kani)?;
 
@@ -1404,7 +1411,8 @@ fn route_records(
                 ObligationDisposition::Supported { harness_symbol } => {
                     harnesses.remove(harness_symbol)
                 }
-                ObligationDisposition::RequiresBound { .. }
+                ObligationDisposition::SupportedInvariant { .. }
+                | ObligationDisposition::RequiresBound { .. }
                 | ObligationDisposition::Unsupported { .. }
                 | ObligationDisposition::InvalidRequest { .. } => None,
             };
@@ -1491,6 +1499,7 @@ mod tests {
                 node_id: node_id(),
                 source_map: Vec::new(),
             },
+            checked_rule: None,
             disposition: ObligationDisposition::InvalidRequest {
                 reason: InvalidObligationItem::UnknownNode,
             },

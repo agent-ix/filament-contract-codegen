@@ -27,10 +27,8 @@ complete-V1 oracle without loss. Boolean and bounded-integer arguments retain th
 one-argument/one-binding order; the planned bounded-Rational row has two ordered bindings for
 one logical argument.
 
-The scalar V2 postcondition result is separate from those drawn arguments. Until IR-948
-implements the produced-result ABI below, the scalar V2 clause path refuses a postcondition
-whose admitted operation declares a result (IR-1289). The existing collection postcondition
-result path is outside that temporary scalar refusal.
+The scalar V2 postcondition result is separate from the drawn arguments. A scalar postcondition
+that calls user code needs the linked operation and receiver bindings from FSL.
 
 The ascending order, the binding to a parameter node id and declared domain, and lossless widening
 are what AD-016 arrow 5 and FSL ADR-013 O-25 decide. The Rust-type table, the by-reference state
@@ -42,7 +40,7 @@ gets a row in the table only when its witness decodes into the complete-V1 value
 
 - The obligation's argument bindings and their IR `bounded_domain` bounds (FR-015).
 - The parameter node id of each argument in the admitted package.
-- For the planned scalar V2 postcondition result path, the admitted operation anchor and its
+- For a scalar V2 postcondition, the admitted operation anchor and its
   effective signature, including the optional result and ordered parameters (FSpec FR-341 and
   FR-342).
 
@@ -51,7 +49,7 @@ gets a row in the table only when its witness decodes into the complete-V1 value
 - A harness whose `kani::any()` calls equal its persisted physical binding order, obtained by
   row-specific expansion of the identity's ascending logical arguments.
 - Argument bindings that each carry their parameter node id and declared domain.
-- For the planned scalar V2 postcondition result path, a subject call whose produced Rust result
+- For a scalar V2 postcondition, a linked method call whose produced Rust result
   has the declared supported type and whose domain is checked after the call.
 
 ## Behavior
@@ -80,9 +78,10 @@ gets a row in the table only when its witness decodes into the complete-V1 value
 
 - If an argument's family has no row in that table, then the generator shall account the
   obligation `unsupported` with a typed reason naming the family and emit no harness.
-- When an obligation reads state, the generator shall pass each state value to the subject by
-  `&mut` reference to a value the harness owns, so that `kani::modifies` can name it, and shall
-  keep the pre-state by copying that value before the call.
+- When a linked operation obligation reads state, the generator shall retain
+  the prestate, construct a separate value of the linked Rust receiver type,
+  and pass that receiver by `&mut self` to the linked method. The admitted model
+  determines field coverage and draw order.
 - The generator shall widen an `i64` argument into `rt::Integer` without narrowing, wrapping or
   saturating, including at `i64::MIN` and `i64::MAX`.
 - If an argument's domain has no declared finite bound, then the generator shall emit no harness
@@ -91,7 +90,7 @@ gets a row in the table only when its witness decodes into the complete-V1 value
 - If an obligation is a frame obligation, then the generator shall account it `unsupported` with a
   typed reason and emit no harness.
 
-### Scalar V2 postcondition produced result (planned until IR-948 lands)
+### Scalar V2 postcondition produced result
 
 Before lowering a scalar V2 postcondition, CG SHALL resolve the admitted operation anchor's
 context and operation name and read the complete effective signature with
@@ -104,9 +103,10 @@ work-exhausted signature, or a mismatched binder role, type or order, SHALL refu
 item with a typed reason and no harness. A refused `model_operations` read SHALL retain its
 `CheckedOperationReadError` code, context, charged work and limit; no partial signature is used.
 
-For a supported scalar result, the generated customer subject SHALL return `bool` for a declared
-Boolean result or `i64` for a declared bounded Integer result whose inclusive endpoints fit
-`i64`. A subject with no declared result returns `()`. A result with no available finite domain,
+For a supported scalar result, the linked Rust method returns `bool` for a declared Boolean
+result or a signed integer for a declared bounded Integer result whose inclusive endpoints fit
+`i64`. The shared resolver determines the Rust width. A method with no declared result returns
+`()`. A result with no available finite domain,
 an Integer result whose endpoint lies outside `i64`, or a result family with no supported row
 SHALL be accounted with a typed refusal and no scalar harness. These result types do not add a
 logical `arguments` entry or a `kani::any()` draw: the `result` binder is the value produced by
@@ -115,16 +115,13 @@ The FR-015-AC-119 implication control declares a Boolean operation result and us
 row; its subject result remains observable by an independent expectation assertion. It does
 not use the no-result `()` row.
 
-After the subject call and before the clause assertion, the harness SHALL assert that a produced
-Integer result lies within its admitted inclusive result domain; it SHALL NOT assume that fact.
-The `bool` return type itself enforces the declared Boolean domain. The clause oracle SHALL
-receive that same produced value, with an Integer widened to `rt::Integer::from(i64)` without
-loss. A subject-produced Integer outside the admitted domain therefore falsifies the harness's
-assertion rather than disappearing behind an assumption. For a Boolean result, the oracle
-SHALL receive the exact `bool` returned by the subject for both `true` and `false`; changing
-only that oracle argument to the opposite Boolean fails the argument-identity control.
-FR-015's final cover follows the result-domain and clause assertions. Until this planned path
-lands, IR-1289's typed scalar result-binder refusal remains in force; the collection result path
+After the method call and before the clause assertion, the harness checks an Integer result's
+admitted inclusive domain using `i128` before converting the value for the clause. The `bool`
+return type enforces the declared Boolean domain. The clause receives the exact produced value.
+When a native state-reading clause equates a Boolean result with a checked expression, the
+harness evaluates that expression using the prestate, produced state and parameters it reads.
+The result comparison consumes the method's return and the independently evaluated expectation.
+FR-015's final cover follows the result-domain and clause assertions. The collection result path
 retains its own ABI.
 
 ### Bounded-Rational grouping and lossless witness contract (planned IR-258)
@@ -181,18 +178,18 @@ adds no unsupported-family machine ABI or implicit integer narrowing.
 | FR-025-AC-5 | A frame obligation is accounted `unsupported` with a typed reason and no harness. | Test (TC-036) |
 | FR-025-AC-6 | A binding that names no parameter of the selected function, and a parameter of that function with no binding, are each refused at generation with a typed reason and no harness. | Test (TC-036) |
 | FR-025-AC-7 | An argument with no applicable row (decimal outside the planned FR-051 row, IEEE outside the planned FR-053 row, text outside the planned FR-052 row, enum outside the planned FR-049 row, union outside the planned FR-015-AC-154 row, composite, collection, function, quantity outside the planned FR-050 row, or Rational outside the planned FR-046 row) is accounted `unsupported` with a typed reason naming its family/capability, and no harness is emitted. The planned Rational row does not authorize a harness without its lossless decoding and public replay prerequisites. | Test |
-| FR-025-AC-8 | A harness over a state-reading obligation passes each state value to the subject as `&mut` to a harness-owned value and copies it before the call; the pre-state the harness asserts over is the copy, and the post-state is the value after the call. | Test (TC-036) |
+| FR-025-AC-8 | A harness over a linked state-reading operation retains the prestate, initializes the linked Rust receiver from that state, and calls the linked method with `&mut self`. The harness reads the produced values from that receiver after the call. | Test (TC-036) |
 | FR-025-AC-9 | PARTIAL (IR-806 PR-2; refs `tc_048_every_supported_identity_records_node_path_kind_and_bounds_that_pass_the_binding_check`, `tc_048_a_missing_duplicate_unknown_or_conflicting_leaf_refuses_with_a_typed_reason`, `tc_048_the_generated_source_draws_the_identity_leaves_in_order_and_a_reordered_draw_refuses`, `tc_048_two_parameter_names_for_one_node_refuse_generation_with_no_harness`, `tc_048_generation_refuses_a_source_whose_draws_disagree_with_the_identity_in_call_order` (a crate-internal test in `src/kani/generate/shadow/tests.rs`), `tc_048_an_identity_with_two_literal_operands_draws_nothing_and_matches_only_a_source_that_draws_nothing`, `tc_048_literal_operands_keep_their_pinned_identity_and_are_never_drawn` and the installed-backend `tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_both_operands`; union members are not built, because the shadow family refuses a union with `ShadowFamilyNotBuilt` and no union leaf is drawn). Every emitted composite shadow leaf binding retains its original parameter node, typed path, kind, declared and drawn bounds in symbolic call order; the identity records which parameter node or literal stands at each operand position, and each literal leaf's operand position, path, kind and pinned value. Option presence and optional-slot state are distinct leaf kinds, and a payload leaf is drawn only when its presence or state admits it. `check_leaf_bindings` derives the leaves a shape must have from the identity's own declaration closure and refuses a missing, duplicate, unknown, conflicting (kind, declared or drawn bound, pinned value) or out-of-order leaf with a typed reason (leaves of one parameter are contiguous), and `check_leaf_call_order` refuses a generated proof whose `kani::any` draws differ from the identity's leaves in name, order or primitive type, and a proof source that does not parse or lacks the proof function with its own typed reason; generation runs both and yields no harness on a refusal. Literal operands draw nothing and retain their pinned value. Public reconstruction (`reconstruct_composite_operands`) rebuilds both operands from a playback through these records (FR-033-AC-5). | Test |
 | FR-025-AC-10 | PLANNED (IR-258). Every supported FR-046 Rational argument has exactly two ordered I64 physical bindings grouped to its one original parameter, complete domain and canonical value. Actual playback decodes losslessly with existing I64 width/comment checks and physical byte/value-count caps, then reconstructs and submits exactly one canonical owner Rational per parameter. Missing, duplicate, foreign, role-swapped or bound-conflicting schema, malformed entries, noncanonical pairs and over-limit witnesses refuse at their responsible typed boundary; no alternate normalized witness is replayed. Existing Boolean/integer controls remain unchanged. | Test |
-| FR-025-AC-11 | Implemented (IR-948; refs `fsl_result_binder_is_not_drawn_as_a_postcondition_parameter` and `fsl_result_postcondition_keeps_declared_parameter_call_order` of tests/it/kani_obligations_state_frame.rs, and in src/kani/generate/clause/v2.rs `refused_complete_census_keeps_its_original_typed_work_record`, `every_unavailable_or_ambiguous_read_keeps_its_typed_record` and `binder_role_type_and_order_mismatches_refuse_before_harness_lowering`; the read uses the fixed 65_536 provision of `lower`, which takes no caller value). A scalar V2 postcondition's operation anchor selects one complete effective `model_operations(context, 65_536)` signature; its binders match `self`, optional `result`, then declared parameters in order. An unavailable, ambiguous, work-exhausted or mismatched read gives a typed refusal with no harness, retaining the read's code, context, work and limit when the read itself refuses. No caller value changes the fixed work provision or supplies a partial signature. | Test (TC-036) |
-| FR-025-AC-12 | Implemented (IR-948; refs `fsl_result_boolean_uses_the_same_subject_value_for_both_bits`, `fsl_result_binder_is_not_drawn_as_a_postcondition_parameter`, `fsl_operation_without_a_result_returns_unit_and_draws_only_its_parameter` and `fsl_result_unbounded_refuses_without_a_scalar_harness` of tests/it/kani_obligations_state_frame.rs). A scalar V2 postcondition subject with a declared Boolean result returns `bool`, one with a finite bounded Integer result within signed-i64 capacity returns `i64`, and one with no result returns `()`; an unsupported or unavailable result domain gives a typed refusal with no harness. A declared result is neither drawn with `kani::any()` nor recorded as a parameter argument nor passed to the subject as one. | Test (TC-036) |
-| FR-025-AC-13 | Implemented (IR-948; structurally tested by `fsl_result_binder_is_not_drawn_as_a_postcondition_parameter` (one domain assertion, no assume or draw, order domain, oracle, clause, final cover; the same widened value reaches the oracle) and `fsl_result_boolean_uses_the_same_subject_value_for_both_bits` (the oracle receives the exact returned bit and the opposite bit differs); executed with installed Kani 0.68.0 under a 24 GiB cgroup by `tc_036_real_kani_runner_verifies_an_in_domain_produced_result` (subject returning 1000: `Verified`) and `tc_036_real_kani_runner_falsifies_an_out_of_domain_produced_result` (subject returning 1001, which satisfies the clause `result >= 0`: `Falsified` with exactly one failed check, the domain assertion), recorded in `docs/qualification/ir917-kani-playback.md`). After a scalar V2 postcondition subject returns, the harness asserts a produced Integer result's admitted inclusive domain before asserting the clause and passes the same losslessly widened value to its oracle; it never assumes the result domain or substitutes a draw. A produced out-of-domain Integer falsifies the assertion, and the family cover remains after both assertions. For both `true` and `false` subject returns, the oracle receives that exact returned `bool`; a control changing only the oracle-bound Boolean to its opposite fails the argument-identity check. | Test (TC-036) |
+| FR-025-AC-11 | Implemented (IR-948; refs `fsl_result_binder_is_an_oracle_input` and `fsl_result_oracle_reads_the_referenced_parameter_and_result` of tests/it/kani_obligations_state_frame.rs, and in src/kani/generate/clause/v2.rs `refused_complete_census_keeps_its_original_typed_work_record`, `every_unavailable_or_ambiguous_read_keeps_its_typed_record` and `binder_role_type_and_order_mismatches_refuse_before_harness_lowering`; the read uses the fixed 65_536 provision of `lower`, which takes no caller value). A scalar V2 postcondition's operation anchor selects one complete effective `model_operations(context, 65_536)` signature; its binders match `self`, optional `result`, then declared parameters in order. An unavailable, ambiguous, work-exhausted or mismatched read gives a typed refusal with no harness, retaining the read's code, context, work and limit when the read itself refuses. No caller value changes the fixed work provision or supplies a partial signature. | Test (TC-036) |
+| FR-025-AC-12 | The linked scalar postcondition method returns `bool`, a signed integer for a bounded Integer with endpoints in signed `i64`, or `()` for an operation with no declared result. An unsupported or unavailable result domain gives a typed refusal. The harness obtains the result from the method call without a corresponding draw or argument entry. | Test (TC-036) |
+| FR-025-AC-13 | After the linked method returns, the harness checks an Integer result's declared domain in `i128` and gives the clause the exact returned value. An out-of-domain result falsifies the domain assertion. A native state-reading clause that equates a Boolean result with an expression compares that return with the independent expectation after the state and parameter bindings are available. The healthy return satisfies the comparison and a changed return falsifies it. The cover follows the assertions. Earlier installed-Kani result controls are recorded in [IR-917 playback](../../../docs/qualification/ir917-kani-playback.md). | Test (TC-036) |
 | FR-025-AC-14 | PLANNED (IR-1438). Every supported FR-049 enum operand has exactly one `i64` physical binding grouped to its original parameter, declaration, ordered member list and index bounds. Playback decodes with the existing I64 width/comment checks and caps, then maps an in-range index to the declaration's member; an out-of-range, missing, duplicate or foreign binding refuses with a typed reason and no replay. Existing Boolean/integer controls remain unchanged. | Test (TC-036) |
 | FR-025-AC-15 | PLANNED (IR-1440). Every supported FR-051 decimal operand has exactly two ordered `i64` physical bindings (coefficient, scale) grouped to its original parameter, `decimal_range` domain and retained representation. Playback decodes with the existing I64 width/comment checks and entry and byte caps, validates the scale and `DecimalType::contains`, then submits one unnormalized `WitnessValue::Decimal` per parameter. Missing, duplicate, foreign, role-swapped or domain-conflicting schema, malformed entries and out-of-domain pairs refuse with a typed reason and no replay. Existing Boolean/integer controls remain unchanged. | Test (TC-036) |
 | FR-025-AC-16 | PLANNED (IR-1441). Every supported FR-052 text operand has ordered `i64` physical bindings (the byte length, then the payload words) grouped to its original parameter, `text_bounds` domain and capacity C. Playback decodes with the existing I64 width/comment checks and entry and byte caps, validates the length, the zero padding, the UTF-8 prefix and the retained sequence's admission by the declared `TextType`, then submits one `WitnessValue::Text` per parameter. Missing, duplicate, foreign, role-swapped or domain-conflicting schema, malformed entries and out-of-domain payloads refuse with a typed reason and no replay. Existing Boolean/integer controls remain unchanged. | Test (TC-036) |
 | FR-025-AC-17 | PLANNED (IR-1442). Every supported FR-053 float operand has exactly one `i64` physical binding (the bit pattern) grouped to its original parameter, width and any `float_rounding` pin. Playback decodes with the existing I64 width/comment checks and entry and byte caps, validates a `float32` value within `0..=0xFFFF_FFFF` and reinterprets a `float64` value as `u64` without a checked conversion, then submits one `WitnessValue::Float32(u32)` or `WitnessValue::Float64(u64)` with the exact bits per parameter, so a NaN keeps its sign and payload. Missing, duplicate, foreign, role-swapped or width-conflicting schema, malformed entries and an out-of-range `float32` value refuse with a typed reason and no replay. Existing Boolean/integer controls remain unchanged. | Test (TC-036) |
 | FR-025-AC-18 | PLANNED (IR-1497, IR-1443). Every supported FR-050 carried-quantity leaf has the ordered `i64` physical bindings of its carrier (one for `Int[..]`, coefficient then scale for `Decimal[..]`, numerator then denominator for `Rational[..]`) grouped to its original parameter, carrier domain and fixed source unit; no binding is created for the converted operand. Playback decodes with the existing I64 width/comment checks and entry and byte caps, validates each component as its carrier's row states (`[lo, hi]` for `Int[..]`, the Decimal row's `DecimalType::contains` check, the Rational row's ranges and canonical form), then submits one owner carried quantity per leaf parameter. Missing, duplicate, foreign, role-swapped or domain-conflicting schema, malformed entries, components outside their carrier's row constraints refuse with a typed reason and no replay; an endpoint that does not fit is `unsupported` with no harness. Existing Boolean/integer controls remain unchanged. | Test (TC-036) |
-| FR-025-AC-19 | PARTIAL (IR-1447; the union parameter subject binding is not built, `machine_scalar` refuses a `Variant` type). Every supported arity-0 `union` operation parameter of a `filament.op.control.case` scrutinee (FR-015-AC-154) has exactly one `i64` physical binding grouped to its original parameter, declaration, ordered member list and index bounds `0..member_count`, and reaches the subject as that `i64` index. Playback decodes with the existing I64 width/comment checks and caps, then maps an in-range index to the declaration's member; an out-of-range, missing, duplicate or foreign binding refuses with a typed reason and no replay. Existing Boolean, integer and enum controls remain unchanged. | Test (TC-036) |
+| FR-025-AC-19 | PARTIAL: the exact linked i64 parameter, ordered member identity and typed B playback pass on an admitted nominal nullary union. The independent malformed-replay matrix remains open. Every supported arity-0 `union` operation parameter of a `filament.op.control.case` scrutinee (FR-015-AC-154) has exactly one `i64` physical binding grouped to its original parameter, declaration, ordered member list and index bounds `0..member_count`, and reaches the subject as that `i64` index. Playback decodes with the existing I64 width/comment checks and caps, then maps an in-range index to the declaration's member; an out-of-range, missing, duplicate or foreign binding refuses with a typed reason and no replay. Existing Boolean, integer and enum controls remain unchanged. | Test (TC-036) |
 
 ## Dependencies
 

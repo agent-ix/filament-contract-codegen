@@ -5,11 +5,14 @@ mod native;
 use std::collections::BTreeMap;
 
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
+use filament_exact::IntegerDomain;
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use crate::core::ir::clause::{
-    read_clause, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
+    read_clause, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf,
+    ClauseTerm,
 };
 use crate::core::source_map::SourceProbe;
 
@@ -119,6 +122,11 @@ pub struct V2ClauseCoverageRegion {
 pub enum V2ClauseRefusal {
     /// The checked clause's body is outside this generator's supported shape.
     UnsupportedCondition,
+    /// A checked operator has no plan for the supplied operands or result domain.
+    OperatorNotSupported {
+        /// The original checked operation identity.
+        operation_identity: String,
+    },
     /// An admitted node is absent or is not a state clause.
     NotClause,
     /// Source rendering exceeded a finite ceiling or failed internally.
@@ -184,6 +192,16 @@ pub fn derive_v2_clause_operation_widths(
     clause_operation_widths(node_id, &ClauseGraphView::new(package))
 }
 
+/// The propagated width and divisor shape of each clause operation, in descriptor order.
+/// Division-family operations carry `Some(true)` exactly when the lowered divisor range is a
+/// singleton; non-division operations carry `None`.
+pub fn derive_v2_clause_operation_features(
+    package: &CheckedPackageV2,
+    node_id: &CheckedNodeId,
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
+    clause_operation_features(node_id, &ClauseGraphView::new(package))
+}
+
 /// The smallest bit count `n` such that every value of `[lower, upper]` is representable in `n`
 /// bits: unsigned `bits(upper)` when `lower >= 0`, else two's complement signed.
 ///
@@ -212,6 +230,16 @@ pub fn clause_operation_widths(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
 ) -> Result<Vec<(String, Option<u32>)>, V2ClauseRefusal> {
+    Ok(clause_operation_features(node_id, nodes)?
+        .into_iter()
+        .map(|(identity, width, _, _)| (identity, width))
+        .collect())
+}
+
+pub fn clause_operation_features(
+    node_id: &CheckedNodeId,
+    nodes: &ClauseGraphView<'_>,
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
     let prepared = plan_clause(node_id, nodes)?;
     let mut ranges: Vec<Option<Interval>> = Vec::with_capacity(prepared.plan.len());
     let mut widths = Vec::new();
@@ -250,14 +278,19 @@ pub fn clause_operation_widths(
                         operands: EqualityOperandKind::Integer,
                         ..
                     }
-                    | ExactScalarOperation::IntegerArithmetic { .. } => operands
+                    | ExactScalarOperation::IntegerArithmetic { .. }
+                    | ExactScalarOperation::IntegerDivision { .. }
+                    | ExactScalarOperation::IntegerRemainder { .. }
+                    | ExactScalarOperation::IntegerModulo { .. } => operands
                         .iter()
                         .map(|operand| operand.map(|(lower, upper)| interval_bits(lower, upper)))
                         .try_fold(0, |widest: u32, bits| bits.map(|bits| widest.max(bits)))
                         .filter(|_| !operands.is_empty()),
                     _ => None,
                 };
-                widths.push((identity.clone(), width));
+                let divisor_constant = divisor_constant_feature(operation, &operands);
+                let division_profile = division_profile_feature(operation);
+                widths.push((identity.clone(), width, divisor_constant, division_profile));
                 match operation {
                     ExactScalarOperation::IntegerArithmetic { operator, domain } => {
                         image(*operator, &operands).map(|capacity| clip(capacity, domain))
@@ -269,6 +302,40 @@ pub fn clause_operation_widths(
         ranges.push(range);
     }
     Ok(widths)
+}
+
+/// Whether the lowered divisor interval of a division-family operation is a singleton.
+fn divisor_constant_feature(
+    operation: &ExactScalarOperation,
+    operands: &[Option<Interval>],
+) -> Option<bool> {
+    matches!(
+        operation,
+        ExactScalarOperation::IntegerDivision { .. }
+            | ExactScalarOperation::IntegerRemainder { .. }
+            | ExactScalarOperation::IntegerModulo { .. }
+    )
+    .then(|| {
+        operands
+            .get(1)
+            .copied()
+            .flatten()
+            .map(|(lower, upper)| lower == upper)
+    })
+    .flatten()
+}
+
+fn division_profile_feature(operation: &ExactScalarOperation) -> Option<&'static str> {
+    match operation {
+        ExactScalarOperation::IntegerDivision { profile, .. }
+        | ExactScalarOperation::IntegerRemainder { profile, .. } => Some(match profile {
+            filament_exact::DivisionProfile::Truncating => "truncating",
+            filament_exact::DivisionProfile::Floor => "floor",
+            filament_exact::DivisionProfile::Euclidean => "euclidean",
+        }),
+        ExactScalarOperation::IntegerModulo { .. } => Some("euclidean"),
+        _ => None,
+    }
 }
 
 /// The smallest interval holding every branch interval, or `None` when a branch has none.
@@ -364,6 +431,16 @@ fn plan_clause(
         return Err(V2ClauseRefusal::NotClause);
     }
     let condition = read_clause(node_id, nodes).ok_or(V2ClauseRefusal::UnsupportedCondition)?;
+    plan_condition(node_id, condition).map_err(|refusal| match refusal {
+        V2ClauseRefusal::OperatorNotSupported { .. } => V2ClauseRefusal::UnsupportedCondition,
+        other => other,
+    })
+}
+
+fn plan_condition(
+    node_id: &CheckedNodeId,
+    condition: ClauseCondition,
+) -> Result<PreparedClause, V2ClauseRefusal> {
     let mut taken = std::collections::BTreeSet::new();
     let names = condition
         .inputs
@@ -493,12 +570,45 @@ fn generate_clause_oracle_with_view(
     nodes: &ClauseGraphView<'_>,
     policy: IntegerRenderPolicy,
 ) -> Result<V2ClauseOracle, V2ClauseRefusal> {
+    let prepared = plan_clause(node_id, nodes)?;
+    render_condition(node_id, prepared, policy, false).map(|(oracle, _)| oracle)
+}
+
+/// Lower and render a value clause using the same checked plan and native kernel as state clauses.
+/// The second result records whether the oracle takes the evaluation meter and returns a stop.
+#[implements("FR-019-AC-55")]
+pub fn generate_native_value_clause_oracle(
+    node_id: &CheckedNodeId,
+    condition: ClauseCondition,
+) -> Result<(V2ClauseOracle, bool), V2ClauseRefusal> {
+    render_condition(
+        node_id,
+        plan_condition(node_id, condition)?,
+        IntegerRenderPolicy::Native,
+        true,
+    )
+}
+
+fn render_condition(
+    node_id: &CheckedNodeId,
+    prepared: PreparedClause,
+    policy: IntegerRenderPolicy,
+    allow_control_only: bool,
+) -> Result<(V2ClauseOracle, bool), V2ClauseRefusal> {
     let PreparedClause {
         descriptor,
         names,
         plan,
         root,
-    } = plan_clause(node_id, nodes)?;
+    } = prepared;
+    let metered = if allow_control_only {
+        !matches!(
+            plan.get(root).ok_or(V2ClauseRefusal::Render)?.term,
+            StepTerm::Boolean(_) | StepTerm::Input(_)
+        )
+    } else {
+        !descriptor.operation_identities.is_empty()
+    };
     let operations = plan
         .iter()
         .enumerate()
@@ -516,7 +626,7 @@ fn generate_clause_oracle_with_view(
         })
         .collect::<Vec<_>>();
     let (mut source, native_integer_selection) = if policy.is_native() {
-        let (source, selected) = native::helpers(&plan, node_id)?;
+        let (source, selected) = native::helpers(&plan, node_id, allow_control_only)?;
         (source, Some(selected))
     } else {
         (
@@ -529,7 +639,7 @@ fn generate_clause_oracle_with_view(
     } else {
         STOP_TYPE
     });
-    if !operations.is_empty() {
+    if metered {
         source.push_str(if policy.is_native() {
             THIN_MEASURED_HELPER
         } else {
@@ -541,9 +651,11 @@ fn generate_clause_oracle_with_view(
     } else {
         "rt::Integer"
     };
-    let parameters = names
+    let parameters = descriptor
+        .inputs
         .iter()
-        .map(|(input, name)| {
+        .map(|input| {
+            let name = &input.name;
             if input.boolean {
                 format!("{name}: bool, ")
             } else {
@@ -551,11 +663,12 @@ fn generate_clause_oracle_with_view(
             }
         })
         .collect::<String>();
-    let arguments = names
-        .values()
-        .map(|name| format!("{name}, "))
+    let arguments = descriptor
+        .inputs
+        .iter()
+        .map(|input| format!("{}, ", input.name))
         .collect::<String>();
-    if operations.is_empty() {
+    if !metered {
         // A literal or Boolean read has no accounted operation. Keep this one entry
         // free of a meter allocation; no owner operation or charge is skipped.
         let value = match &plan.get(root).ok_or(V2ClauseRefusal::Render)?.term {
@@ -589,13 +702,16 @@ fn generate_clause_oracle_with_view(
         return Err(V2ClauseRefusal::Render);
     }
     let source_map = coverage_regions(&source, node_id, &plan)?;
-    Ok(V2ClauseOracle {
-        native_integer_selection,
-        provenance: OperationProvenance::IrConfirmed,
-        source,
-        descriptor,
-        source_map,
-    })
+    Ok((
+        V2ClauseOracle {
+            native_integer_selection,
+            provenance: OperationProvenance::IrConfirmed,
+            source,
+            descriptor,
+            source_map,
+        },
+        metered,
+    ))
 }
 
 fn coverage_regions(
@@ -927,14 +1043,53 @@ fn lower_in(
             scope: scope.to_vec(),
         },
         ClauseTerm::Input(_) => return Err(V2ClauseRefusal::UnsupportedCondition),
+        ClauseTerm::IntegerDivision {
+            profile,
+            dividend,
+            divisor,
+            result_bound,
+        } => {
+            let arguments = [dividend, divisor]
+                .into_iter()
+                .map(|operand| lower_in(operand, names, plan, scope))
+                .collect::<Result<Vec<_>, _>>()?;
+            for child in &arguments {
+                if kind_of(plan, *child)? != ValueKind::Integer {
+                    return Err(V2ClauseRefusal::UnsupportedCondition);
+                }
+            }
+            let domain = match result_bound {
+                Some((lower, upper)) => {
+                    filament_exact::IntegerInterval::new((*lower).into(), (*upper).into())
+                        .map(IntegerDomain::Bounded)
+                        .map_err(|_| V2ClauseRefusal::UnsupportedCondition)?
+                }
+                None => IntegerDomain::Mathematical,
+            };
+            Step {
+                kind: ValueKind::Integer,
+                term: StepTerm::Operation {
+                    identity: "filament.op.integer.div".to_owned(),
+                    operation: ExactScalarOperation::IntegerDivision {
+                        profile: *profile,
+                        domain,
+                    },
+                    arguments,
+                },
+                scope: scope.to_vec(),
+            }
+        }
         ClauseTerm::Operation {
             identity,
             arguments,
             result_bound,
         } => {
             if identity == "filament.op.numeric.narrow" {
-                let literal =
-                    admitted_literal_narrow(term).ok_or(V2ClauseRefusal::UnsupportedCondition)?;
+                let literal = admitted_literal_narrow(term).ok_or_else(|| {
+                    V2ClauseRefusal::OperatorNotSupported {
+                        operation_identity: identity.clone(),
+                    }
+                })?;
                 return lower_in(literal, names, plan, scope);
             }
             let operation = clause_scalar_operation(identity, *result_bound)
@@ -1266,6 +1421,7 @@ fn render_step(
                 }
                 ExactScalarOperation::IntegerArithmetic { .. }
                 | ExactScalarOperation::IntegerModulo { .. }
+                | ExactScalarOperation::IntegerDivision { .. }
                 | ExactScalarOperation::Ordering { .. }
                 | ExactScalarOperation::Equality {
                     operands: EqualityOperandKind::Integer,
@@ -1295,6 +1451,54 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[trace("FR-056-AC-2", "TC-070")]
+    #[test]
+    fn division_shape_is_a_singleton_test_of_the_lowered_divisor_interval() {
+        let division = ExactScalarOperation::IntegerDivision {
+            profile: filament_exact::DivisionProfile::Floor,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        let remainder = ExactScalarOperation::IntegerRemainder {
+            profile: filament_exact::DivisionProfile::Floor,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        let modulo = ExactScalarOperation::IntegerModulo {
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        for operation in [&division, &remainder, &modulo] {
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), Some((8, 8))]),
+                Some(true)
+            );
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), Some((-2, 2))]),
+                Some(false)
+            );
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), None]),
+                None,
+                "an unknown lowered divisor interval carries no shape"
+            );
+        }
+        assert_eq!(division_profile_feature(&division), Some("floor"));
+        assert_eq!(division_profile_feature(&remainder), Some("floor"));
+        assert_eq!(division_profile_feature(&modulo), Some("euclidean"));
+        let addition = ExactScalarOperation::IntegerArithmetic {
+            operator: IntegerOperator::Add,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        assert_eq!(
+            divisor_constant_feature(&addition, &[Some((0, 1)), Some((1, 1))]),
+            None,
+            "non-division operations carry no divisor feature"
+        );
+        assert_eq!(
+            division_profile_feature(&addition),
+            None,
+            "non-division operations carry no division profile"
+        );
+    }
 
     #[trace("FR-014-AC-54", "TC-024")]
     #[test]
@@ -1372,10 +1576,17 @@ mod tests {
                 result_bound: Some((0, 1000)),
             },
         ] {
-            assert!(matches!(
-                lower(&refused, &BTreeMap::new(), &mut plan),
-                Err(V2ClauseRefusal::UnsupportedCondition)
-            ));
+            let expected = match &refused {
+                ClauseTerm::Operation { identity, .. }
+                    if identity == "filament.op.numeric.narrow" =>
+                {
+                    V2ClauseRefusal::OperatorNotSupported {
+                        operation_identity: identity.clone(),
+                    }
+                }
+                _ => V2ClauseRefusal::UnsupportedCondition,
+            };
+            assert_eq!(lower(&refused, &BTreeMap::new(), &mut plan), Err(expected));
             assert_eq!(plan.len(), 2, "a refused term must not disturb a sibling");
             assert!(matches!(&plan[0].term, StepTerm::Integer(value) if value == "0"));
             assert!(matches!(&plan[1].term, StepTerm::Boolean(true)));

@@ -4,6 +4,10 @@
 #[cfg(test)]
 extern crate self as filament_contract_codegen;
 
+#[cfg(test)]
+#[path = "../../../tests/common/generation_context.rs"]
+mod generation_context;
+
 pub mod kani;
 
 pub use filament_codegen_core::core;
@@ -31,6 +35,9 @@ pub use filament_codegen_replay::replay::{
 
 #[cfg(test)]
 pub use kani::generate::frame::StateFrameRoleIdentities;
+
+#[cfg(test)]
+pub use kani::generate::rule_function::{OwnedRuleFunctionLink, RuleFunctionLink};
 
 #[cfg(test)]
 #[path = "../../../tests/common/test_invocation.rs"]

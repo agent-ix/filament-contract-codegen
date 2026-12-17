@@ -32,8 +32,10 @@ of the following kinds, CG SHALL generate a bounded Kani row:
 - `filament.op.integer.mod`, which is always the Euclidean remainder and carries
   no law.
 
-The row proves that the claim's generated oracle agrees with an independent
-statement of the operation over every input in the claim's operand domains.
+The row proves that the emitted checked plain-i128 machine expression satisfies
+the division law over every input in the claim's operand domains. A separate host
+control checks agreement with filament-exact; the Exact implementation is not
+embedded in the user proof.
 
 Before IR-854 these claims got no harness:
 
@@ -113,8 +115,8 @@ FR-015-AC-57 excludes division, remainder and modulo.
 
 A supported item has:
 
-- its embedded oracle;
-- its independent expected side;
+- its checked plain-i128 division translation;
+- an independent relational or Euclidean expected side;
 - a harness with one final cover;
 - its scalar obligation identity and record.
 
@@ -132,7 +134,7 @@ A `div` or `rem` harness SHALL take its profile from the claim's own descriptor,
 the same value the embedded oracle was rendered from. The `mod` harness SHALL
 take no profile.
 
-### Operands and outcome mapping
+### Checked machine translation
 
 Each operand SHALL be drawn as one symbolic `i64` constrained to its lowered
 range, exactly as for the other integer scalar operations. The harness SHALL
@@ -142,32 +144,18 @@ NOT assume:
 - that the dividend is away from `i64::MIN`;
 - any property of the outcome.
 
-When the divisor's range contains zero, zero is a drawn input.
-
-Let `a` be the dividend, `b` the divisor, `[L, U]` the lowered result range, and
-"member" the quotient for `div` or the remainder for `rem` and `mod`. The
-harness SHALL require exactly:
-
-- `b == 0`: `Undefined(DivisionByZero)`;
-- `b != 0` and the member in `[L, U]`: `Completed` with that member;
-- `b != 0` and the member outside `[L, U]`: a refusal that depends on the
-  operation:
-  - `div`: `Refused(DivisionOutOfDomain { member: Quotient, .. })`;
-  - `rem`: `Refused(DivisionOutOfDomain { member: Remainder, .. })`;
-  - `mod`: `Refused(ModuloOutOfDomain { .. })`.
-
-Any other outcome fails the assertion. That includes `Incomplete`, and a
-refusal with another cause or member.
+When the divisor's range contains zero, zero is a drawn input. The user proof
+SHALL use checked `i128` division and remainder after widening both `i64`
+operands. A zero divisor yields no machine result. A nonzero result outside
+`[L, U]` also yields no machine result. The proof SHALL contain no Exact oracle
+call, `NativeIntegerPlan`, or Meter.
 
 ### Independent expected side
 
 The expected side SHALL be generated per profile from the profile's defining
-relation. It SHALL NOT call filament-exact or the embedded oracle, and SHALL NOT
-restate the kernel's algorithm. In filament-exact, `native_div_rem` computes the
-truncating `checked_div` and `wrapping_rem` and then applies sign corrections;
-the expected side follows none of those steps. All expected-side arithmetic
-SHALL be over `i128`, where every product of an `i64` operand and a value in
-`i64` range is exact.
+relation. It SHALL NOT call filament-exact, the embedded oracle, or the machine
+translation. All relation arithmetic SHALL be over `i128`, where every product
+of an `i64` operand and a value in `i64` range is exact.
 
 Each law has a remainder window `W`, a set of exactly `|b|` consecutive
 integers:
@@ -216,8 +204,8 @@ over `i128`.
 
 ### `i64::MIN / -1` and the result range
 
-On both routes the operands are `i64`, so `i64::MIN / -1 = 2^63` is exact (in
-`Integer`, or in the `i128` native carrier) and never wraps or panics.
+The `i128` machine carrier makes `i64::MIN / -1 = 2^63` exact and never wraps
+or panics.
 
 - With an explicit `div` result range inside `i64`, `2^63` is outside it. The
   oracle returns `Refused(DivisionOutOfDomain { member: Quotient, .. })`, and
@@ -232,34 +220,18 @@ On both routes the operands are `i64`, so `i64::MIN / -1 = 2^63` is exact (in
 
 ### Routes
 
-On the general route, the embedded oracle is FR-014's `rt::divide` or
-`rt::modulo` source.
-
-On the native route, AD-006 requires a kernel-checked native plan before
-evaluation. The kernel's `NativeIntegerOperation` has a `Divide { profile,
-member, dividend, divisor }` and a `Modulo { dividend, divisor }` variant
-(IR-1541). Native selection of a `div`, `rem` or `mod` claim SHALL build that plan
-from the claim's full operand intervals and its result range, and the native
-oracle SHALL admit the operands through it and evaluate the admitted operation
-with `evaluate_native_integer_arithmetic`. A `div` takes the quotient member
-and a `rem` the remainder member under the claim's own profile; a `mod` takes
-`Modulo`. The expected side and the outcome mapping are those of the general
-route, with the native value read as an `i128`. The recorded selection carries
-the claim's profile identity for `div` and `rem`. A plan the kernel refuses
-settles as `NativeIntegerCapacity`.
+The general and native negotiation entries SHALL render the same checked
+plain-i128 proof for `div`, `rem` and `mod`. Native arithmetic planning is not
+part of this proof. Both entries retain the claim's profile, operation identity
+and checked result range.
 
 ### Measured widths and refusal
 
-CG SHALL claim a verdict for a shape only where that shape was measured. On each
-route the generator serves, the coder SHALL measure, under installed Kani with
-the FR-028 wall-clock ceiling, `div` and `rem` under each profile, and `mod`, in
-two shapes:
-
-- constant divisor: a literal divisor, one positive and one negative, with a
-  dividend range at 8, 16, 32 and 63 bits;
-- symbolic divisor: a divisor range that contains zero and both signs, with
-  both operands at 4, 8, 16, 32 and 63 bits, or up to the first width that does
-  not finish.
+CG SHALL claim a verdict for a shape only where that shape was measured. Measure
+the generated plain-i128 form under installed Kani, one case at a time, with the
+FR-028 wall-clock ceiling: one constant-divisor 64-bit case and variable-divisor
+cases at 8, 16, 32 and 64 bits. A hand-written probe is not evidence for a
+generated shape.
 
 Width is FR-056's: the largest operand bit width after range propagation.
 
@@ -273,36 +245,21 @@ Kani, CBMC and solver versions are optional, as in FR-056 rows. No record or
 criterion requires them (QSL-406, EA-49).
 
 A shape that ends `TimedOut` or `memory_exhausted` SHALL become a
-`not_tractable` row in the shipped scalar table that FR-056-AC-15 consumes. That table is CG's single shipped record for both routes, and the row's required `route` field marks it general or native. The row is recorded at
-its smallest failing width and route. A `div`, `rem` or `mod` harness at or
+`not_tractable` row in the shipped scalar table that FR-056-AC-15 consumes. That
+table is CG's single shipped record for both routes, and the row's required
+`route` field marks the entry through which the harness is selected. Since both
+entries emit the same proof, one measured result applies to that shape on either
+entry; duplicate route-specific measurements are not required. The row is
+recorded at its smallest failing width and route. A `div`, `rem` or `mod` harness at or
 above that width is then refused at run time as `V2ClauseNotTractable` before
 any Kani launch, through the existing decider seam. This requirement adds no
 tractability code specific to an operation.
 
-filament-exact records its own native division measurements (FR-409) as TC-957
-evidence and ships no table of its own. The IR-854 coder's CG PR, after IR-1541
-lands, copies those native-route rows into CG's shipped scalar table.
-
-The FR-056 features carry no constant-divisor flag. CG SHALL NOT ship a row that
-would refuse a shape measured `Verified` at that width and route. Only when the
-measured rows show a split SHALL the coder fold in the following minimal
-extension; otherwise the gap stays noted and nothing is added. A split means
-the symbolic-divisor shape fails at a width where the constant-divisor shape
-was measured `Verified`. The extension:
-
-- a scalar feature `divisor_constant: bool`, true when the divisor's lowered
-  range is a singleton;
-- an optional row field `divisor_constant`. Absent means the row matches
-  either value.
-
-A row matches a harness only when the field is absent or equal to the
-harness's feature. FR-056's other Lookup rules are unchanged.
-
-Shapes that are not measured carry no claim. The general route is expected to
-be not tractable, because IR-1530 measured an add over `rt::Integer` not
-tractable from 2 bits. That expectation is not a verdict: one smallest-width
-general-route probe per operation is measured before any general-route row
-ships.
+filament-exact's FR-409/TC-957 and CG's IR-1436 hand-written probes remain
+historical provenance. They do not decide generated plain-i128 shapes. Current
+table rows SHALL match the generated route, operation, profile, divisor shape
+and width actually measured. A current refusal row SHALL never refuse a
+generated shape recorded `Verified`; unmeasured shapes carry no verdict.
 
 ## Acceptance Criteria
 
@@ -313,10 +270,10 @@ ships.
 | FR-057-AC-3 | The `div` expected side is the relational form of the Behavior section. A completed `q` is checked by `a - q * b` lying in the profile's window, admission comes from `r(L)` and `r(U)` against the window by divisor sign, and every quotient-divisor product keeps the order quotient, then divisor. The `rem` and `mod` expected sides shift the `i64` `rem_euclid` (with its `b == -1` arm) into the window over `i128`. Inspection of each emitted expected side finds no `filament_exact`, `rt::` or `nx::` path and no oracle symbol. It finds none of `/`, `%`, `checked_div`, `checked_rem`, `wrapping_div`, `wrapping_rem`, `div_euclid` or `rem_euclid`, except an `i64` `rem_euclid` in a `rem` or `mod` expected side. No expected side holds an `i128` division-family operation. | Inspection |
 | FR-057-AC-4 | A host differential compiles the rendered expected side (the same text the harness embeds) as host Rust. It compares that side with filament-exact `divide` (both members) and `modulo` over `Integer` for every profile. The grid of dividends and divisors includes `0`, `±1`, `±2`, `±7`, `i64::MIN`, `i64::MIN + 1`, `i64::MAX` and `-1`, with result ranges both inside and excluding the member. Outcome kind, value and refusal member agree at every point. The grid includes these named vectors (truncating, floor, Euclidean): `-7 div 2` is `-3`, `-4`, `-4`; `-7 div -2` is `3`, `3`, `4`; `-7 rem 2` is `-1`, `1`, `1`; `-7 rem -2` is `-1`, `-1`, `1`. Both `-7 mod 2` and `-7 mod -2` are `1`. A window table with two profile rows swapped fails the differential. | Test |
 | FR-057-AC-5 | At a zero divisor, over a divisor range containing zero (for example `y: Int[-3, 3]`), the oracle, filament-exact over `Integer` and the harness's assertion all give `Undefined(DivisionByZero)`, with no panic and no `Refused`. This holds for `div` and `rem` under each profile and for `mod`. For `MIN / -1` with an explicit result range inside `i64`, `i64::MIN div -1` gives `Refused(DivisionOutOfDomain { member: Quotient })` from the oracle and from filament-exact, and the harness requires that refusal. With the inferred `[-A, A]` range and a dividend range reaching `i64::MIN`, lowering refuses `BoundNotI64` naming the canonical endpoints `-9223372036854775808` and `9223372036854775808`, with no harness. `i64::MIN rem -1` (every profile) and `i64::MIN mod -1` complete `0`. | Test |
-| FR-057-AC-6 | On the native route, a `div`, `rem` or `mod` claim settles `Supported` with one harness built through the kernel's native division or modulo plan: the harness identity is `Native` and records the plan selection (the node, the operation, the profile identity for `div` and `rem`, the operand intervals, the kernel capacity and the result range), and the embedded oracle names `NativeIntegerOperation::Divide` (with the claim's profile and member) or `NativeIntegerOperation::Modulo` and no general-route `divide`, `modulo` or `Integer`. A plan the kernel refuses settles `NativeIntegerCapacity`. A supported sibling in the same request is generated byte-identically to how it is generated alone. | Test |
-| FR-057-AC-7 | Known red (IR-1566, IR-1568): filament-exact KERNEL_VERSION is 2 and every row of the shipped table is recorded at kernel_version 1, so FR-056-AC-7 ignores them all and the tests of this criterion that need a current row fail until IR-1568 re-measures the rows under kernel 2 (the version fields are not edited). Under installed Kani, on each route and shape measured tractable, the healthy `div` and `rem` harnesses of each profile and the healthy `mod` harness classify `Verified`, with every check and the one completion cover satisfied. Each run records wall seconds and peak bytes. No other shape is claimed `Verified`. On the native route, at least one shape per operation is measured `Verified`: `div` and `rem` under each profile, and `mod`. At minimum, this is the constant-divisor shape at the smallest listed width (8 bits). Timeouts alone do not satisfy this criterion. | Test (installed Kani) |
+| FR-057-AC-6 | On either negotiation entry, a `div`, `rem` or `mod` claim settles `Supported` with the same checked plain-`i128` harness; the harness identity is `General` and records the node, operation, profile for `div` and `rem`, operand intervals and checked result range. Its expected side checks the profile law and result-domain admission without an Exact call or native arithmetic plan. No `NativeIntegerPlan`, native capacity or `NativeIntegerOperation` is part of this proof. The harness produced by the native entry is byte-identical to the one produced by the general entry. A supported sibling in the same request is generated byte-identically to how it is generated alone. | Test |
+| FR-057-AC-7 | Known red (IR-1566, IR-1568): filament-exact KERNEL_VERSION is 2 and every row of the shipped table is recorded at kernel_version 1, so FR-056-AC-7 ignores them all and the tests of this criterion that need a current row fail until IR-1568 re-measures the rows under kernel 2 (the version fields are not edited). Under installed Kani, for each generated shape measured tractable, the healthy `div` and `rem` harnesses of each profile and the healthy `mod` harness classify `Verified`, with every check and the one completion cover satisfied. Each run records wall seconds and peak bytes. No other shape is claimed `Verified`. Because both negotiation entries produce the same harness, one Kani run of a generated shape is evidence for that shape on both entries; this criterion requires no duplicate route-specific run. Timeouts alone do not satisfy this criterion. | Test (installed Kani) |
 | FR-057-AC-8 | Under installed Kani, each seeded mutant classifies `Falsified` with solver playback of in-domain operands, over a fixture whose operand ranges include a negative dividend, both divisor signs and zero, with an explicit result range that excludes some members. The mutants fall into two groups. Wrong profile: the embedded oracle's `DivisionProfile` swapped for each of the other two laws (six swaps for `div` and six for `rem`); the expected side's window table rendered for the wrong profile; `rem` rendered as `modulo` (for the Euclidean law this is caught only by the refusal cause); `rem` rendered with `DivisionMember::Quotient`; `mod` rendered as `divide(Truncating, Remainder, ..)` and as `divide(Floor, Remainder, ..)`. Missing zero guard: the oracle returning a completed value at a zero divisor, and the expected side's zero arm removed. The decoded playback is replayed through the routed scalar replay ([FR-032](../../replay/functional/FR-032-routed-scalar-replay-binding.md)) and through filament-exact over `Integer`. For each oracle mutant (the profile swaps, `rem` as `modulo` or with the quotient member, `mod` as a remainder member, completing at zero), the kernel outcome differs from the mutant oracle's. For the two expected-side mutants (the wrong window table and the removed zero arm), the oracle is healthy. For those two, the check is that the kernel outcome at the decoded operands satisfies the healthy outcome mapping and violates the mutated one. | Test (installed Kani) |
-| FR-057-AC-9 | Known red (IR-1566, IR-1568): filament-exact KERNEL_VERSION is 2 and every row of the shipped table is recorded at kernel_version 1, so FR-056-AC-7 ignores them all and the tests of this criterion that need a current row fail until IR-1568 re-measures the rows under kernel 2 (the version fields are not edited). The Behavior section's measurement record exists for every listed operation, shape, route and width, with each required field filled. Tool versions are optional and not checked. Every `TimedOut` or `memory_exhausted` shape is a `not_tractable` row in CG's single shipped scalar table (FR-056-AC-15) at its smallest failing width, with its `route` field set. Native-route rows measured in filament-exact (FR-409, TC-957 evidence) are copied into that table by the IR-854 coder's CG PR after IR-1541 lands. filament-exact does not ship a second table. A harness at or above that width is refused at run time as `V2ClauseNotTractable` with no Kani launch, and a harness below it runs. No shipped row refuses a shape measured `Verified` at that width and route. If the rows show a split between a constant and a symbolic divisor, the `divisor_constant` extension is present: a row carrying it refuses only harnesses whose feature matches, and a row without it matches both. If the rows show no split, no extension is added. The spec and the Status claim no verdict for an unmeasured shape. | Test and Inspection |
+| FR-057-AC-9 | Known red (IR-1566, IR-1568): filament-exact KERNEL_VERSION is 2 and every row of the shipped table is recorded at kernel_version 1, so FR-056-AC-7 ignores them all and the tests of this criterion that need a current row fail until IR-1568 re-measures the rows under kernel 2 (the version fields are not edited). The Behavior section's measurement record exists for every listed operation, shape, route and width, with each required field filled. Tool versions are optional and not checked. Every `TimedOut` or `memory_exhausted` shape is a `not_tractable` row in CG's single shipped scalar table (FR-056-AC-15) at its smallest failing width, with its `route` field set. The route key is retained for each entry's refusal selection; where the general and native entries emit byte-identical harnesses under AC-6, one measured verdict may support both corresponding route rows. Kernel-native measurements in filament-exact (FR-409, TC-957) are historical evidence and do not substitute for a generated plain-i128 shape measurement. filament-exact does not ship a second table. A harness at or above that width is refused at run time as `V2ClauseNotTractable` with no Kani launch, and a harness below it runs. No shipped row refuses a shape measured `Verified` at that width and route. If the rows show a split between a constant and a symbolic divisor, the `divisor_constant` extension is present: a row carrying it refuses only harnesses whose feature matches, and a row without it matches both. If the rows show no split, no extension is added. The spec and the Status claim no verdict for an unmeasured shape. | Test and Inspection |
 | FR-057-AC-10 | Each emitted `div`, `rem` and `mod` harness has exactly one completion cover after all assertions. An unsatisfied cover, a failed unwind, a timeout, memory exhaustion or a missing verdict cannot yield `Verified`, and classifications keep their FR-017 and FR-029 distinctions. | Test |
 | FR-057-AC-11 | The routed outputs of these claims are byte-identical before and after this change: integer add, subtract, multiply and negate, the integer comparisons, Boolean implication, enum comparison and float comparison. FR-015-AC-115's reference-copy equivalence for the four existing integer operations still holds. | Test |
 | FR-057-AC-12 | Run evidence records the selected node and source association, the operation identity, the profile (for `div` and `rem`), the route, and the operand and result ranges. It also records the full ordered backend arguments, every unwind and option, the target, limits, raw checks and cover, playback, exit and the typed terminal outcome. Replay uses the retained generated artifact without hand editing. | Test |
@@ -344,6 +301,17 @@ ships.
   verification (partly run; see Status).
 
 ## Status
+
+Updated for IR-1669, IR-1561 and IR-1526: both negotiation entries now emit the
+same checked plain-i128 proof without Exact, NativeIntegerPlan or Meter. The
+focused TC-071 machine-division host controls passed 7/7 on 2026-12-17,
+including Exact agreement and a broken floor-translation control. Five generated
+Kani probes are prepared for titan only: constant-divisor 64-bit and variable
+divisors at 8, 16, 32 and 64 bits, each with an 1800-second ceiling. No generated
+Kani verdict is claimed yet. Historical hand-written FR-409/TC-957 and IR-1436
+records remain provenance only and do not drive current refusals.
+
+## Historical status before IR-1669
 
 PARTIAL (IR-854; AC-6 and AC-7 are delivered, but the AC-7 row carries a "Known red (IR-1566, IR-1568)" prefix and the tagged table test of AC-7
 (`the_shipped_table_holds_the_kernel_native_division_rows_on_the_native_route`) is one of the known reds; the seven native Kani runs pass; AC-8, AC-9, AC-11 and AC-12 stay

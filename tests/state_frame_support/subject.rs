@@ -17,6 +17,65 @@ pub struct Account {
     pub audit: i64,
 }
 
+/// The two scalar fields of the checked composite Option fixture.
+pub struct Pair {
+    /// Bounded integer payload.
+    pub n: i64,
+    /// Boolean payload.
+    pub flag: bool,
+}
+
+impl Account {
+    pub fn deposit(&mut self) {
+        deposit(self);
+    }
+
+    pub fn deposit_touching_audit(&mut self) {
+        deposit_touching_audit(self);
+    }
+
+    pub fn deposit_debiting(&mut self) {
+        deposit_debiting(self);
+    }
+
+    pub fn deposit_debiting_within_range(&mut self) {
+        deposit_debiting_within_range(self);
+    }
+
+    pub fn withdraw(&mut self) {
+        deposit_debiting_within_range(self);
+    }
+
+    pub fn deposit_by_amount(&mut self, amount: i64) {
+        self.balance = self.balance.saturating_add(amount).min(1000);
+    }
+
+    pub fn deposit_by_amount_result(&mut self, amount: i64) -> bool {
+        self.deposit_by_amount(amount);
+        true
+    }
+
+    pub fn check_option(&mut self, amount: Option<i64>) -> bool {
+        amount.is_none_or(|value| value <= 1000)
+    }
+
+    pub fn check_record_option(&mut self, amount: Option<Pair>) -> bool {
+        amount.is_none_or(|value| value.n <= 1000)
+    }
+
+    pub fn check_case(&mut self, amount: i64) -> bool {
+        amount == 1
+    }
+
+    pub fn check_case_arithmetic(&mut self, amount: i64, other: i64) -> bool {
+        (match amount {
+            0 => other + 1,
+            1 => other * 2,
+            _ => 0,
+        }) >= 1000
+    }
+}
+
 /// Credits one unit to `balance`, the field the frame grants.
 pub fn deposit(account: &mut Account) {
     if account.balance < 1000 {

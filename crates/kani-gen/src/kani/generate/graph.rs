@@ -43,6 +43,7 @@ use crate::{
 pub enum GraphRefusal {
     Unsupported(Reason),
     RequiresBound(CheckedNodeId),
+    Stopped(filament_contract_model::CheckedTraversalBudgetError),
 }
 
 impl From<Reason> for GraphRefusal {
@@ -200,17 +201,26 @@ pub(super) fn lower_graph(
     clause: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
     path: &[usize],
+    mut admit: impl FnMut(
+        &'static str,
+    ) -> Result<(), filament_contract_model::CheckedTraversalBudgetError>,
 ) -> Result<LoweredGraph, GraphRefusal> {
     let missing = || GraphRefusal::Unsupported(Reason::MissingClaim);
     // The claim is keyed by the document-held node id (the form the source map and every report
     // name a node by; the slot form of two clauses can coincide) and one of the node's own
     // occurrences: an occurrence the node does not carry names no claim.
-    let is_state_clause = package.resolved_graph().nodes.iter().any(|node| {
-        &node.node_id == clause
+    let mut is_state_clause = false;
+    for node in &package.resolved_graph().nodes {
+        admit("locate Kani graph clause").map_err(GraphRefusal::Stopped)?;
+        if &node.node_id == clause
             && &*node.node_tag == "state"
             && &*node.semantic_form == "state_clause"
             && node.occurrences.contains(occurrence)
-    });
+        {
+            is_state_clause = true;
+            break;
+        }
+    }
     if !is_state_clause {
         return Err(missing());
     }
@@ -224,6 +234,7 @@ pub(super) fn lower_graph(
     let condition = clause_arguments.get(2).ok_or_else(missing)?;
     let mut selected = condition;
     for position in path {
+        admit("follow Kani graph argument path").map_err(GraphRefusal::Stopped)?;
         selected = unbound(
             resolve(package, selected)
                 .and_then(|term| match term {
@@ -258,6 +269,7 @@ pub(super) fn lower_graph(
     }
 
     // 1. The population selection and 2. the destination end of the selected application.
+    admit("resolve Kani graph population and edge").map_err(GraphRefusal::Stopped)?;
     let (population, end) = domain_of(package, application)?;
     let upper = end
         .upper
@@ -775,13 +787,43 @@ pub fn render_with_bounds(
     maximum: u64,
     upper: u64,
 ) -> Option<KaniGraphObligationHarness> {
-    let mut lowered = lower_graph(package, clause, occurrence, path).ok()?;
+    let mut lowered = lower_graph(package, clause, occurrence, path, |_| Ok(())).ok()?;
     lowered.maximum = maximum;
     lowered.edge.upper = upper;
     render_graph(request, &lowered).ok()
 }
 
 /// Render every admitted slot. A representation or resource refusal never shrinks a domain.
+pub(super) fn render_graph_with_context(
+    context: &mut super::context::GenerationContext<'_>,
+    index: usize,
+    request: &KaniObligationRequest<'_>,
+    lowered: &LoweredGraph,
+) -> Result<
+    Result<KaniGraphObligationHarness, UnsupportedObligation>,
+    super::outcome::KaniObligationError,
+> {
+    let form = "render Kani graph";
+    let mut pending = vec![&lowered.condition];
+    while let Some(claim) = pending.pop() {
+        context
+            .charge(index, form)
+            .map_err(super::outcome::KaniObligationError::Stopped)?;
+        match claim {
+            Claim::Reaches(..) => {}
+            Claim::Not(body) | Claim::Quantified { body, .. } => pending.push(body),
+            Claim::And(left, right)
+            | Claim::Or(left, right)
+            | Claim::Implies(left, right)
+            | Claim::Equal(left, right) => {
+                pending.push(right);
+                pending.push(left);
+            }
+        }
+    }
+    context.render(index, form, || render_graph(request, lowered))
+}
+
 pub(super) fn render_graph(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredGraph,
@@ -843,7 +885,6 @@ pub(super) fn render_graph(
         &lowered.object_type,
         n,
         &lowered.edge,
-        request.subject_path,
         request.unwind,
         request.ceilings,
     ))
@@ -872,7 +913,7 @@ pub(super) fn render_graph(
         object_type: lowered.object_type.clone(),
         maximum_population: n,
         edge: lowered.edge.clone(),
-        subject_path: request.subject_path.into(),
+        subject_path: String::new(),
         solver: KaniSolver::Cadical,
         unwind: request.unwind,
         options: adapter_options(

@@ -30,8 +30,6 @@ use filament_contract_model::{
 };
 use serde_json::json;
 
-pub(crate) const SUBJECT: &str = "crate::subject::check";
-
 fn ceilings() -> ProofCeilings {
     ProofCeilings {
         memory_bytes: std::num::NonZeroU64::new(24 * 1024 * 1024 * 1024).unwrap(),
@@ -72,15 +70,18 @@ pub(crate) fn negotiate_packages(
             package,
             clause,
             claim,
+            link: None,
             dependencies: None,
         })
         .collect();
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: &requests,
-        subject_path: SUBJECT,
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &requests,
+            unwind: 3,
+        },
+    )
     .expect("the clauses negotiate");
     match outcome {
         KaniObligationOutcome::Emitted {
@@ -151,8 +152,8 @@ pub(crate) fn rewrite_nodes(
 ) -> (CheckedPackageV2, CheckedNodeId) {
     let (package, clause) = twin.emitted_package(clause_name);
     let mut wire = twin.emitted_wire(clause_name);
-    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire)
-        .expect("original holding rows");
+    let frame =
+        fsl_package::wire_id::WireGraph::of_package_value(&wire).expect("original holding rows");
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap().clone();
     let package_name = wire["name"].as_str().unwrap().to_owned();
     for (position, node) in nodes.iter().enumerate() {
@@ -190,6 +191,67 @@ pub(crate) fn rewrite_nodes(
     (*constructed, resolved.ids.resolve(&clause))
 }
 
+fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
+    let twin = Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(999);
+    let mut changes = 0;
+    let (package, clause) = rewrite_nodes(&twin, "BalanceNeverDrops", |_, _, _, node| {
+        let body = &mut node["body"];
+        if body["operation"]["identity"] == "filament.op.control.let"
+            && body["arguments"][0]["name"] == "renamed"
+        {
+            body["arguments"][0]["name"] = json!(replacement);
+        } else if node["semantic_form"] == "parameter"
+            && node["body"]["members"][0]["name"] == "name"
+            && node["body"]["members"][0]["value"]["value"] == "renamed"
+        {
+            node["body"]["members"][0]["value"]["value"] = json!(replacement);
+        } else {
+            return false;
+        }
+        changes += 1;
+        true
+    });
+    assert_eq!(
+        changes, 2,
+        "the let and its parameter declaration were renamed"
+    );
+    let oracle = filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
+        .expect("the admitted lexical scope lowers");
+    let result = |value| {
+        super::kani_obligations_v2_option::direct_oracle_result(
+            &format!("{label}-{value}"),
+            &oracle.source,
+            &format!("oracle_clause(&nx::NativeInteger::new(999_i128), {value}, &mut meter)"),
+        )
+    };
+    assert_eq!(result(false), "Ok(true)", "the bound result at 999");
+    assert_eq!(
+        result(true),
+        "Ok(false)",
+        "the result read from the shadowed input is wrong"
+    );
+}
+
+#[trace("FR-015-AC-170", "TC-025")]
+#[test]
+fn tc_025_a_constructed_let_shadows_its_operation_parameter() {
+    check_renamed_let(
+        "result = (let renamed = amount + 2 in renamed <= 1000)",
+        "amount",
+        "ir1546-parameter-shadow",
+    );
+}
+
+#[trace("FR-015-AC-173", "TC-025")]
+#[test]
+fn tc_025_a_constructed_let_shadows_its_enclosing_let() {
+    check_renamed_let(
+        "result = (let outer = amount + 1 in (let renamed = outer + 1 in renamed <= 1000))",
+        "outer",
+        "ir1546-enclosing-shadow",
+    );
+}
+
 fn constructed_harness(condition: &str, maximum: i64) -> KaniV2ClauseObligationHarness {
     let twin =
         Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(maximum);
@@ -202,6 +264,237 @@ fn constructed_harness(condition: &str, maximum: i64) -> KaniV2ClauseObligationH
 fn oracle_of(condition: &str) -> String {
     let harness = negotiate_condition(condition).expect("the control clause lowers");
     harness.rust.contents.clone()
+}
+
+#[trace("FR-015-AC-154", "FR-015-AC-164", "FR-025-AC-19", "TC-025")]
+#[test]
+fn tc_025_a_case_inside_let_links_the_nullary_union_index_and_lowers_an_if_arm() {
+    let harness = case_harness();
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Union {
+        parameter,
+        draw,
+        members,
+        ..
+    }] = harness.identity.argument_groups.as_slice()
+    else {
+        panic!(
+            "sealed union argument: {:?}",
+            harness.identity.argument_groups
+        );
+    };
+    assert_eq!(parameter, "amount");
+    assert_eq!(members, &["A", "B", "C"]);
+    let argument = harness
+        .identity
+        .arguments
+        .iter()
+        .find(|argument| argument.identifier == *draw)
+        .unwrap();
+    assert_eq!((argument.minimum, argument.maximum), (0, 2));
+    let source = &harness.rust.contents;
+    assert!(
+        source.contains("check_case(&mut linked_state, parameter_amount_current"),
+        "{source}"
+    );
+    assert!(
+        source.contains("match parameter_amount_current"),
+        "{source}"
+    );
+}
+
+fn case_harness() -> KaniV2ClauseObligationHarness {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = (let selected = (case amount { A: false; B: if self.balance >= 0 then true else false; C: false; }) in selected)",
+    ).with_union_amount("ix://filament/native/Clock");
+    super::kani_obligations_v2_option::linked_harness(&twin, "check_case")
+}
+
+fn case_subject(body: &str) -> String {
+    format!(
+        r#"
+extern crate self as filament_user_crate;
+pub struct Account {{ pub balance: i64, pub audit: i64 }}
+impl Account {{
+    pub fn check_case_arithmetic(&mut self, amount: i64, other: i64) -> bool {{ {body} }}
+}}
+"#
+    )
+}
+
+fn arithmetic_case_harness() -> KaniV2ClauseObligationHarness {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = (((case amount { A: other + 1; B: other * 2; C: 0; }) >= 1000) and self.balance >= 0)",
+    ).with_union_amount("ix://filament/native/Clock").with_additional_integer_parameter();
+    super::kani_obligations_v2_option::linked_harness_with_parameters(
+        &twin,
+        "check_case_arithmetic",
+        "amount to \"amount\", other to \"other\"",
+    )
+}
+
+#[trace("FR-015-AC-154", "FR-015-AC-158", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_linked_case_healthy_verifies() {
+    let harness = arithmetic_case_harness();
+    let scratch = ScratchCrate::new(
+        "ir1447-case-healthy",
+        &format!(
+            "{}{}",
+            harness.rust.contents,
+            case_subject("(match amount { 0 => other + 1, 1 => other * 2, _ => 0 }) >= 1000",)
+        ),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(run
+        .evidence
+        .checks
+        .iter()
+        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+}
+
+#[trace(
+    "FR-015-AC-154",
+    "FR-015-AC-158",
+    "FR-025-AC-19",
+    "FR-017-AC-63",
+    "TC-025"
+)]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_linked_case_mutant_is_falsified_at_member_b() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
+    };
+    use fsl_replay_base::witness::WitnessValue;
+    let harness = arithmetic_case_harness();
+    let scratch = ScratchCrate::new("ir1447-case-mutant",
+        &format!("{}{}", harness.rust.contents, case_subject(
+            "(match amount { 0 => other + 1, 1 if other == 400 => other * 3, 1 => other * 2, _ => 0 }) >= 1000",
+        )), None);
+    let run = run_installed(&scratch, &harness);
+    let counterexample = super::kani_obligations_v2_clause_controls::assert_two_phase_structure(
+        &run,
+        &harness,
+        RESULT_CHECK,
+    );
+    let limits = WitnessDecodeLimits {
+        bytes: 65_536,
+        values: 4,
+    };
+    let playback = parse_assertion_playback(
+        counterexample,
+        harness.identity.harness_symbol.as_str(),
+        harness.identity.module_symbol.as_str(),
+        limits.bytes,
+        limits.values,
+    )
+    .expect("selected assertion playback");
+    let values =
+        decode_v2_clause_falsification(&harness, &playback, limits).expect("typed union playback");
+    assert!(values.iter().any(|(name, value)| name == "amount" &&
+        matches!(value, WitnessValue::Union { member, components, .. } if member == "B" && components.is_empty())));
+    assert!(values
+        .iter()
+        .any(|(name, value)| name == "parameter_other_current"
+            && matches!(value, WitnessValue::Integer(400))));
+}
+
+#[trace("FR-015-AC-162", "FR-015-AC-167", "TC-025")]
+#[test]
+fn tc_025_a_case_with_a_data_payload_refuses_at_the_case_node() {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = (case amount { A(n): n >= 0; B: true; C: false; })",
+    )
+    .with_union_amount("ix://filament/native/Integer");
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let Err(UnsupportedObligation::V2ClauseControlNotSupported {
+        node_id,
+        control_node_id,
+        operation_identity,
+        reason,
+    }) = negotiate_package(&package, &clause)
+    else {
+        panic!("the payload-bearing case must refuse");
+    };
+    assert_eq!(node_id, clause);
+    assert_ne!(control_node_id, node_id);
+    assert_eq!(operation_identity, "filament.op.control.case");
+    assert_eq!(reason, V2ClauseControlReason::CaseUnionPayloadNotSupported);
+}
+
+fn expect_control_refusal(twin: &Twin, operation: &str, expected: V2ClauseControlReason) {
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let Err(UnsupportedObligation::V2ClauseControlNotSupported {
+        node_id,
+        control_node_id,
+        operation_identity,
+        reason,
+    }) = negotiate_package(&package, &clause)
+    else {
+        panic!("expected typed control refusal {expected:?}");
+    };
+    assert_eq!(node_id, clause);
+    assert_ne!(control_node_id, node_id);
+    assert_eq!(operation_identity, operation);
+    assert_eq!(reason, expected);
+}
+
+#[trace("FR-015-AC-161", "FR-015-AC-167", "TC-025")]
+#[test]
+fn tc_025_an_if_whose_branches_are_options_refuses_at_the_if_node() {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = present(if self.balance >= 0 then amount else amount)",
+    )
+    .with_option_amount();
+    expect_control_refusal(
+        &twin,
+        "filament.op.control.if",
+        V2ClauseControlReason::IfBranchNotNativeScalar,
+    );
+}
+
+#[trace("FR-015-AC-163", "FR-015-AC-167", "TC-025")]
+#[test]
+fn tc_025_a_case_with_option_arms_refuses_at_the_case_node() {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = present(case amount { A: other; B: other; C: other; })",
+    )
+    .with_union_amount("ix://filament/native/Clock")
+    .with_additional_option_parameter();
+    expect_control_refusal(
+        &twin,
+        "filament.op.control.case",
+        V2ClauseControlReason::CaseArmNotNativeScalar,
+    );
+}
+
+#[trace("FR-015-AC-167", "FR-015-AC-171", "TC-025")]
+#[test]
+fn tc_025_a_case_with_a_computed_union_scrutinee_refuses_at_the_case_node() {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = (case (if self.balance >= 0 then amount else amount) { A: false; B: true; C: false; })",
+    ).with_union_amount("ix://filament/native/Clock");
+    expect_control_refusal(
+        &twin,
+        "filament.op.control.case",
+        V2ClauseControlReason::CaseScrutineeNotParameter,
+    );
+}
+
+#[trace("FR-015-AC-166", "TC-025")]
+#[test]
+fn tc_025_a_let_of_a_guarded_option_value_passes_the_control_gate() {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = ((present(amount) implies (let payload = value(amount) in payload <= 1000)) and self.balance >= 0)",
+    ).with_option_amount();
+    let harness = super::kani_obligations_v2_option::linked_harness(&twin, "check_option");
+    assert!(harness
+        .rust
+        .contents
+        .contains("parameter_amount_value_current"));
 }
 
 fn expectation_of(source: &str) -> String {

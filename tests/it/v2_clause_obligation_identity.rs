@@ -99,7 +99,9 @@ fn fixture(twin: Twin, name: &str, kind: ObligationKind) -> Fixture {
         ObligationKind::Precondition => (vec![parameter("other", 0, 1000)], Vec::new()),
         ObligationKind::Postcondition => (vec![parameter("amount", 0, 1000)], Vec::new()),
         ObligationKind::Invariant => (Vec::new(), vec![read(&account, "balance", 0, 1000)]),
-        ObligationKind::Frame => unreachable!("no frame fixture"),
+        ObligationKind::Frame | ObligationKind::ValueClause => {
+            unreachable!("no fixture for this role")
+        }
     };
     let claim = claim_of(&package, &clause, kind, parameters, state_reads);
     Fixture {
@@ -137,24 +139,27 @@ fn generate(
     fixture: &Fixture,
     claim: &V2ClauseObligationClaim,
     unwind: u32,
-    subject_path: &str,
+    _subject_path: &str,
 ) -> KaniObligationOutcome {
     let item = ObligationItem::V2Clause {
         package: &fixture.package,
         clause: &fixture.clause,
         claim,
+        link: None,
         dependencies: None,
     };
     let request = KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: std::slice::from_ref(&item),
-        subject_path,
         unwind,
     };
     if fixture.kind == ObligationKind::Precondition {
-        negotiate_kani_obligations(&request)
+        negotiate_kani_obligations(crate::generation_context::generation_context!(), &request)
     } else {
-        negotiate_kani_native_obligations(&request)
+        negotiate_kani_native_obligations(
+            crate::generation_context::generation_context!(),
+            &request,
+        )
     }
     .expect("a well-formed request")
 }
@@ -613,21 +618,25 @@ impl TwoClauses {
                 package: &self.package,
                 clause: &self.b,
                 claim: claim_b,
+                link: None,
                 dependencies: None,
             },
             ObligationItem::V2Clause {
                 package: &self.package,
                 clause: &self.a,
                 claim: claim_a,
+                link: None,
                 dependencies: None,
             },
         ];
-        negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &items,
-            subject_path: "crate::subject::deposit",
-            unwind: 3,
-        })
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 3,
+            },
+        )
         .expect("a well-formed request")
     }
 }
@@ -774,14 +783,17 @@ fn a_key_mismatch_precedes_a_lowering_refusal() {
             package: &package,
             clause: &clause,
             claim,
+            link: None,
             dependencies: None,
         }];
-        negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &items,
-            subject_path: "crate::subject::deposit",
-            unwind: 3,
-        })
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 3,
+            },
+        )
         .expect("a well-formed request")
     };
     // Control: the resolved key reaches lowering, which refuses.

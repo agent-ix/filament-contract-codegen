@@ -132,6 +132,7 @@ pub(crate) fn generate_routed(
     let requirements = requirements::project(source, positions);
     let records = requirements::records(&requirements);
     generate_routed_impl(
+        crate::generation_context::generation_context!(),
         source,
         package,
         positions,
@@ -575,11 +576,10 @@ fn routed_item_constructor_refuses_mismatched_and_unknown_linked_descriptors() {
     );
 }
 
-pub(crate) fn kani_context(subject_path: &str, unwind: u32) -> GenerationContexts<'_> {
+pub(crate) fn kani_context(_subject_path: &str, unwind: u32) -> GenerationContexts<'_> {
     GenerationContexts {
         kani: Some(KaniGenerationContext {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            subject_path,
             unwind,
             requirement_records: &requirements::NO_RECORDS,
         }),
@@ -596,6 +596,7 @@ fn routed_scalar_selection_must_match_admitted_driver_position() {
     let context = kani_context("crate::subject", 1);
     assert_eq!(
         generate_routed_impl(
+            crate::generation_context::generation_context!(),
             input.source,
             &input.package,
             &input.positions,
@@ -627,6 +628,7 @@ fn routed_scalar_selection_must_match_admitted_driver_position() {
     let wrong = routed_item.with_scalar_selection(&input.package, changed);
     assert_eq!(
         generate_routed_impl(
+            crate::generation_context::generation_context!(),
             input.source,
             &input.package,
             &input.positions,
@@ -656,6 +658,7 @@ fn routed_scalar_selection_must_match_admitted_driver_position() {
         .with_scalar_selection(&other_package.package, selection)
         .with_requirement(requirement);
     let accepted = generate_routed_impl(
+        crate::generation_context::generation_context!(),
         input.source,
         &input.package,
         &input.positions,
@@ -763,12 +766,14 @@ fn fr015(
                 .expect("same selected application/conversion context as the routed request"),
         })
         .collect::<Vec<_>>();
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: &items,
-        subject_path: "crate::subject",
-        unwind: 1,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &items,
+            unwind: 1,
+        },
+    )
     .expect("FR-015 accepts the request");
     match outcome {
         KaniObligationOutcome::Emitted {
@@ -877,13 +882,14 @@ fn tc_033_the_entry_point_takes_no_settlement_input() {
     // The coercion fails to compile if the signature gains a manifest, candidate set, extent or
     // capability kind.
     type RoutedEntry = for<'a> fn(
+        &mut filament_contract_codegen::GenerationContext<'_>,
         &CheckedPackageV2,
         &ContractPackageV1,
         &[ContractRequestPosition],
         &[RoutedGenerationItem],
         &GenerationContexts<'a>,
     ) -> Result<RoutedGeneration, RoutedGenerationError>;
-    let _: RoutedEntry = generate_routed;
+    let _: RoutedEntry = generate_routed_impl;
 }
 
 /// Duplicate request indexes and a missing kind context each refuse the whole call.
@@ -954,18 +960,6 @@ fn tc_033_a_kani_group_refusal_is_returned_unchanged() {
         ),
         Err(RoutedGenerationError::Kani(
             KaniObligationError::InvalidUnwind { unwind: 0 }
-        ))
-    );
-    assert_eq!(
-        generate_routed(
-            input.source,
-            &input.package,
-            &input.positions,
-            &routed,
-            &kani_context("not a path", 1)
-        ),
-        Err(RoutedGenerationError::Kani(
-            KaniObligationError::InvalidSubjectPath
         ))
     );
 }
@@ -2703,6 +2697,7 @@ fn tc_033_record_refusals_precede_the_unauthenticated_view_refusal() {
         .expect("an own-result requirement");
     assert_eq!(
         generate_routed_impl(
+            crate::generation_context::generation_context!(),
             input.source,
             &plain,
             &input.positions,
@@ -2721,6 +2716,7 @@ fn tc_033_record_refusals_precede_the_unauthenticated_view_refusal() {
     let records = requirements::records(&projected);
     assert!(matches!(
         generate_routed_impl(
+            crate::generation_context::generation_context!(),
             input.source,
             &plain,
             &input.positions,
@@ -2754,6 +2750,7 @@ fn tc_033_record_refusals_precede_the_unauthenticated_view_refusal() {
         .with_requirement(requirement.clone());
     assert_eq!(
         generate_routed_impl(
+            crate::generation_context::generation_context!(),
             input.source,
             &plain,
             &positions,
@@ -3335,7 +3332,6 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     let changed_limits = GenerationContexts {
         kani: Some(KaniGenerationContext {
             ceilings: changed_ceilings,
-            subject_path: "crate::subject",
             unwind: 1,
             requirement_records: &requirements::NO_RECORDS,
         }),

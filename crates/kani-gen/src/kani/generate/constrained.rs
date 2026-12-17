@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A constrained search method retains its boundary separately from its safety obligation.
 
-use super::outcome::constrained::*;
+use super::clause::invariant::{member_invariant_type, InvariantFacts, InvariantField};
+use super::outcome::{constrained::*, TypeInvariantSlot};
+use super::rule_function::{
+    check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
+};
 use super::spec::{ConstrainedConditionSpec, ConstrainedConditionsSpec, HarnessSpec};
 use crate::kani::identity::constrained::*;
 use crate::{
@@ -13,10 +17,13 @@ use crate::{
         generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
     },
 };
+use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
-    CheckedMemberType, CheckedNodeId, CheckedPackageV2, CheckedTerm, ContractSourceV1,
-    StateClauseKind,
+    CheckedMemberType, CheckedNativeTraversalBudget, CheckedNodeId, CheckedPackageV2, CheckedTerm,
+    ContractSourceV1, NativeJoinBudget, StateClauseKind,
 };
+use filament_exact::Cancel;
+use ix_trace_rs::implements;
 
 fn owner(package: &CheckedPackageV2) -> ContractSourceV1 {
     ContractSourceV1 {
@@ -141,14 +148,18 @@ fn prepare_condition(
 ///
 /// # Errors
 /// Returns a typed selection, domain, binding or provision refusal before exposing a harness.
-pub(super) fn lower(
+#[implements("FR-015-AC-174", "FR-015-AC-178")]
+pub(super) fn lower_with_budget(
     request: &ConstrainedMethodRequest<'_>,
     ceilings: ProofCeilings,
     unwind: u32,
     native_only: bool,
     view: &crate::core::ir::clause::ClauseGraphView<'_>,
+    budget: &mut NativeJoinBudget,
+    cancel: &Cancel,
 ) -> Result<LoweredConstrainedMethod, ConstrainedMethodRefusal> {
     use ConstrainedMethodRefusal as R;
+    let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
     let package = request.safety.package;
     if let Some(constraint) = request.constraint {
         if !std::ptr::eq(package, constraint.package) {
@@ -209,47 +220,19 @@ pub(super) fn lower(
     if census.operations().len() != request.operations.len() {
         return Err(R::OperationBindings);
     }
-    let mut operations = Vec::new();
-    for (choice, operation) in census.operations().iter().enumerate() {
-        let matches = request
-            .operations
-            .iter()
-            .filter(|binding| {
-                binding.name == operation.name()
-                    && binding.declaring_node == operation.declaring_node_id()
+    let invariant_facts = census
+        .operations()
+        .first()
+        .filter(|_| request.maximum_steps > 0)
+        .map(|first| {
+            InvariantFacts::read(package, budget).map_err(|reason| R::TypeInvariant {
+                operation: first.name().to_owned(),
+                reason,
             })
-            .collect::<Vec<_>>();
-        let [binding] = matches.as_slice() else {
-            return Err(R::OperationBindings);
-        };
-        if syn::parse_str::<syn::Path>(binding.subject_path).is_err() {
-            return Err(R::Provision);
-        }
-        let parameters = operation
-            .parameters()
-            .iter()
-            .map(|parameter| {
-                Ok((
-                    parameter.name().to_owned(),
-                    binding_domain(parameter.member_type().ok_or(R::UnsupportedDomain)?)?,
-                ))
-            })
-            .collect::<Result<Vec<_>, R>>()?;
-        let result = operation
-            .result()
-            .map(|member| binding_domain(member.ok_or(R::UnsupportedDomain)?))
-            .transpose()?;
-        operations.push(ConstrainedOperationIdentity {
-            choice: u32::try_from(choice).map_err(|_| R::Provision)?,
-            declaring_node: operation.declaring_node_id().clone(),
-            name: operation.name().into(),
-            subject_path: binding.subject_path.into(),
-            parameters,
-            result,
-            preconditions: Vec::new(),
-        });
-    }
-    let mut preconditions = vec![Vec::new(); operations.len()];
+        })
+        .transpose()?;
+    let mut preconditions = vec![Vec::new(); census.operations().len()];
+    let mut precondition_nodes = vec![Vec::new(); census.operations().len()];
     for node in &package.resolved_graph().nodes {
         let Some(CheckedTerm::Application {
             operation,
@@ -283,9 +266,9 @@ pub(super) fn lower(
         ) else {
             return Err(R::Condition);
         };
-        for (index, entry) in operations.iter_mut().enumerate() {
-            if entry.name != name
-                || (context != request.context && context != &entry.declaring_node)
+        for (index, entry) in census.operations().iter().enumerate() {
+            if entry.name() != name
+                || (context != request.context && context != entry.declaring_node_id())
             {
                 continue;
             }
@@ -296,9 +279,218 @@ pub(super) fn lower(
                 return Err(R::Condition);
             }
             let oracle = prepare_condition(package, view, &node.node_id, native_only)?;
-            entry.preconditions.push(node.node_id.clone());
+            precondition_nodes[index].push(node.node_id.clone());
             preconditions[index].push(oracle);
         }
+    }
+    let mut operations = Vec::new();
+    let mut type_invariants = Vec::new();
+    let mut user_crate = None;
+    for (choice, operation) in census.operations().iter().enumerate() {
+        let invariant_refused = |reason| R::TypeInvariant {
+            operation: operation.name().to_owned(),
+            reason,
+        };
+        if let Some(facts) = &invariant_facts {
+            for parameter in operation.parameters() {
+                if let Some(target) = parameter.member_type().and_then(member_invariant_type) {
+                    facts
+                        .for_slot(
+                            target,
+                            TypeInvariantSlot::Argument(parameter.name().to_owned()),
+                            None,
+                            budget,
+                        )
+                        .map_err(invariant_refused)?;
+                }
+            }
+            if let Some(target) = operation.result().flatten().and_then(member_invariant_type) {
+                facts
+                    .for_slot(target, TypeInvariantSlot::Result, None, budget)
+                    .map_err(invariant_refused)?;
+            }
+        }
+        let matches = request
+            .operations
+            .iter()
+            .filter(|binding| {
+                binding.name == operation.name()
+                    && binding.declaring_node == operation.declaring_node_id()
+            })
+            .collect::<Vec<_>>();
+        let [binding] = matches.as_slice() else {
+            return Err(R::OperationBindings);
+        };
+        let link_refused = |source| R::RuleFunction { source };
+        let directory = binding
+            .link
+            .user_crate
+            .canonicalize()
+            .map_err(|_| link_refused(link_error(ResolveCode::SourceRead, operation.name())))?;
+        match &user_crate {
+            Some(first) if first != &directory => {
+                return Err(link_refused(link_error(
+                    ResolveCode::DifferentUserCrate,
+                    operation.name(),
+                )));
+            }
+            None => user_crate = Some(directory),
+            Some(_) => {}
+        }
+        let parameters = operation
+            .parameters()
+            .iter()
+            .map(|parameter| {
+                Ok((
+                    parameter.name().to_owned(),
+                    binding_domain(parameter.member_type().ok_or(R::UnsupportedDomain)?)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, R>>()?;
+        let result = operation
+            .result()
+            .map(|member| binding_domain(member.ok_or(R::UnsupportedDomain)?))
+            .transpose()?;
+        let facts = RangeFacts {
+            fields: fields
+                .iter()
+                .filter_map(|field| {
+                    bound_range(&field.domain).map(|range| (field.name.clone(), range))
+                })
+                .collect(),
+            parameters: parameters
+                .iter()
+                .filter_map(|(name, domain)| {
+                    bound_range(&domain.bounds).map(|range| (name.clone(), range))
+                })
+                .collect(),
+            ..RangeFacts::default()
+        };
+        let resolved = binding.link.resolve(&facts).map_err(link_refused)?;
+        check_declaring_object(package, operation.declaring_node_id(), &resolved)
+            .map_err(link_refused)?;
+        check_receiver_object(package, request.context, &resolved).map_err(link_refused)?;
+        if resolved.model_operation != operation.name() {
+            return Err(link_refused(link_error(
+                ResolveCode::WrongSelection,
+                operation.name(),
+            )));
+        }
+        let rust_receiver = crate_path(&resolved.receiver);
+        if resolved.receiver_field_count != fields.len() {
+            return Err(link_refused(link_error(
+                ResolveCode::InvalidReceiver,
+                rust_receiver,
+            )));
+        }
+        let rust_fields = fields
+            .iter()
+            .map(|field| {
+                let rust = resolved
+                    .fields
+                    .iter()
+                    .find(|rust| rust.model_name == field.name)
+                    .ok_or_else(|| {
+                        link_refused(link_error(ResolveCode::InvalidField, &field.name))
+                    })?;
+                check_abi_type(&field.domain, &rust.rust_type, rust.rust_width, &field.name)?;
+                Ok((rust.rust_name.clone(), rust.rust_width))
+            })
+            .collect::<Result<Vec<_>, R>>()?;
+        let invariants = if let Some(facts) = &invariant_facts {
+            let linked_fields = fields
+                .iter()
+                .zip(&rust_fields)
+                .filter_map(|(field, (name, width))| {
+                    let bounds = match field.domain {
+                        SymbolicBounds::Integer { minimum, maximum } if width.is_some() => {
+                            Some((minimum, maximum))
+                        }
+                        SymbolicBounds::Boolean => None,
+                        _ => return None,
+                    };
+                    Some(InvariantField {
+                        declaring: &field.declaring_node,
+                        model_name: &field.name,
+                        rust_value: format!("subject.{name}"),
+                        bounds,
+                    })
+                })
+                .collect::<Vec<_>>();
+            facts
+                .for_slot(
+                    request.context,
+                    TypeInvariantSlot::Receiver,
+                    Some(&linked_fields),
+                    budget,
+                )
+                .map_err(invariant_refused)?
+        } else {
+            Vec::new()
+        };
+        type_invariants.push(invariants);
+        let mut ordered = resolved.parameters.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|parameter| parameter.rust_position);
+        if ordered.len() != parameters.len() {
+            return Err(link_refused(link_error(
+                ResolveCode::InvalidFunction,
+                operation.name(),
+            )));
+        }
+        let rust_parameters = ordered
+            .into_iter()
+            .map(|rust| {
+                let (index, (_, domain)) = parameters
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (name, _))| name == &rust.model_name)
+                    .ok_or_else(|| {
+                        link_refused(link_error(ResolveCode::InvalidFunction, &rust.model_name))
+                    })?;
+                check_abi_type(
+                    &domain.bounds,
+                    &rust.rust_type,
+                    rust.rust_width,
+                    &rust.model_name,
+                )?;
+                Ok((index, rust.rust_width))
+            })
+            .collect::<Result<Vec<_>, R>>()?;
+        let rust_integer_result = match (&result, resolved.return_type.as_deref()) {
+            (None, None) => false,
+            (Some(domain), Some(ty))
+                if matches!(domain.bounds, SymbolicBounds::Integer { .. })
+                    && matches!(ty, "i8" | "i16" | "i32" | "i64" | "i128") =>
+            {
+                true
+            }
+            (Some(domain), Some("bool")) if domain.bounds == SymbolicBounds::Boolean => false,
+            (Some(domain), Some(ty))
+                if matches!(domain.bounds, SymbolicBounds::Sequence { .. })
+                    && ty == super::render::constrained::ty(&domain.bounds) =>
+            {
+                false
+            }
+            _ => {
+                return Err(link_refused(link_error(
+                    ResolveCode::InvalidFunction,
+                    operation.name(),
+                )))
+            }
+        };
+        operations.push(ConstrainedOperationIdentity {
+            choice: u32::try_from(choice).map_err(|_| R::Provision)?,
+            declaring_node: operation.declaring_node_id().clone(),
+            name: operation.name().into(),
+            subject_path: crate_path(&resolved.function),
+            rust_receiver,
+            rust_fields,
+            rust_parameters,
+            rust_integer_result,
+            parameters,
+            result,
+            preconditions: std::mem::take(&mut precondition_nodes[choice]),
+        });
     }
     let prepared = ConstrainedConditionsSpec {
         safety: prepare_condition(package, view, request.safety.clause, native_only)?,
@@ -307,7 +499,29 @@ pub(super) fn lower(
             .map(|selection| prepare_condition(package, view, selection.clause, native_only))
             .transpose()?,
         preconditions,
+        type_invariants,
     };
+    let type_invariant_attributions = operations
+        .iter()
+        .zip(&prepared.type_invariants)
+        .filter(|(_, invariants)| !invariants.is_empty())
+        .map(|(operation, invariants)| {
+            Ok((
+                operation.name.clone(),
+                invariants
+                    .iter()
+                    .map(|invariant| {
+                        invariant.fund_rendering(budget, 2, true)?;
+                        invariant.clone_attribution(budget)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|reason| R::TypeInvariant {
+                        operation: operation.name.clone(),
+                        reason,
+                    })?,
+            ))
+        })
+        .collect::<Result<Vec<_>, R>>()?;
     let l = request.evaluator_limits;
     let mut identity = ConstrainedMethodIdentity {
         obligation: ConstrainedObligationIdentity {
@@ -355,6 +569,7 @@ pub(super) fn lower(
                 Ok((condition.oracle.descriptor.node_id.clone(), digest))
             })
             .collect::<Result<Vec<_>, R>>()?,
+        type_invariants: type_invariant_attributions,
         module_symbol: String::new(),
         options: Vec::new(),
         witness_options: Vec::new(),
@@ -387,6 +602,38 @@ pub(super) fn lower(
         identity,
         conditions: prepared,
     })
+}
+
+fn bound_range(domain: &SymbolicBounds) -> Option<IntegerRange> {
+    match *domain {
+        SymbolicBounds::Integer { minimum, maximum } => Some(IntegerRange {
+            lower: minimum,
+            upper: maximum,
+        }),
+        _ => None,
+    }
+}
+
+fn check_abi_type(
+    domain: &SymbolicBounds,
+    rust_type: &str,
+    width: Option<u32>,
+    name: &str,
+) -> Result<(), ConstrainedMethodRefusal> {
+    let valid = match domain {
+        SymbolicBounds::Boolean => rust_type == "bool",
+        SymbolicBounds::Integer { .. } => bound_range(domain)
+            .zip(width)
+            .is_some_and(|(range, width)| fits_width(range, width)),
+        SymbolicBounds::Sequence { .. } => rust_type == super::render::constrained::ty(domain),
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(ConstrainedMethodRefusal::RuleFunction {
+            source: link_error(ResolveCode::InvalidDomain, name),
+        })
+    }
 }
 
 pub(super) struct LoweredConstrainedMethod {

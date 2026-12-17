@@ -81,13 +81,17 @@ fn tc_026_state_clause_decode_refuses_poisoned_suffixes_at_both_bounds() {
     let twin = Twin::new();
     let fixture = emitted_fixture(&twin, BALANCE);
     let generated = filament_contract_codegen::generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &filament_contract_codegen::StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             package: &fixture.package,
             clause: &fixture.clause,
-            state_path: "crate::subject::Account",
-            state_fields: &["balance", "audit"],
-            subject_path: "crate::subject::deposit_debiting_within_range",
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &fixture.package,
+                &fixture.clause,
+                "deposit_debiting_within_range",
+            )
+            .as_link(),
             unwind: 4,
         },
         twin.minted_role_identities(BALANCE),
@@ -245,13 +249,17 @@ fn state_clause_kani_playback_adapter_refuses_wrong_evidence() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package(BALANCE);
     let generated = filament_contract_codegen::generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &filament_contract_codegen::StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             package: &package,
             clause: &clause,
-            state_path: "crate::subject::Account",
-            state_fields: &["balance", "audit"],
-            subject_path: "crate::subject::deposit_debiting_within_range",
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package,
+                &clause,
+                "deposit_debiting_within_range",
+            )
+            .as_link(),
             unwind: 4,
         },
         twin.minted_role_identities(BALANCE),
@@ -1459,13 +1467,17 @@ fn tc_035_real_kani_state_clause_counterexample_replays_through_qsl() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package(BALANCE);
     let generated = filament_contract_codegen::generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &filament_contract_codegen::StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             package: &package,
             clause: &clause,
-            state_path: "crate::subject::Account",
-            state_fields: &["balance", "audit"],
-            subject_path: "crate::subject::deposit_debiting_within_range",
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package,
+                &clause,
+                "deposit_debiting_within_range",
+            )
+            .as_link(),
             unwind: 4,
         },
         twin.minted_role_identities(BALANCE),
@@ -1573,13 +1585,17 @@ fn tc_040_real_kani_out_of_range_debit_replays_as_refuted() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package(BALANCE);
     let generated = filament_contract_codegen::generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &filament_contract_codegen::StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             package: &package,
             clause: &clause,
-            state_path: "crate::subject::Account",
-            state_fields: &["balance", "audit"],
-            subject_path: "crate::subject::deposit_debiting",
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package,
+                &clause,
+                "deposit_debiting",
+            )
+            .as_link(),
             unwind: 4,
         },
         twin.minted_role_identities(BALANCE),

@@ -24,9 +24,7 @@ use super::kani_obligations::{
     routed_scalar_binary_subtraction_with_artifacts, run_scalar_under_real_kani,
 };
 use super::kani_obligations_state_frame::native_twin::Twin;
-use super::kani_obligations_v2_clause_controls::{
-    run_installed, subject_module, ScratchCrate, SUBJECT,
-};
+use super::kani_obligations_v2_clause_controls::{run_installed, subject_module, ScratchCrate};
 use crate::scratch_crate::TemporaryDirectory;
 
 /// The operand widths the AC-10 probe can measure, in unsigned bits as FR-056 Terms count them:
@@ -98,15 +96,16 @@ fn probe_harness(op: ProbeOp, bits: u32) -> KaniV2ClauseObligationHarness {
         Twin::with_two_parameter_precondition((0, upper), (0, upper), op.condition())
             .emitted_package("TwoParameters");
     let outcome = negotiate_kani_obligations_with_options(
+        crate::generation_context::generation_context!(),
         &KaniObligationRequest {
             ceilings: IR1526_PROBE_CEILINGS,
             items: &[ObligationItem::V2Clause {
                 package: &package,
                 clause: &clause,
                 claim: &crate::common::v2_claim::claim_for(&package, &clause),
+                link: None,
                 dependencies: None,
             }],
-            subject_path: SUBJECT,
             unwind: 3,
         },
         &GenerationOptions {
@@ -274,15 +273,16 @@ fn native_probe_harness(op: NativeOp, bits: u32) -> KaniV2ClauseObligationHarnes
     fs::write(&table, b"[]").unwrap();
     let (package, clause) = native_probe_clause(op, bits);
     let outcome = negotiate_kani_obligations_with_options(
+        crate::generation_context::generation_context!(),
         &KaniObligationRequest {
             ceilings: IR1526_PROBE_CEILINGS,
             items: &[ObligationItem::V2Clause {
                 package: &package,
                 clause: &clause,
                 claim: &crate::common::v2_claim::claim_for(&package, &clause),
+                link: None,
                 dependencies: None,
             }],
-            subject_path: SUBJECT,
             unwind: 3,
         },
         &GenerationOptions {

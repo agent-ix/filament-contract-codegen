@@ -2207,10 +2207,14 @@ fn source_derived_division_disposition() -> filament_contract_codegen::Obligatio
             Duration::from_secs(30),
         ),
         items: &items,
-        subject_path: "crate::subject",
         unwind: 4,
     };
-    let records = match negotiate_kani_obligations(&request).expect("valid request") {
+    let records = match negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request,
+    )
+    .expect("valid request")
+    {
         KaniObligationOutcome::Emitted { records, .. }
         | KaniObligationOutcome::Rejected { records } => records,
     };
@@ -2343,6 +2347,7 @@ fn kani_selected_division_settles_and_renders() {
     .with_requirement(requirements[&0].clone());
     let plain_route = routed.clone();
     let generated = filament_contract_codegen::generate_routed(
+        crate::generation_context::generation_context!(),
         &plain_source,
         contract,
         positions,
@@ -2350,7 +2355,6 @@ fn kani_selected_division_settles_and_renders() {
         &filament_contract_codegen::GenerationContexts {
             kani: Some(filament_contract_codegen::KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 4,
                 requirement_records: &records,
             }),
@@ -2419,7 +2423,7 @@ fn kani_selected_division_settles_and_renders() {
     };
     let plain_route = plain_route.with_scalar_selection(&plain, result_selection.clone());
     assert!(matches!(
-        filament_contract_codegen::generate_routed(
+        filament_contract_codegen::generate_routed(crate::generation_context::generation_context!(),
             &plain_source,
             &plain,
             positions,
@@ -2427,7 +2431,6 @@ fn kani_selected_division_settles_and_renders() {
             &filament_contract_codegen::GenerationContexts {
                 kani: Some(filament_contract_codegen::KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    subject_path: "crate::subject",
                     unwind: 4,
                     requirement_records: &records,
                 }),
@@ -2444,16 +2447,17 @@ fn v2_state_frame_form(
     fixture: crate::kani_obligations_state_frame::Fixture,
     role: filament_contract_codegen::KaniObligationRole,
 ) -> KaniForm {
+    let link = crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+        &fixture.package,
+        &fixture.clause,
+        "deposit",
+    )
+    .clone();
     KaniForm::V2StateFrame {
         package: std::sync::Arc::new(fixture.package),
         clause: fixture.clause,
         role,
-        state_path: "crate::subject::Account".to_owned(),
-        state_fields: crate::kani_obligations_state_frame::ir295_state_fields()
-            .iter()
-            .map(|field| (*field).to_owned())
-            .collect(),
-        subject_path: "crate::subject::deposit".to_owned(),
+        link,
     }
 }
 
@@ -2593,13 +2597,15 @@ fn routed_state_frame_refuses_imported_operation_clause() {
         RequestedKind::Known(CapabilityKind::OperationContract),
         Candidates::Set(vec![candidate(&backend)]),
     );
+    let link = crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+        &package, &clause, "deposit",
+    )
+    .clone();
     request.kani_form = Some(KaniForm::V2StateFrame {
         package,
         clause: clause.clone(),
         role: KaniObligationRole::Precondition,
-        state_path: "crate::subject::Node".to_owned(),
-        state_fields: vec!["m_count".to_owned()],
-        subject_path: "crate::subject::step".to_owned(),
+        link,
     });
 
     let settlement = settle_one(
@@ -2742,10 +2748,14 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
             Duration::from_secs(30),
         ),
         items: &kani_items,
-        subject_path: "crate::subject",
         unwind: 4,
     };
-    let records = match negotiate_kani_obligations(&kani_request).expect("valid request") {
+    let records = match negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &kani_request,
+    )
+    .expect("valid request")
+    {
         KaniObligationOutcome::Emitted { records, .. }
         | KaniObligationOutcome::Rejected { records } => records,
     };

@@ -97,6 +97,29 @@ pub fn counterexample_from_blocks(
         })
 }
 
+/// Select playback of the invariant assertion even if another check also failed.
+pub(crate) fn preservation_counterexample(
+    blocks: &[PlaybackBlock<'_>],
+    harness: &str,
+    assertion: &str,
+) -> Option<CounterexamplePlayback> {
+    let plain = format!(": \"\"{assertion}\"\"\n");
+    let formatted = format!(": \"\"{{}}\",\n{assertion:?}\"\n");
+    blocks
+        .iter()
+        .find(|block| {
+            block.counterexample
+                && block.harness == harness
+                && check_clause(block.test, harness, "").is_ok_and(|(kind, text)| {
+                    matches!(kind, CheckKind::Assertion)
+                        && (text.starts_with(&plain) || text.starts_with(&formatted))
+                })
+        })
+        .map(|block| CounterexamplePlayback {
+            test: block.test.to_owned(),
+        })
+}
+
 const HARNESS_MARKER: &str = "/// Test generated for harness `";
 const CHECK_MARKER: &str = "/// Check for `";
 

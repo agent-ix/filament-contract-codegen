@@ -5,11 +5,19 @@
 use filament_contract_model::{
     CheckedModelFieldsError, CheckedNodeId, CheckedNodeTag, CheckedOccurrence,
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageV2,
-    CheckedSourceMapEntry, ContractPackageV1,
+    CheckedSourceMapEntry, CheckedTraversalBudgetError, ContractPackageV1, TypeInvariantFormRow,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
+
+use super::{
+    checked_rule::{
+        CheckedRuleHarness, CheckedRuleHarnessIndex, CheckedRuleInputs, CheckedRuleKind,
+        CheckedRuleRecord, SelectedCheckedRule,
+    },
+    rule_function::RuleFunctionLink,
+};
 
 use crate::{
     core::contract_package::ContractDriverResultSelection,
@@ -123,6 +131,15 @@ impl StateFrameRole {
 /// One item to negotiate.
 #[derive(Clone, Copy, Debug)]
 pub enum ObligationItem<'a> {
+    /// A checked selection without bound inputs for a generator.
+    CheckedRule(SelectedCheckedRule<'a>),
+    /// A checked selection together with the inputs for its generator.
+    BoundCheckedRule {
+        /// The rule selected by family and exact occurrence in a checked package.
+        rule: SelectedCheckedRule<'a>,
+        /// The bound inputs that must agree with the selected family.
+        inputs: CheckedRuleInputs<'a>,
+    },
     /// A bounded state-method request, optionally selecting a separate state constraint.
     ConstrainedMethod {
         /// Exact admitted selections, complete state/census and implementation bindings.
@@ -137,13 +154,14 @@ pub enum ObligationItem<'a> {
         /// FSL's producer-issued identity and the separately selected obligation record
         /// (FR-015-AC-48).
         claim: &'a V2ClauseObligationClaim,
+        /// Link required when the clause harness calls its operation.
+        link: Option<RuleFunctionLink<'a>>,
         /// Optional caller-declared proof-dependency census for this clause.
         dependencies: Option<&'a [crate::kani::census::ProofDependencyRequest<'a>]>,
     },
     /// One role of one `postcondition` `state_clause` of an admitted package. The inputs are
     /// those of [`StateFrameRequest`](crate::kani::generate::frame::StateFrameRequest), and the
-    /// request's unwind bound applies. The harness calls the item's own `subject_path`; the
-    /// request's `subject_path` serves the other arms and is not read by this one.
+    /// request's unwind bound applies. The item selects its own FSL link.
     StateFrame {
         /// The admitted package.
         package: &'a CheckedPackageV2,
@@ -155,12 +173,8 @@ pub enum ObligationItem<'a> {
         /// harness (FR-015-AC-141). Negotiation compares no identity across items and
         /// classification does not read it.
         obligation: &'a ObligationIdentity,
-        /// Rust path of the state struct.
-        state_path: &'a str,
-        /// Every field of the state struct, in declaration order.
-        state_fields: &'a [&'a str],
-        /// Rust path of the operation subject.
-        subject_path: &'a str,
+        /// FSL binding export and directory of the user crate.
+        link: RuleFunctionLink<'a>,
     },
     /// One selected occurrence in an FR-014 exact scalar claim map.
     ScalarClaim {
@@ -214,8 +228,6 @@ pub struct KaniObligationRequest<'a> {
     pub ceilings: crate::kani::identity::ProofCeilings,
     /// Items, in the order records are reported.
     pub items: &'a [ObligationItem<'a>],
-    /// Rust path of the customer subject called by postcondition and invariant harnesses.
-    pub subject_path: &'a str,
     /// Loop unwind bound, `1..=MAX_OBLIGATION_UNWIND`.
     pub unwind: u32,
 }
@@ -223,6 +235,13 @@ pub struct KaniObligationRequest<'a> {
 /// A request that cannot be negotiated at all; no item is accounted.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KaniObligationError {
+    /// Generation stopped at the caller's original traversal denial or cancellation.
+    Stopped(CheckedTraversalBudgetError),
+    /// The exact checked-node comparison could not allocate its traversal stack.
+    CheckedSelectionAllocation {
+        /// Bytes in the failed allocation request.
+        requested: usize,
+    },
     /// The request names no items.
     EmptyRequest,
     /// The request names more than [`MAX_OBLIGATION_ITEMS`] items.
@@ -230,8 +249,6 @@ pub enum KaniObligationError {
         /// Items named.
         count: usize,
     },
-    /// The subject path is not a Rust path.
-    InvalidSubjectPath,
     /// The unwind bound is outside `1..=MAX_OBLIGATION_UNWIND`.
     InvalidUnwind {
         /// The requested bound.
@@ -299,6 +316,8 @@ pub enum V2ClauseControlReason {
 pub enum OptionNotLoweredReason {
     /// A payload leaf is of a family other than Boolean or a bounded integer.
     PayloadNotScalar,
+    /// A tuple payload whose layout the linked option generator does not yet read.
+    TuplePayloadNotLowered,
     /// An option of an option, or a record or tuple payload holding an option leaf.
     NestedOption,
     /// A record field read as an option: the checked package types a `field?` slot and a required
@@ -309,11 +328,152 @@ pub enum OptionNotLoweredReason {
     OptionOperationNotLowered,
 }
 
+/// A linked operation slot to which a checked type invariant applies.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeInvariantSlot {
+    /// The method's linked receiver.
+    Receiver,
+    /// An argument named in the admitted operation declaration.
+    Argument(String),
+    /// The operation's returned value.
+    Result,
+}
+
+/// The original admitted invariant and the linked slot checked by a proof.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct TypeInvariantAttribution {
+    /// Admitted owner, clause, body, receiver parameter and effective applicability.
+    pub invariant: TypeInvariantFormRow,
+    /// Original clause identity in the selected model document.
+    pub clause_identity: String,
+    /// The original clause node's canonical origin, when supplied.
+    pub clause_origin: Option<String>,
+    /// The original clause node's canonical authored source span, when supplied.
+    pub clause_source_span: Option<String>,
+    /// Slot in the linked operation.
+    pub slot: TypeInvariantSlot,
+}
+
+/// Why the selected rule's type invariants could not be rendered.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeInvariantRefusal {
+    /// The admitted package did not supply a complete type-invariant table.
+    Unavailable,
+    /// The caller's original traversal stopped before a complete read.
+    Budget {
+        /// Original exhausted charge or cancellation, with its locus and paid prefix.
+        #[serde(serialize_with = "serialize_traversal_budget")]
+        source: Box<CheckedTraversalBudgetError>,
+    },
+    /// An admitted allocation could not be made.
+    Allocation {
+        /// Requested bytes.
+        bytes: usize,
+    },
+    /// The original clause provenance cannot be retained within the artifact ceiling.
+    Provenance,
+    /// The named invariant does not have a supported linked value or expression.
+    Unsupported(Box<TypeInvariantAttribution>),
+}
+
+/// Serialize the original typed traversal stop without reducing it to a diagnostic string.
+pub fn serialize_traversal_budget<S: Serializer>(
+    error: &CheckedTraversalBudgetError,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+    use CheckedTraversalBudgetError::{Cancelled, Exhausted, ReadStorageExhausted};
+
+    let mut held = serializer.serialize_struct("CheckedTraversalBudgetError", 6)?;
+    match error {
+        Exhausted {
+            denied,
+            bound,
+            paid,
+            locus,
+        } => {
+            held.serialize_field("code", "exhausted")?;
+            held.serialize_field("resource", &format!("{:?}", denied.kind))?;
+            held.serialize_field("requested", &denied.amount.to_string())?;
+            held.serialize_field("bound", bound)?;
+            held.serialize_field("paid", &(paid.work, paid.storage))?;
+            held.serialize_field("locus", &format!("{locus:?}"))?;
+        }
+        ReadStorageExhausted {
+            requested,
+            bound,
+            paid,
+            read_storage_paid,
+            locus,
+        } => {
+            held.serialize_field("code", "read_storage_exhausted")?;
+            held.serialize_field("requested", &requested.to_string())?;
+            held.serialize_field("bound", bound)?;
+            held.serialize_field("paid", &(paid.work, paid.storage))?;
+            held.serialize_field("read_storage_paid", read_storage_paid)?;
+            held.serialize_field("locus", &format!("{locus:?}"))?;
+        }
+        Cancelled { cause, paid, locus } => {
+            held.serialize_field("code", "cancelled")?;
+            held.serialize_field("cause", &format!("{cause:?}"))?;
+            held.serialize_field("paid", &(paid.work, paid.storage))?;
+            held.serialize_field("locus", &format!("{locus:?}"))?;
+        }
+    }
+    held.end()
+}
+
 /// Why a well-formed item has no harness.
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum UnsupportedObligation {
+    /// The selected rule family has no generator for this request.
+    CheckedRule {
+        /// The checked rule family.
+        kind: CheckedRuleKind,
+        /// The rule's checked name.
+        name: String,
+        /// The exact refused occurrence.
+        occurrence: Box<RequirementOccurrence>,
+    },
+    /// The selected invariant has no transition-proof generator.
+    InvariantTransition {
+        /// The rule's checked name.
+        name: String,
+        /// The exact refused occurrence.
+        occurrence: Box<RequirementOccurrence>,
+    },
+    /// The invariant's bound operation-link collection is incomplete or contains a foreign link.
+    InvariantOperationLink {
+        /// The selected invariant name.
+        invariant: String,
+        /// The operation that is missing, duplicated, or outside the selected context.
+        operation: String,
+        /// Stable reason for rejecting the collection.
+        reason: InvariantOperationLinkReason,
+    },
+    /// A checked preservation premise or assertion cannot be represented by the linked harness.
+    InvariantOperationPredicate {
+        /// The operation being proved.
+        operation: String,
+        /// The checked invariant, precondition, postcondition, or frame that could not be read.
+        node_id: CheckedNodeId,
+    },
+    /// An operation clause cannot call the selected Rust implementation.
+    RuleFunction {
+        /// The failing linkage step and the name of its element.
+        source: filament_codegen_rule_function::ResolveError,
+    },
+    /// Type invariants were unavailable or could not be checked for this operation.
+    TypeInvariant {
+        /// Selected model operation or rule name.
+        operation: String,
+        /// The original refusal, including the invariant and slot when available.
+        reason: TypeInvariantRefusal,
+    },
     /// The method cannot preserve its complete domain or owning oracle semantics.
     ConstrainedMethod {
         /// Original typed method refusal.
@@ -359,12 +519,24 @@ pub enum UnsupportedObligation {
         /// Selected clause node.
         node_id: CheckedNodeId,
     },
-    /// A Boolean value clause (FR-484 `clause` or `case-clause` form) is a valid request, but Kani
-    /// has no harness that asserts a value clause yet (QSL-4266); it settles `unsupported`
-    /// before any generator runs (FR-019-AC-55).
+    /// A Boolean value clause is outside the bounded clause reader's supported forms.
     V2ValueClauseNotRendered {
         /// Selected clause node.
         node_id: CheckedNodeId,
+    },
+    /// A declared parameter does not have a finite machine-representable population.
+    V2ValueClauseParameterNotBounded {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+        /// The parameter with the unsupported domain.
+        parameter: CheckedNodeId,
+    },
+    /// A declared parameter has an empty inclusive range.
+    V2ValueClauseEmptyRange {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+        /// The parameter with the empty range.
+        parameter: CheckedNodeId,
     },
     /// This V2 clause cannot be represented by the bounded clause renderer.
     V2ClauseConditionNotRendered {
@@ -652,6 +824,20 @@ pub enum UnsupportedObligation {
     },
 }
 
+/// Why one invariant operation link collection cannot cover its checked context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvariantOperationLinkReason {
+    /// The context census contains an operation with no link.
+    Missing,
+    /// More than one entry names the same checked operation.
+    Duplicate,
+    /// An entry names an operation outside the selected context.
+    Foreign,
+    /// The operation's frame binding does not match the selected operation node.
+    WrongFrame,
+}
+
 /// Why a guard of an item's path condition is not lowered.
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -722,6 +908,8 @@ pub enum InvalidObligationItem {
     /// A value clause's node is not an `expression` node (a function declaration, for one, is
     /// not a form: FSpec FR-484 "Forms").
     ValueClauseNotExpression,
+    /// The selected declaration is not the callable that owns this exact clause occurrence.
+    ValueClauseCallableMismatch,
     /// The item repeats an earlier item.
     DuplicateItem {
         /// Index of the first occurrence.
@@ -735,13 +923,7 @@ pub enum InvalidObligationItem {
     UnknownNode,
     /// The claim map was not generated from the package.
     PackageMismatch,
-    /// A `StateFrame` item's state path or subject path is not a Rust path.
-    InvalidStatePath {
-        /// The offending path.
-        path: String,
-    },
-    /// A `StateFrame` item's state fields hold a name that is not a distinct Rust identifier, or
-    /// lack the field its clause reads or its frame grants.
+    /// The model census lacks a referenced field or holds an unsupported field name.
     InvalidStateField {
         /// The offending name.
         name: String,
@@ -764,6 +946,11 @@ pub enum ObligationDisposition {
     Supported {
         /// Its proof function symbol.
         harness_symbol: HarnessSymbol,
+    },
+    /// An invariant item emits one proof per checked operation.
+    SupportedInvariant {
+        /// Proof functions in checked model operation order.
+        harness_symbols: Vec<HarnessSymbol>,
     },
     /// An unbounded type has no bounding domain.
     RequiresBound {
@@ -942,6 +1129,9 @@ pub struct ObligationRecord {
     pub kind: Option<ObligationKind>,
     /// The IR item.
     pub subject: ObligationSubject,
+    /// Exact selection for an item sent through the checked-rule dispatcher.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_rule: Option<CheckedRuleRecord>,
     /// Outcome.
     pub disposition: ObligationDisposition,
 }
@@ -980,6 +1170,60 @@ impl KaniObligationOutcome {
     pub fn records(&self) -> &[ObligationRecord] {
         match self {
             Self::Emitted { records, .. } | Self::Rejected { records } => records,
+        }
+    }
+
+    /// Borrow the original harness emitted for this request position.
+    #[must_use]
+    #[implements("FR-015-AC-175")]
+    pub fn checked_rule_harness(&self, request_index: usize) -> Option<CheckedRuleHarness<'_>> {
+        let Self::Emitted {
+            records,
+            state_frame_harnesses,
+            v2_clause_harnesses,
+            collection_harnesses,
+            graph_harnesses,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let rule = records.get(request_index)?.checked_rule.as_ref()?;
+        match rule.harness? {
+            CheckedRuleHarnessIndex::Clause(index) => {
+                let harness = v2_clause_harnesses.get(index)?;
+                match rule.kind {
+                    CheckedRuleKind::Condition => Some(CheckedRuleHarness::Condition(harness)),
+                    CheckedRuleKind::ValueClause => Some(CheckedRuleHarness::ValueClause(harness)),
+                    CheckedRuleKind::Record => Some(CheckedRuleHarness::Record(harness)),
+                    CheckedRuleKind::Frame
+                    | CheckedRuleKind::Collection
+                    | CheckedRuleKind::Graph
+                    | CheckedRuleKind::Invariant
+                    | CheckedRuleKind::Unsupported => None,
+                }
+            }
+            CheckedRuleHarnessIndex::InvariantClauses { start, end } => {
+                if rule.kind == CheckedRuleKind::Invariant {
+                    Some(CheckedRuleHarness::Invariant(
+                        v2_clause_harnesses.get(start..end)?,
+                    ))
+                } else {
+                    None
+                }
+            }
+            CheckedRuleHarnessIndex::Frame(index) => state_frame_harnesses
+                .get(index)
+                .map(CheckedRuleHarness::Frame),
+            CheckedRuleHarnessIndex::Collection(index) => collection_harnesses
+                .get(index)
+                .map(CheckedRuleHarness::Collection),
+            CheckedRuleHarnessIndex::CollectionOperation(index) => v2_clause_harnesses
+                .get(index)
+                .map(CheckedRuleHarness::CollectionOperation),
+            CheckedRuleHarnessIndex::Graph(index) => {
+                graph_harnesses.get(index).map(CheckedRuleHarness::Graph)
+            }
         }
     }
 }
@@ -1096,17 +1340,24 @@ fn serialize_limit_kind<S: Serializer>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum StateFrameRefusal {
+    /// The FSL link or Rust implementation cannot be used for this frame.
+    RuleFunction {
+        /// The failing linkage step and the name of its element.
+        source: filament_codegen_rule_function::ResolveError,
+    },
+    /// The frame ABI cannot enforce the selected operation's type invariants.
+    TypeInvariant {
+        /// The selected model operation.
+        operation: String,
+        /// The original refusal, including any applicable invariant and slot.
+        reason: TypeInvariantRefusal,
+    },
     /// The unwind bound is outside `1..=MAX_OBLIGATION_UNWIND`.
     UnwindOutOfRange {
         /// The requested bound.
         unwind: u32,
     },
-    /// A path is not a Rust path.
-    InvalidPath {
-        /// The offending path.
-        path: String,
-    },
-    /// A field name the caller supplied is not a Rust identifier, or is named twice.
+    /// A field name in the admitted model is not a Rust identifier.
     InvalidField {
         /// The offending name.
         name: String,
@@ -1267,13 +1518,16 @@ pub enum ModelMemberRangeReason {
 impl std::fmt::Display for StateFrameRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::RuleFunction { source } => source.fmt(formatter),
+            Self::TypeInvariant { operation, reason } => {
+                write!(formatter, "type invariants for {operation}: {reason:?}")
+            }
             Self::UnwindOutOfRange { unwind } => {
                 write!(
                     formatter,
                     "unwind bound {unwind} is outside 1..={MAX_OBLIGATION_UNWIND}"
                 )
             }
-            Self::InvalidPath { path } => write!(formatter, "`{path}` is not a Rust path"),
             Self::InvalidField { name } => {
                 write!(
                     formatter,
@@ -1415,6 +1669,8 @@ pub fn state_frame_disposition(refusal: StateFrameRefusal) -> ObligationDisposit
                 | Cause::ModelMemberNotI64Range { .. },
             ..
         }
+        | StateFrameRefusal::RuleFunction { .. }
+        | StateFrameRefusal::TypeInvariant { .. }
         | StateFrameRefusal::NotAPostcondition { .. }
         | StateFrameRefusal::MalformedClause { .. }
         | StateFrameRefusal::ConditionNotSupported { .. }
@@ -1429,9 +1685,6 @@ pub fn state_frame_disposition(refusal: StateFrameRefusal) -> ObligationDisposit
             unsupported(UnsupportedObligation::InvalidGeneratedSyntax { error })
         }
         StateFrameRefusal::RecordSerialization => unsupported(UnsupportedObligation::RenderFailed),
-        StateFrameRefusal::InvalidPath { path } => {
-            invalid(InvalidObligationItem::InvalidStatePath { path })
-        }
         StateFrameRefusal::InvalidField { name: field }
         | StateFrameRefusal::UnknownStateField { field } => {
             invalid(InvalidObligationItem::InvalidStateField { name: field })
@@ -1508,14 +1761,14 @@ mod tests {
                 StateFrameRefusal::UnwindOutOfRange { unwind: 0 },
                 invalid(InvalidObligationItem::InvalidStateUnwind { unwind: 0 }),
             ),
-            (
-                "invalid path",
-                StateFrameRefusal::InvalidPath {
-                    path: "not a path".to_owned(),
+            same(
+                "invalid rule function",
+                StateFrameRefusal::RuleFunction {
+                    source: filament_codegen_rule_function::ResolveError {
+                        code: filament_codegen_rule_function::ResolveCode::InvalidFunction,
+                        element: "Account::deposit".to_owned(),
+                    },
                 },
-                invalid(InvalidObligationItem::InvalidStatePath {
-                    path: "not a path".to_owned(),
-                }),
             ),
             (
                 "invalid field",

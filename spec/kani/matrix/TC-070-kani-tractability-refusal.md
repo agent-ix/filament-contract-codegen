@@ -73,7 +73,7 @@ installed Kani through CG's runner. This case is planned. Every mutant fails at 
     at 3 bits run (the sub row starts at 4 bits), and native-route features at the same widths run
     (FR-056-AC-15).
 
-15. Load the shipped table and assert it holds 77 rows, of which the native-route float rows are 44
+15. Load the shipped table and assert it holds 81 rows, of which the native-route float rows are 44
     (32 `tractable`, 12 `not_tractable`: seven at 600 s and five at 1800 s) and the native-route
     rational rows 14 (8 `tractable` at 8 bits, 6 `not_tractable` at 64 bits and 900 s); assert each
     row names the filament-exact record, the harness and, when `not_tractable`, the measuring

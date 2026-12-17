@@ -80,6 +80,8 @@ pub enum ObligationKind {
     Postcondition,
     /// Asserts the admitted invariant over its declared state domain without a subject call.
     Invariant,
+    /// Asserts a checked Boolean expression over every declared parameter assignment.
+    ValueClause,
     /// A frame's effects; generated from its operation's `state_clause` by
     /// [`generate_state_frame_obligations`](crate::kani::generate::frame::generate_state_frame_obligations),
     /// never by the clause renderer.
@@ -236,6 +238,12 @@ pub struct V2ClauseObligationIdentity {
     /// Whole admitted object state and typed operation ABI for a collection clause.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_operation: Option<CollectionOperationIdentity>,
+    /// Bound operation checked by this invariant preservation harness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preservation_operation: Option<InvariantPreservationOperation>,
+    /// Selected expression and parameter population for a value-clause proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_clause: Option<ValueClauseScope>,
     /// Contract role read from the checked node.
     pub kind: ObligationKind,
     /// Same-anchor preconditions the harness assumes as its `requires`, in checked order.
@@ -247,6 +255,12 @@ pub struct V2ClauseObligationIdentity {
     pub subject_path: String,
     /// Symbolic parameter and admitted bounds.
     pub arguments: Vec<ScalarObligationArgument>,
+    /// Parameters represented by a group of physical draws or a member index.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub argument_groups: Vec<V2ClauseArgumentGroup>,
+    /// Physical Boolean draws, retained when a clause has typed argument groups.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub boolean_draws: Vec<String>,
     /// Drawn model state fields, separate from operation parameters.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub state_fields: Vec<V2ClauseStateField>,
@@ -263,6 +277,79 @@ pub struct V2ClauseObligationIdentity {
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
     /// `--concrete-playback print` last.
     pub witness_options: Vec<String>,
+}
+
+/// How physical Kani draws reconstruct one admitted clause argument.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum V2ClauseArgumentGroup {
+    /// One presence draw and a bounded scalar or record payload.
+    Option {
+        /// Original checked parameter name.
+        parameter: String,
+        /// Physical Boolean identifier.
+        presence: String,
+        /// Original structural record identity, or no declaration for a scalar payload.
+        record: Option<CheckedNodeId>,
+        /// Payload draws in declaration order when this is a record.
+        payload: Vec<V2ClauseOptionLeaf>,
+        /// Whether every absent payload draw is fixed to integer zero or Boolean false.
+        canonical_absent: bool,
+    },
+    /// A nullary union parameter represented by an inclusive member index.
+    Union {
+        /// Original checked parameter name.
+        parameter: String,
+        /// Physical i64 identifier.
+        draw: String,
+        /// Original structural union declaration.
+        declaration: CheckedNodeId,
+        /// Case names in authored declaration order.
+        members: Vec<String>,
+    },
+}
+
+/// One payload draw of a clause Option.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V2ClauseOptionLeaf {
+    /// Empty for a scalar payload, or the exact name of a record field.
+    pub path: String,
+    /// Physical Boolean or integer identifier.
+    pub draw: String,
+    /// Active payload domain when the option is present.
+    pub domain: SymbolicBounds,
+}
+
+/// Checked operation identity within a retained invariant item.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvariantPreservationOperation {
+    /// Operation name in checked model order.
+    pub name: String,
+    /// Checked node of its operation frame.
+    pub frame: CheckedNodeId,
+    /// Structural operation anchor used in preservation replay.
+    pub anchor: fsl_foundation::node_wire::WireNodeId,
+    /// The literal assertion that identifies the selected invariant's counterexample.
+    pub assertion: String,
+}
+
+/// The scope of an exhaustive checked value-clause proof.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValueClauseScope {
+    /// Source callable that owns the selected body.
+    pub declaration: CheckedNodeId,
+    /// Original checked occurrence of the expression.
+    pub occurrence: RequirementOccurrence,
+    /// Symbolic ranges in the callable's declaration order.
+    pub parameters: Vec<SymbolicArgumentBounds>,
+    /// Nullary union parameter names and the members corresponding to their integer indices.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub union_members: std::collections::BTreeMap<String, Vec<String>>,
+    /// What the proof covers.
+    pub meaning: &'static str,
 }
 
 /// The source-backed collection field and assertion that make a precondition proof nonvacuous.
@@ -369,6 +456,10 @@ pub const GRAPH_ASSERTION_MESSAGE: &str =
 
 /// The one message identifying a scalar V2 invariant harness's assertion in Kani output.
 pub const V2_INVARIANT_ASSERTION_MESSAGE: &str = "the V2 invariant holds for every admitted state";
+
+/// The generated property for a Boolean value clause.
+pub const V2_VALUE_CLAUSE_ASSERTION_MESSAGE: &str =
+    "the checked value clause holds for every assignment in the declared parameter ranges";
 
 /// Exact generated assertion bound to a collection precondition's Kani check location.
 pub fn collection_precondition_totality_assertion() -> String {
@@ -514,6 +605,7 @@ pub struct KaniV2ClauseObligationHarness {
     generated_obligation: ObligationIdentity,
     generated_rust: Artifact,
     generated_record: Artifact,
+    preservation_link: Option<InvariantPreservationLink>,
 }
 
 impl KaniV2ClauseObligationHarness {
@@ -529,11 +621,22 @@ impl KaniV2ClauseObligationHarness {
             generated_obligation: obligation.clone(),
             generated_rust: rust.clone(),
             generated_record: record.clone(),
+            preservation_link: None,
             identity,
             obligation,
             rust,
             record,
         }
+    }
+
+    pub(crate) fn with_preservation_link(mut self, link: InvariantPreservationLink) -> Self {
+        self.preservation_link = Some(link);
+        self
+    }
+
+    /// The retained call and draw layout for a bound preservation harness.
+    pub fn preservation_link(&self) -> Option<&InvariantPreservationLink> {
+        self.preservation_link.as_ref()
     }
 
     /// Whether public fields retain their generator-owned values.
@@ -543,6 +646,32 @@ impl KaniV2ClauseObligationHarness {
             && self.rust == self.generated_rust
             && self.record == self.generated_record
     }
+}
+
+/// Exact operation implementation and concrete-input layout retained for owner replay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvariantPreservationLink {
+    /// Implementation resolved while generating this operation's proof.
+    pub resolved: std::sync::Arc<filament_codegen_rule_function::ResolvedPreservationFunction>,
+    /// Concrete inputs in the generated harness's draw order.
+    pub inputs: Vec<InvariantPreservationInput>,
+}
+
+/// Model identity and admitted machine domain of one preservation input draw.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvariantPreservationInput {
+    /// Receiver field or operation parameter name.
+    pub name: String,
+    /// Record field when this is one slot of an aggregate parameter.
+    pub field: Option<String>,
+    /// Whether this draw is a receiver field.
+    pub receiver: bool,
+    /// Kani primitive draw ABI.
+    pub primitive: KaniPrimitiveType,
+    /// Whether the linked input is a Boolean, including Boolean slots drawn over 0..=1.
+    pub boolean: bool,
+    /// Inclusive admitted bounds.
+    pub bounds: (i64, i64),
 }
 
 /// One symbolic scalar argument of a rendered harness. Integer claims use checked `i64`

@@ -6,6 +6,75 @@ use fsl_replay::SnapshotValue;
 use ix_trace_rs::trace;
 use serde_json::json;
 use support::*;
+
+#[trace("FR-015-AC-174", "FR-048-AC-2")]
+#[test]
+fn identical_linked_methods_in_different_user_crates_refuse_at_generation() {
+    let mut doc = document();
+    let operations = doc["types"][1]["operations"].as_array_mut().unwrap();
+    operations[0]["params"][0]["typeRef"] = json!("ix://filament/native/Boolean");
+    operations[0]["returns"] = operations[1]["returns"].clone();
+    let fixture = fixture(&doc, "separate-user-crates", "self.n <= 3", &["self.n < 2"]);
+    let user = crate::scratch_crate::TemporaryDirectory::new("ir1666-separate-users");
+    let create = |name: &str| {
+        let directory = user.path.join(name);
+        std::fs::create_dir_all(directory.join("src")).unwrap();
+        std::fs::write(
+            directory.join("Cargo.toml"),
+            format!("[package]\nname = '{name}'\nversion = '0.0.0'\n"),
+        )
+        .unwrap();
+        std::fs::write(directory.join("src/lib.rs"), "pub struct Node { pub n: i64, pub flag: bool, pub aux: i64 }\nimpl Node { pub fn update(&mut self, value: bool) -> bool { self.flag = value; value } }").unwrap();
+        directory
+    };
+    let first = create("first");
+    let second = create("second");
+    let source = format!(
+        r#"{}
+post LinkedIdle using v on M::Node::idle {{ self.n >= 0 }}
+post LinkedNudge using v on M::Node::nudge {{ self.n >= 0 }}
+abstraction LinkedOperations using v {{
+    type M::Node to "Node" {{ n to "n"; flag to "flag"; aux to "aux"; }};
+    population M::nodes to "nodes";
+    operation M::Node::idle to "Node::update" receiver "self" (enabled to "value");
+    operation M::Node::nudge to "Node::update" receiver "self" (delta to "value");
+}}
+"#,
+        fixture.source
+    );
+    let linked = export_link::export_from_source(
+        fsl_replay::SourceIdentity::new("agent-ix", "separate-user-crates.native"),
+        &fixture.name,
+        &source,
+        &fixture.document,
+        &["LinkedIdle", "LinkedNudge"],
+        &first,
+    );
+    let mut bindings = [
+        ConstrainedOperationBinding {
+            declaring_node: &fixture.context,
+            name: "idle",
+            link: linked[0].as_link(),
+        },
+        ConstrainedOperationBinding {
+            declaring_node: &fixture.context,
+            name: "nudge",
+            link: linked[1].as_link(),
+        },
+    ];
+    let initial = initial(0);
+    assert!(emit_method(&request(&fixture, &initial, &bindings)).is_ok());
+    bindings[1].link.user_crate = &second;
+    let refusal = emit_method(&request(&fixture, &initial, &bindings)).unwrap_err();
+    let ConstrainedMethodRefusal::RuleFunction { source } = refusal else {
+        panic!("{refusal:?}")
+    };
+    assert_eq!(
+        serde_json::to_value(source.code).unwrap(),
+        "different_user_crate"
+    );
+    assert_eq!(source.element, "nudge");
+}
 #[trace("TC-062", "FR-048-AC-1", "FR-048-AC-2")]
 #[test]
 fn authentic_method_selection_is_exact_and_deterministic() {
@@ -563,7 +632,7 @@ fn run_installed(method: &KaniConstrainedMethodHarness) -> ConstrainedBackendEvi
     std::fs::write(
         scratch.path.as_path().join("src/lib.rs"),
         format!(
-            "#![allow(dead_code)]\n{}\n{SUBJECT}",
+            "#![allow(dead_code)]\nextern crate self as filament_user_crate;\n{}\n{SUBJECT}",
             method.rust().contents
         ),
     )
@@ -585,15 +654,7 @@ fn run_installed(method: &KaniConstrainedMethodHarness) -> ConstrainedBackendEvi
     evidence
 }
 
-const SUBJECT: &str = r#"
-pub mod subject {
-    pub fn idle(_n:&mut i64,_flag:&mut bool,_aux:&mut i64,enabled:bool)->bool { enabled }
-    pub fn nudge(_n:&mut i64,flag:&mut bool,aux:&mut i64,_delta:i64) {
-        *flag=!*flag;
-        *aux=(*aux+1)%2;
-    }
-}
-"#;
+const SUBJECT: &str = include_str!("constrained_method/user_crate/src/lib.rs");
 
 #[trace("TC-062", "FR-048-AC-1")]
 #[test]
@@ -657,12 +718,14 @@ fn a_standalone_collection_constraint_remains_unsupported_without_a_harness() {
         function_id: &f.constraints[0],
         node_id: &quantifier.node_id,
     }];
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: proof_ceilings(),
-        unwind: 8,
-        items: &items,
-        subject_path: "crate::subject",
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: proof_ceilings(),
+            unwind: 8,
+            items: &items,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         records,

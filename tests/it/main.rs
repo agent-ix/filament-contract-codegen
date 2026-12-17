@@ -39,6 +39,8 @@ pub(crate) mod checked_package_evidence;
 
 #[path = "../common/mod.rs"]
 pub(crate) mod common;
+#[path = "../common/generation_context.rs"]
+mod generation_context;
 #[macro_use]
 #[path = "../common/negotiation_descriptor.rs"]
 mod negotiation_descriptor_support;
@@ -410,6 +412,7 @@ mod kani_obligations_v2_clause_controls;
 mod kani_obligations_v2_control;
 mod kani_obligations_v2_option;
 mod kani_obligations_v2_profiles;
+mod kani_obligations_value_clause;
 mod kani_probes;
 mod kani_run_scan;
 mod kani_stdout_capture;

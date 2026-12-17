@@ -3,7 +3,7 @@
 
 use super::super::{
     outcome::UnsupportedObligation,
-    spec::{CollectionOperationSpec, CollectionSpec, HarnessSpec},
+    spec::{CollectionOperationSpec, CollectionRustType, CollectionSpec, HarnessSpec},
 };
 use crate::{
     core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES},
@@ -261,33 +261,66 @@ fn emit(
             let condition = condition_expression(condition, "pre")?;
             writeln!(source, "kani::assume({condition});").ok()?;
         }
-        source.push_str("let mut post = pre.clone();\n");
-        let mut arguments = operation
+        let method = operation.method.as_ref()?;
+        let initializers = operation
             .identity
             .fields
             .iter()
-            .map(|field| format!("&mut post.{}", field.slot))
+            .zip(&method.fields)
+            .map(|(field, (rust_name, kind))| {
+                let slot = &field.slot;
+                let value = match kind {
+                    CollectionRustType::ExactValue => format!("pre.{slot}.clone()"),
+                    CollectionRustType::Boolean | CollectionRustType::Integer(64) => {
+                        format!("{slot}_input")
+                    }
+                    CollectionRustType::Integer(width) => format!("{slot}_input as i{width}"),
+                };
+                format!("{rust_name}: {value}")
+            })
             .collect::<Vec<_>>();
-        arguments.extend(
-            operation
-                .identity
-                .parameters
-                .iter()
-                .map(|parameter| parameter.binding.clone()),
-        );
-        // The subject is a typed function item, so Rust checks every field, parameter and result.
-        let result_type = operation
-            .identity
-            .result
-            .as_ref()
-            .map_or("()", |result| primitive_type(&result.domain));
         writeln!(
             source,
-            "let subject_result: {result_type} = {}({});",
-            selected_subject(spec)?,
+            "let mut subject = {} {{ {} }};",
+            method.receiver,
+            initializers.join(", ")
+        )
+        .ok()?;
+        let mut arguments = vec!["&mut subject".to_owned()];
+        arguments.extend(
+            method
+                .parameters
+                .iter()
+                .map(|(parameter, width)| match width {
+                    None | Some(64) => parameter.clone(),
+                    Some(width) => format!("{parameter} as i{width}"),
+                }),
+        );
+        let result_binding = if operation.identity.result.is_some() {
+            "subject_result"
+        } else {
+            "_"
+        };
+        writeln!(
+            source,
+            "let {result_binding} = {}({});",
+            method.function,
             arguments.join(", ")
         )
         .ok()?;
+        source.push_str("let post = CgObjectState {\n");
+        for (field, (rust_name, kind)) in operation.identity.fields.iter().zip(&method.fields) {
+            let access = format!("subject.{rust_name}");
+            let value = match kind {
+                CollectionRustType::ExactValue => access,
+                CollectionRustType::Boolean => format!("filament_exact::Value::Boolean({access})"),
+                CollectionRustType::Integer(_) => {
+                    format!("filament_exact::Value::Integer(filament_exact::Integer::from(i128::from({access})))")
+                }
+            };
+            writeln!(source, "{}: {value},", field.slot).ok()?;
+        }
+        source.push_str("};\n");
         for field in &operation.identity.fields {
             match &field.bounds {
                 SymbolicBounds::Sequence { .. } => {
@@ -300,7 +333,7 @@ fn emit(
         }
         if let Some(result) = &operation.identity.result {
             if let CollectionElementIdentity::Integer { minimum, maximum } = result.domain {
-                writeln!(source, "assert!(subject_result >= {} && subject_result <= {}, \"the produced result retains its admitted domain\");", i64_literal(minimum), i64_literal(maximum)).ok()?;
+                writeln!(source, "let subject_result = i128::from(subject_result);\nassert!(subject_result >= {minimum}_i128 && subject_result <= {maximum}_i128, \"the produced result retains its admitted domain\");\nlet subject_result = subject_result as i64;").ok()?;
             }
         }
         writeln!(source, "let outcome = oracle_clause(&post, &pre{oracle_arguments});\nassert!(matches!(outcome, ClauseEvaluation::Completed(true)), \"the produced state satisfies the authored collection postcondition\");").ok()?;
@@ -323,15 +356,6 @@ fn emit(
     }
     source.push_str("}\n}\n");
     Some(source)
-}
-
-// The validated subject path is retained with the operation description, not parsed from text.
-fn selected_subject(spec: &HarnessSpec) -> Option<&str> {
-    let super::super::spec::HarnessShape::CollectionOperation { operation, .. } = spec.shape()
-    else {
-        return None;
-    };
-    Some(&operation.subject_path)
 }
 
 pub(super) fn render(

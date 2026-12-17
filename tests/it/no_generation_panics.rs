@@ -534,12 +534,14 @@ fn tc_042_ac2_a_claim_map_this_generator_did_not_produce_is_operation_not_render
             result_selection:
                 &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
         }];
-        let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &items,
-            subject_path: "crate::subject",
-            unwind: 1,
-        })
+        let outcome = negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 1,
+            },
+        )
         .expect("FR-015 accepts the request");
         let (KaniObligationOutcome::Emitted { mut records, .. }
         | KaniObligationOutcome::Rejected { mut records }) = outcome;

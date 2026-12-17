@@ -18,15 +18,17 @@ use std::sync::Arc;
 use filament_contract_model::{ApplicationOperator, CheckedTerm};
 use filament_contract_model::{
     CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageHostAllocationFailed,
-    CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal,
+    CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageRefusalLocation,
-    CheckedProtocolRefusalDetail, ContractPackageV1, NativeJoinLocusSource, PackageReadStage,
+    CheckedProtocolRefusalDetail, CheckedTraversalBudgetError, ContractPackageV1, NativeJoinBudget,
+    NativeJoinLocusSource, PackageReadStage,
 };
 use serde::Serialize;
 
 use crate::core::contract_package::{
     AdmittedItemAccounting, ContractRequestPosition, PackageItem, PackageItems, PackageRequestError,
 };
+use crate::kani::generate::context::GenerationContext;
 use crate::routed::generic::negotiate_generic;
 use crate::routed::vocabulary::{
     Candidate, CapabilityKind, Cause, ExtentClassification, ItemRequirements, KaniFormFamily,
@@ -263,12 +265,8 @@ pub enum KaniForm {
         clause: filament_contract_model::CheckedNodeId,
         /// The harness role requested from the checked state-clause node.
         role: KaniObligationRole,
-        /// Rust path of the state ABI.
-        state_path: String,
-        /// State ABI fields in declaration order.
-        state_fields: Vec<String>,
-        /// Rust path of the operation subject.
-        subject_path: String,
+        /// FSL binding export and directory of the user crate.
+        link: crate::kani::generate::rule_function::OwnedRuleFunctionLink,
     },
     /// A checked V2 function declaration and its local checked call item.
     /// The argument list is a request descriptor and is accepted only when
@@ -520,10 +518,7 @@ impl KaniForm {
             } => KaniFormIdentity {
                 family: KaniFormFamily::Clause,
                 form: KaniFormName::V2ValueClause,
-                operation_identity: lookups
-                    .checked_node(package, node_id)
-                    .and_then(|_| checked_operation_identity(package, node_id))
-                    .map(str::to_owned),
+                operation_identity: checked_operation_identity(package, node_id).map(str::to_owned),
                 role: None,
                 state_frame_role: None,
             },
@@ -581,6 +576,8 @@ impl KaniForm {
         backend: &NegotiationDescriptor,
         admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
         lookups: &mut CapabilityLookups<'a>,
+        context: &mut GenerationContext<'_>,
+        request_index: usize,
     ) -> Result<KaniFormPreflightOutcome, Box<Cause>> {
         #[cfg(test)]
         if let Some((_, _, request_index)) = admitted {
@@ -639,12 +636,23 @@ impl KaniForm {
                 occurrence,
             } => {
                 use crate::kani::generate::negotiate::ScalarFormAssessment;
-                match crate::kani::generate::negotiate::classify_value_clause_form(
+                let assessment = crate::kani::generate::negotiate::classify_value_clause_form(
                     package,
                     node_id,
                     occurrence,
                     &mut lookups.scalar,
-                ) {
+                    context,
+                    request_index,
+                );
+                let assessment = match assessment {
+                    Ok(assessment) => assessment,
+                    Err(stop) => {
+                        return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            EnvelopeRefusal::ValueClausePreflightStopped { stop },
+                        ))
+                    }
+                };
+                match assessment {
                     ScalarFormAssessment::Unsupported(refusal) => {
                         Err(Box::new(Cause::KaniFormRefused {
                             form: identity,
@@ -669,9 +677,7 @@ impl KaniForm {
                 package,
                 clause,
                 role,
-                state_path,
-                state_fields,
-                subject_path,
+                link,
             } => {
                 use crate::kani::generate::outcome::StateFrameRole;
                 if crate::core::ir::frame::is_imported_operation_clause(package, clause) {
@@ -705,14 +711,11 @@ impl KaniForm {
                         StateFrameRole::Contract
                     }
                 };
-                let state_fields = state_fields.iter().map(String::as_str).collect::<Vec<_>>();
                 let request = crate::kani::generate::frame::StateFrameRequest {
                     ceilings: crate::kani::generate::frame::default_settlement_ceilings(),
                     package,
                     clause,
-                    state_path,
-                    state_fields: &state_fields,
-                    subject_path,
+                    link: link.as_link(),
                     unwind: 4,
                 };
                 match crate::kani::generate::frame::classify_state_frame_role(&request, role) {
@@ -883,6 +886,12 @@ pub struct BackendProviderEnvelope {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "code", content = "cause")]
 pub enum EnvelopeRefusal {
+    /// The original caller budget or cancellation stopped value-clause preflight.
+    ValueClausePreflightStopped {
+        /// Exact denial or cancellation, including the index and paid prefix.
+        #[serde(serialize_with = "crate::kani::generate::outcome::serialize_traversal_budget")]
+        stop: CheckedTraversalBudgetError,
+    },
     /// The owner operation catalog could not be read; this is not a package defect.
     ContractPackageCatalogUnavailable {
         /// The catalog member that failed.
@@ -1282,7 +1291,24 @@ impl BackendKind {
 pub fn negotiate_backend_provider(
     envelope: &BackendProviderEnvelope,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
-    negotiate_backend_provider_with_package(envelope, None)
+    with_default_context(|context| negotiate_backend_provider_with_context(context, envelope))
+}
+
+/// Settle an envelope with the caller's cumulative value-clause allowance and cancellation.
+#[allow(clippy::result_large_err)]
+pub fn negotiate_backend_provider_with_context(
+    context: &mut GenerationContext<'_>,
+    envelope: &BackendProviderEnvelope,
+) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
+    negotiate_backend_provider_with_package(envelope, None, context)
+}
+
+fn with_default_context<T>(settle: impl FnOnce(&mut GenerationContext<'_>) -> T) -> T {
+    let limits = CheckedPackageReadLimits::bounded();
+    // Index entries retain references to graph nodes or visited source and term rows.
+    let mut budget = NativeJoinBudget::new(limits.work, 2 * (limits.nodes + limits.work));
+    let cancel = filament_exact::Cancel::new();
+    settle(&mut GenerationContext::new(&mut budget, &cancel))
 }
 
 // FR-019 requires the typed projection by value in the public refusal.
@@ -1290,6 +1316,7 @@ pub fn negotiate_backend_provider(
 fn negotiate_backend_provider_with_package(
     envelope: &BackendProviderEnvelope,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], &[usize])>,
+    context: &mut GenerationContext<'_>,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
     validate_backend_provider_envelope(envelope)?;
     let mut lookups = CapabilityLookups::new(&envelope.items);
@@ -1313,6 +1340,8 @@ fn negotiate_backend_provider_with_package(
                     item,
                     admitted.map(|(package, positions, _)| (package, positions, request_index)),
                     &mut lookups,
+                    context,
+                    request_index,
                 )?,
             })
         })
@@ -1403,10 +1432,13 @@ pub fn negotiate_contract_package(
             supplied: envelope.items.len(),
         });
     }
-    let backend = negotiate_backend_provider_with_package(
-        envelope,
-        Some((package, positions, items.bound_driver_indices())),
-    )
+    let backend = with_default_context(|context| {
+        negotiate_backend_provider_with_package(
+            envelope,
+            Some((package, positions, items.bound_driver_indices())),
+            context,
+        )
+    })
     .map_err(ContractNegotiationError::Envelope)?;
     backend
         .into_iter()
@@ -1458,7 +1490,9 @@ pub fn negotiate_item(
     item: &RequestItem,
 ) -> Result<SettlementDisposition, Box<EnvelopeRefusal>> {
     let mut lookups = CapabilityLookups::new(std::slice::from_ref(item));
-    negotiate_item_in(manifest, item, None, &mut lookups).map_err(Box::new)
+    with_default_context(|context| {
+        negotiate_item_in(manifest, item, None, &mut lookups, context, 0).map_err(Box::new)
+    })
 }
 
 /// Settle one item, evaluating FR-290's rules in order; the first match settles.
@@ -1469,6 +1503,8 @@ fn negotiate_item_in<'a>(
     item: &'a RequestItem,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
+    context: &mut GenerationContext<'_>,
+    request_index: usize,
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let kind = match &item.kind {
         RequestedKind::Absent => {
@@ -1520,9 +1556,16 @@ fn negotiate_item_in<'a>(
                 backend: item.named_backend.clone(),
             },
         }),
-        [single] => {
-            negotiate_single_candidate(manifest, single, kind, extent, item, admitted, lookups)
-        }
+        [single] => negotiate_single_candidate(
+            manifest,
+            single,
+            kind,
+            extent,
+            item,
+            admitted,
+            lookups,
+            (context, request_index),
+        ),
         many if item.named_backend.is_none() => Ok(SettlementDisposition::InvalidRequest {
             cause: Cause::AmbiguousBackend {
                 candidates: many.to_vec(),
@@ -1621,6 +1664,7 @@ fn negotiate_single_candidate<'a>(
     item: &'a RequestItem,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
+    caller: (&mut GenerationContext<'_>, usize),
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let Some(backend) = descriptor(manifest, candidate) else {
         return Ok(SettlementDisposition::InvalidRequest {
@@ -1633,10 +1677,17 @@ fn negotiate_single_candidate<'a>(
     if !matches!(generic, SettlementDisposition::Supported { .. }) {
         return Ok(generic);
     }
+    let (context, request_index) = caller;
     match SpecificArm::of(backend) {
-        SpecificArm::Kani => {
-            negotiate_kani(backend, generic, item.kani_form.as_ref(), admitted, lookups)
-        }
+        SpecificArm::Kani => negotiate_kani(
+            backend,
+            generic,
+            item.kani_form.as_ref(),
+            admitted,
+            lookups,
+            context,
+            request_index,
+        ),
         SpecificArm::None => Ok(generic),
     }
 }
@@ -1655,6 +1706,8 @@ fn negotiate_kani<'a>(
     kani_form: Option<&'a KaniForm>,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
+    context: &mut GenerationContext<'_>,
+    request_index: usize,
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let Some(kani_form) = kani_form else {
         return Ok(SettlementDisposition::InvalidRequest {
@@ -1663,7 +1716,7 @@ fn negotiate_kani<'a>(
             },
         });
     };
-    let readiness = match kani_form.preflight(backend, admitted, lookups) {
+    let readiness = match kani_form.preflight(backend, admitted, lookups, context, request_index) {
         Ok(readiness) => readiness,
         Err(cause) => match *cause {
             cause @ Cause::KaniFormInvalid { .. } => {

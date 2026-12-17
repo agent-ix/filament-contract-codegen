@@ -37,7 +37,7 @@ fn relation(name: &str, lower: u64, upper: Option<u64>, unique: bool) -> Value {
     // An end with no upper bound is refused by FSL's checker before IR admission, so a real
     // package never reaches this generator with one.
     json!({
-        "identity": format!("ix://ir268.test/domain/relationship/Node-{name}"),
+        "identity": format!("ix://ir268.test/domain/relationship/Node-{name}-Node"),
         "category": "structural", "composite": false, "direction": "source-to-target",
         "origin": {"source": {"sourceIdentity": "ix://ir268.test/spec", "path": "spec.fspec", "startLine": 1, "startColumn": 1}},
         "sourceEnd": {"type": "ix://ir268.test/domain/Node", "role": name,
@@ -198,7 +198,7 @@ fn outcome_with(
     package: &CheckedPackageV2,
     paths: &[&[usize]],
     unwind: u32,
-    subject_path: &str,
+    _subject_path: &str,
 ) -> KaniObligationOutcome {
     let clause = clause(package);
     let occurrence = first_occurrence(package, &clause);
@@ -211,12 +211,14 @@ fn outcome_with(
             argument_path: path,
         })
         .collect();
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: &items,
-        subject_path,
-        unwind,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &items,
+            unwind,
+        },
+    )
     .unwrap()
 }
 
@@ -535,15 +537,15 @@ fn locations_refuse_without_a_harness_and_never_cross_clauses() {
         occurrence: &other_occurrence,
         argument_path: &[0],
     };
-    let KaniObligationOutcome::Emitted { records, .. } =
-        negotiate_kani_obligations(&KaniObligationRequest {
+    let KaniObligationOutcome::Emitted { records, .. } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
             ceilings: ceilings(),
             items: &[item],
-            subject_path: "crate::graph_subject",
             unwind: 8,
-        })
-        .unwrap()
-    else {
+        },
+    )
+    .unwrap() else {
         panic!("a per-item refusal")
     };
     assert!(refused_with(
@@ -583,6 +585,59 @@ fn one_reachability_written_twice_is_two_items_with_distinct_identities() {
         first.identity.application_id,
         second.identity.application_id
     );
+}
+
+#[trace("TC-025", "FR-015-AC-175")]
+#[test]
+fn checked_rule_graph_retains_the_selected_argument_path() {
+    use filament_contract_codegen::{
+        CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, RequirementOccurrence,
+        SelectedCheckedRule,
+    };
+
+    let authored = fixture("reaches(self, self, kids) or not reaches(self, self, kids)");
+    let node_id = clause(&authored.package);
+    let occurrence = first_occurrence(&authored.package, &node_id);
+    let selection = RequirementOccurrence {
+        node_id,
+        role: occurrence.role,
+        ordinal: occurrence.ordinal,
+    };
+    let rule = SelectedCheckedRule {
+        package: &authored.package,
+        occurrence: &selection,
+        name: "Graph",
+        kind: CheckedRuleKind::Graph,
+    };
+    let items = [
+        rule.with_inputs(CheckedRuleInputs::Graph {
+            argument_path: &[1, 0],
+        }),
+        rule.with_inputs(CheckedRuleInputs::Graph {
+            argument_path: &[0],
+        }),
+    ];
+    let result = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &items,
+            unwind: 8,
+        },
+    )
+    .expect("funded checked graph rules");
+    for (index, path) in [(0, &[1, 0][..]), (1, &[0][..])] {
+        let Some(CheckedRuleHarness::Graph(harness)) = result.checked_rule_harness(index) else {
+            panic!(
+                "checked graph claim needs its own harness: {:?}",
+                result.records()[index]
+            );
+        };
+        assert_eq!(harness.identity.argument_path, path);
+        let retained = result.records()[index].checked_rule.as_ref().unwrap();
+        assert_eq!(retained.occurrence, selection);
+        assert_eq!(retained.package.lock, *authored.package.lock());
+    }
 }
 
 #[trace("TC-025", "FR-015-AC-107")]
@@ -684,12 +739,14 @@ fn imported_operation_graph_claim_missing_path_is_located_first() {
         occurrence,
         argument_path: &path,
     };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: std::slice::from_ref(&item),
-        subject_path: "crate::graph_subject",
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid graph request");
     assert!(matches!(
         &outcome.records()[0].disposition,
@@ -897,18 +954,18 @@ fn a_domain_beyond_the_unwind_or_the_memory_ceiling_refuses_without_reducing_it(
         occurrence: &occurrence,
         argument_path: &[0],
     };
-    let KaniObligationOutcome::Emitted { records, .. } =
-        negotiate_kani_obligations(&KaniObligationRequest {
+    let KaniObligationOutcome::Emitted { records, .. } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
             ceilings: ProofCeilings {
                 memory_bytes: std::num::NonZeroU64::new(1024).unwrap(),
                 wall_clock: Duration::from_secs(60),
             },
             items: &[item],
-            subject_path: "crate::graph_subject",
             unwind: 64,
-        })
-        .unwrap()
-    else {
+        },
+    )
+    .unwrap() else {
         panic!("valid")
     };
     assert!(matches!(
@@ -939,12 +996,14 @@ fn dispositions_at(
         records,
         graph_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: &items,
-        subject_path: "crate::graph_subject",
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &items,
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("per-item refusals are not request rejections")
@@ -1349,12 +1408,14 @@ fn one_node_under_two_clauses_is_two_items_with_different_identities() {
         records,
         graph_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: &items,
-        subject_path: "crate::graph_subject",
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &items,
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("a valid request")
@@ -1385,15 +1446,15 @@ fn one_node_under_two_clauses_is_two_items_with_different_identities() {
             argument_path: &[0],
         })
         .collect();
-    let KaniObligationOutcome::Rejected { records } =
-        negotiate_kani_obligations(&KaniObligationRequest {
+    let KaniObligationOutcome::Rejected { records } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
             ceilings: ceilings(),
             items: &repeated,
-            subject_path: "crate::graph_subject",
             unwind: 8,
-        })
-        .unwrap()
-    else {
+        },
+    )
+    .unwrap() else {
         panic!("a repeated claim rejects the request")
     };
     assert!(matches!(

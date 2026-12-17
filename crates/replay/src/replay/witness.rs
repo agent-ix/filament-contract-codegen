@@ -30,11 +30,13 @@
 //! It does not validate a decoded value against its IR domain ([`first_out_of_domain`] does) or
 //! replay it ([`crate::replay::function`] does).
 
+mod clause_arguments;
 mod collection_operation;
 
 use std::collections::BTreeSet;
 
 use fsl_replay_base::witness::WitnessValue;
+use ix_trace_rs::implements;
 
 use crate::kani::{
     abi::{KaniBindingRole, KaniPrimitiveType},
@@ -177,6 +179,7 @@ pub fn decode_falsification(
 ///
 /// Returns [`DecodeFailure`] for changed harness provenance, invalid typed playback, or a value
 /// outside the checked clause's inclusive parameter domain.
+#[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19")]
 pub fn decode_v2_clause_falsification(
     harness: &KaniV2ClauseObligationHarness,
     playback: &Playback<'_>,
@@ -223,7 +226,11 @@ pub fn decode_v2_clause_falsification(
         .map(|(identifier, _, _)| ObligationBinding {
             identifier: (*identifier).clone(),
             role: KaniBindingRole::Argument,
-            primitive_type: KaniPrimitiveType::I64,
+            primitive_type: if identity.boolean_draws.contains(*identifier) {
+                KaniPrimitiveType::Boolean
+            } else {
+                KaniPrimitiveType::I64
+            },
             integer_bounds: None,
             dependencies: Vec::new(),
         })
@@ -236,6 +243,9 @@ pub fn decode_v2_clause_falsification(
         limits,
     )?;
     for ((name, value), (_, minimum, maximum)) in decoded.iter().zip(&drawn) {
+        if matches!(value, WitnessValue::Boolean(_)) && identity.boolean_draws.contains(name) {
+            continue;
+        }
         let WitnessValue::Integer(value) = value else {
             return Err(DecodeFailure::new(
                 "cg_witness_type_mismatch",
@@ -251,7 +261,7 @@ pub fn decode_v2_clause_falsification(
             ));
         }
     }
-    Ok(decoded)
+    clause_arguments::group(identity, decoded)
 }
 
 /// Type a collection precondition's totality counterexample and settle the CG-owned

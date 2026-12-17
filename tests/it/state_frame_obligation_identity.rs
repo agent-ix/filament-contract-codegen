@@ -26,18 +26,18 @@ use super::kani_obligations_state_frame::{
 use crate::common::state_frame_identities as ids;
 
 const BALANCE: &str = "BalanceNeverDrops";
-const STATE_FIELDS: [&str; 2] = ["balance", "audit"];
-const STATE_PATH: &str = "crate::subject::Account";
-const SUBJECT_PATH: &str = "crate::subject::deposit_debiting_within_range";
 
 fn request(fixture: &Fixture) -> StateFrameRequest<'_> {
     StateFrameRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         package: &fixture.package,
         clause: &fixture.clause,
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &fixture.package,
+            &fixture.clause,
+            "deposit_debiting_within_range",
+        )
+        .as_link(),
         unwind: 4,
     }
 }
@@ -48,6 +48,7 @@ fn generate(
     frame: ObligationIdentity,
 ) -> StateFrameObligations {
     generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &request(fixture),
         StateFrameRoleIdentities::new(contract, frame).expect("distinct identities"),
     )
@@ -190,12 +191,14 @@ fn tc_025_a_key_nested_past_the_readable_depth_is_refused_when_written() {
     // 33 node levels is one past the bound.
     assert_eq!(
         generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &request(&fixture),
             StateFrameRoleIdentities::new(nest(32), ids::frame()).expect("distinct"),
         ),
         Err(StateFrameRefusal::RecordSerialization)
     );
     let refused = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &request(&fixture),
         StateFrameRoleIdentities::new(nest(200), ids::frame()).expect("distinct"),
     );
@@ -347,16 +350,21 @@ fn negotiate(
         clause: &fixture.clause,
         role,
         obligation,
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &fixture.package,
+            &fixture.clause,
+            "deposit_debiting_within_range",
+        )
+        .as_link(),
     });
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: &items,
-        subject_path: "crate::request::unrelated",
-        unwind: 4,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &items,
+            unwind: 4,
+        },
+    )
     .expect("a well-formed request");
     let KaniObligationOutcome::Emitted {
         records,

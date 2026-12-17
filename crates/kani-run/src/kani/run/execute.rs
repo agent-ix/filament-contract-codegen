@@ -36,7 +36,10 @@ use crate::kani::{
     identity::ObligationKind,
     output::{
         diagnostics::{KaniNoVerdictDiagnostics, KnownDirectories, ProcessOutput},
-        playback::{counterexample_from_blocks, playback_blocks, select_counterexample},
+        playback::{
+            counterexample_from_blocks, playback_blocks, preservation_counterexample,
+            select_counterexample,
+        },
         report::{
             members_in_request_order, KaniCheckClass, KaniCheckLocation, KaniCheckResult,
             KaniCheckStatus, KaniFailureCause, KaniHarnessReport, KaniHarnessStatus,
@@ -418,6 +421,9 @@ pub struct KaniExecutionEvidence {
     pub memory: MemoryObservation,
     /// Every symbolic argument and its identity bounds.
     pub symbolic_arguments: Vec<crate::kani::identity::SymbolicArgumentBounds>,
+    /// Selected checked expression and exhaustive parameter scope for a value-clause proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_clause: Option<crate::kani::identity::ValueClauseScope>,
     /// Contract role of a contract harness; `None` for an exact-scalar harness, whose claim
     /// has no contract role.
     pub kind: Option<ObligationKind>,
@@ -482,6 +488,7 @@ pub struct KaniExecutionEvidence {
 #[derive(Debug)]
 struct ReportedExecution {
     symbolic_arguments: Vec<crate::kani::identity::SymbolicArgumentBounds>,
+    value_clause: Option<crate::kani::identity::ValueClauseScope>,
     kind: Option<ObligationKind>,
     harness_path: String,
     launcher_path: String,
@@ -512,6 +519,7 @@ impl ReportedExecution {
             memory,
             ceilings: applied,
             symbolic_arguments: self.symbolic_arguments,
+            value_clause: self.value_clause,
             kind: self.kind,
             harness_path: self.harness_path,
             launcher_path: self.launcher_path,
@@ -1117,6 +1125,7 @@ fn evidence_of(
     }
     ReportedExecution {
         symbolic_arguments: request.harness.symbolic_arguments(),
+        value_clause: request.harness.value_clause_scope().cloned(),
         kind: harness.kind,
         harness_path: harness.rust.path.clone(),
         launcher_path: request.installation.launcher.display().to_string(),
@@ -1357,7 +1366,12 @@ fn finish_single(
     totality_line: Option<u32>,
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
     let harness = request.harness.view();
-    let (run, exit_code, streams) = launch_evidence(outcome, report.as_deref(), harness.kind)?;
+    let preservation = request
+        .harness
+        .preservation_assertion()
+        .map(|assertion| (harness.selection.as_str(), assertion));
+    let (run, exit_code, streams) =
+        launch_evidence_with_preservation(outcome, report.as_deref(), harness.kind, preservation)?;
     let exit_status = single_exit_status(&run, report.as_deref());
     let record = Record::of(
         &run,
@@ -1734,6 +1748,7 @@ fn run_group(
             .map(|((_, request), view)| {
                 ReportedExecution {
                     symbolic_arguments: request.harness.symbolic_arguments(),
+                    value_clause: request.harness.value_clause_scope().cloned(),
                     kind: view.kind,
                     harness_path: view.rust.path.clone(),
                     launcher_path: request.installation.launcher.display().to_string(),
@@ -2140,10 +2155,20 @@ fn launch_command(
 /// A launch stopped over a stream's limit or over a stream that was not read is the refusal
 /// [`KaniExecutionRefusal::OutputOverLimit`] or [`KaniExecutionRefusal::OutputUnread`], never an
 /// outcome.
+#[cfg(test)]
 pub(super) fn launch_evidence(
     launch: LaunchOutcome,
     report: Option<&[u8]>,
     kind: Option<ObligationKind>,
+) -> Result<(ClassifiedRun, Option<i32>, Option<CapturedStreams>), KaniExecutionRefusal> {
+    launch_evidence_with_preservation(launch, report, kind, None)
+}
+
+fn launch_evidence_with_preservation(
+    launch: LaunchOutcome,
+    report: Option<&[u8]>,
+    kind: Option<ObligationKind>,
+    preservation: Option<(&str, &str)>,
 ) -> Result<(ClassifiedRun, Option<i32>, Option<CapturedStreams>), KaniExecutionRefusal> {
     let stopped = |reason| {
         (
@@ -2165,7 +2190,14 @@ pub(super) fn launch_evidence(
             classify_kani_run(
                 exited_successfully,
                 report,
-                select_counterexample(&streams.merged_text(), None),
+                match preservation {
+                    Some((harness, assertion)) => preservation_counterexample(
+                        &playback_blocks(&streams.merged_text()),
+                        harness,
+                        assertion,
+                    ),
+                    None => select_counterexample(&streams.merged_text(), None),
+                },
                 kind,
             )?,
             exit_code,
@@ -4141,6 +4173,8 @@ exit 0
             ceilings,
             package,
             clause: id("clause"),
+            preservation_operation: None,
+            value_clause: None,
             collection_operation: Some(crate::kani::identity::CollectionOperationIdentity {
                 quantifier_id: collection.quantifier_id.clone(),
                 projection_id: collection.projection_id.clone(),
@@ -4182,6 +4216,8 @@ exit 0
             oracle_symbol: "oracle".to_owned(),
             subject_path: "crate::subject".to_owned(),
             arguments: Vec::new(),
+            argument_groups: Vec::new(),
+            boolean_draws: Vec::new(),
             state_fields: Vec::new(),
             module_symbol,
             harness_symbol,

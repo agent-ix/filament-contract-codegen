@@ -213,6 +213,8 @@ pub(super) enum Statement {
         condition: ExprText,
         message: String,
     },
+    /// Place the harness's single cover after drawing inputs and before proving the assertion.
+    CoverHere,
     /// The produced result's or state field's admitted domain, checked after the subject call and
     /// before invoking its clause oracle.
     ProducedResultDomainAssert {
@@ -273,7 +275,22 @@ pub(super) struct CollectionSpec {
 pub(super) struct CollectionOperationSpec {
     pub(super) identity: crate::kani::identity::CollectionOperationIdentity,
     pub(super) postcondition: bool,
-    pub(super) subject_path: String,
+    pub(super) method: Option<CollectionMethod>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CollectionMethod {
+    pub(super) receiver: String,
+    pub(super) function: String,
+    pub(super) fields: Vec<(String, CollectionRustType)>,
+    pub(super) parameters: Vec<(String, Option<u32>)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CollectionRustType {
+    Boolean,
+    Integer(u32),
+    ExactValue,
 }
 
 #[derive(Clone, Debug)]
@@ -281,9 +298,15 @@ pub(super) struct FrameSpec {
     pub(super) prefix: String,
     pub(super) state_path: String,
     pub(super) subject_path: String,
-    pub(super) state_fields: Vec<String>,
+    pub(super) state_fields: Vec<FrameField>,
     pub(super) domains: Vec<crate::kani::identity::StateFieldDomain>,
     pub(super) assertion: FrameAssertion,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FrameField {
+    pub(super) name: String,
+    pub(super) width: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -414,9 +437,12 @@ impl HarnessSpec {
         }
         let mut fields = BTreeSet::new();
         for field in &frame.state_fields {
-            identifier(field)?;
-            if !fields.insert(field.clone()) {
-                return Err(HarnessSpecError::DuplicateBinding(field.clone()));
+            identifier(&field.name)?;
+            if !fields.insert(field.name.clone()) {
+                return Err(HarnessSpecError::DuplicateBinding(field.name.clone()));
+            }
+            if !matches!(field.width, 8 | 16 | 32 | 64 | 128) {
+                return Err(HarnessSpecError::InvalidDomain);
             }
         }
         for domain in &frame.domains {
@@ -536,6 +562,7 @@ impl HarnessSpec {
             return Err(HarnessSpecError::CallCount(calls));
         }
         let mut called = false;
+        let mut covered = false;
         let mut names = BTreeSet::new();
         for statement in &body {
             match statement {
@@ -545,7 +572,7 @@ impl HarnessSpec {
                     domain: (minimum, maximum),
                     then,
                 } => {
-                    if called {
+                    if called || covered {
                         return Err(HarnessSpecError::InputAfterCall);
                     }
                     let (low, high) = match ty {
@@ -569,6 +596,12 @@ impl HarnessSpec {
                     return Err(HarnessSpecError::AssumeAfterCall)
                 }
                 Statement::Assume { .. } => {}
+                Statement::CoverHere => {
+                    if covered || called {
+                        return Err(HarnessSpecError::InvalidExpression);
+                    }
+                    covered = true;
+                }
                 Statement::Let(binding) => {
                     bind(&mut names, &binding.name)?;
                 }
@@ -1439,6 +1472,7 @@ pub(super) struct ConstrainedConditionsSpec {
     pub(super) safety: ConstrainedConditionSpec,
     pub(super) constraint: Option<ConstrainedConditionSpec>,
     pub(super) preconditions: Vec<Vec<ConstrainedConditionSpec>>,
+    pub(super) type_invariants: Vec<Vec<super::clause::invariant::LinkedInvariant>>,
 }
 
 #[derive(Clone, Debug)]

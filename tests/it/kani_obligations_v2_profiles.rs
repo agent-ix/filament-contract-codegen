@@ -6,7 +6,7 @@
 //! planned. The `kani` lane
 //! (`#[ignore]`, run one at a time by `make kani`) runs the installed Kani through CG's runner at
 //! unwind 8, the two-phase run of FR-017-AC-63, and replays each invariant counterexample through
-//! FSL. Peak memory is the `memory.peak` of the cgroup scope the test runs in.
+//! FSL. The declared memory ceiling matches the enclosing ix-build process-tree cap.
 
 use std::{path::PathBuf, time::Instant};
 
@@ -26,13 +26,13 @@ use super::kani_obligations_state_frame::native_twin::Twin;
 use super::kani_obligations_v2_clause_controls::{subject_module, ScratchCrate};
 
 const UNWIND: u32 = 8;
-const CAP_BYTES: u64 = 24 * 1024 * 1024 * 1024;
+const CAP_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const INVARIANT_COVER: &str = "the V2 invariant's admitted state domain is reachable";
 const POSTCONDITION_COVER: &str =
     "the V2 postcondition is evaluated on an admitted state and parameters";
 const PRECONDITION_COVER: &str = "the V2 precondition is satisfiable within admitted input bounds";
 
-/// The ceilings of the installed runs: the 24 GiB cgroup of the record and 30 minutes.
+/// The ceilings of the installed runs: the 16 GiB process-tree cap and 30 minutes.
 const CEILINGS: ProofCeilings = ProofCeilings {
     memory_bytes: std::num::NonZeroU64::new(CAP_BYTES).unwrap(),
     wall_clock: std::time::Duration::from_secs(30 * 60),
@@ -53,17 +53,20 @@ fn healthy() -> Twin {
 fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
     let (package, node) = twin.emitted_package(clause);
     let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&node));
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: CEILINGS,
-        items: &[ObligationItem::V2Clause {
-            package: &package,
-            clause: &node,
-            claim: &claims[0],
-            dependencies: None,
-        }],
-        subject_path: "crate::subject::check",
-        unwind: UNWIND,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: CEILINGS,
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &node,
+                claim: &claims[0],
+                link: None,
+                dependencies: None,
+            }],
+            unwind: UNWIND,
+        },
+    )
     .expect("the clause negotiates");
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
@@ -76,7 +79,24 @@ fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
     v2_clause_harnesses.remove(0)
 }
 
-const BANK_SUBJECT_PATH: &str = "crate::subject::check";
+fn withdraw_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
+        twin,
+        "Debited",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "subject::Account" { balance to "balance"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::withdraw to "subject::Account::check" receiver "self" (amount to "amount");
+}
+"#,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/it/kani_profile_user_crate"
+        )),
+    )
+}
 
 /// A customer subject of `withdraw` that is both compiled into the test (`$name`) and handed to
 /// Kani as source (`$text`): it receives the state field by `&mut` and then the operation
@@ -87,13 +107,13 @@ macro_rules! bank_subject {
             $($body)*
         }
         const $text: &str = concat!(
-            "\npub mod subject {\n    pub fn check(",
-            stringify!($balance),
-            ": &mut i64, ",
+            "\npub mod subject {\n    pub struct Account { pub balance: i64 }\n    impl Account { pub fn check(&mut self, ",
             stringify!($amount),
-            ": i64) { ",
+            ": i64) { let ",
+            stringify!($balance),
+            " = &mut self.balance; ",
             stringify!($($body)*),
-            " }\n}\n"
+            " } }\n}\n"
         );
     };
 }
@@ -121,6 +141,7 @@ fn negotiate_postcondition(twin: &Twin) -> (KaniObligationOutcome, CheckedNodeId
     let (_, pre) = twin.emitted_package("CanAfford");
     let nodes = [pre, post.clone()];
     let claims = crate::common::v2_claim::claims_for(&package, &nodes);
+    let link = withdraw_link(twin);
     let items = nodes
         .iter()
         .zip(&claims)
@@ -128,15 +149,18 @@ fn negotiate_postcondition(twin: &Twin) -> (KaniObligationOutcome, CheckedNodeId
             package: &package,
             clause,
             claim,
+            link: (clause == &post).then(|| link.as_link()),
             dependencies: None,
         })
         .collect::<Vec<_>>();
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: CEILINGS,
-        items: &items,
-        subject_path: BANK_SUBJECT_PATH,
-        unwind: UNWIND,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: CEILINGS,
+            items: &items,
+            unwind: UNWIND,
+        },
+    )
     .expect("the clauses negotiate");
     (outcome, post)
 }
@@ -194,9 +218,11 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
     let requires = position(
         "kani::assume((i128::from(parameter_amount_current) <= i128::from(pre_balance_current)));",
     );
-    let copy = position("let mut post_balance_current: i64 = pre_balance_current;");
+    let copy = position(
+        "let mut linked_state = ::filament_user_crate::subject::Account { balance: pre_balance_current };",
+    );
     let call =
-        position("crate::subject::check(&mut post_balance_current, parameter_amount_current);");
+        position("::filament_user_crate::subject::Account::check(&mut linked_state, parameter_amount_current);");
     let domain = position("the produced V2 state field lies in its admitted domain");
     let expected = position("let expected = ");
     let holds = position("the V2 postcondition holds for the produced state");
@@ -229,17 +255,20 @@ fn an_intermediate_that_may_overflow_i128_is_typed_before_harness_emission() {
     );
     let (package, clause) = twin.emitted_package("Debited");
     let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&clause));
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: CEILINGS,
-        items: &[ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &claims[0],
-            dependencies: None,
-        }],
-        subject_path: BANK_SUBJECT_PATH,
-        unwind: UNWIND,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: CEILINGS,
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &clause,
+                claim: &claims[0],
+                link: None,
+                dependencies: None,
+            }],
+            unwind: UNWIND,
+        },
+    )
     .expect("the request is structurally valid");
     let KaniObligationOutcome::Emitted {
         records,
@@ -274,10 +303,10 @@ fn the_postcondition_subject_receives_a_mut_copy_and_the_pre_state_survives() {
     let harness = postcondition_harness(&healthy());
     let source = harness.rust.contents.as_str();
     let copy = source
-        .find("let mut post_balance_current: i64 = pre_balance_current;")
+        .find("let mut linked_state = ::filament_user_crate::subject::Account { balance: pre_balance_current };")
         .expect("the copy");
     let call = source
-        .find("crate::subject::check(&mut post_balance_current, parameter_amount_current);")
+        .find("::filament_user_crate::subject::Account::check(&mut linked_state, parameter_amount_current);")
         .expect("the call");
     assert!(copy < call);
     assert!(
@@ -418,6 +447,7 @@ fn the_postcondition_renders_and_fsl_admits_the_specified_equality_text() {
     let package = &located[0].0;
     let nodes = located.iter().map(|l| l.1.clone()).collect::<Vec<_>>();
     let claims = crate::common::v2_claim::claims_for(package, &nodes);
+    let link = withdraw_link(&twin);
     let items = nodes
         .iter()
         .zip(&claims)
@@ -425,15 +455,18 @@ fn the_postcondition_renders_and_fsl_admits_the_specified_equality_text() {
             package,
             clause,
             claim,
+            link: (clause == &nodes[1]).then(|| link.as_link()),
             dependencies: None,
         })
         .collect::<Vec<_>>();
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: CEILINGS,
-        items: &items,
-        subject_path: "crate::subject::check",
-        unwind: UNWIND,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: CEILINGS,
+            items: &items,
+            unwind: UNWIND,
+        },
+    )
     .expect("the request negotiates");
     let dispositions = outcome
         .records()
@@ -481,7 +514,10 @@ fn run_with_subject(
     harness: &KaniV2ClauseObligationHarness,
     subject: &str,
 ) -> KaniExecutionEvidence {
-    let lib = format!("{}{subject}", harness.rust.contents);
+    let lib = format!(
+        "extern crate self as filament_user_crate;\n{}{subject}",
+        harness.rust.contents
+    );
     let scratch = ScratchCrate::new_native(label, &lib);
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");
@@ -513,7 +549,8 @@ fn run_with_subject(
 }
 
 /// The one `kani::cover!` of the harness, which Kani attributes to the line of `message` in the
-/// compiled source, is `Satisfied`.
+/// compiled source, is `Satisfied`. `run_with_subject` prepends one crate-alias line before the
+/// harness source, so account for that line when checking Kani's location.
 fn named_cover_satisfied(
     evidence: &KaniExecutionEvidence,
     harness: &KaniV2ClauseObligationHarness,
@@ -524,7 +561,7 @@ fn named_cover_satisfied(
         .contents
         .lines()
         .position(|line| line.contains("kani::cover!") && line.contains(message))
-        .map(|index| u32::try_from(index + 1).expect("line number"));
+        .map(|index| u32::try_from(index + 2).expect("compiled source line number"));
     assert!(line.is_some(), "the harness covers `{message}`");
     let covers = evidence
         .checks
@@ -536,8 +573,8 @@ fn named_cover_satisfied(
     covers[0].status == KaniCheckStatus::Satisfied
 }
 
-/// The run uses the named 24 GiB ceiling. The test does not attribute the shared host-group
-/// `memory.peak` to this Kani process; process-tree measurement belongs to the launcher.
+/// `memory.peak` on the shared cgroup is cumulative, not per-run evidence. The enclosing ix-build
+/// lease enforces and records the process-tree ceiling; this assertion checks the requested cap.
 fn assert_ceiling(evidence: &KaniExecutionEvidence) {
     assert_eq!(evidence.ceilings.memory_bytes.get(), CAP_BYTES);
 }

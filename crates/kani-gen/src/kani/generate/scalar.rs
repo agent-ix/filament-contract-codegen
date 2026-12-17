@@ -579,6 +579,11 @@ impl LoweredScalarClaim {
 
     /// Select the exact kernel native route from the full original operand intervals.
     pub(super) fn select_native_integer(&mut self) -> Result<(), UnsupportedObligation> {
+        // Division is rendered directly as checked plain-i128 arithmetic by `division::render`;
+        // the Exact native plan is not part of its user proof.
+        if self.operation.is_division() {
+            return Ok(());
+        }
         use crate::oracle::scalar::native::NativeDivision;
         let operator = match self.operation {
             ScalarOperation::Add => Ok(IntegerOperator::Add),
@@ -696,6 +701,9 @@ mod native_selection_tests {
             assert_eq!(decision.operands.len(), operands.len());
             assert!(claim.oracle_source.contains("nx::NativeIntegerPlan::new"));
             assert!(claim
+                .oracle_source
+                .contains("nx::evaluate_native_integer_non_division"));
+            assert!(!claim
                 .oracle_source
                 .contains("nx::evaluate_native_integer_arithmetic"));
         }
@@ -1158,7 +1166,6 @@ pub(super) fn false_bound_harness_for_test(
         &KaniObligationRequest {
             ceilings: identity.ceilings,
             items: &[],
-            subject_path: "crate::subject",
             unwind: identity.unwind,
         },
         &lowered,
@@ -1819,7 +1826,7 @@ mod tests {
                     for seconds in [30, 600] {
                         let request = KaniObligationRequest {
                             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings_with_wall_clock(std::time::Duration::from_secs(seconds)),
-                            items: &[], subject_path: "crate::unused", unwind,
+                            items: &[], unwind,
                         };
                         let lowered = LoweredScalarClaim {
                             node_id: checked_node_id("2"),
@@ -1908,7 +1915,6 @@ mod tests {
         let request = KaniObligationRequest {
             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
             items: &[],
-            subject_path: "crate::unused",
             unwind: 2,
         };
         for oracle_source in [

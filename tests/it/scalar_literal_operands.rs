@@ -153,6 +153,7 @@ fn assert_generated(
     .with_scalar_selection(&admitted, selection.clone())
     .with_requirement(requirement);
     let generated = generate_routed(
+        crate::generation_context::generation_context!(),
         package,
         &admitted,
         &positions,
@@ -160,7 +161,6 @@ fn assert_generated(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),
