@@ -120,11 +120,12 @@ fn confined_user_proof_writes_only_to_staging_and_cannot_reach_network() {
     fs::write(proof.join("src/lib.rs"), "pub fn proof() {}\n").unwrap();
     fs::write(
         proof.join("build.rs"),
-        "fn main() {\n    match std::fs::write(\"../outside-sentinel\", b\"escaped\") {\n        Ok(()) => panic!(\"outside write succeeded\"),\n        Err(error) => println!(\"cargo:warning=outside write denied: {error}\"),\n    }\n}\n",
+        "fn main() {\n    match std::fs::write(\"../outside-sentinel\", b\"escaped\") {\n        Ok(()) => panic!(\"outside write succeeded\"),\n        Err(_) => {\n            let marker = std::env::var(\"BOUNDARY_MARKER\").unwrap();\n            std::fs::write(marker, b\"ran\").unwrap();\n        }\n    }\n}\n",
     )
     .unwrap();
 
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let marker = target.join("build-script-ran");
     let launcher = match create_confined_launcher(&proof, &target, Path::new(&cargo)) {
         Ok(launcher) => launcher,
         Err(error) if error.code == ConfinedLauncherCode::UnsupportedPlatform => return,
@@ -136,6 +137,7 @@ fn confined_user_proof_writes_only_to_staging_and_cannot_reach_network() {
         .arg(&target)
         .current_dir(&proof)
         .env_remove("RUSTC_WRAPPER")
+        .env("BOUNDARY_MARKER", &marker)
         .output()
         .unwrap();
     assert!(
@@ -143,14 +145,9 @@ fn confined_user_proof_writes_only_to_staging_and_cannot_reach_network() {
         "isolated Cargo build must succeed: {}",
         String::from_utf8_lossy(&write.stderr)
     );
-    let output = format!(
-        "{}{}",
-        String::from_utf8_lossy(&write.stdout),
-        String::from_utf8_lossy(&write.stderr)
-    );
     assert!(
-        output.contains("outside write denied"),
-        "build script must run and report the denied write: {output}"
+        fs::read(&marker).is_ok_and(|contents| contents == b"ran"),
+        "build script must run and write its marker beneath target"
     );
     assert!(
         !root.path().join("outside-sentinel").exists(),
