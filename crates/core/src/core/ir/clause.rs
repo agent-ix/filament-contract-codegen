@@ -124,6 +124,8 @@ pub enum OptionShape {
     NotScalar(String),
     /// An option of an option, or a payload leaf that is an option.
     Nested,
+    /// A tuple payload, by its semantic form.
+    Tuple(String),
     /// An integer leaf with no declared bound.
     Unbounded(CheckedNodeId),
 }
@@ -131,7 +133,19 @@ pub enum OptionShape {
 /// The payload shape of the option type `type_node`, or `None` when it is not an option type.
 pub fn option_shape(nodes: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> Option<OptionShape> {
     let payload = option_payload(nodes, type_node)?;
-    if nodes.kind(payload) == Some(CheckedNodeKind::Model(ModelForm::RecordValueType)) {
+    let payload_kind = nodes.kind(payload);
+    if matches!(
+        payload_kind,
+        Some(
+            CheckedNodeKind::CompositeType(CompositeTypeForm::Tuple)
+                | CheckedNodeKind::Model(ModelForm::TupleValueType)
+        )
+    ) {
+        return Some(OptionShape::Tuple(
+            nodes.node(payload)?.semantic_form.to_string(),
+        ));
+    }
+    if payload_kind == Some(CheckedNodeKind::Model(ModelForm::RecordValueType)) {
         if let Some(shape) = nodes.option_records.borrow().get(payload) {
             return Some(shape.clone());
         }
@@ -254,25 +268,18 @@ fn payload_leaves(
         Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) => {
             return Err(OptionShape::Nested)
         }
-        Some(CheckedNodeKind::CompositeType(
-            form @ (CompositeTypeForm::Record | CompositeTypeForm::Tuple),
-        )) if depth == 0 => {
+        Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Record)) if depth == 0 => {
             let CheckedTerm::Aggregate { members, .. } =
                 package.term(type_node).ok_or_else(family)?
             else {
                 return Err(family());
             };
-            for (position, member) in members.iter().enumerate() {
-                let (leaf_path, leaf_type) = match (form, member) {
-                    (CompositeTypeForm::Record, CheckedTerm::Binding { name, value, .. }) => {
-                        (name.to_string(), reference(value).ok_or_else(family)?)
-                    }
-                    (CompositeTypeForm::Tuple, other) => {
-                        (position.to_string(), reference(other).ok_or_else(family)?)
-                    }
-                    _ => return Err(family()),
+            for member in members {
+                let CheckedTerm::Binding { name, value, .. } = member else {
+                    return Err(family());
                 };
-                payload_leaves(nodes, leaf_type, &leaf_path, out, unbounded, depth + 1)?;
+                let leaf_type = reference(value).ok_or_else(family)?;
+                payload_leaves(nodes, leaf_type, name.as_ref(), out, unbounded, depth + 1)?;
             }
         }
         _ => return Err(family()),

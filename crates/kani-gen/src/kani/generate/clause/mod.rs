@@ -1707,6 +1707,9 @@ fn shape_refusal(shape: OptionShape) -> Option<(OptionNotLoweredReason, String)>
     match shape {
         OptionShape::Leaves(_) | OptionShape::Unbounded(_) => None,
         OptionShape::NotScalar(family) => Some((OptionNotLoweredReason::PayloadNotScalar, family)),
+        OptionShape::Tuple(family) => {
+            Some((OptionNotLoweredReason::TuplePayloadNotLowered, family))
+        }
         OptionShape::Nested => Some((OptionNotLoweredReason::NestedOption, "option".to_owned())),
     }
 }

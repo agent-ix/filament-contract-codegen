@@ -411,6 +411,7 @@ fn check_machine_population(
 
 fn operator_refusal(root: &CheckedNodeId, refusal: ClauseRefusal) -> UnsupportedObligation {
     match refusal {
+        ClauseRefusal::RequiresBound(_) => not_rendered(root),
         ClauseRefusal::Operator(operation_identity) => {
             UnsupportedObligation::V2ClauseOperatorNotSupported {
                 node_id: root.clone(),
@@ -791,6 +792,8 @@ fn render_proof(
         .to_owned(),
         subject_path: String::new(),
         arguments,
+        argument_groups: Vec::new(),
+        boolean_draws: Vec::new(),
         state_fields: Vec::new(),
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),

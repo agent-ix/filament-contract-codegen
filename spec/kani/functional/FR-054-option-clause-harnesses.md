@@ -20,12 +20,14 @@ relationships:
 
 ## Description
 
-This requirement lowers `filament.op.option.present` and `filament.op.option.value` in a V2
-clause over an operand whose checked type is `Option<T>`, with `T` a Boolean, a bounded integer,
-or a record or tuple whose leaves are
-Boolean or bounded integers (a composite option), including the absent case. It refuses every
-other option shape with one specific typed refusal, and amends FR-015-AC-42 to say so
-(FR-054-AC-23).
+This requirement covers `filament.op.option.present` and `filament.op.option.value` in a V2
+clause over an operand whose checked type is `Option<T>`. Codegen currently lowers Boolean and
+bounded-integer payloads and record payloads whose leaves are Boolean or bounded integers. This
+includes the absent case. Codegen currently refuses a tuple payload as `OptionNotLowered` with
+reason `TuplePayloadNotLowered`, identifying the option read and the tuple form. Tuple payloads
+with Boolean or bounded-integer leaves remain in scope for lowering and playback after Contract
+IR exposes a funded read of the complete tuple layout in declaration order. The refusal rules
+below cover the remaining shapes and operations (FR-054-AC-23).
 
 A record field read as an option is not lowered by this requirement. A `field?` slot admits
 three states (present, absent and null, as FR-015-AC-70 draws them), and the checked package types a
@@ -230,7 +232,9 @@ AC-18 to AC-20 and AC-23. Remaining evidence and shapes:
   produced-result failure and the assume-presence mutant are not run (unowned, planner to assign).
 - AC-6: a healthy Kani run and a host stop probe; the eager-read mutant has no admitted package.
 - AC-8 and AC-9: a selected nominal record with an integer range and Boolean field is supported.
-  The linked tuple payload form remains open.
+  A tuple payload currently yields `OptionNotLowered` with reason `TuplePayloadNotLowered`,
+  naming the option read and the tuple form. Tuple lowering and playback remain in scope after
+  Contract IR exposes a funded read of every admitted tuple position in declaration order.
 - AC-10: the bounded text and String refusals have fixtures. The other payload families lack
   equivalent end-to-end controls.
 - AC-11: a record-held Option is refused as `NestedOption`. Direct `Option<Option<T>>` still

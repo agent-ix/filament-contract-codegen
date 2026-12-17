@@ -42,7 +42,12 @@ admitted at payload 1 as well; with the present bound widened payload 1001 is ad
 
 ## Not reachable or not run (PARTIAL, unowned, planner to assign)
 
-- A linked tuple payload remains open.
+- The source fixture checks and strictly admits both guarded reads `value(amount)[0]` and
+  `value(amount)[1]` over an option of a tuple of `Int[0, 1000]` and `Boolean`. The Option type
+  references the admitted `model/tuple_value_type` node, which carries an empty aggregate body.
+  Codegen returns `OptionNotLowered` with reason `TuplePayloadNotLowered`, detail
+  `tuple_value_type`, and the exact node of `present(amount)`. No harness is emitted. Tuple
+  lowering and playback await a funded read of the complete layout from Contract IR.
 - The direct option of an option (FR-054-AC-11) is refused by the pinned model intake with
   `Option<Option<T>> has no spelling`.
 - Record field read as an option (FR-054-AC-12): a `field?` slot and a required `Option<T>` field

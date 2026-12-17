@@ -316,6 +316,8 @@ pub enum V2ClauseControlReason {
 pub enum OptionNotLoweredReason {
     /// A payload leaf is of a family other than Boolean or a bounded integer.
     PayloadNotScalar,
+    /// A tuple payload whose layout the linked option generator does not yet read.
+    TuplePayloadNotLowered,
     /// An option of an option, or a record or tuple payload holding an option leaf.
     NestedOption,
     /// A record field read as an option: the checked package types a `field?` slot and a required

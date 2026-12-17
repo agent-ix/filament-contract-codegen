@@ -800,6 +800,34 @@ fn tc_068_a_non_scalar_payload_is_refused_naming_its_family() {
     );
 }
 
+#[trace("TC-068")]
+#[test]
+fn tc_068_a_tuple_payload_has_its_own_located_refusal() {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
+    )
+    .with_tuple_option_amount();
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let presence = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "presence_read")
+        .expect("the admitted presence read");
+    let Err(UnsupportedObligation::OptionNotLowered {
+        node_id,
+        option_node_id,
+        reason: OptionNotLoweredReason::TuplePayloadNotLowered,
+        detail,
+    }) = super::kani_obligations_v2_control::negotiate_package(&package, &clause)
+    else {
+        panic!("expected the named tuple refusal without a harness")
+    };
+    assert_eq!(node_id, clause);
+    assert_eq!(option_node_id, presence.node_id);
+    assert_eq!(detail, "tuple_value_type");
+}
+
 #[trace("FR-054-AC-14", "FR-054-AC-17", "TC-068")]
 #[test]
 fn tc_068_first_refusal_follows_the_clause_walk_and_shape_precedes_bounds() {

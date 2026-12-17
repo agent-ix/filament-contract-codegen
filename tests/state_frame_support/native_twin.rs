@@ -1156,6 +1156,39 @@ impl Twin {
         ])
     }
 
+    pub fn with_tuple_option_amount(self) -> Self {
+        let tuple = format!("ix://{PACKAGE}/Duo");
+        let option = format!("ix://{PACKAGE}/duo_option");
+        let mut shape = construct(
+            "tuple_value_type",
+            "filament.meaning.model.tuple-value-type/v1",
+        );
+        shape["construct"]["shape"] = json!("tuple");
+        shape["construct"]["members"] = json!({"positions": "required"});
+        let positions = [
+            range_type("balance"),
+            "ix://filament/native/Boolean".to_owned(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, type_ref)| {
+            let identity = format!("{tuple}/p{index}");
+            json!({"identity": identity, "origin": generated(&identity), "typeRef": type_ref})
+        })
+        .collect::<Vec<_>>();
+        let declarations = vec![
+            json!({
+                "identity": tuple, "displayName": tuple,
+                "kind": {"module": PACKAGE, "name": "tuple_value_type"},
+                "roles": [], "origin": generated(&tuple), "constraints": [],
+                "extensions": [], "unknownPolicy": "reject",
+                "positions": positions,
+            }),
+            option_declaration(&option, &tuple),
+        ];
+        self.with_amount_type(vec![shape], declarations, option)
+    }
+
     /// Give `amount` a nominal union whose first case has the selected payload type.
     pub fn with_union_amount(self, payload: &str) -> Self {
         let identity = format!("ix://{PACKAGE}/Kind");
