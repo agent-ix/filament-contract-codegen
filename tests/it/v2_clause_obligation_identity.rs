@@ -23,6 +23,29 @@ fn precondition_job_uses_the_fsl_selected_occurrence_and_entry_values() {
     assert_eq!(job.package(), package.package());
     assert_eq!(job.claim().node(), &crate::common::v2_claim::resolved_key(&package, &clause));
     assert!(!job.entries().values().is_empty(), "FSL supplied typed entries");
+    let entry = &job.entries().values()[0];
+    let declaration = match entry.slot() {
+        fsl_package::EntryValueSlot::Parameter { declaration, .. } => declaration,
+        fsl_package::EntryValueSlot::Field { declaring_type, .. } => declaring_type,
+    };
+    let semantic = package
+        .package()
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| &node.node_id == declaration)
+        .expect("FSL's selected declaration exists in the admitted owner document");
+    assert!(
+        semantic.occurrences.contains(entry.occurrence()),
+        "FSL occurrence {:?} absent from checked declaration {:?}",
+        entry.occurrence(),
+        semantic
+    );
+    assert!(
+        entry.declaration(job.package()).is_ok(),
+        "FSL's declaration resolver should resolve its own typed slot: {:?}",
+        entry.occurrence()
+    );
 
     let outcome = generate_checked_rule(
         crate::generation_context::generation_context!(),
