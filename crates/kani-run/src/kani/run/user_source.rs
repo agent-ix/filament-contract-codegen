@@ -295,12 +295,10 @@ fn execute_snapshot(
     ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal>,
 ) -> Result<KaniUserProofEvidence, KaniUserProofError> {
     let proof = user.create_proof_tree()?;
-    let exact = matches!(request.harness, KaniExecutableHarness::V2Clause(harness) if harness.identity.collection_operation.is_some());
     prepare(
         proof.path(),
         &user,
         &request.harness.view().rust.contents,
-        exact,
     )?;
     let target = proof.path().join("target");
     fs::create_dir_all(&target)?;
@@ -322,8 +320,8 @@ fn execute_snapshot(
     })
 }
 
-#[implements("FR-017-AC-74", "FR-015-AC-186")]
-fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str, exact: bool) -> io::Result<()> {
+#[implements("FR-017-AC-74", "FR-015-AC-189")]
+fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str) -> io::Result<()> {
     let package = user.package_name();
     let name = if package == "filament-kani-proof" {
         "filament-kani-harness"
@@ -342,16 +340,12 @@ fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str, exact: bool)
         })?;
     // The peer name comes from the shared tree's fixed prefix and random ASCII suffix.
     // The package name was checked as a Cargo identifier when creating the snapshot.
-    let mut manifest = format!(
+    let manifest = format!(
         "[package]\nname = '{name}'\nversion = '0.0.0'\nedition = '2021'\npublish = false\n\
          [workspace]\n\
-         [dependencies]\n{USER_CRATE_ALIAS} = {{ package = '{package}', path = '../{peer}' }}\n"
+         [dependencies]\n{USER_CRATE_ALIAS} = {{ package = '{package}', path = '../{peer}' }}\n\
+         filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n"
     );
-    if exact {
-        manifest.push_str(&format!(
-            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n"
-        ));
-    }
     fs::write(directory.join("Cargo.toml"), manifest)?;
     if let Some(lock) = user.lockfile() {
         fs::write(directory.join("Cargo.lock"), lock)?;

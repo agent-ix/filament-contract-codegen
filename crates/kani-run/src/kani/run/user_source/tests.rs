@@ -60,13 +60,13 @@ fn user_tree() -> PrivateTree {
     tree
 }
 
-#[trace("FR-017-AC-74", "TC-027")]
+#[trace("FR-017-AC-74", "FR-015-AC-189", "TC-027")]
 #[test]
 fn user_source_proof_package_compiles_with_colliding_names() {
     let original = user_tree();
     let user = UserSourceSnapshot::capture(&original.path().join("Cargo.toml")).unwrap();
     let proof = user.create_proof_tree().unwrap();
-    prepare(proof.path(), &user, PROOF_RUST, true).unwrap();
+    prepare(proof.path(), &user, PROOF_RUST).unwrap();
     assert_eq!(
         fs::read(proof.path().join("Cargo.lock")).unwrap(),
         USER_LOCK
