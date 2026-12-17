@@ -954,6 +954,17 @@ pub enum CollectionKindIdentity {
     Sequence,
     /// Ordered values whose active slots are pairwise distinct.
     OrderedSet,
+    /// Unordered distinct values.
+    Set,
+    /// Unordered values with multiplicity.
+    Bag,
+}
+
+impl CollectionKindIdentity {
+    /// Whether active values must be distinct.
+    pub fn is_unique(self) -> bool {
+        matches!(self, Self::OrderedSet | Self::Set)
+    }
 }
 
 /// The destination end whose finite multiplicity bounds every symbolic object's edges.

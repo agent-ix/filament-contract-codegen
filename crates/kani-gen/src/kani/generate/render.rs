@@ -361,6 +361,9 @@ fn render_collection(
                      kani::assume(item != {item_name}[prior as usize]);\n\
                      }}\n"
         ),
+        CollectionKindIdentity::Set | CollectionKindIdentity::Bag => {
+            return Err(UnsupportedObligation::RenderFailed);
+        }
     };
     let (element_type, element_assumption) = match collection.element {
         CollectionElement::Boolean => ("bool", String::new()),
