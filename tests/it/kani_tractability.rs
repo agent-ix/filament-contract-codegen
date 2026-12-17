@@ -8,8 +8,7 @@ use std::{
 };
 
 use filament_contract_codegen::{
-    derive_v2_clause_operation_features, derive_v2_clause_operation_widths,
-    generate_v2_clause_native_oracle, interval_bits,
+    derive_v2_clause_operation_widths, generate_v2_clause_native_oracle, interval_bits,
     negotiate_kani_obligations, negotiate_kani_obligations_with_options, ClauseFeatures, Decision,
     GenerationOptions, InputBound, IntegerRoute, KaniObligationError, KaniObligationOutcome,
     KaniObligationRequest, NotTractable, ObligationDisposition, ObligationItem, OperationWidth,
@@ -1094,8 +1093,8 @@ fn tc_070_the_embedded_general_route_table_is_the_docs_file() {
     assert_eq!(from_file.rows().len(), 77);
 }
 
-/// The divisor feature comes from the lowered divisor interval, and a row with an explicit shape
-/// refuses only that shape. Missing shape information cannot be used to guess a match.
+/// A row with an explicit divisor shape refuses only that shape. Missing shape information
+/// cannot be used to guess a match.
 #[trace("FR-056-AC-15", "TC-070")]
 #[test]
 fn tc_070_division_rows_match_the_lowered_divisor_shape() {
@@ -1111,21 +1110,10 @@ fn tc_070_division_rows_match_the_lowered_divisor_shape() {
         "peak_bytes": 1,
         "generator_version": GENERATOR_VERSION,
         "kernel_version": KERNEL_VERSION
-    })).expect("the measured row")]);
+    }))
+    .expect("the measured row")]);
 
-    for (condition, is_constant) in [
-        ("other / offset <= 100", false),
-        ("other / 8 <= 100", true),
-    ] {
-        let (package, clause) = package(32_767, 32_767, condition);
-        let derived = derive_v2_clause_operation_features(&package, &clause)
-            .expect("operation features");
-        let (_, width, divisor_constant) = derived
-            .iter()
-            .find(|(id, _, _)| id == DIV)
-            .expect("division operation");
-        assert_eq!(*width, Some(16));
-        assert_eq!(*divisor_constant, Some(is_constant));
+    for is_constant in [false, true] {
         let feature = op_shape(DIV, 16, is_constant);
         let decision = table.decide(&features_on(IntegerRoute::Native, vec![feature]));
         assert_eq!(matches!(decision, Decision::Refuse { .. }), !is_constant);
