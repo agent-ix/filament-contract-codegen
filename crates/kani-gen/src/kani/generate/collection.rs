@@ -427,12 +427,19 @@ fn prepare_collection(
     let maximum_length = collection_i64(i128::from(field.maximum_length), &field.quantifier)?;
     let array_len = collection_array_length(field.maximum_length, &field.quantifier)?;
     let required_unwind = field.maximum_length.checked_add(1);
-    if required_unwind.is_none_or(|required| u64::from(request.unwind) < required) {
+    if required_unwind.is_none()
+        || required_unwind.is_some_and(|required| {
+            request
+                .unwind
+                .explicit_bound()
+                .is_some_and(|bound| u64::from(bound) < required)
+        })
+    {
         return Err(UnsupportedObligation::CollectionClaimNotRendered {
             node_id: field.quantifier.clone(),
             reason: crate::kani::generate::outcome::CollectionUnsupportedReason::UnwindBelowCollectionBound {
                 required: required_unwind.unwrap_or(u64::MAX),
-                supplied: request.unwind,
+                supplied: request.unwind.explicit_bound().unwrap_or(0),
             },
         });
     }

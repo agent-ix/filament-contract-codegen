@@ -977,9 +977,9 @@ fn validate_request(request: &KaniObligationRequest<'_>) -> Result<(), KaniOblig
             count: request.items.len(),
         });
     }
-    if request.unwind == 0 || request.unwind > MAX_OBLIGATION_UNWIND {
+    if !request.unwind.is_valid(MAX_OBLIGATION_UNWIND) {
         return Err(KaniObligationError::InvalidUnwind {
-            unwind: request.unwind,
+            unwind: request.unwind.explicit_bound().unwrap_or(0),
         });
     }
     Ok(())

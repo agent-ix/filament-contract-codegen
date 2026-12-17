@@ -696,9 +696,9 @@ fn frame_harness(
 }
 
 fn validate_request(request: &StateFrameRequest<'_>) -> Result<(), StateFrameRefusal> {
-    if !(1..=MAX_OBLIGATION_UNWIND).contains(&request.unwind) {
+    if !request.unwind.is_valid(MAX_OBLIGATION_UNWIND) {
         return Err(StateFrameRefusal::UnwindOutOfRange {
-            unwind: request.unwind,
+            unwind: request.unwind.explicit_bound().unwrap_or(0),
         });
     }
     Ok(())

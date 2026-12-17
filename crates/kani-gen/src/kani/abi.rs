@@ -9,6 +9,40 @@ use crate::oracle::operator_catalog::{OperandOrder, Operator, ScalarKaniOperator
 /// Cargo dependency alias shared by generation and the staged proof runner (FR-017-AC-74).
 pub const USER_CRATE_ALIAS: &str = "filament_user_crate";
 
+/// The unwind policy retained with a generated Kani request and identity.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "bound", rename_all = "snake_case")]
+pub enum KaniUnwind {
+    /// Pass an explicit bounded unwind count to Kani.
+    Explicit(u32),
+    /// Let Kani use its toolchain default without passing an unwind option.
+    ToolchainDefault,
+}
+
+impl KaniUnwind {
+    /// Return the explicit bound, if the request selected one.
+    pub const fn explicit_bound(self) -> Option<u32> {
+        match self {
+            Self::Explicit(bound) => Some(bound),
+            Self::ToolchainDefault => None,
+        }
+    }
+
+    /// Whether an explicit bound falls within the supported range.
+    pub const fn is_valid(self, maximum: u32) -> bool {
+        match self {
+            Self::Explicit(bound) => bound > 0 && bound <= maximum,
+            Self::ToolchainDefault => true,
+        }
+    }
+}
+
+impl From<u32> for KaniUnwind {
+    fn from(bound: u32) -> Self {
+        Self::Explicit(bound)
+    }
+}
+
 // Construct and destructure the Exact type exhaustively so an added field must be rendered.
 macro_rules! scalar_harness_limits {
     ($($field:ident: $value:expr),+ $(,)?) => {
@@ -132,20 +166,20 @@ pub fn i64_literal(value: i64) -> String {
 /// keeps its formula slicing.
 pub fn adapter_options(
     harness: &str,
-    unwind: u32,
+    unwind: impl Into<KaniUnwind>,
     solver: KaniSolver,
     uses_stubbing: bool,
 ) -> Vec<String> {
+    let unwind = unwind.into();
     let mut options = vec!["-Z".to_owned(), "function-contracts".to_owned()];
     if uses_stubbing {
         options.extend(["-Z".to_owned(), "stubbing".to_owned()]);
     }
+    options.extend(["--harness".to_owned(), harness.to_owned(), "--exact".to_owned()]);
+    if let KaniUnwind::Explicit(bound) = unwind {
+        options.extend(["--unwind".to_owned(), bound.to_string()]);
+    }
     options.extend([
-        "--harness".to_owned(),
-        harness.to_owned(),
-        "--exact".to_owned(),
-        "--unwind".to_owned(),
-        unwind.to_string(),
         "--solver".to_owned(),
         solver.as_str().to_owned(),
         "--output-format".to_owned(),
@@ -158,7 +192,7 @@ pub fn adapter_options(
 /// immediately before `--harness` and `--concrete-playback print` appended last.
 pub fn witness_options(
     harness: &str,
-    unwind: u32,
+    unwind: impl Into<KaniUnwind>,
     solver: KaniSolver,
     uses_stubbing: bool,
 ) -> Vec<String> {

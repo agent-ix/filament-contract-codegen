@@ -4,7 +4,7 @@ use super::outcome::{UnsupportedObligation, MAX_OBLIGATION_UNWIND};
 use crate::oracle::clause::V2ClauseOracle;
 use crate::{
     core::identity::HarnessPath,
-    kani::abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver},
+    kani::abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver, KaniUnwind},
     kani::identity::{CollectionIfBranch, CollectionKindIdentity, CollectionPredicateIdentity},
 };
 use ix_trace_rs::implements;
@@ -358,7 +358,7 @@ pub(super) struct HarnessSpec {
     path: HarnessPath,
     shape: HarnessShape,
     cover: Cover,
-    unwind: u32,
+    unwind: KaniUnwind,
     solver: KaniSolver,
     options: Vec<String>,
     witness_options: Vec<String>,
@@ -423,11 +423,14 @@ impl HarnessSpec {
         path: HarnessPath,
         frame: FrameSpec,
         cover_message: String,
-        unwind: u32,
+        unwind: impl Into<KaniUnwind>,
         solver: KaniSolver,
     ) -> Result<Self, HarnessSpecError> {
-        if !(1..=MAX_OBLIGATION_UNWIND).contains(&unwind) {
-            return Err(HarnessSpecError::InvalidUnwind(unwind));
+        let unwind = unwind.into();
+        if !unwind.is_valid(MAX_OBLIGATION_UNWIND) {
+            return Err(HarnessSpecError::InvalidUnwind(
+                unwind.explicit_bound().unwrap_or(0),
+            ));
         }
         message(&cover_message)?;
         if syn::parse_str::<syn::Path>(&frame.state_path).is_err()
@@ -486,7 +489,7 @@ impl HarnessSpec {
         proof: ProofKind,
         body: Vec<Statement>,
         covers: Vec<Cover>,
-        unwind: u32,
+        unwind: impl Into<KaniUnwind>,
         solver: KaniSolver,
     ) -> Result<Self, HarnessSpecError> {
         Self::new_with_call_count(
@@ -512,7 +515,7 @@ impl HarnessSpec {
         proof: ProofKind,
         body: Vec<Statement>,
         covers: Vec<Cover>,
-        unwind: u32,
+        unwind: impl Into<KaniUnwind>,
         solver: KaniSolver,
     ) -> Result<Self, HarnessSpecError> {
         Self::new_with_call_count(
@@ -535,7 +538,7 @@ impl HarnessSpec {
         proof: ProofKind,
         body: Vec<Statement>,
         covers: Vec<Cover>,
-        unwind: u32,
+        unwind: impl Into<KaniUnwind>,
         solver: KaniSolver,
         expected_calls: usize,
     ) -> Result<Self, HarnessSpecError> {
@@ -551,8 +554,11 @@ impl HarnessSpec {
         {
             return Err(HarnessSpecError::LiteralTrueCover);
         }
-        if !(1..=MAX_OBLIGATION_UNWIND).contains(&unwind) {
-            return Err(HarnessSpecError::InvalidUnwind(unwind));
+        let unwind = unwind.into();
+        if !unwind.is_valid(MAX_OBLIGATION_UNWIND) {
+            return Err(HarnessSpecError::InvalidUnwind(
+                unwind.explicit_bound().unwrap_or(0),
+            ));
         }
         let calls = body
             .iter()
@@ -688,7 +694,7 @@ impl HarnessSpec {
     pub(super) fn new_collection(
         path: HarnessPath,
         collection: CollectionSpec,
-        unwind: u32,
+        unwind: impl Into<KaniUnwind>,
         solver: KaniSolver,
     ) -> Result<Self, HarnessSpecError> {
         let item_identity = identifier(&collection.item_name)?;
@@ -703,8 +709,11 @@ impl HarnessSpec {
         {
             return Err(HarnessSpecError::InvalidDomain);
         }
-        if !(1..=MAX_OBLIGATION_UNWIND).contains(&unwind) {
-            return Err(HarnessSpecError::InvalidUnwind(unwind));
+        let unwind = unwind.into();
+        if !unwind.is_valid(MAX_OBLIGATION_UNWIND) {
+            return Err(HarnessSpecError::InvalidUnwind(
+                unwind.explicit_bound().unwrap_or(0),
+            ));
         }
         let options = adapter_options(&path.to_string(), unwind, solver, false);
         let witness_options = witness_options(&path.to_string(), unwind, solver, false);
@@ -759,7 +768,7 @@ impl HarnessSpec {
     pub(super) fn cover(&self) -> &Cover {
         &self.cover
     }
-    pub(super) fn unwind(&self) -> u32 {
+    pub(super) fn unwind(&self) -> KaniUnwind {
         self.unwind
     }
     pub(super) fn solver(&self) -> KaniSolver {
