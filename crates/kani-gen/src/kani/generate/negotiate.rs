@@ -850,6 +850,7 @@ fn clause_selection<'a>(
     }
 }
 
+#[implements("FR-015-AC-189")]
 pub(in crate::kani::generate) fn same_anchor_preconditions_with_context(
     package: &CheckedPackageV2,
     postcondition: &CheckedNodeId,
@@ -1391,7 +1392,13 @@ fn classify<'a>(
     })
 }
 
-#[implements("FR-015-AC-175", "FR-015-AC-176", "FR-015-AC-177", "FR-015-AC-181")]
+#[implements(
+    "FR-015-AC-175",
+    "FR-015-AC-176",
+    "FR-015-AC-177",
+    "FR-015-AC-181",
+    "FR-015-AC-189"
+)]
 fn dispatch_checked_rule<'a>(
     rule: SelectedCheckedRule<'a>,
     inputs: CheckedRuleInputs<'a>,

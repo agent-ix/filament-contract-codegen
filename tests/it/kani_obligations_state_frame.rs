@@ -7084,7 +7084,7 @@ fn linked_record_compares_pre_and_observed_enum_field() {
     );
 }
 
-#[trace("FR-025-AC-20", "FR-049-AC-12")]
+#[trace("FR-015-AC-189", "FR-025-AC-20", "FR-049-AC-12")]
 #[test]
 fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
     use filament_contract_codegen::{

@@ -1658,6 +1658,7 @@ fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
     names
 }
 
+#[implements("FR-015-AC-189")]
 pub(super) fn parameter_has_nullary_union_case(
     package: &CheckedPackageV2,
     clause: &CheckedNodeId,

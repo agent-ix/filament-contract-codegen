@@ -1516,7 +1516,7 @@ fn model_state_fields_with_context(
     Ok(Ok((state, typed_values)))
 }
 
-#[implements("FR-015-AC-181")]
+#[implements("FR-015-AC-181", "FR-015-AC-189")]
 fn frame_parameter_values(
     rule: SelectedCheckedRule<'_>,
     scope: &StateFrameScope,
