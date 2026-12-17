@@ -52,6 +52,8 @@ mod kani_terminal_private;
 // file it shadows the extern `core` crate, so `crate::core::` is the explicit spelling.
 pub use filament_codegen_core::core;
 pub use filament_codegen_core::publication;
+/// Roadmap tool choices and source-derived proof status for the FSL catalog.
+pub mod proof_coverage;
 /// Kani harness generation, execution, and output reading.
 pub mod kani {
     pub use filament_codegen_kani_gen::kani::{abi, census, generate, identity, tractability};

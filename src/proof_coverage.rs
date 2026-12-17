@@ -1,0 +1,312 @@
+//! Proof-tool decisions and the current Codegen status for the FSL vocabulary.
+//!
+//! Tool choices follow the FSL proof roadmap. `status` describes the Codegen source today; it is
+//! deliberately separate from whether an installed Kani test exists. A harness reference is only
+//! present where a named Kani integration test currently exercises that area.
+
+/// The kind of FSL item described by a coverage row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoverageKind {
+    /// An identity in the checked operation catalog.
+    Operation,
+    /// A clause or claim form accepted by the checked package model.
+    ClauseKind,
+    /// A value type in the checked package model.
+    ValueType,
+}
+
+/// A proof tool selected by the FSL proof roadmap.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProofTool {
+    /// Kani is the selected route.
+    Kani,
+    /// Verus is the selected route.
+    Verus,
+    /// Neither proof tool is selected for this area.
+    Neither,
+}
+
+/// The source-derived status of Codegen's current handling for a coverage row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CodeStatus {
+    /// Codegen emits some form for the item, but only for a restricted route or subset.
+    Partial,
+    /// Codegen emits a harness, but it checks a kernel or runtime rather than the user subject.
+    KernelOnly,
+    /// Codegen returns a typed refusal for this item.
+    Refused,
+    /// Codegen does not derive or read this item.
+    NotImplemented,
+}
+
+/// A named test module and test function that exercises real Kani for one coverage area.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HarnessReference {
+    /// Rust module registered by `tests/it/main.rs`.
+    pub module: &'static str,
+    /// Existing named test in that module.
+    pub test: &'static str,
+}
+
+/// One row of the FSL proof tool and Codegen status inventory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CoverageRow {
+    /// The kind of item this row covers.
+    pub kind: CoverageKind,
+    /// Exact catalog identities or clause/type names covered by this row.
+    pub items: &'static [&'static str],
+    /// Roadmap-selected tool.
+    pub tool: ProofTool,
+    /// Status read from the current Codegen source.
+    pub status: CodeStatus,
+    /// A real, named Kani test when Codegen has one for this area.
+    pub harness: Option<HarnessReference>,
+    /// The Codegen source that determines the status.
+    pub source: &'static str,
+}
+
+const fn harness(module: &'static str, test: &'static str) -> Option<HarnessReference> {
+    Some(HarnessReference { module, test })
+}
+
+macro_rules! row {
+    ($kind:ident, $tool:ident, $status:ident, $harness:expr, $source:literal; $($item:literal),+ $(,)?) => {
+        CoverageRow {
+            kind: CoverageKind::$kind,
+            items: &[$($item),+],
+            tool: ProofTool::$tool,
+            status: CodeStatus::$status,
+            harness: $harness,
+            source: $source,
+        }
+    };
+}
+
+/// The single current inventory of proof tool, Codegen status and optional real-harness evidence.
+///
+/// Operation rows enumerate their exact identities. The integration test compares their union
+/// with the pinned checked-operation catalog, so a catalog addition cannot disappear behind a
+/// family or prefix rule. Clause and value-type rows use the names reported by the source readers.
+pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.boolean.not", "filament.op.boolean.and", "filament.op.boolean.or",
+        "filament.op.boolean.eq", "filament.op.boolean.ne"),
+    row!(Operation, Kani, Partial,
+        harness("kani_obligations", "tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left"),
+        "crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.boolean.implies"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.integer.add", "filament.op.integer.sub", "filament.op.integer.mul",
+        "filament.op.integer.negate"),
+    row!(Operation, Kani, Partial,
+        harness("integer_division_harness", "native_constant_divisor_8_bit_div_truncating_verifies"),
+        "crates/kani-gen/src/kani/generate/scalar/division.rs";
+        "filament.op.integer.div", "filament.op.integer.rem", "filament.op.integer.mod"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.integer.eq", "filament.op.integer.ne", "filament.op.integer.lt",
+        "filament.op.integer.le", "filament.op.integer.gt", "filament.op.integer.ge"),
+    row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.rational.negate", "filament.op.rational.add", "filament.op.rational.sub",
+        "filament.op.rational.mul", "filament.op.rational.div"),
+    row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.rational.eq", "filament.op.rational.ne", "filament.op.rational.lt",
+        "filament.op.rational.le", "filament.op.rational.gt", "filament.op.rational.ge"),
+    row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.decimal.negate", "filament.op.decimal.add", "filament.op.decimal.sub",
+        "filament.op.decimal.mul", "filament.op.decimal.div", "filament.op.numeric.convert_rounding"),
+    row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.decimal.eq", "filament.op.decimal.ne", "filament.op.decimal.lt",
+        "filament.op.decimal.le", "filament.op.decimal.gt", "filament.op.decimal.ge"),
+    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.quantity.add", "filament.op.quantity.sub", "filament.op.quantity.negate",
+        "filament.op.quantity.mul", "filament.op.quantity.div", "filament.op.quantity.pow",
+        "filament.op.quantity.scale", "filament.op.quantity.scale_div"),
+    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.quantity.eq", "filament.op.quantity.ne", "filament.op.quantity.lt",
+        "filament.op.quantity.le", "filament.op.quantity.gt", "filament.op.quantity.ge"),
+    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; src/gen/frame.rs";
+        "filament.op.quantity.convert"),
+    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "filament.op.ieee.float32.add", "filament.op.ieee.float32.sub", "filament.op.ieee.float32.mul",
+        "filament.op.ieee.float32.div", "filament.op.ieee.float32.sqrt", "filament.op.ieee.float32.fma",
+        "filament.op.ieee.float32.negate", "filament.op.ieee.float64.add", "filament.op.ieee.float64.sub",
+        "filament.op.ieee.float64.mul", "filament.op.ieee.float64.div", "filament.op.ieee.float64.sqrt",
+        "filament.op.ieee.float64.fma", "filament.op.ieee.float64.negate"),
+    row!(Operation, Kani, KernelOnly,
+        harness("float_scalar_harness", "kani_numeric_equal_asked_as_bit_identical_is_falsified"),
+        "crates/kani-gen/src/kani/generate/float_scalar.rs";
+        "filament.op.ieee.numeric_equal", "filament.op.ieee.total_order", "filament.op.ieee.bit_identical"),
+    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs";
+        "filament.op.ieee.to_float32", "filament.op.ieee.to_float64", "filament.op.ieee.to_rational",
+        "filament.op.ieee.from_exact"),
+    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.text.eq", "filament.op.text.ne", "filament.op.text.lt", "filament.op.text.le",
+        "filament.op.text.gt", "filament.op.text.ge"),
+    row!(Operation, Neither, NotImplemented, None, "crates/oracle/src/oracle/scalar/derive.rs";
+        "filament.op.text.size"),
+    row!(Operation, Neither, NotImplemented, None, "crates/oracle/src/oracle/scalar/derive.rs";
+        "filament.op.text.to_integer", "filament.op.text.to_decimal", "filament.op.text.to_rational",
+        "filament.op.text.to_float32", "filament.op.text.to_float64", "filament.op.text.to_quantity"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.string.eq", "filament.op.string.ne"),
+    row!(Operation, Kani, NotImplemented, None, "crates/oracle/src/oracle/scalar/derive.rs";
+        "filament.op.string.to_integer", "filament.op.string.to_decimal", "filament.op.string.to_rational",
+        "filament.op.string.to_float32", "filament.op.string.to_float64", "filament.op.string.to_quantity"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.uuid.eq", "filament.op.uuid.ne"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.timestamp.eq", "filament.op.timestamp.ne"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.bytes.eq", "filament.op.bytes.ne", "filament.op.bytes.length", "filament.op.bytes.concat"),
+    row!(Operation, Neither, Refused, None, "crates/kani-gen/src/kani/generate/scalar.rs";
+        "filament.op.json_object.eq", "filament.op.json_object.ne"),
+    row!(Operation, Kani, KernelOnly,
+        harness("enum_scalar_harness", "kani_eq_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
+        "filament.op.enum.eq", "filament.op.enum.ne", "filament.op.enum.lt", "filament.op.enum.le",
+        "filament.op.enum.gt", "filament.op.enum.ge"),
+    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "filament.op.step_identity.eq", "filament.op.step_identity.ne", "filament.op.step_identity.project"),
+    row!(Operation, Kani, KernelOnly, None, "crates/kani-gen/src/kani/generate/shadow.rs";
+        "filament.op.structural.eq", "filament.op.structural.ne"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.reference.eq", "filament.op.reference.ne", "filament.op.reference.upcast"),
+    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "filament.op.clock_reference.ref", "filament.op.clock_reference.eq", "filament.op.clock_reference.ne"),
+    row!(Operation, Kani, Partial, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.numeric.convert", "filament.op.numeric.narrow", "filament.op.rational.narrow"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.record.project"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.tuple.project"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.collection.index"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.option.present", "filament.op.option.slots", "filament.op.option.value"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.state.pre"),
+    row!(Operation, Kani, Partial,
+        harness("kani_obligations_v2_control", "tc_025_installed_if_healthy_subject_verifies"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.control.if", "filament.op.control.case", "filament.op.control.let"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs";
+        "filament.op.collection.sequence", "filament.op.collection.set", "filament.op.collection.bag",
+        "filament.op.collection.ordered_set", "filament.op.collection.convert"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs";
+        "filament.op.collection.map", "filament.op.collection.filter", "filament.op.collection.sequence.drop_first",
+        "filament.op.collection.ordered_set.drop_first", "filament.op.collection.remove_one",
+        "filament.op.collection.flat_map", "filament.op.collection.flatten", "filament.op.collection.fold",
+        "filament.op.collection.reduce", "filament.op.collection.seq"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs";
+        "filament.op.collection.count", "filament.op.collection.only", "filament.op.collection.size",
+        "filament.op.collection.contains"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/collection.rs";
+        "filament.op.collection.forall", "filament.op.collection.exists"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs";
+        "filament.op.collection.sum.integer", "filament.op.collection.sum.rational",
+        "filament.op.collection.sum.decimal", "filament.op.collection.sum.float32",
+        "filament.op.collection.sum.float64", "filament.op.collection.sum.quantity",
+        "filament.op.collection.sum.carried_quantity"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/graph.rs";
+        "filament.op.model.deref"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/graph.rs";
+        "filament.op.model.navigate"),
+    row!(Operation, Kani, Partial,
+        harness("kani_obligations_symbolic_graphs", "real_kani_unique_end_claim_verifies_with_its_cover"),
+        "crates/kani-gen/src/kani/generate/graph.rs";
+        "filament.op.model.reaches", "filament.op.model.reaches_field"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/graph.rs";
+        "filament.op.model.lookup", "filament.op.model.all_instances"),
+    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "filament.op.refinement.history"),
+    row!(Operation, Kani, Refused, None, "crates/routed/src/routed/capability.rs";
+        "filament.op.model.dispatch_call"),
+    row!(Operation, Kani, Refused, None, "crates/routed/src/routed/capability.rs";
+        "filament.op.function.call"),
+    row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/negotiate.rs";
+        "filament.op.temporal.clause", "filament.op.temporal.holds", "filament.op.temporal.aggregate",
+        "filament.op.temporal.true", "filament.op.temporal.false", "filament.op.temporal.not",
+        "filament.op.temporal.and", "filament.op.temporal.or", "filament.op.temporal.implies",
+        "filament.op.temporal.eventually", "filament.op.temporal.always", "filament.op.temporal.once",
+        "filament.op.temporal.historically", "filament.op.temporal.until", "filament.op.temporal.release",
+        "filament.op.temporal.since", "filament.op.temporal.triggered", "filament.op.temporal.fair"),
+    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "filament.op.protocol.control"),
+    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "filament.op.state.transition"),
+    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "filament.op.claim.clause"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.state.clause"),
+    row!(ClauseKind, Kani, Partial,
+        harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_precondition_with_its_cover_satisfied"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "precondition"),
+    row!(ClauseKind, Kani, Partial,
+        harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "postcondition"),
+    row!(ClauseKind, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "postcondition-with-result"),
+    row!(ClauseKind, Kani, Partial,
+        harness("kani_obligations_state_frame", "tc_025_real_kani_proves_the_state_postcondition_and_a_mutated_subject_falsifies_it"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "state-postcondition"),
+    row!(ClauseKind, Kani, Partial,
+        harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_invariant_with_its_cover_satisfied"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "invariant"),
+    row!(ClauseKind, Kani, Partial, None, "crates/kani-gen/src/kani/generate/constrained.rs";
+        "state-constraint"),
+    row!(ClauseKind, Kani, Partial,
+        harness("kani_obligations_state_frame", "tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_frame_falsifies"),
+        "crates/kani-gen/src/kani/generate/frame.rs"; "frame-modifies"),
+    row!(ClauseKind, Kani, Refused, None, "crates/kani-gen/src/kani/generate/frame.rs";
+        "frame-population-effects"),
+    row!(ClauseKind, Kani, Refused, None, "crates/kani-gen/src/kani/generate/negotiate.rs";
+        "imported-operation-clause"),
+    row!(ClauseKind, Kani, Refused, None, "crates/kani-gen/src/kani/generate/negotiate.rs";
+        "temporal"),
+    row!(ClauseKind, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "probabilistic"),
+    row!(ClauseKind, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "hybrid"),
+    row!(ClauseKind, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "protocol"),
+    row!(ClauseKind, Kani, Refused, None, "crates/kani-gen/src/kani/generate/negotiate.rs";
+        "value-clause"),
+    row!(ClauseKind, Kani, NotImplemented, None, "crates/kani-gen/src/kani/generate/negotiate.rs";
+        "type-invariant"),
+    row!(ClauseKind, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "claim-clause"),
+    row!(ClauseKind, Kani, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "state-transition"),
+    row!(ClauseKind, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "timed-model"),
+    row!(ClauseKind, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
+        "refinement-correspondence"),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "boolean"),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "bounded-integer-i64"),
+    row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/negotiate.rs"; "unbounded-integer"),
+    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "rational"),
+    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "decimal"),
+    row!(ValueType, Kani, KernelOnly,
+        harness("float_scalar_harness", "kani_numeric_equal_asked_as_bit_identical_is_falsified"),
+        "crates/kani-gen/src/kani/generate/float_scalar.rs"; "float32-float64"),
+    row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "text"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "string"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "bytes"),
+    row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "json-object"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "uuid"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "timestamp"),
+    row!(ValueType, Neither, NotImplemented, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "duration-not-in-ir"),
+    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "quantity"),
+    row!(ValueType, Kani, KernelOnly,
+        harness("enum_scalar_harness", "kani_eq_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
+        "enum"),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "option"),
+    row!(ValueType, Kani, KernelOnly, None, "crates/kani-gen/src/kani/generate/shadow.rs"; "tuple"),
+    row!(ValueType, Kani, KernelOnly, None, "crates/kani-gen/src/kani/generate/shadow.rs"; "record-value"),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "union"),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/graph.rs"; "reference-identity"),
+    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs"; "set-bag"),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/collection.rs"; "sequence-ordered-set"),
+    row!(ValueType, Neither, NotImplemented, None, "crates/kani-gen/src/kani/generate/collection.rs"; "map-not-in-ir"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs"; "nested-values"),
+    row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/graph.rs"; "clock-clock-reference-dimension-unit"),
+];
