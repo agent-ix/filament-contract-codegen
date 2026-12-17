@@ -115,14 +115,18 @@ fn user_source_stages_exact_only_for_generated_exact_paths() {
     let manifest = fs::read_to_string(without_exact.path().join("Cargo.toml")).unwrap();
     assert!(!manifest.contains("filament-exact ="));
 
-    let with_exact = user.create_proof_tree().unwrap();
-    let exact_rust = "pub fn exact_name() -> filament_exact::VariantId { unreachable!() }";
-    prepare(with_exact.path(), &user, exact_rust).unwrap();
-    let manifest = fs::read_to_string(with_exact.path().join("Cargo.toml")).unwrap();
-    assert!(manifest.contains(&format!(
-        "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}"
-    )));
-    assert_eq!(manifest.matches("filament-exact =").count(), 1);
+    for exact_rust in [
+        "pub fn exact_name() -> filament_exact::VariantId { unreachable!() }",
+        "use :: filament_exact as enum_exact;\npub fn exact_name() { let _ = enum_exact::Origin::new; }",
+    ] {
+        let with_exact = user.create_proof_tree().unwrap();
+        prepare(with_exact.path(), &user, exact_rust).unwrap();
+        let manifest = fs::read_to_string(with_exact.path().join("Cargo.toml")).unwrap();
+        assert!(manifest.contains(&format!(
+            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}"
+        )));
+        assert_eq!(manifest.matches("filament-exact =").count(), 1);
+    }
 }
 
 #[trace("FR-017-AC-74", "TC-027")]

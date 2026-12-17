@@ -360,7 +360,23 @@ fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str) -> io::Resul
 }
 
 fn rust_uses_filament_exact(rust: &str) -> bool {
-    rust.contains("filament_exact::") || rust.contains("use filament_exact")
+    struct ExactDependency(bool);
+
+    impl<'ast> syn::visit::Visit<'ast> for ExactDependency {
+        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+            self.0 |= ident == "filament_exact";
+            syn::visit::visit_ident(self, ident);
+        }
+    }
+
+    let Ok(file) = syn::parse_file(rust) else {
+        // Invalid generated Rust is rejected by the compiler. Be conservative while staging so
+        // an exact path cannot turn into a missing-dependency compiler error first.
+        return true;
+    };
+    let mut dependency = ExactDependency(false);
+    syn::visit::Visit::visit_file(&mut dependency, &file);
+    dependency.0
 }
 
 #[cfg(test)]
