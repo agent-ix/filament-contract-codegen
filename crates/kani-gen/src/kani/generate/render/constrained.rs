@@ -252,7 +252,7 @@ pub(super) fn render(
         "work_units",
         "result_units",
     ];
-    writeln!(source,"fn meter() -> filament_exact::Meter {{ filament_exact::Meter::new(filament_exact::ScalarLimits {{ {} }}) }}",names.iter().zip(identity.evaluator_limits).map(|(name,value)|format!("{name}: {value}u64")).collect::<Vec<_>>().join(",")).map_err(|_|R::Render)?;
+    writeln!(source,"fn meter() -> filament_exact::Meter {{ filament_exact::Meter::new(filament_exact::ScalarLimits {{ {}, projection_bytes: u64::MAX }}) }}",names.iter().zip(identity.evaluator_limits).map(|(name,value)|format!("{name}: {value}u64")).collect::<Vec<_>>().join(",")).map_err(|_|R::Render)?;
     oracle(&mut source, "safety", &prepared.safety, identity, None)?;
     if let Some(constraint) = &prepared.constraint {
         oracle(&mut source, "constraint", constraint, identity, None)?;
