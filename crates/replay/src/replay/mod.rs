@@ -10,6 +10,7 @@ pub use filament_codegen_core::core::fsl_replay::*;
 
 #[cfg(test)]
 mod facade_boundary_tests {
+    use ix_trace_rs::trace;
     use std::{fs, path::Path};
 
     fn assert_no_facade_reference_outside_replay(directory: &Path, root: &Path) {
@@ -44,6 +45,7 @@ mod facade_boundary_tests {
     }
 
     #[test]
+    #[trace("FR-024-AC-79", "FR-015-AC-33", "FR-024-AC-11")]
     fn e9_entry_calls_are_confined_to_test_support_helpers() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/replay");
         let gated = "#[cfg(any(test, feature = \"test-support\"))]";
