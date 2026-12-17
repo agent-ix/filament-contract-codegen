@@ -1119,12 +1119,10 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
         ("stage limit", &by_stage),
         ("replay limits", &by_replay_limits),
     ] {
+        let settlement = settle_artifact(artifact);
         assert!(
-            matches!(
-                settle_artifact(artifact),
-                Err(CompositeShadowError::ArtifactMismatch)
-            ),
-            "{name}"
+            matches!(settlement, Err(CompositeShadowError::ArtifactMismatch)),
+            "{name}: {settlement:?}"
         );
     }
 }
