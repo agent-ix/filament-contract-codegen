@@ -2269,7 +2269,7 @@ mod tests {
     };
 
     const TEST_VERSION_OUTPUT: &str =
-        "printf 'Kani Rust Verifier 9.8.7 (cargo plugin)\\nCBMC 6.5.4 (cbmc-6.5.4)\\n'\nexit 0";
+        "printf 'Kani Rust Verifier 9.8.7 (cargo plugin)\\nCBMC 6.5.4\\n'\nexit 0";
 
     #[derive(Debug, Default)]
     struct CountingLaunchObserver(AtomicUsize);
@@ -2419,7 +2419,7 @@ mod tests {
         write_launcher(
             &launcher,
             &format!(
-                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0 (cbmc-6.11.0)\\n'; exit 0; fi\nfor last; do :; done\n{linger}{copy}\nexit {status}\n"
+                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0\\n'; exit 0; fi\nfor last; do :; done\n{linger}{copy}\nexit {status}\n"
             ),
         );
         let harness = state_frame_harness(
@@ -2604,7 +2604,7 @@ mod tests {
         let stand_in = StandIn::scaffold("kani-only-version-mismatch");
         write_launcher(
             &stand_in.installation.launcher,
-            &format!("if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier 0.67.0 (cargo plugin)\\nCBMC %s (cbmc-%s)\\n' '{PINNED_CBMC_VERSION}' '{PINNED_CBMC_VERSION}'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n"),
+            &format!("if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier 0.67.0 (cargo plugin)\\nCBMC %s\\n' '{PINNED_CBMC_VERSION}'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n"),
         );
         let harness = member("version", "check", 3);
         stand_in.containing(&[&harness]);
@@ -2633,7 +2633,7 @@ mod tests {
         let stand_in = StandIn::scaffold("cbmc-only-version-mismatch");
         write_launcher(
             &stand_in.installation.launcher,
-            &format!("if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC 6.10.0 (cbmc-6.10.0)\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n", PINNED_KANI_VERSION),
+            &format!("if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC 6.10.0\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n", PINNED_KANI_VERSION),
         );
         let harness = member("version", "check", 3);
         stand_in.containing(&[&harness]);
@@ -2738,10 +2738,9 @@ mod tests {
         write_launcher(
             &stand_in.installation.launcher,
             &format!(
-                "if [ \"$1\" = --version ]; then printf 'VERSION\\n' >> '{}'; sleep 5; printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {} (cbmc-{})\\n'; exit 0; fi\nprintf PROOF >> '{}'\n",
+                "if [ \"$1\" = --version ]; then printf 'VERSION\\n' >> '{}'; sleep 5; printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {}\\n'; exit 0; fi\nprintf PROOF >> '{}'\n",
                 version_calls.display(),
                 PINNED_KANI_VERSION,
-                PINNED_CBMC_VERSION,
                 PINNED_CBMC_VERSION,
                 proof_calls.display()
             ),
@@ -2890,7 +2889,7 @@ mod tests {
         let stand_in = StandIn::scaffold("kani-version-caller-deadline-before-probe-budget");
         write_launcher(
             &stand_in.installation.launcher,
-            "if [ \"$1\" = --version ]; then sleep 5; printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0 (cbmc-6.11.0)\\n'; exit 0; fi\n",
+            "if [ \"$1\" = --version ]; then sleep 5; printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0\\n'; exit 0; fi\n",
         );
         assert!(matches!(
             super::super::versions::select_version_with_budget(
@@ -3008,8 +3007,8 @@ mod tests {
         write_launcher(
             &stand_in.installation.launcher,
             &format!(
-                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {} (cbmc-{})\\n'; exit 0; fi\n",
-                PINNED_KANI_VERSION, PINNED_CBMC_VERSION, PINNED_CBMC_VERSION
+                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {}\\n'; exit 0; fi\n",
+                PINNED_KANI_VERSION, PINNED_CBMC_VERSION
             ),
         );
         let first = match select_version(&stand_in.installation, &Cancel::new(), None) {
@@ -3021,7 +3020,7 @@ mod tests {
         write_launcher(
             &stand_in.installation.launcher,
             &format!(
-                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC 6.10.0 (cbmc-6.10.0)\\n'; exit 0; fi\n",
+                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC 6.10.0\\n'; exit 0; fi\n",
                 PINNED_KANI_VERSION
             ),
         );
@@ -3783,7 +3782,7 @@ pub mod batch_tests {
     observed_cbmc="$POLICY_CBMC"
   fi
   printf 'VERSION\n' >> "$VERSION_CALLS"
-  printf 'Kani Rust Verifier %s (cargo plugin)\nCBMC %s (cbmc-%s)\n' "$observed_kani" "$observed_cbmc" "$observed_cbmc"
+  printf 'Kani Rust Verifier %s (cargo plugin)\nCBMC %s\n' "$observed_kani" "$observed_cbmc"
   exit 0
 fi
 printf 'RUN\n' >> "$CALLS"
@@ -4662,11 +4661,10 @@ exec sleep 45
         stand_in.containing(&[&harness]);
         let probe_marker = stand_in.directory.join("version-probe-started");
         let body = format!(
-            "CALLS='{}'\nif [ \"$1\" = --version ]; then touch '{}'; sleep 2; printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {} (cbmc-{})\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n",
+            "CALLS='{}'\nif [ \"$1\" = --version ]; then touch '{}'; sleep 2; printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {}\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n",
             stand_in.directory.join("calls").display(),
             probe_marker.display(),
             PINNED_KANI_VERSION,
-            PINNED_CBMC_VERSION,
             PINNED_CBMC_VERSION,
         );
         write_launcher(&stand_in.installation.launcher, &body);
