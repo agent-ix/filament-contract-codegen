@@ -197,7 +197,9 @@ fn render_statements(
         .iter()
         .any(|statement| matches!(statement, Statement::SubjectImplicationCall))
     {
-        line(&mut source, "#[inline(never)]\nfn subject_boolean_implication(left: bool, right: bool) -> bool {\nlet subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);\nsubject\n}\n#[inline(never)]\nfn expected_boolean_implication(left: bool, right: bool) -> bool {\n!left || right\n}");
+        let expected = super::agreement::expression("boolean.implies", &[], "left", "right")
+            .ok_or(UnsupportedObligation::RenderFailed)?;
+        line(&mut source, &format!("#[inline(never)]\nfn subject_boolean_implication(left: bool, right: bool) -> bool {{\nlet subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);\nsubject\n}}\n#[inline(never)]\nfn expected_boolean_implication(left: bool, right: bool) -> bool {{\n{expected}\n}}"));
     }
     match proof {
         ProofKind::Proof => source.push_str("#[kani::proof]\n"),

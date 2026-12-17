@@ -2,6 +2,7 @@
 //! family lowerers.
 
 // Dependency census validation shared with bounded corpus generation.
+mod agreement;
 pub mod census_validation;
 pub mod checked_rule;
 pub mod context;
