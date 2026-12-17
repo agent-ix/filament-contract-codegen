@@ -151,7 +151,7 @@ fn generate(
     let request = KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: std::slice::from_ref(&item),
-        unwind,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
     };
     if fixture.kind == ObligationKind::Precondition {
         negotiate_kani_obligations(crate::generation_context::generation_context!(), &request)
@@ -634,7 +634,7 @@ impl TwoClauses {
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &items,
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
             },
         )
         .expect("a well-formed request")
@@ -791,7 +791,7 @@ fn a_key_mismatch_precedes_a_lowering_refusal() {
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &items,
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
             },
         )
         .expect("a well-formed request")

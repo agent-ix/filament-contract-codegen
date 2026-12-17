@@ -720,11 +720,15 @@ pub(super) fn validate(
                 let required = maximum.checked_add(1).ok_or_else(|| {
                     failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
                 })?;
-                if required > u64::from(request.unwind) {
+                if request
+                    .unwind
+                    .explicit_bound()
+                    .is_some_and(|bound| required > u64::from(bound))
+                {
                     return Err(failure(
                         CollectionUnsupportedReason::UnwindBelowCollectionBound {
                             required,
-                            supplied: request.unwind,
+                            supplied: request.unwind.explicit_bound().unwrap_or(0),
                         },
                     ));
                 }

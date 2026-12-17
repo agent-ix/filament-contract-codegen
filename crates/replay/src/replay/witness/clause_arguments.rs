@@ -42,6 +42,7 @@ pub(super) fn group(
                 parameter,
                 presence,
                 record,
+                tuple,
                 payload,
                 canonical_absent,
             } => {
@@ -78,6 +79,13 @@ pub(super) fn group(
                 }
                 let value = if !present {
                     None
+                } else if let Some(tuple) = tuple {
+                    let declaration = fsl_package::wire_id::structural_key(tuple)
+                        .map_err(|_| invalid(parameter))?;
+                    Some(Box::new(WitnessValue::Tuple {
+                        declaration,
+                        components: leaves.into_iter().map(|(_, value)| value).collect(),
+                    }))
                 } else if let Some(record) = record {
                     let declaration = fsl_package::wire_id::structural_key(record)
                         .map_err(|_| invalid(parameter))?;

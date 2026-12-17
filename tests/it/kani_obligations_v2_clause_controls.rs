@@ -184,7 +184,7 @@ fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
         &KaniObligationRequest {
             ceilings: INSTALLED_CEILINGS,
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the clause negotiates");
@@ -230,7 +230,7 @@ abstraction Bindings using links {
         &KaniObligationRequest {
             ceilings: INSTALLED_CEILINGS,
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the linked mixed clause negotiates");
@@ -260,7 +260,7 @@ fn result_only_without_object() -> KaniObligationOutcome {
         &KaniObligationRequest {
             ceilings: INSTALLED_CEILINGS,
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("an unlinked result-only package is a typed disposition")
@@ -1712,7 +1712,7 @@ impl TypeInvariantControl {
                     wall_clock: Duration::from_secs(60),
                 },
                 items: &items,
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
             },
         )
     }
@@ -2079,7 +2079,7 @@ fn ir1675_frame_routes_refuse_applicable_or_unavailable_invariants() {
             &KaniObligationRequest {
                 ceilings: INSTALLED_CEILINGS,
                 items: &items,
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
             },
         )
         .unwrap();
@@ -2310,7 +2310,7 @@ fn tc_070_real_kani_runs_the_clause_the_table_lets_through_and_refuses_the_measu
                     link: None,
                     dependencies: None,
                 }],
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
             },
             &options,
             route,

@@ -628,7 +628,7 @@ fn request() -> KaniObligationRequest<'static> {
     KaniObligationRequest {
         ceilings: proof_ceilings_with_wall_clock(Duration::from_secs(1800)),
         items: &[],
-        unwind: 8,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
     }
 }
 

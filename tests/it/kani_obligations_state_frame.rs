@@ -1005,7 +1005,7 @@ fn v2_clause_census_refuses_invalid_declared_dependencies() {
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &item,
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
             },
         )
         .expect("request shape")
@@ -1086,7 +1086,7 @@ fn v2_clause_census_is_order_independent_and_records_readiness() {
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &item,
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
             },
         )
         .expect("request shape");
@@ -1187,7 +1187,7 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the authentic clause request is well formed");
@@ -1201,7 +1201,7 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
     let [harness] = v2_clause_harnesses.as_slice() else {
         panic!("one original native clause harness");
     };
-    assert_eq!(harness.identity.unwind, 3);
+    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
     assert_eq!(
         harness.identity.solver,
         filament_contract_codegen::KaniSolver::Cadical
@@ -1314,7 +1314,7 @@ fn linked_native_clause_harness_uses_no_fat_runtime_values() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .unwrap();
@@ -1354,7 +1354,7 @@ fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cov
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .unwrap();
@@ -1396,7 +1396,7 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the original clause request is well formed");
@@ -1414,7 +1414,7 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
     assert_eq!(harness.identity.kind, ObligationKind::Postcondition);
     assert_eq!(harness.identity.arguments[0].minimum, 0);
     assert_eq!(harness.identity.arguments[0].maximum, 1000);
-    assert_eq!(harness.identity.unwind, 3);
+    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
     assert_eq!(
         harness.identity.solver,
         filament_contract_codegen::KaniSolver::Cadical
@@ -1472,7 +1472,7 @@ fn checked_rule_condition_calls_the_resolved_method() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("admitted linked state clause request");
@@ -1603,7 +1603,7 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
     let request = KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: &items,
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
     let outcome = negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
@@ -1740,7 +1740,7 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
     let request = KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: &[item],
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
     let run = |limit, cancel: &Cancel| {
         let mut budget = NativeJoinBudget::new(limit, 1_000_000);
@@ -1915,7 +1915,7 @@ fn checked_rule_clause_identity_unifies_request_forms_and_separates_occurrences(
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items,
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             },
         )
         .expect("the clause requests settle")
@@ -1989,7 +1989,7 @@ fn checked_rule_clause_observes_cancellation_during_lowering() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &[item],
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         &CancelAfterLowering(&cancel),
         IntegerRoute::Native,
@@ -2028,7 +2028,7 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the original clause request is well formed");
@@ -2096,7 +2096,7 @@ fn native_v2_decoder_enforces_original_inclusive_bounds() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .unwrap();
@@ -2195,7 +2195,7 @@ fn native_v2_postcondition_oracle_typechecks_with_direct_dependencies() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .unwrap();
@@ -2283,7 +2283,7 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
                 link: Some(link.as_link()),
                 dependencies: None,
             }],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the checked clause request");
@@ -2409,7 +2409,7 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
     ] {
         let (package, clause) = twin.emitted_package(clause_name);
         let claim = crate::common::v2_claim::claim_for(&package, &clause);
-        let generated = |unwind, method: &str| {
+        let generated = |unwind: u32, method: &str| {
             let link = (kind == ObligationKind::Postcondition)
                 .then(|| capture_recipe::frame_link(&twin, clause_name, "deposit", method));
             let item = ObligationItem::V2Clause {
@@ -2422,7 +2422,7 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
             let request = KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: std::slice::from_ref(&item),
-                unwind,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             };
             let outcome = if kind == ObligationKind::Precondition {
                 negotiate_kani_obligations(
@@ -2493,7 +2493,7 @@ fn v2_precondition_fixture_harness(
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("valid precondition request");
@@ -3450,7 +3450,7 @@ fn request<'a>(fixture: &'a Fixture, _fields: &[&str]) -> StateFrameRequest<'a> 
             "deposit",
         )
         .as_link(),
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     }
 }
 
@@ -3476,7 +3476,7 @@ fn both_state_obligation_identities_change_with_either_required_ceiling() {
             &package, &clause, "deposit",
         )
         .as_link(),
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
     let baseline = generate_state_frame_obligations(
         crate::generation_context::generation_context!(),
@@ -3549,7 +3549,7 @@ fn generated_from_twin_with_ceilings(
                 subject_path.rsplit("::").next().unwrap(),
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities(clause_name),
     )
@@ -3977,7 +3977,7 @@ fn tc_025_a_postcondition_yields_a_contract_harness_and_a_scoped_frame_harness()
         crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            unwind: 5,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(5),
             ..request(&fixture, &STATE_FIELDS)
         },
         crate::common::state_frame_identities::roles(),
@@ -4037,7 +4037,7 @@ fn linked_out_of_line_state_frame_runs_in_the_staged_user_crate() {
             package: &package,
             clause: &clause,
             link: link.as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )
@@ -4125,7 +4125,7 @@ fn linked_nested_declarations_refuse_by_name_before_harness_emission() {
                 package: &package,
                 clause: &clause,
                 link: link.as_link(),
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             },
             twin.minted_role_identities("BalanceNeverDrops"),
         )
@@ -4318,7 +4318,7 @@ fn tc_025_malformed_requests_and_non_clause_nodes_are_refused() {
     assert_eq!(
         refused(StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            unwind: 0,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(0),
             ..request(&fixture, &STATE_FIELDS)
         }),
         StateFrameRefusal::UnwindOutOfRange { unwind: 0 }
@@ -4676,7 +4676,7 @@ fn negotiate(items: &[ObligationItem<'_>]) -> KaniObligationOutcome {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items,
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
     )
     .expect("a well-formed request")
@@ -4839,7 +4839,7 @@ fn tc_025_a_supported_state_frame_item_returns_the_harness_the_engine_generates(
                 "deposit",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         crate::common::state_frame_identities::roles(),
     )
@@ -4899,7 +4899,7 @@ fn tc_025_a_state_frame_item_with_no_bound_is_requires_bound() {
                 &package, &audit, "deposit",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         crate::common::state_frame_identities::roles(),
     )
@@ -5192,7 +5192,7 @@ fn tc_025_a_state_frame_request_is_refused_whole_for_the_requests_own_faults() {
                     KANI_TIMEOUT,
                 ),
                 items,
-                unwind,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             },
         )
         .expect_err("the request is refused")
@@ -5239,7 +5239,7 @@ fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse
                     "deposit",
                 )
                 .as_link(),
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             },
             crate::common::state_frame_identities::roles(),
         )
@@ -5297,7 +5297,7 @@ fn tc_025_the_two_roles_of_a_state_clause_settle_independently() {
                     "deposit",
                 )
                 .as_link(),
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             },
             crate::common::state_frame_identities::roles(),
         )
@@ -5586,7 +5586,7 @@ abstraction Bindings using links {
             package: &package,
             clause: &clause,
             link: link.as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )
@@ -5688,7 +5688,7 @@ abstraction Bindings using links {
             package: &package,
             clause: &clause,
             link: wrong_link.as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )
@@ -5827,7 +5827,7 @@ fn tc_035_other_admitted_frame_request_and_foreign_item_refuse() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items: &items,
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
     )
     .expect("two admitted frame requests");
@@ -6301,7 +6301,16 @@ fn tc_035_the_frame_identity_names_none_of_the_harness_members() {
             "subject path",
             Box::new(|h| h.subject_path = "crate::other::operate".to_owned()),
         ),
-        ("unwind", Box::new(|h| h.unwind += 3)),
+        ("unwind", Box::new(|h| {
+            h.unwind = match h.unwind {
+                filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound) => {
+                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound + 3)
+                }
+                filament_contract_codegen::kani::abi::KaniUnwind::ToolchainDefault => {
+                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
+                }
+            };
+        })),
         (
             "options",
             Box::new(|h| h.options.push("--extra".to_owned())),
@@ -6526,7 +6535,7 @@ fn tc_025_model_member_types_without_i64_ranges_remain_unranged() {
                     &package, &clause, "deposit",
                 )
                 .as_link(),
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             },
             crate::common::state_frame_identities::roles(),
         )
@@ -6587,7 +6596,7 @@ fn selected_model_clock_reference_field_is_unranged_in_generated_frame_identity(
                 &package, &clause, "deposit",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         crate::common::state_frame_identities::roles(),
     )
@@ -6653,7 +6662,7 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
                 &package, &clause, "deposit",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         crate::common::state_frame_identities::roles(),
     )
@@ -6806,7 +6815,7 @@ fn tc_035_a_source_model_range_within_jcs_safe_integer_replays_without_override(
                 &package, &clause, "deposit",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )
@@ -6883,7 +6892,7 @@ fn tc_025_wide_model_override_preserves_unranged_context_without_a_replay_claim(
                 &package, &clause, "deposit",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )
@@ -7437,7 +7446,7 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
                 &package, &clause, "deposit",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         crate::common::state_frame_identities::roles(),
     )
@@ -7549,7 +7558,7 @@ fn tc_025_model_field_table_supplies_all_fields_in_model_order() {
                 &package, &clause, "deposit",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         crate::common::state_frame_identities::roles(),
     )
@@ -7587,7 +7596,7 @@ fn tc_025_model_field_table_supplies_all_fields_in_model_order() {
                     &package, &clause, "deposit",
                 )
                 .as_link(),
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             }
         },
         crate::common::state_frame_identities::roles(),
@@ -7941,7 +7950,7 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
     assert!(expected.contains(&harness.rust.contents));
     assert!(expected.contains(capture_recipe::subject_source()));
     assert_eq!(harness.identity.ceilings, SMALL_FRAME_CEILINGS);
-    assert_eq!(harness.identity.unwind, 4);
+    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4));
     assert!(
         matches!(forbidden.replay().unwrap().result(), ReplayResult::Witness(arm)
         if arm.settlement() == WitnessSettlement::ReproducedWithEvaluatedWitness)
@@ -8287,13 +8296,13 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
         link: None,
         dependencies: None,
     }];
-    let generate = |unwind| {
+    let generate = |unwind: u32| {
         let outcome = negotiate_kani_native_obligations(
             crate::generation_context::generation_context!(),
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &items,
-                unwind,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             },
         )
         .unwrap();
@@ -8315,7 +8324,10 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
     let repeated = generate(3);
     assert_eq!(first.rust.contents, repeated.rust.contents);
     assert_eq!(first.record.contents, repeated.record.contents);
-    assert_ne!(first.record.contents, generate(4).record.contents);
+    assert_ne!(
+        first.record.contents,
+        generate(4).record.contents
+    );
     assert!(first.rust.contents.contains(&oracle.source));
     assert_eq!(
         first.identity.native_integer_selection,
@@ -8505,7 +8517,7 @@ fn fsl_invariant_emitted_oracles_execute_healthy_mutant_and_two_field_conditions
                     link: None,
                     dependencies: None,
                 }],
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
             };
             let outcome = if native {
                 negotiate_kani_native_obligations(
@@ -9059,7 +9071,7 @@ abstraction Bindings using links {{
                             dependencies: None,
                         },
                     ))],
-                    unwind: 4,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
                 },
             )
             .expect("preservation negotiation completes")

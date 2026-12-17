@@ -161,7 +161,7 @@ fn assert_generated(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings(),
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
                 requirement_records: &records,
             }),
         },

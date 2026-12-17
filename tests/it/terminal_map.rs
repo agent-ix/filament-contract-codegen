@@ -48,7 +48,7 @@ pub(crate) fn synthetic_evidence(
         harness_path: "synthetic::mapping".into(),
         launcher_path: "synthetic".into(),
         arguments: Vec::new(),
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         solver: KaniSolver::Cadical,
         tool_versions: filament_contract_codegen::KaniToolVersions::Unreported {
             reason: filament_contract_codegen::KaniToolVersionsAbsence::ProbeFailed,

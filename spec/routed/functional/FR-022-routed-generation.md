@@ -488,7 +488,12 @@ IR-815.
 - `GenerationContexts`: the optional `kani` and `verus` generation contexts
   and exhaustive kind handling required by this entry point. The `kani` field holds a
   `KaniGenerationContext`:
-  - `ceilings` and `unwind`, with FR-015's meanings;
+  - `ceilings` and the FR-015 unwind policy: an explicit numeric bound in
+    `1..=1024` retains its numeric identity encoding and `--unwind N` in both
+    proof and witness vectors; `toolchain_default` is an allowed policy whose
+    stable identity encoding is the string `toolchain_default` and whose proof
+    and witness vectors omit the unwind option. An explicit bound outside the
+    range refuses the whole request as FR-015 specifies;
   - `requirement_records`: `&RequirementRecords` for the checked package. An
     empty map is the explicit statement that no record exists.
 

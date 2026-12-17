@@ -44,7 +44,7 @@ pub struct EnumScalarRequest<'a> {
     /// Resource ceilings the backend must run under.
     pub ceilings: ProofCeilings,
     /// The loop unwind bound of the harness.
-    pub unwind: u32,
+    pub unwind: crate::kani::abi::KaniUnwind,
     /// The routed item's FSL occurrence; `None` for a direct request.
     pub requirement_occurrence: Option<&'a crate::core::requirement::RequirementOccurrence>,
     /// Whether the routed item carries a path condition, which this row does not lower.
@@ -834,7 +834,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 memory_bytes: std::num::NonZeroU64::new(1 << 30).unwrap(),
                 wall_clock: std::time::Duration::from_secs(60),
             },
-            unwind: 1,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(1),
             requirement_occurrence: None,
             has_path_condition: false,
             ordinal: 0,

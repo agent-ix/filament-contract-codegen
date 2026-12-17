@@ -343,7 +343,7 @@ fn collection_identity(
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
         },
     )
     .unwrap()
@@ -419,7 +419,7 @@ fn collection_harness_with_ceilings(
         &KaniObligationRequest {
             ceilings,
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap()
@@ -483,7 +483,7 @@ fn collection_item_outcome(
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
         },
     )
     .expect("valid collection request")
@@ -1321,7 +1321,7 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         };
         let first =
             negotiate_kani_obligations(crate::generation_context::generation_context!(), &request)
@@ -1390,7 +1390,7 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
             harness.identity.solver,
             filament_contract_codegen::KaniSolver::Cadical
         );
-        assert_eq!(harness.identity.unwind, 8);
+        assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
         assert_eq!(harness.identity.field_name, "items");
         assert_eq!(harness.identity.minimum_length, 0);
         assert_eq!(harness.identity.maximum_length, 3);
@@ -1584,7 +1584,7 @@ fn checked_rule_collection_retains_the_selected_quantifier() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &[item],
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("funded checked collection rule");
@@ -1737,7 +1737,7 @@ fn boolean_sequence_uses_symbolic_slots_for_both_boolean_values() {
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap()
@@ -2036,7 +2036,7 @@ fn precondition_collection_outcome(
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
         },
     )
     .expect("valid V2 item request")
@@ -2493,7 +2493,7 @@ fn precondition_collection_source_is_admitted() {
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&standalone),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("valid request");
@@ -3334,7 +3334,7 @@ fn assert_ordered_set_capacity_refusal(
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap()
@@ -3403,7 +3403,7 @@ fn unsupported_collection_predicate_is_refused_without_harness() {
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap()
@@ -3463,7 +3463,7 @@ fn collection_domain_larger_than_the_request_memory_ceiling_is_refused_without_h
             ..ceilings
         },
         items: std::slice::from_ref(&item),
-        unwind: 8,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
     };
     let KaniObligationOutcome::Emitted {
         records,
@@ -3589,7 +3589,7 @@ fn fsl_admitted_collection_without_an_upper_bound_requires_bound_without_harness
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("a missing maximum settles per item")
@@ -3787,7 +3787,7 @@ fn finite_sequence_of_unbounded_integer_elements_requires_bound_when_fsl_admits_
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap()
@@ -3944,7 +3944,7 @@ fn tc_025_real_kani_collection_claim_verifies_and_mutated_claim_falsifies() {
     let healthy_evidence = run_collection_kani(&installation, &healthy_harness, "healthy");
     assert_eq!(healthy_evidence.outcome, KaniRunOutcome::Verified);
     assert_eq!(healthy_evidence.exit_code, Some(0));
-    assert_eq!(healthy_evidence.unwind, 8);
+    assert_eq!(healthy_evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
     assert_eq!(healthy_evidence.solver, healthy_harness.identity.solver);
     assert_native_collection_result(&healthy, &[1, 2], CollectionKind::Sequence, true);
 
@@ -4139,7 +4139,7 @@ fn collection_negotiation_accounts_for_each_supported_or_refused_item() {
                 Duration::from_secs(600),
             ),
             items: &items,
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("each item receives an independent disposition");

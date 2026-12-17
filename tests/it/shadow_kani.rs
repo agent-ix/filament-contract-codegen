@@ -176,7 +176,10 @@ fn tc_039_installed_kani_verifies_the_shadow_and_falsifies_its_mutant_in_two_pha
     assert!(verified.proof_phase.is_none());
     let options = &harness.identity.options;
     assert_eq!(&verified.arguments[1..=options.len()], &options[..]);
-    assert_eq!(verified.unwind, 4);
+    assert_eq!(
+        verified.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
+    );
 
     let mut always_true = generate_shadow(&item()).unwrap();
     with_shadow_body(&mut always_true, "(true, pair_count())");

@@ -717,7 +717,7 @@ fn method_abi(
     ))
 }
 
-#[implements("FR-054-AC-8")]
+#[implements("FR-054-AC-8", "FR-054-AC-24")]
 fn parameter_abi(
     ty: &Type,
     verus_profile: bool,
@@ -731,6 +731,20 @@ fn parameter_abi(
         return None;
     }
     let payload = option_payload_type(plain_type_path(ty)?, items)?;
+    if let Type::Tuple(tuple) = payload {
+        if tuple.elems.is_empty() {
+            return None;
+        }
+        let members = tuple
+            .elems
+            .iter()
+            .map(|element| {
+                let (spelling, width) = abi_type(element, false, items)?;
+                (spelling == "bool" || width.is_some()).then_some(spelling)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some((format!("Option<({})>", members.join(", ")), None, None));
+    }
     let (spelling, _, aggregate) = method_abi(payload, false, items, modules)?;
     let aggregate = aggregate.filter(|shape| shape.passing == AggregatePassing::Value)?;
     Some((format!("Option<{spelling}>"), None, Some(aggregate)))
@@ -877,6 +891,28 @@ mod abi_tests {
         let ty = syn::parse_str(spelling).unwrap();
         let file = syn::parse_file(source).unwrap();
         abi_type(&ty, verus_profile, &file.items)
+    }
+
+    #[trace("FR-054-AC-24", "TC-068")]
+    #[test]
+    fn option_tuple_abi_preserves_canonical_qualified_primitive_members() {
+        let file = syn::parse_file(
+            "impl Account { fn check(&mut self, amount: Option<(::core::primitive::i64, ::std::primitive::bool)>) {} }",
+        )
+        .unwrap();
+        let syn::Item::Impl(implementation) = &file.items[0] else {
+            panic!("impl item")
+        };
+        let syn::ImplItem::Fn(method) = &implementation.items[0] else {
+            panic!("method item")
+        };
+        let syn::FnArg::Typed(parameter) = method.sig.inputs.last().unwrap() else {
+            panic!("typed parameter")
+        };
+        assert_eq!(
+            parameter_abi(&parameter.ty, false, &file.items, &[]),
+            Some(("Option<(i64, bool)>".to_owned(), None, None))
+        );
     }
 
     #[trace("FR-015-AC-174")]

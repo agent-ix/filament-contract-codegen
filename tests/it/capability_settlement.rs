@@ -2207,7 +2207,7 @@ fn source_derived_division_disposition() -> filament_contract_codegen::Obligatio
             Duration::from_secs(30),
         ),
         items: &items,
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
     let records = match negotiate_kani_obligations(
         crate::generation_context::generation_context!(),
@@ -2355,7 +2355,7 @@ fn kani_selected_division_settles_and_renders() {
         &filament_contract_codegen::GenerationContexts {
             kani: Some(filament_contract_codegen::KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
                 requirement_records: &records,
             }),
         },
@@ -2431,7 +2431,7 @@ fn kani_selected_division_settles_and_renders() {
             &filament_contract_codegen::GenerationContexts {
                 kani: Some(filament_contract_codegen::KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    unwind: 4,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
                     requirement_records: &records,
                 }),
             },
@@ -2748,7 +2748,7 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
             Duration::from_secs(30),
         ),
         items: &kani_items,
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
     let records = match negotiate_kani_obligations(
         crate::generation_context::generation_context!(),

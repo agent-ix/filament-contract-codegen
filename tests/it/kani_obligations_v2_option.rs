@@ -1,8 +1,8 @@
 //! FR-054: `filament.op.option.present` and `filament.op.option.value` in a V2 clause harness.
 //!
 //! Each fixture is a clause compiled from FSL source through `Twin`, over an operation parameter
-//! `amount` typed by an option type (an `Option<Int[0, 1000]>`, or a record `Pair` of `n` and
-//! `flag` for the composite option). The default lane measures the generated source, the draw
+//! `amount` typed by an option type (an `Option<Int[0, 1000]>`, a record `Pair` of `n` and `flag`,
+//! or a tuple of those leaves). The default lane measures the generated source, the draw
 //! domain by host enumeration and the typed refusals; the `kani` lane (`#[ignore]`) runs the
 //! installed controls through CG's two-phase runner, one at a time.
 
@@ -21,6 +21,8 @@ use super::kani_obligations_v2_clause_controls::{
     ScratchCrate, RESULT_CHECK,
 };
 use super::kani_obligations_v2_control::negotiate_twin;
+use filament_contract_codegen::core::ir::clause::{option_payload, ClauseGraphView};
+use filament_contract_model::CheckedNodeId;
 
 const GUARDED: &str = "result = (present(amount) implies value(amount) <= 1000)";
 const PRESENT: &str = "result = present(amount)";
@@ -76,6 +78,44 @@ fn composite_twin(condition: &str) -> Twin {
     Twin::with_bounded_amount_implication_condition(condition).with_record_option_amount()
 }
 
+fn tuple_twin(condition: &str) -> Twin {
+    Twin::with_bounded_amount_implication_condition(condition).with_tuple_option_amount()
+}
+
+fn selected_option_tuple(package: &filament_contract_model::CheckedPackageV2) -> CheckedNodeId {
+    let view = ClauseGraphView::new(package);
+    package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find_map(|node| {
+            let parameter = package.parameter_declaration(&node.node_id).ok()?;
+            (parameter.name.as_ref() == "amount")
+                .then(|| option_payload(&view, &node.semantic_type).cloned())?
+        })
+        .expect("the checked amount parameter has a nominal Option tuple payload")
+}
+
+fn foreign_model_tuple(
+    package: &filament_contract_model::CheckedPackageV2,
+    selected: &CheckedNodeId,
+) -> CheckedNodeId {
+    package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .zip(package.node_kinds())
+        .find(|(node, kind)| {
+            **kind
+                == filament_contract_model::CheckedNodeKind::Model(
+                    filament_contract_model::ModelForm::TupleValueType,
+                )
+                && &node.node_id != selected
+        })
+        .map(|(node, _)| node.node_id.clone())
+        .expect("the checked package holds a distinct tuple declaration")
+}
+
 fn harness_of(twin: &Twin) -> KaniV2ClauseObligationHarness {
     linked_harness(twin, "check_option")
 }
@@ -105,7 +145,7 @@ pub(super) fn linked_harness_with_parameters(
                 std::time::Duration::from_secs(30 * 60),
             ),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .unwrap();
@@ -132,6 +172,10 @@ fn direct_oracle_source(twin: &Twin) -> String {
 
 fn scalar_subject(body: &str) -> String {
     format!("\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_option(&mut self, amount: Option<i64>) -> bool {{ let present = amount.is_some(); let value = amount.unwrap_or_default(); {body} }} }}\n")
+}
+
+fn tuple_subject(bound: &str) -> String {
+    format!("\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_tuple_option(&mut self, amount: Option<(i64, bool)>) -> bool {{ amount.map_or(true, |(n, flag)| n {bound} 1000 && flag) }} }}\n")
 }
 
 // ---- the draw: a presence bool and native payload leaves (FR-054-AC-1, AC-2, AC-9) -----------
@@ -211,7 +255,7 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
                 std::time::Duration::from_secs(30 * 60),
             ),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the bounded option result parameter is native eligible");
@@ -802,30 +846,216 @@ fn tc_068_a_non_scalar_payload_is_refused_naming_its_family() {
 
 #[trace("FR-054-AC-24", "TC-068")]
 #[test]
-fn tc_068_a_tuple_payload_has_its_own_located_refusal() {
-    let twin = Twin::with_bounded_amount_implication_condition(
+fn tc_068_a_tuple_payload_lowers_ordered_bounded_leaves_and_canonical_absence() {
+    let twin = tuple_twin(
         "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
-    )
-    .with_tuple_option_amount();
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let presence = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|node| node.semantic_form.as_ref() == "presence_read")
-        .expect("the admitted presence read");
-    let Err(UnsupportedObligation::OptionNotLowered {
-        node_id,
-        option_node_id,
-        reason: OptionNotLoweredReason::TuplePayloadNotLowered,
-        detail,
-    }) = super::kani_obligations_v2_control::negotiate_package(&package, &clause)
+    );
+    let harness = linked_harness(&twin, "check_tuple_option");
+    let (package, _) = twin.emitted_package("BalanceNeverDrops");
+    let expected_tuple = selected_option_tuple(&package);
+    let source = &harness.rust.contents;
+    let present = source
+        .find("parameter_amount_present_current: bool = kani::any()")
+        .expect("presence draw");
+    let first = source
+        .find("parameter_amount_value_0_current: i64 = kani::any()")
+        .expect("integer tuple position draw");
+    let second = source
+        .find("parameter_amount_value_1_current: bool = kani::any()")
+        .expect("Boolean tuple position draw");
+    assert!(present < first && first < second, "{source}");
+    assert!(source.contains("!parameter_amount_value_1_current"));
+    assert!(source.contains("parameter_amount_value_0_current == 0"));
+    assert!(source.contains(
+        "parameter_amount_present_current.then_some((parameter_amount_value_0_current, parameter_amount_value_1_current))"
+    ));
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        record: None,
+        tuple: Some(tuple),
+        payload,
+        canonical_absent: true,
+        ..
+    }] = harness.identity.argument_groups.as_slice()
     else {
-        panic!("expected the named tuple refusal without a harness")
+        panic!(
+            "tuple option identity: {:?}",
+            harness.identity.argument_groups
+        );
     };
-    assert_eq!(node_id, clause);
-    assert_eq!(option_node_id, presence.node_id);
-    assert_eq!(detail, "tuple_value_type");
+    assert_eq!(
+        tuple, &expected_tuple,
+        "the sealed option names its checked tuple"
+    );
+    assert_eq!(
+        payload
+            .iter()
+            .map(|leaf| leaf.path.as_str())
+            .collect::<Vec<_>>(),
+        ["0", "1"]
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_qualified_primitive_tuple_option_links_with_canonical_abi_members() {
+    let twin = tuple_twin(
+        "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
+    );
+    let harness = linked_harness(&twin, "check_tuple_option_qualified");
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("check_tuple_option_qualified"),
+        "qualified tuple member paths link after ABI canonicalization"
+    );
+}
+
+#[trace("FR-054-AC-19", "FR-054-AC-20", "FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_absence() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
+    };
+    use fsl_replay_base::witness::WitnessValue;
+
+    let twin = tuple_twin(
+        "result = ((present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1])) and self.balance >= 0)",
+    );
+    let harness = linked_harness(&twin, "check_tuple_option");
+    let (package, _) = twin.emitted_package("BalanceNeverDrops");
+    let expected_tuple = selected_option_tuple(&package);
+    let expected_wire = fsl_package::wire_id::structural_key(&expected_tuple)
+        .expect("the checked tuple has a structural witness identity");
+    let foreign_twin = tuple_twin(
+        "result = ((present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1])) and self.balance >= 0)",
+    )
+    .with_same_layout_foreign_tuple();
+    let (foreign_package, _) = foreign_twin.emitted_package("BalanceNeverDrops");
+    let foreign_selected_tuple = selected_option_tuple(&foreign_package);
+    assert_eq!(foreign_selected_tuple, expected_tuple);
+    let foreign_tuple = foreign_model_tuple(&foreign_package, &foreign_selected_tuple);
+    assert_ne!(foreign_tuple, expected_tuple);
+    let mut native_budget = filament_contract_model::NativeJoinBudget::new(100_000, 100_000);
+    let cancel = filament_exact::Cancel::new();
+    let mut traversal =
+        filament_contract_model::CheckedNativeTraversalBudget::new(&mut native_budget, &cancel);
+    let locus = filament_contract_model::NativeJoinLocus {
+        source: filament_contract_model::NativeJoinLocusSource::Package,
+        form: "tuple_option_foreign_control",
+    };
+    let selected_layout = foreign_package
+        .model_tuple_positions_with_budget(&expected_tuple, &mut traversal, locus)
+        .expect("the selected tuple layout is admitted");
+    let foreign_layout = foreign_package
+        .model_tuple_positions_with_budget(&foreign_tuple, &mut traversal, locus)
+        .expect("the foreign tuple has the same admitted layout");
+    assert_eq!(
+        selected_layout
+            .positions()
+            .iter()
+            .map(|position| position.member_type())
+            .collect::<Vec<_>>(),
+        foreign_layout
+            .positions()
+            .iter()
+            .map(|position| position.member_type())
+            .collect::<Vec<_>>(),
+        "the adverse tuple is foreign by declaration identity, with identical positions"
+    );
+    let mut foreign_seal = harness.clone();
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        tuple: Some(tuple), ..
+    }] = foreign_seal.identity.argument_groups.as_mut_slice()
+    else {
+        panic!("sealed tuple option identity")
+    };
+    *tuple = foreign_tuple;
+    assert!(
+        !foreign_seal.has_valid_provenance(),
+        "a same-layout foreign tuple cannot replace the sealed declaration"
+    );
+    let limits = WitnessDecodeLimits {
+        bytes: 8192,
+        values: 5,
+    };
+    let decode = |present: u8, integer: i64, boolean: u8| {
+        let integer_bytes = integer
+            .to_le_bytes()
+            .map(|value| value.to_string())
+            .join(", ");
+        let transcript = format!(
+            r#"/// Test generated for harness `{}::{}`
+/// Check for `assertion`: "failed"
+#[test]
+fn kani_concrete_playback_test() {{
+    let concrete_vals: Vec<Vec<u8>> = vec![
+        // 0
+        vec![0, 0, 0, 0, 0, 0, 0, 0],
+        // 0
+        vec![0, 0, 0, 0, 0, 0, 0, 0],
+        // {present}
+        vec![{present}],
+        // {integer}
+        vec![{integer_bytes}],
+        // {boolean}
+        vec![{boolean}],
+    ];
+    kani::concrete_playback_run(concrete_vals, test);
+}}
+"#,
+            harness.identity.module_symbol, harness.identity.harness_symbol
+        );
+        let playback = parse_assertion_playback(
+            &transcript,
+            harness.identity.harness_symbol.as_str(),
+            harness.identity.module_symbol.as_str(),
+            limits.bytes,
+            limits.values,
+        )
+        .expect("the typed tuple playback parses");
+        assert_eq!(
+            decode_v2_clause_falsification(&foreign_seal, &playback, limits)
+                .expect_err("the foreign declaration violates the harness seal")
+                .code,
+            "cg_witness_harness_provenance_mismatch"
+        );
+        decode_v2_clause_falsification(&harness, &playback, limits)
+    };
+    let absent = decode(0, 0, 0).expect("canonical absent tuple");
+    assert!(matches!(absent.last(), Some((name, WitnessValue::Option(None))) if name == "amount"));
+    let present = decode(1, 1000, 1).expect("present tuple");
+    let Some((name, WitnessValue::Option(Some(tuple)))) = present.last() else {
+        panic!("present tuple argument");
+    };
+    assert_eq!(name, "amount");
+    let WitnessValue::Tuple {
+        declaration,
+        components,
+    } = tuple.as_ref()
+    else {
+        panic!("tuple payload");
+    };
+    assert_eq!(
+        declaration, &expected_wire,
+        "decoded tuple keeps its checked declaration"
+    );
+    assert!(matches!(
+        components.as_slice(),
+        [WitnessValue::Integer(1000), WitnessValue::Boolean(true)]
+    ));
+    assert_eq!(
+        decode(0, 1, 0)
+            .expect_err("absent integer must be zero")
+            .code,
+        "cg_witness_out_of_domain"
+    );
+    assert_eq!(
+        decode(0, 0, 1)
+            .expect_err("absent Boolean must be false")
+            .code,
+        "cg_witness_out_of_domain"
+    );
 }
 
 #[trace("FR-054-AC-14", "FR-054-AC-17", "TC-068")]
@@ -959,7 +1189,7 @@ fn tc_068_an_option_of_a_native_integer_requires_the_payload_bound() {
                 link: None,
                 dependencies: None,
             }],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the admitted clause settles");
@@ -1017,7 +1247,7 @@ fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
                 std::time::Duration::from_secs(30 * 60),
             ),
             items: &items,
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .unwrap();
@@ -1138,10 +1368,25 @@ fn assert_verified(label: &str, twin: &Twin, subject: &str) {
 
 /// The playback vectors of a falsified run, in draw order.
 fn assert_falsified(label: &str, twin: &Twin, subject: &str, expected: &[Vec<u8>]) {
-    let harness = harness_of(twin);
+    assert_falsified_with_method(label, twin, "check_option", subject, expected);
+}
+
+fn assert_falsified_with_method(
+    label: &str,
+    twin: &Twin,
+    method: &str,
+    subject: &str,
+    expected: &[Vec<u8>],
+) {
+    let harness = linked_harness(twin, method);
     let scratch = ScratchCrate::new(label, &format!("{}{subject}", harness.rust.contents), None);
     let run = run_installed(&scratch, &harness);
-    let counterexample = assert_two_phase_structure(&run, &harness, RESULT_CHECK);
+    let check = if method == "check_tuple_option" {
+        "the produced V2 result agrees with the machine-integer clause"
+    } else {
+        RESULT_CHECK
+    };
+    let counterexample = assert_two_phase_structure(&run, &harness, check);
     let vectors = counterexample
         .lines()
         .map(str::trim)
@@ -1227,6 +1472,46 @@ fn tc_068_installed_present_and_value_subject_is_falsified_when_absent() {
         &linked_option_twin(GUARDED),
         &scalar_subject(AND_SUBJECT),
         &[vec![0], payload(0)],
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_068_installed_tuple_option_claim_verifies() {
+    let twin = tuple_twin(
+        "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
+    );
+    let harness = linked_harness(&twin, "check_tuple_option");
+    let scratch = ScratchCrate::new(
+        "ir1448-tuple-option-healthy",
+        &format!("{}{}", harness.rust.contents, tuple_subject("<=")),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied"),
+        "the tuple option cover is satisfied"
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_068_installed_tuple_option_mutant_falsifies_at_the_inclusive_bound() {
+    let twin = tuple_twin(
+        "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
+    );
+    assert_falsified_with_method(
+        "ir1448-tuple-option-mutant",
+        &twin,
+        "check_tuple_option",
+        &tuple_subject("<"),
+        &[vec![1], payload(1000), vec![1]],
     );
 }
 

@@ -434,7 +434,7 @@ pub struct KaniExecutionEvidence {
     /// Complete argument vector after the launcher.
     pub arguments: Vec<String>,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind,
     /// Solver.
     pub solver: KaniSolver,
     /// The Kani and CBMC releases the launcher of this run reported, or why it reported none
@@ -493,7 +493,7 @@ struct ReportedExecution {
     harness_path: String,
     launcher_path: String,
     arguments: Vec<String>,
-    unwind: u32,
+    unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind,
     solver: KaniSolver,
     exit_code: Option<i32>,
     outcome: KaniRunOutcome,
@@ -3854,7 +3854,7 @@ exit 0
                 false,
             ),
         );
-        built.identity.unwind = unwind;
+        built.identity.unwind = filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(unwind);
         built
     }
 
@@ -4157,7 +4157,7 @@ exit 0
             predicate_id: id("predicate"),
             predicate: CollectionPredicateIdentity::IntegerGreaterOrEqual { threshold: 0 },
             solver: KaniSolver::Cadical,
-            unwind: 8,
+            unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(8),
             options: options.clone(),
             witness_options: crate::kani::test_support::witness_of(&options),
             module_symbol: module_symbol.clone(),
@@ -4224,7 +4224,7 @@ exit 0
             module_symbol,
             harness_symbol,
             solver: KaniSolver::Cadical,
-            unwind: 8,
+            unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(8),
             witness_options: crate::kani::test_support::witness_of(&options),
             options,
         };
@@ -5574,7 +5574,7 @@ exec sleep 45
         // Members share one option vector (so one process) but each evidence reads its own
         // identity's unwind bound.
         let mut second = member("b", "check", 4);
-        second.identity.unwind = 7;
+        second.identity.unwind = filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(7);
         let harnesses = [member("a", "check", 4), second];
         let evidence = only_report_group(stand_in.reported_batch(&harnesses, T)).unwrap();
         let received = stand_in.calls().remove(0);
@@ -5586,7 +5586,10 @@ exec sleep 45
                 evidence.launcher_path,
                 stand_in.installation.launcher.display().to_string()
             );
-            assert_eq!(evidence.unwind, expected_unwind);
+            assert_eq!(
+                evidence.unwind,
+                filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(expected_unwind)
+            );
             assert_eq!(evidence.solver, KaniSolver::Cadical);
             assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
             assert_eq!(evidence.checks.len(), 2);

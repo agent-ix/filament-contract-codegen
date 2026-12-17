@@ -143,6 +143,48 @@ fn authentic_method_selection_is_exact_and_deterministic() {
     );
 }
 
+#[trace("FR-833-AC-29")]
+#[test]
+fn constrained_method_request_preserves_explicit_and_default_unwind() {
+    use filament_contract_codegen::kani::abi::KaniUnwind;
+
+    let f = fixture(
+        &document(),
+        "constrained-unwind-policy",
+        "self.n <= 3",
+        &["self.n < 2"],
+    );
+    let initial = initial(0);
+    let bindings = bindings(&f);
+    let mut request = request(&f, &initial, &bindings);
+
+    let explicit = emit_method_with_policy(&request, KaniUnwind::Explicit(8)).unwrap();
+    assert_eq!(explicit.identity().unwind, KaniUnwind::Explicit(8));
+    assert!(explicit
+        .identity()
+        .options
+        .windows(2)
+        .any(|pair| pair == ["--unwind", "8"]));
+
+    request.maximum_steps = 8;
+    assert_eq!(
+        emit_method_with_policy(&request, KaniUnwind::Explicit(8)).unwrap_err(),
+        ConstrainedMethodRefusal::Provision,
+        "an explicit unwind must still exceed the finite transition horizon"
+    );
+
+    let default = emit_method_with_policy(&request, KaniUnwind::ToolchainDefault).unwrap();
+    assert_eq!(default.identity().unwind, KaniUnwind::ToolchainDefault);
+    assert_eq!(default.identity().maximum_steps, 8);
+    assert!(!default.identity().options.iter().any(|argument| {
+        argument == "--unwind" || argument == "--default-unwind"
+    }));
+    assert_eq!(
+        serde_json::to_value(default.identity()).unwrap()["unwind"],
+        serde_json::json!("toolchain_default")
+    );
+}
+
 #[trace("TC-062", "FR-048-AC-2")]
 #[test]
 fn caller_projection_limit_is_bound_into_method_identity_and_evaluator() {
@@ -722,7 +764,7 @@ fn a_standalone_collection_constraint_remains_unsupported_without_a_harness() {
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {
             ceilings: proof_ceilings(),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
             items: &items,
         },
     )

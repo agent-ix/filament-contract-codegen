@@ -219,7 +219,7 @@ pub struct ShadowIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Unwind bound.
-    pub unwind: u32,
+    pub unwind: crate::kani::abi::KaniUnwind,
     /// The proof option vector.
     pub options: Vec<String>,
     /// The witness option vector.

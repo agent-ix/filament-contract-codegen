@@ -129,7 +129,7 @@ impl Fixture {
                     declaration,
                     obligation: &self.obligation,
                 })],
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
                 ceilings: LIMITS,
             },
         )
