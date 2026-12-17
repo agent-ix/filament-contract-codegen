@@ -139,7 +139,7 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs";
         "filament.op.ieee.to_float32", "filament.op.ieee.to_float64", "filament.op.ieee.to_rational",
         "filament.op.ieee.from_exact"),
-    row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.text.eq", "filament.op.text.ne", "filament.op.text.lt", "filament.op.text.le",
         "filament.op.text.gt", "filament.op.text.ge"),
     row!(Operation, Neither, NotImplemented, None, "crates/oracle/src/oracle/scalar/derive.rs";
@@ -288,7 +288,7 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(ValueType, Kani, KernelOnly,
         harness("float_scalar_harness", "kani_numeric_equal_asked_as_bit_identical_is_falsified"),
         "crates/kani-gen/src/kani/generate/float_scalar.rs"; "float32-float64"),
-    row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "text"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "text"),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "string"),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "bytes"),
     row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "json-object"),
