@@ -233,20 +233,6 @@ fn render_statements(
                 &mut source,
                 &format!("kani::assume({});", condition.as_str()),
             ),
-            Statement::CoverHere => {
-                if covered {
-                    return Err(super::spec::HarnessSpecError::CoverCount(2).into());
-                }
-                covered = true;
-                line(
-                    &mut source,
-                    &format!(
-                        "kani::cover!({}, \"{}\");",
-                        spec.cover().condition.as_str(),
-                        spec.cover().message
-                    ),
-                );
-            }
             Statement::Let(item) => binding(&mut source, item),
             Statement::Call {
                 result,
@@ -275,6 +261,13 @@ fn render_statements(
                 &mut source,
                 &format!("assert!({}, \"{message}\");", condition.as_str()),
             ),
+            Statement::CoverHere => {
+                line(&mut source, &format!(
+                    "kani::cover!({}, \"{}\");",
+                    spec.cover().condition.as_str(), spec.cover().message,
+                ));
+                covered = true;
+            }
             Statement::ProducedResultDomainAssert { condition, message } => line(
                 &mut source,
                 &format!("assert!({}, \"{message}\");", condition.as_str()),

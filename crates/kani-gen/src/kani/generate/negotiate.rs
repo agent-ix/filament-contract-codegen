@@ -72,6 +72,7 @@ mod request_lookup_work {
 
 mod guard;
 
+use super::clause::value;
 use crate::kani::generate::graph::{
     graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
     LoweredGraph,
@@ -83,8 +84,8 @@ use ix_trace_rs::implements;
 use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
     CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalFootprint,
-    ContractPackageV1, ContractSourceV1, StateClauseKind,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
+    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -245,6 +246,7 @@ struct CheckedLookup<'a> {
     package: &'a CheckedPackageV2,
     sources: BTreeMap<&'a CheckedNodeId, Vec<&'a CheckedSourceMapEntry>>,
     clause: Option<ClauseGraphView<'a>>,
+    value_clause: Option<value::PackageLookup<'a>>,
     collection: Option<CollectionGraph<'a>>,
 }
 
@@ -265,6 +267,7 @@ impl<'a> CheckedLookup<'a> {
             package,
             sources,
             clause: None,
+            value_clause: None,
             collection: None,
         })
     }
@@ -298,6 +301,23 @@ impl<'a> CheckedLookup<'a> {
             .collection
             .as_ref()
             .expect("collection view initialized"))
+    }
+
+    fn value_clause(
+        &mut self,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<&value::PackageLookup<'a>, KaniObligationError> {
+        if self.value_clause.is_none() {
+            self.value_clause = Some(
+                value::PackageLookup::new(self.package, context, index)
+                    .map_err(KaniObligationError::Stopped)?,
+            );
+        }
+        Ok(self
+            .value_clause
+            .as_ref()
+            .expect("value-clause lookup initialized"))
     }
 
     fn occurrences(&self, id: &CheckedNodeId) -> Vec<CheckedSourceMapEntry> {
@@ -396,6 +416,7 @@ pub struct ScalarFormLookups<'a> {
     checked:
         BTreeMap<*const CheckedPackageV2, BTreeMap<&'a CheckedNodeId, &'a CheckedSemanticNodeV2>>,
     contract: BTreeMap<(*const CheckedPackageV2, *const ContractPackageV1), ContractLookup<'a>>,
+    value: BTreeMap<*const CheckedPackageV2, value::PackageLookup<'a>>,
 }
 
 impl<'a> ScalarFormLookups<'a> {
@@ -408,7 +429,7 @@ impl<'a> ScalarFormLookups<'a> {
         &mut self,
         package: &'a CheckedPackageV2,
         node_id: &CheckedNodeId,
-    ) -> Option<&CheckedSemanticNodeV2> {
+    ) -> Option<&'a CheckedSemanticNodeV2> {
         self.checked
             .entry(std::ptr::from_ref(package))
             .or_insert_with(|| {
@@ -590,8 +611,8 @@ fn negotiate_integer_policy(
                     }
                     Err(reason) => ObligationDisposition::Unsupported { reason },
                 },
-                Outcome::LoweredV2Clause(lowered) => {
-                    match render_v2_clause_with_context(context, index, request, &lowered)? {
+                outcome @ (Outcome::LoweredV2Clause(_) | Outcome::LoweredValueClause(_)) => {
+                    match outcome.render_clause(context, index, request)? {
                         Ok(harness) => {
                             let symbol = harness.identity.harness_symbol.clone();
                             checked_harness =
@@ -1015,6 +1036,7 @@ enum Outcome {
     LoweredV2Clause(Box<LoweredV2Clause>),
     /// One retained invariant item that fans out to one harness per checked operation.
     LoweredInvariant(Vec<LoweredV2Clause>),
+    LoweredValueClause(Box<value::LoweredValueClause>),
     /// A `StateFrame` item that yielded its harness.
     StateFrame(Box<StateFrameHarness>),
     /// A `StateFrame` item the engine refused. The refusal is held, not its record, so the item
@@ -1026,6 +1048,26 @@ enum Outcome {
 }
 
 impl Outcome {
+    fn render_clause(
+        self,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+        request: &KaniObligationRequest<'_>,
+    ) -> Result<
+        Result<crate::kani::identity::KaniV2ClauseObligationHarness, UnsupportedObligation>,
+        KaniObligationError,
+    > {
+        match self {
+            Self::LoweredV2Clause(lowered) => {
+                render_v2_clause_with_context(context, index, request, &lowered)
+            }
+            Self::LoweredValueClause(lowered) => {
+                value::render_with_context(context, index, request, &lowered)
+            }
+            _ => Ok(Err(UnsupportedObligation::RenderFailed)),
+        }
+    }
+
     /// Whether this item rejects the whole request.
     fn is_invalid(&self) -> bool {
         match self {
@@ -1041,6 +1083,7 @@ impl Outcome {
             | Self::LoweredGraph(_)
             | Self::LoweredV2Clause(_)
             | Self::LoweredInvariant(_)
+            | Self::LoweredValueClause(_)
             | Self::StateFrame(_)
             | Self::RequiresBound(_)
             | Self::Unsupported(_) => false,
@@ -1081,8 +1124,8 @@ impl Outcome {
                     Err(reason) => ObligationDisposition::Unsupported { reason },
                 }
             }
-            Self::LoweredV2Clause(lowered) => {
-                match render_v2_clause_with_context(context, index, request, &lowered)? {
+            outcome @ (Self::LoweredV2Clause(_) | Self::LoweredValueClause(_)) => {
+                match outcome.render_clause(context, index, request)? {
                     Ok(harness) => {
                         supported_without_harness(harness.identity.harness_symbol.as_str())
                     }
@@ -1323,6 +1366,23 @@ fn dispatch_checked_rule<'a>(
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let state = match (rule.kind, inputs) {
+        (
+            CheckedRuleKind::ValueClause,
+            CheckedRuleInputs::ValueClause {
+                declaration,
+                obligation,
+            },
+        ) => {
+            return classify_checked_value_clause(
+                rule,
+                declaration,
+                obligation,
+                checked_lookups,
+                decider,
+                context,
+                index,
+            );
+        }
         (CheckedRuleKind::Unsupported, _) => {
             return Ok(refuse_checked_rule(rule));
         }
@@ -1350,6 +1410,7 @@ fn dispatch_checked_rule<'a>(
         }
         (
             CheckedRuleKind::Condition
+            | CheckedRuleKind::ValueClause
             | CheckedRuleKind::Frame
             | CheckedRuleKind::Record
             | CheckedRuleKind::Collection
@@ -1394,6 +1455,74 @@ fn checked_rule_source<'a>(
     Ok(None)
 }
 
+fn classify_checked_value_clause<'a>(
+    rule: SelectedCheckedRule<'a>,
+    declaration: &CheckedNodeId,
+    obligation: &ObligationIdentity,
+    lookups: &mut CheckedLookups<'a>,
+    decider: &dyn TractabilityDecider,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
+    let root = &rule.occurrence.node_id;
+    let mut state = ItemState {
+        kind: Some(ObligationKind::ValueClause),
+        subject: ObligationSubject::CheckedNode {
+            node_id: root.clone(),
+            source_map: Vec::new(),
+        },
+        identity: None,
+        outcome: Outcome::Invalid(InvalidObligationItem::ValueClauseOccurrenceMismatch),
+    };
+    let occurrence = CheckedOccurrence {
+        role: rule.occurrence.role.clone(),
+        ordinal: rule.occurrence.ordinal,
+    };
+    let lookup =
+        checked_lookup(lookups, rule.package, context, index)?.value_clause(context, index)?;
+    let source = match lookup
+        .select(root, &occurrence, context, index)
+        .map_err(KaniObligationError::Stopped)?
+    {
+        Ok(source) => source,
+        Err(refusal) => {
+            state.outcome = Outcome::Invalid(refusal);
+            return Ok(state);
+        }
+    };
+    state.subject = ObligationSubject::CheckedNode {
+        node_id: root.clone(),
+        source_map: vec![source.clone()],
+    };
+    let node = rule
+        .package
+        .structural_key(root)
+        .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
+    if node.as_ref() != Some(obligation.node()) || obligation.model().is_some() {
+        state.outcome = Outcome::Unsupported(UnsupportedObligation::V2ClauseNodeKeyMismatch {
+            node_id: root.clone(),
+        });
+        return Ok(state);
+    }
+    let package = ContractSourceV1 {
+        name: rule.package.name().into(),
+        lock: rule.package.lock().clone(),
+    };
+    state.outcome = match value::lower(lookup, source, declaration, decider, context, index)? {
+        Ok(plan) => match plan.bind(rule.occurrence, package.clone(), obligation) {
+            Ok(lowered) => Outcome::LoweredValueClause(Box::new(lowered)),
+            Err(refusal) => Outcome::Unsupported(refusal),
+        },
+        Err(value::ValueClauseRefusal::Invalid(refusal)) => Outcome::Invalid(refusal),
+        Err(value::ValueClauseRefusal::Unsupported(refusal)) => Outcome::Unsupported(refusal),
+    };
+    state.identity = Some(ItemIdentity::V2Clause {
+        package,
+        occurrence: rule.occurrence.clone(),
+    });
+    Ok(state)
+}
+
 fn lower_checked_rule<'a>(
     rule: SelectedCheckedRule<'a>,
     inputs: CheckedRuleInputs<'a>,
@@ -1406,6 +1535,7 @@ fn lower_checked_rule<'a>(
 ) -> Result<ItemState, KaniObligationError> {
     let clause = &rule.occurrence.node_id;
     let operation = match inputs {
+        CheckedRuleInputs::ValueClause { .. } => return Ok(refuse_checked_rule(rule)),
         CheckedRuleInputs::Condition(_) => "lower checked Kani condition",
         CheckedRuleInputs::Invariant(_) => "lower checked Kani invariant",
         CheckedRuleInputs::Frame { .. } => "lower checked Kani frame",
@@ -1431,6 +1561,7 @@ fn lower_checked_rule<'a>(
         CheckedRuleInputs::Invariant(inputs) => {
             lower_invariant_checked_rule(rule, inputs, lookup, route, decider, context, index)
         }
+        CheckedRuleInputs::ValueClause { .. } => Ok(refuse_checked_rule(rule)),
         CheckedRuleInputs::Condition(inputs) => {
             lower_clause(lookup, inputs, ClauseGenerator::Condition)
         }
@@ -1739,6 +1870,7 @@ fn refuse_checked_rule(rule: SelectedCheckedRule<'_>) -> ItemState {
             UnsupportedObligation::InvariantTransition { name, occurrence },
         ),
         CheckedRuleKind::Condition
+        | CheckedRuleKind::ValueClause
         | CheckedRuleKind::Frame
         | CheckedRuleKind::Record
         | CheckedRuleKind::Collection
@@ -2341,6 +2473,7 @@ pub fn classify_scalar_form<'a>(
         | Outcome::LoweredCollectionOperation(_)
         | Outcome::LoweredV2Clause(_)
         | Outcome::LoweredInvariant(_)
+        | Outcome::LoweredValueClause(_)
         | Outcome::LoweredGraph(_)
         | Outcome::StateFrame(_)
         | Outcome::StateFrameRefused(_) => {
@@ -2349,62 +2482,29 @@ pub fn classify_scalar_form<'a>(
     }
 }
 
-/// Artifact-free classification of a Boolean value clause (FR-484 `clause`/`case-clause` form)
-/// for capability settlement.
-///
-/// The node and occurrence select the form together: the same node is a scalar-operation claim
-/// at its `expression` occurrence and a value clause at its `claim` or `declaration` occurrence.
-/// A valid value clause settles `unsupported` because Kani has no harness that asserts one yet
-/// (QSL-4266). No generation seam reads this form, so settlement and generation cannot disagree:
-/// the item settles `unsupported` at negotiation and never reaches a generator (FR-019-AC-55).
-///
-/// FR-484 "Forms" makes a Boolean function's body root the clause whatever its shape (FR-290
-/// row 1 lists Boolean clauses over pure expressions), so a connective, `if` or `let` at a
-/// `claim` or `declaration` occurrence is a clause here; the "not a form" list of FR-484 and
-/// AC-5 names those nodes at `expression` occurrences, which are scalar-operation claims.
+/// Classify a checked Boolean expression at its exact claim or declaration occurrence.
+#[implements("FR-019-AC-55")]
 pub fn classify_value_clause_form<'a>(
     package: &'a CheckedPackageV2,
     node_id: &CheckedNodeId,
-    occurrence: &filament_contract_model::CheckedOccurrence,
+    occurrence: &CheckedOccurrence,
     lookups: &mut ScalarFormLookups<'a>,
-) -> ScalarFormAssessment {
-    use filament_contract_model::CheckedOccurrenceRole;
-    let Some(node) = lookups.checked_node(package, node_id) else {
-        return ScalarFormAssessment::Invalid(InvalidObligationItem::UnknownNode);
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ScalarFormAssessment, CheckedTraversalBudgetError> {
+    use std::collections::btree_map::Entry;
+    context.charge(index, "classify Kani value-clause form")?;
+    let lookup = match lookups.value.entry(std::ptr::from_ref(package)) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(value::PackageLookup::new(package, context, index)?),
     };
-    if &*node.node_tag != CheckedNodeTag::Expression.as_wire() {
-        return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseNotExpression);
-    }
-    let occurrence_authentic = matches!(
-        occurrence.role,
-        CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
-    ) && node.occurrences.contains(occurrence);
-    let semantic_type = node.semantic_type.clone();
-    // The result type is a scalar `boolean`, or a bounded domain over one.
-    let mut type_id = semantic_type;
-    if lookups
-        .checked_node(package, &type_id)
-        .is_some_and(|ty| &*ty.node_tag == CheckedNodeTag::BoundedDomain.as_wire())
-    {
-        let Some(inner) = lookups
-            .checked_node(package, &type_id)
-            .map(|ty| ty.semantic_type.clone())
-        else {
-            return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseNotBoolean);
-        };
-        type_id = inner;
-    }
-    let boolean = lookups.checked_node(package, &type_id).is_some_and(|ty| {
-        &*ty.node_tag == CheckedNodeTag::ScalarType.as_wire() && &*ty.semantic_form == "boolean"
-    });
-    if !boolean {
-        return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseNotBoolean);
-    }
-    if !occurrence_authentic {
-        return ScalarFormAssessment::Invalid(InvalidObligationItem::ValueClauseOccurrenceMismatch);
-    }
-    ScalarFormAssessment::Unsupported(UnsupportedObligation::V2ValueClauseNotRendered {
-        node_id: node_id.clone(),
+    let source = match lookup.select(node_id, occurrence, context, index)? {
+        Ok(source) => source,
+        Err(refusal) => return Ok(ScalarFormAssessment::Invalid(refusal)),
+    };
+    Ok(match value::preflight(lookup, source, context, index)? {
+        Ok(()) => ScalarFormAssessment::Supported,
+        Err(refusal) => ScalarFormAssessment::Unsupported(refusal),
     })
 }
 

@@ -336,6 +336,7 @@ pub(super) fn render(
         collection_precondition: None,
         collection_operation: None,
         preservation_operation: Some(preservation.operation.clone()),
+        value_clause: None,
         kind: ObligationKind::Invariant,
         requires: preservation.requires.clone(),
         oracle_symbol: "native_expectation".to_owned(),

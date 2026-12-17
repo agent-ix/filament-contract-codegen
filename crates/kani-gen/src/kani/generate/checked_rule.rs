@@ -22,6 +22,8 @@ use crate::{
 pub enum CheckedRuleKind {
     /// A condition or an operation-contract clause.
     Condition,
+    /// A Boolean expression proved over its callable's declared parameter ranges.
+    ValueClause,
     /// The state effects of an operation.
     Frame,
     /// A rule over an admitted record.
@@ -94,6 +96,13 @@ pub enum CheckedRuleInputs<'a> {
     Condition(CheckedClauseInputs<'a>),
     /// A context invariant and all of its bound operation implementations.
     Invariant(CheckedInvariantInputs<'a>),
+    /// The declared source callable and producer identity of a Boolean value clause.
+    ValueClause {
+        /// The source callable selected for this exact body occurrence.
+        declaration: &'a CheckedNodeId,
+        /// The producer-issued identity attached to the value-clause proof.
+        obligation: &'a ObligationIdentity,
+    },
     /// The checked operation's frame effects.
     Frame {
         /// The producer-issued identity of the frame obligation.
@@ -149,6 +158,8 @@ pub enum CheckedRuleHarness<'a> {
     Condition(&'a KaniV2ClauseObligationHarness),
     /// Every operation preservation harness for one retained invariant item.
     Invariant(&'a [KaniV2ClauseObligationHarness]),
+    /// A checked Boolean expression over declared parameters.
+    ValueClause(&'a KaniV2ClauseObligationHarness),
     /// An operation's frame effects.
     Frame(&'a StateFrameHarness),
     /// A clause over the checked record fields.

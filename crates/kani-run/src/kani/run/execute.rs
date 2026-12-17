@@ -421,6 +421,9 @@ pub struct KaniExecutionEvidence {
     pub memory: MemoryObservation,
     /// Every symbolic argument and its identity bounds.
     pub symbolic_arguments: Vec<crate::kani::identity::SymbolicArgumentBounds>,
+    /// Selected checked expression and exhaustive parameter scope for a value-clause proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_clause: Option<crate::kani::identity::ValueClauseScope>,
     /// Contract role of a contract harness; `None` for an exact-scalar harness, whose claim
     /// has no contract role.
     pub kind: Option<ObligationKind>,
@@ -485,6 +488,7 @@ pub struct KaniExecutionEvidence {
 #[derive(Debug)]
 struct ReportedExecution {
     symbolic_arguments: Vec<crate::kani::identity::SymbolicArgumentBounds>,
+    value_clause: Option<crate::kani::identity::ValueClauseScope>,
     kind: Option<ObligationKind>,
     harness_path: String,
     launcher_path: String,
@@ -515,6 +519,7 @@ impl ReportedExecution {
             memory,
             ceilings: applied,
             symbolic_arguments: self.symbolic_arguments,
+            value_clause: self.value_clause,
             kind: self.kind,
             harness_path: self.harness_path,
             launcher_path: self.launcher_path,
@@ -1120,6 +1125,7 @@ fn evidence_of(
     }
     ReportedExecution {
         symbolic_arguments: request.harness.symbolic_arguments(),
+        value_clause: request.harness.value_clause_scope().cloned(),
         kind: harness.kind,
         harness_path: harness.rust.path.clone(),
         launcher_path: request.installation.launcher.display().to_string(),
@@ -1742,6 +1748,7 @@ fn run_group(
             .map(|((_, request), view)| {
                 ReportedExecution {
                     symbolic_arguments: request.harness.symbolic_arguments(),
+                    value_clause: request.harness.value_clause_scope().cloned(),
                     kind: view.kind,
                     harness_path: view.rust.path.clone(),
                     launcher_path: request.installation.launcher.display().to_string(),
@@ -4167,6 +4174,7 @@ exit 0
             package,
             clause: id("clause"),
             preservation_operation: None,
+            value_clause: None,
             collection_operation: Some(crate::kani::identity::CollectionOperationIdentity {
                 quantifier_id: collection.quantifier_id.clone(),
                 projection_id: collection.projection_id.clone(),

@@ -74,6 +74,11 @@ enum ResultKind {
 
 const LANE_FILES: &[LaneFile] = &[
     LaneFile {
+        path: "tests/it/kani_obligations_value_clause.rs",
+        lane: CURRENT_KANI_TARGET,
+        result_kind: ResultKind::Control,
+    },
+    LaneFile {
         path: "tests/it/composite_shadow_kani.rs",
         lane: CURRENT_KANI_TARGET,
         result_kind: ResultKind::Control,

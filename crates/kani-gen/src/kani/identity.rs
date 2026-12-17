@@ -80,6 +80,8 @@ pub enum ObligationKind {
     Postcondition,
     /// Asserts the admitted invariant over its declared state domain without a subject call.
     Invariant,
+    /// Asserts a checked Boolean expression over every declared parameter assignment.
+    ValueClause,
     /// A frame's effects; generated from its operation's `state_clause` by
     /// [`generate_state_frame_obligations`](crate::kani::generate::frame::generate_state_frame_obligations),
     /// never by the clause renderer.
@@ -239,6 +241,9 @@ pub struct V2ClauseObligationIdentity {
     /// Bound operation checked by this invariant preservation harness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preservation_operation: Option<InvariantPreservationOperation>,
+    /// Selected expression and parameter population for a value-clause proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_clause: Option<ValueClauseScope>,
     /// Contract role read from the checked node.
     pub kind: ObligationKind,
     /// Same-anchor preconditions the harness assumes as its `requires`, in checked order.
@@ -280,6 +285,23 @@ pub struct InvariantPreservationOperation {
     pub anchor: fsl_foundation::node_wire::WireNodeId,
     /// The literal assertion that identifies the selected invariant's counterexample.
     pub assertion: String,
+}
+
+/// The scope of an exhaustive checked value-clause proof.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValueClauseScope {
+    /// Source callable that owns the selected body.
+    pub declaration: CheckedNodeId,
+    /// Original checked occurrence of the expression.
+    pub occurrence: RequirementOccurrence,
+    /// Symbolic ranges in the callable's declaration order.
+    pub parameters: Vec<SymbolicArgumentBounds>,
+    /// Nullary union parameter names and the members corresponding to their integer indices.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub union_members: std::collections::BTreeMap<String, Vec<String>>,
+    /// What the proof covers.
+    pub meaning: &'static str,
 }
 
 /// The source-backed collection field and assertion that make a precondition proof nonvacuous.
@@ -386,6 +408,10 @@ pub const GRAPH_ASSERTION_MESSAGE: &str =
 
 /// The one message identifying a scalar V2 invariant harness's assertion in Kani output.
 pub const V2_INVARIANT_ASSERTION_MESSAGE: &str = "the V2 invariant holds for every admitted state";
+
+/// The generated property for a Boolean value clause.
+pub const V2_VALUE_CLAUSE_ASSERTION_MESSAGE: &str =
+    "the checked value clause holds for every assignment in the declared parameter ranges";
 
 /// Exact generated assertion bound to a collection precondition's Kani check location.
 pub fn collection_precondition_totality_assertion() -> String {
