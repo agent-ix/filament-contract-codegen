@@ -2913,13 +2913,19 @@ pub(in crate::kani::generate) fn render_clause(
         witness_options: spec.witness_options().to_vec(),
     };
     let record = record(&lowered.module_symbol, &identity, &rust)?;
-    Ok(KaniV2ClauseObligationHarness::generated(
+    let harness = KaniV2ClauseObligationHarness::generated(
         identity,
         lowered.obligation.clone(),
         rust,
         record,
-    )
-    .with_assumption_list(assumption_list))
+    );
+    let harness = match (lowered.kind, lowered.undefined_locus.clone()) {
+        (ObligationKind::Precondition, Some(locus)) => {
+            harness.with_undefined_evaluation_locus(locus)
+        }
+        _ => harness,
+    };
+    Ok(harness.with_assumption_list(assumption_list))
 }
 
 fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation> {

@@ -708,6 +708,8 @@ pub struct KaniV2ClauseObligationHarness {
     generated_record: Artifact,
     stop_assertion_markers: Vec<KaniPremiseStopMarker>,
     generated_stop_assertion_markers: Vec<KaniPremiseStopMarker>,
+    undefined_evaluation_markers: Vec<KaniUndefinedEvaluationMarker>,
+    generated_undefined_evaluation_markers: Vec<KaniUndefinedEvaluationMarker>,
     assumption_list: KaniAssumptionList,
     generated_assumption_list: KaniAssumptionList,
     preservation_link: Option<InvariantPreservationLink>,
@@ -728,6 +730,8 @@ impl KaniV2ClauseObligationHarness {
             generated_record: record.clone(),
             stop_assertion_markers: premise_stop_markers(&rust.contents),
             generated_stop_assertion_markers: premise_stop_markers(&rust.contents),
+            undefined_evaluation_markers: Vec::new(),
+            generated_undefined_evaluation_markers: Vec::new(),
             assumption_list: KaniAssumptionList::NoAssumptionList,
             generated_assumption_list: KaniAssumptionList::NoAssumptionList,
             preservation_link: None,
@@ -753,6 +757,34 @@ impl KaniV2ClauseObligationHarness {
         &self.stop_assertion_markers
     }
 
+    /// Checked expression loci for generated own-item undefined-evaluation assertions.
+    pub fn undefined_evaluation_markers(&self) -> &[KaniUndefinedEvaluationMarker] {
+        &self.undefined_evaluation_markers
+    }
+
+    /// Bind the checked locus to the exact generated undefined-evaluation assertion line.
+    pub(crate) fn with_undefined_evaluation_locus(mut self, locus: CheckedNodeId) -> Self {
+        let markers = self
+            .rust
+            .contents
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains("undefined-evaluation:"))
+            .filter_map(|(index, _)| {
+                u32::try_from(index + 1)
+                    .ok()
+                    .map(|line| KaniUndefinedEvaluationMarker {
+                        line,
+                        locus: locus.clone(),
+                        cause: KaniUndefinedEvaluationCause::ClauseUndefined,
+                    })
+            })
+            .collect::<Vec<_>>();
+        self.generated_undefined_evaluation_markers = markers.clone();
+        self.undefined_evaluation_markers = markers;
+        self
+    }
+
     /// The typed assumption census emitted alongside this harness.
     pub fn assumption_list(&self) -> &KaniAssumptionList {
         &self.assumption_list
@@ -772,6 +804,7 @@ impl KaniV2ClauseObligationHarness {
             && self.rust == self.generated_rust
             && self.record == self.generated_record
             && self.stop_assertion_markers == self.generated_stop_assertion_markers
+            && self.undefined_evaluation_markers == self.generated_undefined_evaluation_markers
             && self.assumption_list == self.generated_assumption_list
     }
 }
@@ -797,6 +830,26 @@ pub struct KaniPremiseStopMarker {
     pub line: u32,
     /// Typed cause retained by the classifier.
     pub cause: KaniPremiseStopCause,
+}
+
+/// A generated undefined-evaluation assertion bound to its original checked expression node.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KaniUndefinedEvaluationMarker {
+    /// Exact generated Rust source line containing the assertion.
+    pub line: u32,
+    /// Innermost checked expression that produced the undefined evaluation.
+    pub locus: CheckedNodeId,
+    /// Typed result category asserted by the generated own-item check.
+    pub cause: KaniUndefinedEvaluationCause,
+}
+
+/// Why the generated own-item definedness assertion failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KaniUndefinedEvaluationCause {
+    /// The checked clause evaluator returned its typed Undefined outcome.
+    ClauseUndefined,
 }
 
 fn premise_stop_markers(source: &str) -> Vec<KaniPremiseStopMarker> {
