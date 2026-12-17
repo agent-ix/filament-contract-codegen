@@ -414,10 +414,17 @@ fn tc_068_the_native_guarded_value_read_keeps_the_absent_payload_canonical() {
 fn tc_068_the_native_guard_keeps_absent_and_present_payload_cases_distinct() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
     let guarded = "! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128)";
-    assert!(source.contains(guarded), "the emitted predicate is guarded: {source}");
+    assert!(
+        source.contains(guarded),
+        "the emitted predicate is guarded: {source}"
+    );
     let eager = source.replace(guarded, "parameter_amount_value_current <= 1000_i64");
-    assert_ne!(eager, source, "the control mutation removes the presence guard");
-    let absent_draw = "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));";
+    assert_ne!(
+        eager, source,
+        "the control mutation removes the presence guard"
+    );
+    let absent_draw =
+        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));";
     assert!(eager.contains(absent_draw));
 }
 

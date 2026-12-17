@@ -3496,8 +3496,7 @@ mod machine_integer_exact_agreement_tests {
             &mut arithmetic,
             &mut overflow,
         )
-        .expect("bounded Add lowers to an i128 expression")
-        else {
+        .expect("bounded Add lowers to an i128 expression") else {
             panic!("bounded Add lowers to an integer result");
         };
         assert!(expression.contains("amount_current") && expression.contains("1_i128"));
