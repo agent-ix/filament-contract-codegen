@@ -232,6 +232,7 @@ impl std::error::Error for TerminalPairError {}
 /// # Errors
 ///
 /// [`TerminalPairError`] when a falsified outcome has no settlement, or another outcome has one.
+#[implements("FR-029-AC-1", "FR-029-AC-2", "FR-029-AC-25")]
 pub fn run_terminal_value(
     evidence: &KaniExecutionEvidence,
     settlement: Option<ReplaySettlement<'_>>,
@@ -322,6 +323,7 @@ pub fn run_terminal_value(
 ///
 /// [`TerminalPairError`] when a `Counterexample` has no settlement, another kind has one,
 /// a proved outcome has no retained count, or the retained proof count exceeds FSL's `u32` range.
+#[implements("FR-030-AC-4", "FR-030-AC-5", "FR-030-AC-18")]
 pub fn ir_outcome_terminal_value(
     outcome: &KaniOutcome,
     settlement: Option<ReplaySettlement<'_>>,

@@ -248,8 +248,8 @@ fn proved(count: u32) -> TerminalValue {
 
 /// FR-029-AC-19 and FR-033-AC-8: FSL derives the claim's positions and decides coverage from the
 /// bounds the harness drew. Exhaustive refinement over the declared bounds is `Proved n`; a
-/// sampled one is `Tested`; a refinement ceiling is `Incomplete(ResourceExhausted)`; zero checks
-/// are the vacuous record, never promoted by the refinement.
+/// sampled one is `Tested`; a refinement ceiling is `Incomplete(ResourceExhausted)`. A zero-check
+/// FSL proof record is exposed by Codegen as direct `Inconclusive(KaniVacuousProof)`.
 #[trace("TC-048", "FR-029-AC-19")]
 #[trace("TC-048", "FR-029-AC-23")]
 #[trace("TC-048", "FR-029-AC-26")]
@@ -269,10 +269,19 @@ fn tc_048_a_verified_shadow_settles_through_fsl_by_refinement_and_coverage() {
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
     for refinement in [EXHAUSTIVE, SAMPLED, None] {
+        let zero = verified(0, refinement);
         crate::assert_terminal_value_eq!(
-            verified(0, refinement).terminal,
+            zero.terminal,
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
+            "{refinement:?}: zero checks are recorded as inconclusive"
+        );
+        let Some(ParityReport::Verified(report)) = zero.report.as_ref() else {
+            panic!("the FSL verified-shadow report is retained");
+        };
+        crate::assert_terminal_value_eq!(
+            report.settlement().unwrap().terminal_value(),
             proved(0),
-            "{refinement:?}: zero checks stay the vacuous record"
+            "{refinement:?}: preserve FSL's original report"
         );
     }
     // A ceiling wins over zero checks.
