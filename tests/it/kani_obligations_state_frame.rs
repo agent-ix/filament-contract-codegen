@@ -5363,6 +5363,89 @@ fn tc_035_inherited_frame_target_retains_declaring_owner() {
     );
 }
 
+/// Inherited state is read from the selected FSL receiver view: `audit` retains its base owner
+/// while the redefined `balance` uses the narrowed effective range on the middle type.
+#[trace(
+    "FR-015-AC-39",
+    "FR-015-AC-77",
+    "FR-015-AC-78",
+    "FR-015-AC-79",
+    "FR-015-AC-80",
+    "FR-015-AC-81",
+    "TC-025"
+)]
+#[test]
+fn selected_two_level_inherited_frame_uses_effective_fields_and_explicit_rust_names() {
+    let twin = Twin::with_two_level_inherited_fields();
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let selected_object = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.contains("LeafAccount"))
+        .expect("selected leaf object node")
+        .node_id
+        .clone();
+    let fields = package
+        .model_object_fields(&selected_object)
+        .expect("effective selected-object fields");
+    let balance = fields.field("balance").expect("narrowed balance");
+    let audit = fields.field("audit").expect("two-level inherited audit");
+    assert!(matches!(
+        balance.member_type(),
+        Some(CheckedMemberType::IntRange {
+            lower: 0,
+            upper: 500
+        })
+    ));
+    assert!(audit.declaring_node_id() != &selected_object);
+
+    let relation = r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::LeafAccount to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::LeafAccount::deposit to "Account::deposit" receiver "self" ();
+}
+"#;
+    let link = capture_recipe::bound_link::link_for(
+        &twin,
+        "BalanceNeverDrops",
+        relation,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    );
+    let generated = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
+        &StateFrameRequest {
+            ceilings: SMALL_FRAME_CEILINGS,
+            package: &package,
+            clause: &clause,
+            link: link.as_link(),
+            unwind: 4,
+        },
+        twin.minted_role_identities("BalanceNeverDrops"),
+    )
+    .expect("the emitted inherited frame generates");
+    assert_eq!(generated.frame.identity.scope.object, selected_object);
+    assert_eq!(generated.frame.identity.domains[0].field, "audit");
+    assert_eq!(generated.frame.identity.domains[0].maximum, 1000);
+    assert!(generated
+        .frame
+        .identity
+        .domains
+        .iter()
+        .any(|domain| { domain.field == "balance" && domain.maximum == 500 }));
+    assert!(generated.frame.rust.contents.contains("audit: pre_audit"));
+    assert!(generated
+        .frame
+        .rust
+        .contents
+        .contains("balance: pre_balance"));
+}
+
 /// Two admitted frame items remain distinct by request index.
 #[trace("FR-024-AC-56", "TC-035")]
 #[test]

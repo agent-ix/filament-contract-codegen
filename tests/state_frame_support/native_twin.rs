@@ -458,6 +458,61 @@ impl Twin {
         twin
     }
 
+    /// The selected `LeafAccount` inherits `audit` across two levels and narrows `balance` on
+    /// `ChildAccount`; the frame and clauses keep the selected leaf as their receiver view.
+    pub fn with_two_level_inherited_fields() -> Self {
+        let mut twin = Self::with_inherited_account();
+        let mut domain: Value = serde_json::from_slice(&twin.domain).expect("domain document");
+        let types = domain["types"].as_array_mut().expect("types");
+        let base = types
+            .iter()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("base account")
+            .clone();
+        let child_identity = format!("ix://{PACKAGE}/ChildAccount");
+        let narrow_range = format!("ix://{PACKAGE}/narrow_balance_range");
+        let mut range = types
+            .iter()
+            .find(|ty| ty["identity"] == range_type("balance"))
+            .expect("balance range")
+            .clone();
+        range["identity"] = json!(narrow_range);
+        range["displayName"] = json!(narrow_range);
+        range["origin"] = generated(&narrow_range);
+        for constraint in range["constraints"].as_array_mut().expect("constraints") {
+            let keyword = constraint["keyword"].as_str().expect("keyword").to_owned();
+            constraint["identity"] = json!(format!("{narrow_range}/constraints/{keyword}"));
+            constraint["origin"] = generated(&narrow_range);
+            if constraint["keyword"] == "max" {
+                constraint["operands"]["value"] = json!("500");
+            }
+        }
+        types.push(range);
+
+        let mut narrowed_balance = field(&child_identity, "balance");
+        narrowed_balance["typeRef"] = json!(narrow_range);
+        types
+            .iter_mut()
+            .find(|ty| ty["identity"] == child_identity)
+            .expect("child account")["fields"] = json!([narrowed_balance]);
+
+        let leaf_identity = format!("ix://{PACKAGE}/LeafAccount");
+        let mut leaf = base;
+        leaf["identity"] = json!(leaf_identity);
+        leaf["displayName"] = json!(leaf_identity);
+        leaf["origin"] = generated(&leaf_identity);
+        leaf["supertypes"] = json!([child_identity]);
+        leaf["fields"] = json!([]);
+        leaf["operations"] = json!([]);
+        types.push(leaf);
+        twin.domain = domain.to_string().into_bytes();
+        twin.unit = String::from_utf8(twin.unit)
+            .expect("native unit")
+            .replace("Bank::Account", "Bank::LeafAccount")
+            .into_bytes();
+        twin
+    }
+
     /// The same bank with a second model object, `Vault`, that declares its own `balance` typed
     /// `Int[0, 7]`: the fields a different object contributes under a name the clause reads.
     pub fn with_vault_declaring_balance(mut self) -> Self {

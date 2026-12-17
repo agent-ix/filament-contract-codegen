@@ -922,6 +922,7 @@ impl ClauseShape {
     }
 
     /// The frame's granted field names; refuses every effect with no finite encoding.
+    #[implements("FR-015-AC-80")]
     fn frame_grants(
         &self,
         graph: &ClauseGraphView<'_>,
@@ -929,6 +930,10 @@ impl ClauseShape {
         let frame = &self.scope.frame;
         let malformed = || StateFrameRefusal::MalformedClause { at: frame.clone() };
         let body = graph.term(frame).ok_or_else(malformed)?;
+        let effective_fields = graph
+            .package()
+            .model_object_fields(&self.scope.object)
+            .map_err(|error| model_fields_refusal(&self.scope.object, error))?;
         let CheckedTerm::Frame {
             modifies,
             creates,
@@ -959,7 +964,10 @@ impl ClauseShape {
             else {
                 return Err(unsupported(UnsupportedFrameEffect::Relationship));
             };
-            if declaration != &self.scope.object {
+            let effective_field = effective_fields.field(name).is_some_and(|field| {
+                declaration == &self.scope.object || declaration == field.declaring_node_id()
+            });
+            if !effective_field {
                 return Err(unsupported(UnsupportedFrameEffect::ForeignField));
             }
             // A name read from the graph, not one the caller supplied.
