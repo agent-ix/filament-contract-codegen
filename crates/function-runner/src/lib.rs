@@ -21,11 +21,11 @@ use std::{
 
 use filament_codegen_rule_function::{ResolvedFunction, ResolvedParameter};
 use filament_codegen_user_source::{
-    SnapshotError, UserProofBoundaryError, UserSourceSnapshot, create_confined_launcher,
+    create_confined_launcher, SnapshotError, UserProofBoundaryError, UserSourceSnapshot,
 };
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, run_bounded_process,
+    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun,
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -1100,10 +1100,8 @@ mod tests {
             "target/.function-run-result-run-123.json",
         )
         .expect("valid generated link");
-        assert!(
-            source
-                .contains("::replay_user_crate::sample::Counter::step(&mut receiver, parameter_0)")
-        );
+        assert!(source
+            .contains("::replay_user_crate::sample::Counter::step(&mut receiver, parameter_0)"));
         assert!(source.contains("catch_unwind"));
         assert!(source.contains("::replay_user_crate::sample::Counter::step"));
         assert!(!source.contains("serde_json"));
@@ -1206,11 +1204,9 @@ mod tests {
         );
         let public = serde_json::to_value(&result).unwrap();
         assert_eq!(public["trust_assumption"], "user_code_runs_as_written");
-        assert!(
-            ReplayTrustAssumption::UserCodeRunsAsWritten
-                .to_string()
-                .contains("not deliberate deception")
-        );
+        assert!(ReplayTrustAssumption::UserCodeRunsAsWritten
+            .to_string()
+            .contains("not deliberate deception"));
         assert!(public.get("verdict").is_none());
         fs::remove_file(path).unwrap();
     }
@@ -1433,13 +1429,11 @@ mod tests {
             .create_new(true)
             .open(&path)
             .unwrap();
-        assert!(
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .is_err()
-        );
+        assert!(fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .is_err());
         fs::remove_file(path).unwrap();
     }
 
