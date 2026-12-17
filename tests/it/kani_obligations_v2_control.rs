@@ -685,9 +685,26 @@ const RECURSIVE_PREDICATE: &str = "function countdown using v(x: Int[0, 1000]): 
 fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObligationHarness {
     use std::num::NonZeroU64;
 
-    let twin = Twin::with_boolean_result_postcondition(condition)
+    let twin = Twin::with_bounded_amount_result_postcondition(1000, condition)
         .with_model_profile_declaration(declaration);
-    let (package, clause) = twin.emitted_package("DepositResult");
+    let relation = r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
+}
+"#;
+    let link = super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
+        &twin,
+        "BalanceNeverDrops",
+        relation,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    );
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&clause));
     let outcome = filament_contract_codegen::negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
@@ -700,7 +717,7 @@ fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObli
                 package: &package,
                 clause: &clause,
                 claim: &claims[0],
-                link: None,
+                link: Some(link.as_link()),
                 dependencies: None,
             }],
             unwind: 3,
@@ -716,7 +733,7 @@ fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObli
             assert!(matches!(
                 records[0].disposition,
                 ObligationDisposition::Supported { .. }
-            ));
+            ), "checked function-call clause disposition: {records:#?}");
             v2_clause_harnesses
                 .into_iter()
                 .next()
@@ -735,7 +752,12 @@ fn function_call_crate(
     subject_body: &str,
 ) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
     let harness = function_call_harness(condition, declaration);
-    let lib = format!("{}{}", harness.rust.contents, subject_module(subject_body));
+    let lib = format!(
+        "{}{}{}",
+        harness.rust.contents,
+        super::kani_obligations_v2_clause_controls::linked_account_module(),
+        subject_module(subject_body)
+    );
     (ScratchCrate::new(label, &lib, None), harness)
 }
 
@@ -769,6 +791,18 @@ fn tc_1456_precondition_predicate_call_emits_its_own_checked_helper() {
 }
 
 #[test]
+fn tc_1456_result_function_call_declares_and_lowers_its_amount_argument() {
+    let harness = function_call_harness("UnderOne(amount)", UNDER_ONE_PREDICATE);
+    let source = &harness.rust.contents;
+    assert!(source.contains("parameter_amount_current"), "{source}");
+    assert!(source.contains("__fsl_function_UnderOne_"), "{source}");
+    assert!(
+        source.contains("__fsl_function_UnderOne_0 (i128 :: from (parameter_amount_current))"),
+        "the checked helper receives the declared amount parameter: {source}"
+    );
+}
+
+#[test]
 fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
     let twin = Twin::with_bounded_other_precondition_condition("countdown(other)")
         .with_model_profile_declaration(RECURSIVE_PREDICATE);
@@ -788,7 +822,7 @@ fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
 fn tc_1456_function_call_correct_subject_verifies() {
     let (scratch, harness) = function_call_crate(
         "ir1456-function-call-correct",
-        "result = (before_pair(amount, 1))",
+        "before_pair(amount, 1)",
         ORDERED_FUNCTION,
         "amount < 1",
     );
@@ -806,7 +840,7 @@ fn tc_1456_function_call_correct_subject_verifies() {
 fn tc_1456_predicate_call_wrong_subject_is_falsified_at_one() {
     let (scratch, harness) = function_call_crate(
         "ir1456-predicate-call-wrong",
-        "result = (UnderOne(amount))",
+        "UnderOne(amount)",
         UNDER_ONE_PREDICATE,
         "amount <= 1",
     );

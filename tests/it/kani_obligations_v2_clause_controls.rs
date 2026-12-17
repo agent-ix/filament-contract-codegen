@@ -288,7 +288,7 @@ fn result_only_clause_without_an_object_link_keeps_the_missing_binding_refusal()
 /// Scratch crates provide the linked operation with the same receiver shape as the admitted
 /// FSL export. Its result delegates to the existing subject expression so the legacy mutant
 /// controls continue to vary only that expression.
-fn linked_account_module() -> &'static str {
+pub(crate) fn linked_account_module() -> &'static str {
     r#"
 extern crate self as filament_user_crate;
 pub struct Account { pub balance: i64, pub audit: i64 }
