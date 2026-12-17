@@ -549,6 +549,11 @@ pub enum UnsupportedObligation {
         /// claim, and a caller that copies it back proves nothing about its own selection.
         selected: Option<V2ClauseSelection>,
     },
+    /// Distinct complete V2 clause identities produced the same bounded module symbol.
+    V2ClauseHarnessSymbolCollision {
+        /// Selected clause node whose shortened symbol is ambiguous.
+        node_id: CheckedNodeId,
+    },
     /// The claim's obligation `NodeKey` is not the key CG resolves for the selected clause node
     /// from the admitted package (FR-015-AC-135); refused before any record comparison
     /// (FR-015-AC-136). It names the clause node only: neither key and no selection.

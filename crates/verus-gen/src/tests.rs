@@ -16,7 +16,7 @@ const MODEL_PATH: &str =
     "proposals/conformance-corpus-v1/fixtures/frame-replay-structural/model.semantic-ir.json";
 const RELATION: &str = r#"
 abstraction A using v {
-    type Config::ConfigVersion to "store::Version" { versionNumber to "number"; };
+    type Config::ConfigVersion to "store::Version" { versionNumber to "number" means Int[0, 1000]; };
     population Config::config_history to "store::history";
     operation Config::ConfigVersion::attemptUpdate to "store::Version::attempt_update" receiver "self" ();
 }
@@ -144,9 +144,9 @@ model Bank = "test/bank";
 pre CanAfford using v on Bank::Account::withdraw {{ {pre} }}
 post Debited using v on Bank::Account::withdraw {{ {post} }}
 abstraction A using v {{
-    type Bank::Account to "store::Account" {{ balance to "balance"; }};
+    type Bank::Account to "store::Account" {{ balance to "balance" means Int[0, 100]; }};
     population Bank::accounts to "store::accounts";
-    operation Bank::Account::withdraw to "store::Account::withdraw" receiver "self" (amount to "amount");
+    operation Bank::Account::withdraw to "store::Account::withdraw" receiver "self" (amount to "amount" means Int[0, 100]);
 }}"#
     )
 }
@@ -500,6 +500,7 @@ fn shared_rule_function_resolver_retains_width_model_range_and_assumptions() {
         fields: [("versionNumber".to_owned(), field_range)].into(),
         parameters: Default::default(),
         assumed: vec![field_range],
+        nominal_union_abi: false,
     };
     let resolved = filament_codegen_rule_function::resolve(&bound, &root, &facts)
         .expect("the FSL link resolves into the bound Rust crate");
@@ -548,6 +549,7 @@ fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
             fields: [("balance".to_owned(), parameter_range)].into(),
             parameters: [("amount".to_owned(), parameter_range)].into(),
             assumed: vec![parameter_range],
+            nominal_union_abi: false,
         },
     )
     .expect("the checked bank link resolves directly for the shared resolver consumer");
@@ -601,24 +603,61 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
     let pre = occurrence(&package, "CanAfford");
     let post_bindings = bindings(&package, &post);
     let pre_bindings = bindings(&package, &pre);
-    for implementation in [
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(
+        &root,
         "pub mod store { pub struct Account { pub balance: i64 } impl Account { pub fn withdraw(&mut self, quantity: i64) { let balance = &mut self.balance; *balance -= quantity; } } }",
-        "pub mod store { pub struct Account { pub balance: i64 } impl Account { pub fn withdraw(&mut self, amount: i32) { let balance = &mut self.balance; *balance -= amount as i64; } } }",
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("lib.rs");
-        fs::write(&root, implementation).unwrap();
-        let result = generate_verus_operation_contract(
-            post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
-            &mut Allowance::new(None),
-        );
-        assert!(matches!(
-            item_refusal(result),
-            VerusItemRefusal::InvalidRustBinding { .. }
-        ));
-    }
+    )
+    .unwrap();
+    let result = generate_verus_operation_contract(
+        post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
+        &mut Allowance::new(None),
+    );
+    assert!(matches!(
+        item_refusal(result),
+        VerusItemRefusal::InvalidRustBinding { .. }
+    ));
 
-    let outside_zero = package_from_withdrawal_with_amount_lower(&source, 1);
+    fs::write(
+        &root,
+        "pub mod store { pub struct Account { pub balance: i64 } impl Account { pub fn withdraw(&mut self, amount: i32) { let balance = &mut self.balance; *balance -= amount as i64; } } }",
+    )
+    .unwrap();
+    let amount_range = filament_codegen_rule_function::IntegerRange {
+        lower: 0,
+        upper: 100,
+    };
+    let resolved = filament_codegen_rule_function::resolve(
+        &post_bindings,
+        &root,
+        &filament_codegen_rule_function::RangeFacts {
+            fields: [("balance".to_owned(), amount_range)].into(),
+            parameters: [("amount".to_owned(), amount_range)].into(),
+            assumed: vec![amount_range],
+        },
+    )
+    .expect("the checked integer range fits the Rust i32 parameter");
+    assert_eq!(resolved.parameters[0].rust_type, "i32");
+    assert_eq!(resolved.parameters[0].rust_width, Some(32));
+    let artifact = generate_verus_operation_contract(
+        post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
+        &mut Allowance::new(None),
+    )
+    .expect("a representable 32-bit binding retains the checked parameter");
+    let parameter = artifact.parameter().expect("checked amount parameter");
+    assert_eq!(parameter.rust_name, "amount");
+    assert_eq!((parameter.lower, parameter.upper), (0, 100));
+    let generated = &artifact.rust().contents;
+    assert!(generated.contains("0int <= (amount as ::vstd::prelude::int)"));
+    assert!(generated.contains("(amount as ::vstd::prelude::int) <= 100int"));
+    assert!(generated.contains("*balance -= amount as i64;"));
+
+    let outside_zero_source = source.replace(
+        "amount to \"amount\" means Int[0, 100]",
+        "amount to \"amount\" means Int[1, 100]",
+    );
+    let outside_zero = package_from_withdrawal_with_amount_lower(&outside_zero_source, 1);
     let post = occurrence(&outside_zero, "Debited");
     let pre = occurrence(&outside_zero, "CanAfford");
     let post_bindings = bindings(&outside_zero, &post);

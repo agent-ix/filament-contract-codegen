@@ -162,6 +162,8 @@ impl<'a> KaniExecutableHarness<'a> {
         match self {
             Self::Collection(harness) => harness.has_valid_provenance(),
             Self::Graph(harness) => harness.has_valid_provenance(),
+            #[cfg(test)]
+            Self::V2Clause(harness) if harness.has_valid_fixture_seal() => true,
             Self::V2Clause(harness) => harness.has_valid_provenance(),
             Self::Contract(_)
             | Self::Scalar(_)

@@ -160,10 +160,38 @@ yield no harness.
     declaration, ordered member list and index bounds `0..member_count`; a valid index replays as the member
     at that declared position, and each out-of-range, missing, duplicate or foreign binding refuses with a
     typed reason and no replay (FR-025-AC-19, PARTIAL, IR-1447: linked i64 union drawing and B playback are exercised. The separate malformed-playback fixture matrix remains open).
+20. For a payload union input, assert the fixed selector-then-member-then-component layout against
+    the sealed identity and generated `kani::any` source in logical argument identifier order.
+    Verify active declared-domain assumptions, inactive canonical values, exact-count positional
+    playback and reconstruction of every component. Missing/extra count, incompatible primitive,
+    invalid tag, active out-of-domain and noncanonical inactive playback refuse with no replay.
+    A same-type, same-domain value permutation is positional and is not claimed detectable by raw
+    playback. Producer-side reorder/duplicate/foreign identifier and source binding controls are
+    checked before sealing; a modified identity, record or source fails the private seal gate before
+    decoding. Also exercise missing/detached/wrong-arity metadata and byte-identical old nullary
+    identity/source/playback (FR-025-AC-22).
+21. For a linked postcondition result union, verify that the returned tagged value is the scrutinee,
+    is not drawn, and stays distinct from the independent case expectation. A changed returned tag or
+    payload falsifies the clause, and a wrong result declaration or component is refused (FR-025-AC-23).
 
 ## Status
 
-Planned. The former step 1 order equality was asserted only for the precondition, postcondition and invariant
+Steps 20–21 have executed evidence for the sealed Codegen decoder and linked Rust subject (IR-1682).
+
+- Step 20 covers the authenticated draw order, payload domain checks, canonical inactive values,
+  positional decode and nullary compatibility. Same-type, same-domain swaps are interpreted by
+  slot. Producer source-binding preflight passed in `r21435`, and the unbounded-payload case-node
+  refusal passed in `r21437`.
+- Step 21 covers the actual tagged return from one linked call and its separate checked
+  expectation. `r21431` passed 6/6 focused controls at `765a4f04`. Installed Kani verified the
+  healthy subject with its cover satisfied and falsified the source mutant in the witness phase.
+  The sealed Codegen decoder reconstructed input `A(7)`, and the same linked Rust mutant returned
+  `A(8)` on replay. The imported-predicate regression `r21443` passed 3/3, including installed
+  Verified and Falsified outcomes. The `StateClauseReplay` adapter still refuses operations with
+  parameters or a declared result.
+
+The other steps retain their separate planned or partial status. The former step 1 order equality
+was asserted only for the precondition, postcondition and invariant
 harnesses of the retired V1 `BoundClause` arm (`tests/it/kani_argument_order.rs`, removed under IR-348);
 the ascending check and the scalar-claim harness remain unbacked. Steps 2 and 6 are planned,
 because `ObligationBinding` carries no parameter node id at this revision. Steps 3 to 5, 7 and 8 are

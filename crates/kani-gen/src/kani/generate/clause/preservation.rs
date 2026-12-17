@@ -161,6 +161,7 @@ fn lower(
                 .and_then(machine_scalar)
                 .ok_or_else(invalid_signature)?;
             Ok(ResultParameter {
+                node_id: None,
                 name: parameter.name().to_owned(),
                 scalar,
                 union: None,
@@ -173,11 +174,12 @@ fn lower(
         operation: operation.name().to_owned(),
         operation_identity: operation.identity().to_owned(),
         result,
+        result_node_id: None,
         parameters,
     };
     let linked = {
         let mut budget = context.traversal();
-        super::link::LinkedClause::bind(package, &signature, &mut budget, |facts| {
+        super::link::LinkedClause::bind(package, &signature, (&[], None), &mut budget, |facts| {
             entry.link.resolve_for_operation(
                 package,
                 entry.operation,
@@ -234,7 +236,9 @@ fn lower(
             MachineScalar::Integer { minimum, maximum } => (minimum, maximum),
             MachineScalar::Boolean => (0, 1),
             MachineScalar::Aggregate { .. } => continue,
-            MachineScalar::Option { .. } => return Err(refuse(entry.operation)),
+            MachineScalar::Option { .. } | MachineScalar::Union { .. } => {
+                return Err(refuse(entry.operation))
+            }
         };
         let identifier = format!("preservation_argument_{position}");
         body.push(Statement::BoundInput {
@@ -278,7 +282,9 @@ fn lower(
         match parameter.scalar {
             MachineScalar::Integer { .. } => Some(identifier),
             MachineScalar::Boolean => Some(format!("({identifier} != 0)")),
-            MachineScalar::Aggregate { .. } | MachineScalar::Option { .. } => None,
+            MachineScalar::Aggregate { .. }
+            | MachineScalar::Option { .. }
+            | MachineScalar::Union { .. } => None,
         }
     };
     let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str| {
@@ -483,6 +489,7 @@ fn lower(
 
     Ok(LoweredV2Clause {
         dependencies: lowered.dependencies.clone(),
+        module_identity: lowered.module_identity.clone(),
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
         undefined_locus: None,
@@ -492,6 +499,8 @@ fn lower(
         oracle: lowered.oracle.clone(),
         native_integer: true,
         native_expectation: None,
+        argument_groups: Vec::new(),
+        result_union: None,
         function_helpers: String::new(),
         arithmetic: Vec::new(),
         symbolic_name: None,

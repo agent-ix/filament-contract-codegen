@@ -107,7 +107,7 @@ pub(crate) fn seed_lock(directory: &Path) {
 
 /// Adapt the seeded lock to the scratch package offline, retaining the root's Git sources.
 /// The following build or test can then require `--locked --offline`.
-pub(crate) fn resolve_seeded_lock(directory: &Path) {
+pub(crate) fn resolve_seeded_lock(directory: &Path) -> serde_json::Value {
     seed_lock(directory);
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--offline", "--format-version", "1"])
@@ -140,6 +140,7 @@ pub(crate) fn resolve_seeded_lock(directory: &Path) {
             );
         }
     }
+    metadata
 }
 
 /// Writes `manifest` as the `Cargo.toml` of `directory` and seeds the lock beside it.

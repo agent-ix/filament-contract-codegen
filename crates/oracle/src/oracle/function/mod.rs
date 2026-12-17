@@ -95,6 +95,7 @@
 //! agreement claim; filament-integration IR-842 owns that cross-repository boundary.
 
 use crate::core::artifact::{Artifact, MAX_ARTIFACT_BYTES, MAX_GENERATED_SOURCE_BYTES};
+pub mod application_support;
 mod kani_descriptor;
 pub mod kani_harness;
 pub mod owner_path;
@@ -3468,6 +3469,10 @@ pub fn generate_exact_function_oracles(
                 function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
             ),
             Artifact::new("src/lib.rs", lib),
+            Artifact::new(
+                "src/application_support.rs",
+                include_str!("application_support.rs"),
+            ),
             Artifact::new("claim-map.json", map_text),
             Artifact::new("location-map.json", location_text),
         ],

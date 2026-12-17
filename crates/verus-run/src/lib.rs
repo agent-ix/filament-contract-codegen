@@ -1098,7 +1098,7 @@ mod tests {
         "proposals/conformance-corpus-v1/fixtures/frame-replay-structural/model.semantic-ir.json";
     const RELATION: &str = r#"
 abstraction A using v {
-    type Config::ConfigVersion to "store::Version" { versionNumber to "number"; };
+    type Config::ConfigVersion to "store::Version" { versionNumber to "number" means Int[0, 1000]; };
     population Config::config_history to "store::history";
     operation Config::ConfigVersion::attemptUpdate to "store::Version::attempt_update" receiver "self" ();
 }
