@@ -518,6 +518,7 @@ fn lower(
         argument_groups: Vec::new(),
         result_union: None,
         function_helpers: String::new(),
+        function_unwind: None,
         arithmetic: Vec::new(),
         symbolic_name: None,
         result_postcondition: None,

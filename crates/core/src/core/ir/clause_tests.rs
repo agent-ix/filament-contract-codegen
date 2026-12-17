@@ -27,6 +27,7 @@ fn reader<'a, 'view>(
         nodes,
         self_id: Some(allowed[0].clone()),
         current_node_id: None,
+        active_function: None,
         result_id: None,
         allowed_parameters: allowed.iter().map(|id| (*id).clone()).collect(),
         enums: &ENUMS,

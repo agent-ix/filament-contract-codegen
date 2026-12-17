@@ -9,12 +9,12 @@ use std::{
 
 use super::checked_term::{application, reference};
 use filament_contract_model::{
-    ApplicationOperator, BoundedDomainForm, CheckedMemberType, CheckedMemberTypeView,
-    CheckedModelFieldReadError, CheckedModelTupleReadError, CheckedNodeComparisonError,
-    CheckedNodeId, CheckedNodeKind, CheckedOperationMember, CheckedPackageV2,
-    CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget, CheckedTraversalCharge,
-    CheckedTraversalFootprint, CompositeTypeForm, FunctionForm, LiteralKind, ModelForm,
-    NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
+    ApplicationOperator, BoundedDomainForm, CheckedBindingNameKind, CheckedMemberType,
+    CheckedMemberTypeView, CheckedModelFieldReadError, CheckedModelTupleReadError,
+    CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind, CheckedOperationMember,
+    CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget,
+    CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm, FunctionForm,
+    LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
 };
 use ix_trace_rs::implements;
 
@@ -59,6 +59,15 @@ pub struct ClauseInput {
     pub upper: i128,
 }
 
+/// The admitted structural-recursion proof boundary of one checked function.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FunctionRecursion {
+    /// Position of the nonnegative measure parameter in declaration order.
+    pub measure_parameter: usize,
+    /// Greatest admitted value of that parameter. The Kani unwind is this plus the base case.
+    pub maximum: u32,
+}
+
 #[derive(Clone, Debug)]
 pub enum ClauseTerm {
     Boolean(bool),
@@ -93,10 +102,23 @@ pub enum ClauseTerm {
         parameters: Vec<(String, bool, i128, i128)>,
         /// Whether the checked declaration returns Boolean.
         result_boolean: bool,
-        /// The checked function body, parsed through the same clause term reader.
-        body: Box<ClauseTerm>,
+        /// The admitted return interval for an integer-valued function.
+        return_bound: Option<(i128, i128)>,
+        /// The checked function body, absent only on the recursive edge.
+        body: Option<Box<ClauseTerm>>,
+        /// Present only for a direct, checked same-package recursive function.
+        recursion: Option<FunctionRecursion>,
         /// Call-site arguments in the producer's parameter order.
         arguments: Vec<ClauseTerm>,
+    },
+    /// A bounded oracle expansion reached its recursion ceiling on a branch that must be dead
+    /// under the admitted measure and strict-descent proof.
+    RecursionBound {
+        function_package_id: String,
+        function_node_id: CheckedNodeId,
+        function_name: String,
+        result_boolean: bool,
+        return_bound: Option<(i128, i128)>,
     },
     /// Integer quotient with the exact law selected by the checker.
     IntegerDivision {
@@ -513,10 +535,12 @@ impl<'a> ClauseGraphView<'a> {
                     .node_in_exact(package, target)
                     .is_some_and(|operand| integer(&operand.semantic_type)),
                 [CheckedTerm::Application { result_type, .. }] => integer(result_type),
-                [CheckedTerm::Literal {
-                    value_kind: LiteralKind::Integer,
-                    ..
-                }] => true,
+                [
+                    CheckedTerm::Literal {
+                        value_kind: LiteralKind::Integer,
+                        ..
+                    },
+                ] => true,
                 _ => false,
             }
     }
@@ -765,7 +789,7 @@ impl<'a> ClauseGraphView<'a> {
                 unsupported => {
                     return Ok(OptionShape::NotScalar(checked_option_member_family(
                         unsupported,
-                    )))
+                    )));
                 }
             };
             let path_bytes = decimal_digits(position.position());
@@ -1117,6 +1141,14 @@ struct Reader<'a, 'view> {
     scopes: Vec<(String, Option<CheckedNodeId>, usize)>,
     next_binder: usize,
     current_node_id: Option<CheckedNodeId>,
+    active_function: Option<ActiveFunction>,
+}
+
+#[derive(Clone)]
+struct ActiveFunction {
+    package_identity: String,
+    node_id: CheckedNodeId,
+    recursion: FunctionRecursion,
 }
 
 impl Reader<'_, '_> {
@@ -1337,12 +1369,20 @@ impl Reader<'_, '_> {
                         let function_node = self
                             .nodes
                             .node_in_exact(function_package, function_node_id)?;
+                        let function_kind =
+                            self.nodes.kind_in_exact(function_package, function_node_id);
+                        let recursive = function_node.recursion_group.is_some();
                         if !matches!(
-                            self.nodes.kind_in_exact(function_package, function_node_id),
+                            function_kind,
                             Some(CheckedNodeKind::Function(
-                                FunctionForm::PureFunction | FunctionForm::Predicate
+                                FunctionForm::PureFunction
+                                    | FunctionForm::Predicate
+                                    | FunctionForm::RecursiveFunction
                             ))
-                        ) || function_node.recursion_group.is_some()
+                        ) || (matches!(
+                            function_kind,
+                            Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
+                        ) != recursive)
                         {
                             return None;
                         }
@@ -1364,14 +1404,48 @@ impl Reader<'_, '_> {
                             .ok()?
                             .callable()?
                             .clone();
-                        let body = read_value_clause_in_identity(
-                            &callable.body,
-                            &function_package_id,
-                            function_package,
-                            self.nodes,
-                            &callable.parameters,
-                            self.enums,
-                        )?;
+                        let recursion = if recursive {
+                            Some(function_recursion_measure(
+                                function_package,
+                                self.nodes,
+                                function_node_id,
+                                &callable.parameters,
+                            )?)
+                        } else {
+                            None
+                        };
+                        let recursive_edge = self.active_function.as_ref().is_some_and(|active| {
+                            active.package_identity == function_package_id
+                                && active.node_id == *function_node_id
+                                && Some(active.recursion) == recursion
+                        });
+                        if recursion.is_some() && self.active_function.is_some() && !recursive_edge
+                        {
+                            return None;
+                        }
+                        let body = if recursive_edge {
+                            None
+                        } else {
+                            let next_active = recursion
+                                .map(|recursion| ActiveFunction {
+                                    package_identity: function_package_id.clone(),
+                                    node_id: function_node_id.clone(),
+                                    recursion,
+                                })
+                                .or_else(|| self.active_function.clone());
+                            Some(Box::new(
+                                read_value_clause_in_identity_with_active(
+                                    &callable.body,
+                                    &function_package_id,
+                                    function_package,
+                                    self.nodes,
+                                    &callable.parameters,
+                                    self.enums,
+                                    next_active,
+                                )?
+                                .term,
+                            ))
+                        };
                         let parameters = callable
                             .parameters
                             .iter()
@@ -1403,6 +1477,15 @@ impl Reader<'_, '_> {
                             .nodes
                             .kind_in_exact(function_package, &function_node.semantic_type)
                             == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
+                        let return_bound = if result_boolean {
+                            None
+                        } else {
+                            Some(function_bound(
+                                function_package,
+                                self.nodes,
+                                &function_node.semantic_type,
+                            )?)
+                        };
                         let arguments = arguments
                             .iter()
                             .map(|argument| self.term(argument, side))
@@ -1415,7 +1498,9 @@ impl Reader<'_, '_> {
                             helper_name,
                             parameters,
                             result_boolean,
-                            body: Box::new(body.term),
+                            return_bound,
+                            body,
+                            recursion,
                             arguments,
                         })
                     }
@@ -1978,6 +2063,7 @@ pub fn read_clause_with_enums(
         result_id,
         allowed_parameters,
         enums,
+        None,
     )
 }
 
@@ -2041,6 +2127,27 @@ fn read_value_clause_in_identity(
     parameters: &[CheckedNodeId],
     enums: &BTreeMap<CheckedNodeId, filament_exact::EnumShape>,
 ) -> Option<ClauseCondition> {
+    read_value_clause_in_identity_with_active(
+        root,
+        package_identity,
+        package,
+        nodes,
+        parameters,
+        enums,
+        None,
+    )
+}
+
+#[implements("FR-015-AC-190")]
+fn read_value_clause_in_identity_with_active(
+    root: &CheckedNodeId,
+    package_identity: &str,
+    package: &CheckedPackageV2,
+    nodes: &ClauseGraphView<'_>,
+    parameters: &[CheckedNodeId],
+    enums: &BTreeMap<CheckedNodeId, filament_exact::EnumShape>,
+    active_function: Option<ActiveFunction>,
+) -> Option<ClauseCondition> {
     let condition = CheckedTerm::Reference {
         target: root.clone(),
     };
@@ -2053,6 +2160,7 @@ fn read_value_clause_in_identity(
         None,
         parameters.iter().cloned().collect(),
         enums,
+        active_function,
     )
 }
 
@@ -2065,6 +2173,7 @@ fn read_condition(
     result_id: Option<CheckedNodeId>,
     allowed_parameters: BTreeSet<CheckedNodeId>,
     enums: &BTreeMap<CheckedNodeId, filament_exact::EnumShape>,
+    active_function: Option<ActiveFunction>,
 ) -> Option<ClauseCondition> {
     let mut reader = Reader {
         package,
@@ -2080,6 +2189,7 @@ fn read_condition(
         scopes: Vec::new(),
         next_binder: 0,
         current_node_id: None,
+        active_function,
     };
     let term = reader.term(condition, ClauseInputSide::Current)?;
     Some(ClauseCondition {
@@ -2100,6 +2210,47 @@ fn function_bound(
         return None;
     }
     integer_bound(owner, id)
+}
+
+#[implements("FR-015-AC-190")]
+/// Read the finite nonnegative parameter measure of a checked recursive function.
+///
+/// The measure is admitted only when the function's own checked aggregate has one `decreases`
+/// binding that references one of its declared parameters, and that parameter has a bounded
+/// integer domain whose minimum is nonnegative.
+pub fn function_recursion_measure(
+    package: &CheckedPackageV2,
+    nodes: &ClauseGraphView<'_>,
+    function_id: &CheckedNodeId,
+    parameters: &[CheckedNodeId],
+) -> Option<FunctionRecursion> {
+    let CheckedTerm::Aggregate { members, .. } = package.term(function_id)? else {
+        return None;
+    };
+    let mut measure = None;
+    for member in members {
+        let CheckedTerm::Binding { name, value, .. } = member else {
+            continue;
+        };
+        if name.kind() == CheckedBindingNameKind::Other("decreases") {
+            if measure.replace(value.as_ref()).is_some() {
+                return None;
+            }
+        }
+    }
+    let parameter_id = reference(measure?)?;
+    let measure_parameter = parameters
+        .iter()
+        .position(|parameter| parameter == parameter_id)?;
+    let parameter = nodes.node_in(package, parameter_id)?;
+    let (minimum, maximum) = function_bound(package, nodes, &parameter.semantic_type)?;
+    if minimum < 0 || maximum < 0 {
+        return None;
+    }
+    Some(FunctionRecursion {
+        measure_parameter,
+        maximum: u32::try_from(maximum).ok()?,
+    })
 }
 
 fn function_helper_name(name: &str, ordinal: u64) -> String {

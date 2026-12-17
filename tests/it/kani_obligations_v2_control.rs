@@ -8,9 +8,10 @@
 #![allow(clippy::result_large_err)]
 
 use filament_contract_codegen::{
-    negotiate_kani_native_obligations, KaniObligationOutcome, KaniObligationRequest,
-    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem, ProofCeilings,
-    UnsupportedObligation, V2ClauseControlReason,
+    negotiate_kani_native_obligations, KaniInconclusiveReason, KaniObligationOutcome,
+    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
+    ObligationDisposition, ObligationItem, ProofCeilings, UnsupportedObligation,
+    V2ClauseControlReason,
 };
 use ix_trace_rs::trace;
 
@@ -1222,8 +1223,6 @@ fn tc_025_a_let_of_an_option_parameter_is_a_control_refusal_not_an_option_refusa
 
 // ---- kani lane ---------------------------------------------------------------------------
 
-use filament_contract_codegen::KaniRunOutcome;
-
 use super::kani_obligations_v2_clause_controls::{
     assert_two_phase_falsified, run_installed, subject_module, ScratchCrate, RESULT_CHECK,
 };
@@ -1313,7 +1312,22 @@ impl Account {{
 const ORDERED_FUNCTION: &str = "function before_pair using v(left: Int[0, 1000], right: Int[0, 1000]): Boolean pure { left < right }\n";
 const UNDER_ONE_PREDICATE: &str =
     "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x < 1 }\n";
-const RECURSIVE_PREDICATE: &str = "function countdown using v(x: Int[0, 1000]): Boolean pure decreases(x) { if x = 0 then true else countdown(x - 1) }\n";
+const RECURSIVE_PREDICATE_SMALL: &str = "function countdown using v(x: Int[0, 3]): Boolean pure decreases(x) { if x < 1 then true else countdown(x - 1) }\n";
+const MUTUALLY_RECURSIVE_PREDICATES: &str = concat!(
+    "function countdown using v(x: Int[0, 3]): Boolean pure decreases(x) { if x < 1 then true else under(x - 1) }\n",
+    "function under using v(x: Int[0, 3]): Boolean pure decreases(x) { if x < 1 then false else countdown(x - 1) }\n",
+);
+
+fn recursive_function_harness() -> KaniV2ClauseObligationHarness {
+    let twin = Twin::with_bounded_other_precondition_condition("countdown(3)")
+        .with_model_profile_declaration(RECURSIVE_PREDICATE_SMALL);
+    let (package, clause) = twin.emitted_package("OtherBelowLimit");
+    negotiate_package(&package, &clause).expect("bounded recursion lowers with its exact bound")
+}
+
+fn recursive_function_harness_with_unwind(unwind: u32) -> KaniV2ClauseObligationHarness {
+    recursive_function_harness().with_unwind_for_test(unwind)
+}
 
 fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObligationHarness {
     let twin = Twin::with_bounded_amount_result_postcondition(1000, condition)
@@ -1764,20 +1778,22 @@ abstraction Bindings using links {{
 #[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_function_call_checks_arguments_before_a_refusing_body() {
     const REFUSING_DECLARATIONS: &str = concat!(
-        "function countdown using v(x: Int[0, 1000]): Int[0, 1000] pure decreases(x) { if x = 0 then 0 else countdown(x - 1) }\n",
+        "function countdown using v(x: Int[0, 1000]): Int[0, 1000] pure decreases(x) { if x < 1 then 0 else under(x - 1) }\n",
+        "function under using v(x: Int[0, 1000]): Int[0, 1000] pure decreases(x) { if x < 1 then 0 else countdown(x - 1) }\n",
         "predicate HasEven using v (x: Int[0, 1000]): Boolean { x mod 2 = 0 }\n",
     );
     let twin = Twin::with_bounded_other_precondition_condition("HasEven(countdown(other))")
         .with_model_profile_declaration(REFUSING_DECLARATIONS);
     let (package, clause) = twin.emitted_package("OtherBelowLimit");
+    let refusal = negotiate_package(&package, &clause);
     assert!(matches!(
-        negotiate_package(&package, &clause),
+        &refusal,
         Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
             function_name,
             reason: filament_contract_codegen::V2ClauseFunctionRefusalReason::Recursive,
             ..
-        }) if function_name == "countdown"
-    ));
+        }) if function_name == "under"
+    ), "{refusal:?}");
 }
 
 #[test]
@@ -2062,9 +2078,55 @@ fn tc_1456_imported_predicate_wrong_case_is_falsified_through_kani() {
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
-    let twin = Twin::with_bounded_other_precondition_condition("countdown(other)")
-        .with_model_profile_declaration(RECURSIVE_PREDICATE);
+    let twin = Twin::with_bounded_other_precondition_condition("countdown(3)")
+        .with_model_profile_declaration(MUTUALLY_RECURSIVE_PREDICATES);
     let (package, clause) = twin.emitted_package("OtherBelowLimit");
+    let refusal = negotiate_package(&package, &clause);
+    assert!(matches!(
+        &refusal,
+        Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
+            function_name,
+            reason: filament_contract_codegen::V2ClauseFunctionRefusalReason::Recursive,
+            ..
+        }) if function_name == "under"
+    ), "{refusal:?}");
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
+fn tc_1456_nonrecursive_wrapper_can_call_bounded_recursive_function() {
+    const DECLARATIONS: &str = concat!(
+        "function countdown using v(x: Int[0, 3]): Boolean pure decreases(x) { if x < 1 then true else countdown(x - 1) }\n",
+        "function wrapper using v(x: Int[0, 3]): Boolean pure { countdown(x) }\n",
+    );
+    let twin = Twin::with_bounded_other_precondition_condition("wrapper(3)")
+        .with_model_profile_declaration(DECLARATIONS);
+    let (package, clause) = twin.emitted_package("OtherBelowLimit");
+    let harness = negotiate_package(&package, &clause)
+        .expect("a nonrecursive wrapper may select a bounded recursive callee");
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
+    );
+    assert!(harness.rust.contents.contains("fn __fsl_function_wrapper_"));
+    assert!(harness.rust.contents.contains("fn __fsl_function_countdown_"));
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
+fn tc_1456_imported_recursive_function_call_is_a_typed_name_refusal() {
+    const LIBRARY: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "function countdown using v(x: Int[0, 3]): Boolean pure decreases(x) { if x < 1 then true else countdown(x - 1) }\n",
+    );
+    let twin = Twin::with_bounded_other_precondition_condition("lib::countdown(3)");
+    let (package, clause) = imported_package_from_libraries(
+        &twin,
+        "OtherBelowLimit",
+        "import \"test/function-library\" as lib;",
+        &[("test/function-library", "function-library.native", LIBRARY)],
+    );
     assert!(matches!(
         negotiate_package(&package, &clause),
         Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
@@ -2073,6 +2135,53 @@ fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
             ..
         }) if function_name == "countdown"
     ));
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
+fn tc_1456_bounded_recursive_function_derives_unwind_and_emits_descent_check() {
+    let harness = recursive_function_harness();
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
+    );
+    assert!(harness.rust.contents.contains("decreases on every recursive edge"));
+    assert!(harness.rust.contents.contains("__fsl_recursive_arg_0 < __fsl_arg_0"));
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
+#[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
+fn tc_1456_bounded_recursive_function_verifies_through_kani() {
+    let harness = recursive_function_harness();
+    let scratch = ScratchCrate::new_native("ir1456-recursive-healthy", &harness.rust.contents);
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(
+        run.evidence.outcome,
+        KaniRunOutcome::Verified,
+        "bounded recursion has a Kani proof verdict; diagnostics: {:?}",
+        run.evidence.diagnostics
+    );
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
+#[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
+fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
+    let under_unwound = recursive_function_harness_with_unwind(2);
+    let scratch = ScratchCrate::new_native(
+        "ir1456-recursive-under-unwound",
+        &under_unwound.rust.contents,
+    );
+    let run = run_installed(&scratch, &under_unwound);
+    assert_eq!(
+        run.evidence.outcome,
+        KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::UnwindBoundExhausted
+        },
+        "a too-small recursive bound is inconclusive; diagnostics: {:?}",
+        run.evidence.diagnostics
+    );
 }
 
 #[test]
