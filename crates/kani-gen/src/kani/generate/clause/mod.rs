@@ -28,19 +28,18 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            option_shape, read_clause, union_members, ClauseCondition, ClauseGraphView,
-            ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape,
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE,
+            CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
+            ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
+            OPTION_VALUE, OptionLeaf, OptionShape, option_shape, read_clause, union_members,
         },
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver},
-        census::{dependency_readiness, ProofDependencyEdge, ProofExecutionState},
+        census::{ProofDependencyEdge, ProofExecutionState, dependency_readiness},
         generate::{
             outcome::{
-                node_label, KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
-                V2ClauseControlReason,
+                KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
+                V2ClauseControlReason, node_label,
             },
             record::{harness_path, record},
             render,
@@ -51,14 +50,13 @@ use crate::{
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarObligationArgument,
-            V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead,
-            V2ClauseSelection, V2ClauseStateField, V2_INVARIANT_ASSERTION_MESSAGE,
+            V2_INVARIANT_ASSERTION_MESSAGE, V2ClauseObligationClaim, V2ClauseObligationIdentity,
+            V2ClauseParameter, V2ClauseRead, V2ClauseSelection, V2ClauseStateField,
         },
     },
     oracle::clause::{
-        clause_operation_widths, generate_v2_clause_native_oracle,
+        V2ClauseOracle, clause_operation_widths, generate_v2_clause_native_oracle,
         generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
     },
 };
 
@@ -1739,6 +1737,7 @@ pub(in crate::kani::generate) fn render_clause(
     let mut state_fields = Vec::new();
     let mut reachable = Vec::new();
     let mut native_completion_prefix = None;
+    let mut native_precondition_expression = None;
     // A harness draws its state fields, then its parameters: the order the playback decoder
     // reads `state_fields` and `arguments` in. The oracle takes its inputs in its own order.
     let mut drawn = inputs.iter().enumerate().collect::<Vec<_>>();
@@ -1817,19 +1816,24 @@ pub(in crate::kani::generate) fn render_clause(
                 node_id: lowered.node_id.clone(),
             },
         )?;
-        body.push(binding(
-            "expected",
-            Init::Expression(expression(native_expected_expression(expected)?)?),
-            false,
-        ));
-        if !invariant {
+        let expected = native_expected_expression(expected)?;
+        if invariant {
+            body.push(binding(
+                "expected",
+                Init::Expression(expression(expected)?),
+                false,
+            ));
+        } else {
             // A precondition is a cover-only harness. Use the operation completion predicate to
-            // gate the cover without turning a refused operation into an assertion failure.
+            // gate evaluation of the expectation itself. Keeping it in the right-hand side of
+            // the short-circuiting conjunction prevents a later i128 operation from being
+            // evaluated at an input where an earlier operation did not complete.
             let mut discarded_assertions = Vec::new();
             native_completion_prefix = Some(append_arithmetic_probes(
                 &mut discarded_assertions,
                 &lowered.arithmetic,
             )?);
+            native_precondition_expression = Some(expected);
         }
         if invariant {
             body.push(Statement::Assert {
@@ -1888,8 +1892,11 @@ pub(in crate::kani::generate) fn render_clause(
             Cover {
                 condition: ExprText::new(if lowered.native_integer {
                     format!(
-                        "({}) && expected",
-                        native_completion_prefix.as_deref().unwrap_or("true")
+                        "({}) && ({})",
+                        native_completion_prefix.as_deref().unwrap_or("true"),
+                        native_precondition_expression
+                            .as_deref()
+                            .expect("native precondition expression was prepared")
                     )
                 } else if direct_boolean {
                     "outcome".to_owned()
@@ -3363,7 +3370,7 @@ fn native_term(
                                 *overflow = Some(identity.clone());
                                 return None;
                             };
-                            let corners = [corners.0 .0, corners.0 .1, corners.1 .0, corners.1 .1];
+                            let corners = [corners.0.0, corners.0.1, corners.1.0, corners.1.1];
                             (
                                 "*",
                                 "Multiply",
@@ -3443,6 +3450,141 @@ mod machine_integer_exact_agreement_tests {
     use filament_exact::Integer;
     use ix_trace_rs::trace;
 
+    #[derive(Debug, PartialEq)]
+    enum Evaluated {
+        Integer(i128),
+        Boolean(bool),
+    }
+
+    fn rendered_cover_expression(source: &str) -> syn::Expr {
+        const PREFIX: &str = "kani::cover!(";
+        const MESSAGE: &str =
+            ", \"the V2 precondition is satisfiable within admitted input bounds\"";
+        let start = source.find(PREFIX).expect("rendered precondition cover") + PREFIX.len();
+        let end = source[start..]
+            .find(MESSAGE)
+            .map(|offset| start + offset)
+            .expect("precondition cover message");
+        syn::parse_str(&source[start..end]).expect("the rendered cover condition is Rust")
+    }
+
+    fn evaluate_rendered(expression: &syn::Expr, amount: i128) -> Result<Evaluated, &'static str> {
+        use syn::{BinOp, Expr, UnOp};
+
+        match expression {
+            Expr::Paren(paren) => evaluate_rendered(&paren.expr, amount),
+            Expr::Group(group) => evaluate_rendered(&group.expr, amount),
+            Expr::Lit(literal) => match &literal.lit {
+                syn::Lit::Int(value) => value
+                    .base10_parse::<i128>()
+                    .map(Evaluated::Integer)
+                    .map_err(|_| "integer literal is outside i128"),
+                _ => Err("unexpected literal in rendered cover"),
+            },
+            Expr::Path(path) => match path
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [name] if name == "amount" => Ok(Evaluated::Integer(amount)),
+                [ty, name] if ty == "i128" && name == "MAX" => Ok(Evaluated::Integer(i128::MAX)),
+                _ => Err("unexpected path in rendered cover"),
+            },
+            Expr::Call(call) => {
+                let Expr::Path(path) = call.func.as_ref() else {
+                    return Err("unexpected function in rendered cover");
+                };
+                let segments = path
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect::<Vec<_>>();
+                if segments != ["i128", "from"] || call.args.len() != 1 {
+                    return Err("unexpected function in rendered cover");
+                }
+                evaluate_rendered(call.args.first().expect("one argument"), amount)
+            }
+            Expr::Unary(unary) => match unary.op {
+                UnOp::Not(_) => match evaluate_rendered(&unary.expr, amount)? {
+                    Evaluated::Boolean(value) => Ok(Evaluated::Boolean(!value)),
+                    _ => Err("logical not requires a boolean"),
+                },
+                UnOp::Neg(_) => match evaluate_rendered(&unary.expr, amount)? {
+                    Evaluated::Integer(value) => value
+                        .checked_neg()
+                        .map(Evaluated::Integer)
+                        .ok_or("negation overflowed i128"),
+                    _ => Err("negation requires an integer"),
+                },
+                _ => Err("unexpected unary operator in rendered cover"),
+            },
+            Expr::Binary(binary) => {
+                let left = evaluate_rendered(&binary.left, amount)?;
+                match binary.op {
+                    BinOp::And(_) => match left {
+                        Evaluated::Boolean(false) => Ok(Evaluated::Boolean(false)),
+                        Evaluated::Boolean(true) => match evaluate_rendered(&binary.right, amount)?
+                        {
+                            Evaluated::Boolean(value) => Ok(Evaluated::Boolean(value)),
+                            _ => Err("logical and requires booleans"),
+                        },
+                        _ => Err("logical and requires booleans"),
+                    },
+                    BinOp::Or(_) => match left {
+                        Evaluated::Boolean(true) => Ok(Evaluated::Boolean(true)),
+                        Evaluated::Boolean(false) => {
+                            match evaluate_rendered(&binary.right, amount)? {
+                                Evaluated::Boolean(value) => Ok(Evaluated::Boolean(value)),
+                                _ => Err("logical or requires booleans"),
+                            }
+                        }
+                        _ => Err("logical or requires booleans"),
+                    },
+                    op => {
+                        let right = evaluate_rendered(&binary.right, amount)?;
+                        match (op, left, right) {
+                            (BinOp::Add(_), Evaluated::Integer(a), Evaluated::Integer(b)) => a
+                                .checked_add(b)
+                                .map(Evaluated::Integer)
+                                .ok_or("addition overflowed i128"),
+                            (BinOp::Sub(_), Evaluated::Integer(a), Evaluated::Integer(b)) => a
+                                .checked_sub(b)
+                                .map(Evaluated::Integer)
+                                .ok_or("subtraction overflowed i128"),
+                            (BinOp::Eq(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a == b))
+                            }
+                            (BinOp::Eq(_), Evaluated::Boolean(a), Evaluated::Boolean(b)) => {
+                                Ok(Evaluated::Boolean(a == b))
+                            }
+                            (BinOp::Ne(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a != b))
+                            }
+                            (BinOp::Gt(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a > b))
+                            }
+                            (BinOp::Ge(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a >= b))
+                            }
+                            (BinOp::Lt(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a < b))
+                            }
+                            (BinOp::Le(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a <= b))
+                            }
+                            _ => Err("unexpected binary operator or operand in rendered cover"),
+                        }
+                    }
+                }
+            }
+            _ => Err("unexpected expression in rendered cover"),
+        }
+    }
+
     fn generated(term: ClauseTerm) -> NativeTerm {
         native_term(
             &term,
@@ -3488,6 +3630,61 @@ mod machine_integer_exact_agreement_tests {
         (-4..=4)
             .chain([i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX])
             .collect()
+    }
+
+    fn rendered_native_precondition(
+        condition: &str,
+        adjust: impl FnOnce(&mut LoweredV2Clause),
+    ) -> String {
+        use crate::core::requirement::RequirementOccurrence;
+        use crate::kani::identity::V2ClauseObligationRecord;
+        use std::num::NonZeroU64;
+
+        let twin =
+            native_twin::Twin::with_bounded_amount_condition(condition).with_amount_maximum(100);
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let view = ClauseGraphView::new(&package);
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: V2ClauseObligationRecord {
+                occurrence: RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Precondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let mut lowered = lower(
+            &view,
+            &clause,
+            ObligationKind::Precondition,
+            &claim,
+            IntegerRoute::Native,
+            &crate::kani::tractability::TractabilityTable::empty(),
+        )
+        .expect("the native precondition lowers");
+        lowered
+            .select_native_integer(&package)
+            .expect("the checked expression has a native selection");
+        adjust(&mut lowered);
+
+        let ceilings = crate::kani::identity::ProofCeilings {
+            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+            wall_clock: std::time::Duration::from_secs(60),
+        };
+        let request = KaniObligationRequest {
+            ceilings,
+            items: &[],
+            subject_path: "crate::subject::check",
+            unwind: 3,
+        };
+        render_clause(&request, &lowered)
+            .expect("the clause renders")
+            .rust
+            .contents
     }
 
     #[trace("FR-038-AC-4", "TC-025")]
@@ -3600,87 +3797,92 @@ mod machine_integer_exact_agreement_tests {
     #[trace("FR-038-AC-4", "TC-025")]
     #[test]
     fn rendered_precondition_cover_requires_the_bounded_operation_to_complete() {
-        use crate::core::requirement::RequirementOccurrence;
-        use crate::kani::identity::V2ClauseObligationRecord;
-        use std::num::NonZeroU64;
-
-        let twin = native_twin::Twin::with_bounded_amount_condition(
-            "amount < 100 implies (amount + 1) > 100",
-        )
-        .with_amount_maximum(100);
-        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-        let view = ClauseGraphView::new(&package);
-        let claim = V2ClauseObligationClaim {
-            obligation: crate::kani::test_support::fixture_obligation(),
-            record: V2ClauseObligationRecord {
-                occurrence: RequirementOccurrence {
-                    node_id: clause.clone(),
-                    role: filament_contract_model::CheckedOccurrenceRole::Expression,
-                    ordinal: 0,
-                },
-                kind: ObligationKind::Precondition,
-                parameters: Vec::new(),
-                state_reads: Vec::new(),
-            },
-        };
-        let mut lowered = lower(
-            &view,
-            &clause,
-            ObligationKind::Precondition,
-            &claim,
-            IntegerRoute::Native,
-            &crate::kani::tractability::TractabilityTable::empty(),
-        )
-        .expect("the native precondition lowers");
-        lowered
-            .select_native_integer(&package)
-            .expect("the checked expression has a native selection");
-        let add = lowered
-            .arithmetic
-            .iter_mut()
-            .find(|probe| probe.operation == "Add")
-            .expect("the generated precondition has an Add probe");
-        // Synthetic checked result domain: capacity is [1, 101], but only [0, 100]
-        // completes. Exercise the actual renderer with that authenticated selection fact.
-        add.semantic_domain = Some((0, 100));
-        let ceilings = crate::kani::identity::ProofCeilings {
-            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
-            wall_clock: std::time::Duration::from_secs(60),
-        };
-        let request = KaniObligationRequest {
-            ceilings,
-            items: &[],
-            subject_path: "crate::subject::check",
-            unwind: 3,
-        };
-        let rendered = render_clause(&request, &lowered).expect("the clause renders");
-        let source = &rendered.rust.contents;
-        let cover_start = source.find("kani::cover!").expect("the precondition cover");
-        let cover_end = source[cover_start..]
-            .find(';')
-            .map(|offset| cover_start + offset)
-            .expect("the cover terminator");
-        let cover = &source[cover_start..cover_end];
-        assert!(cover.contains("expected"), "{cover}");
-        assert!(
-            cover.contains("<= 100_i128"),
-            "the Add completion guard: {cover}"
+        // The synthetic checked result domain narrows Add's capacity [1, 101] to [0, 100].
+        // At amount 100 the source predicate itself is true, but the checked Add is refused.
+        let source =
+            rendered_native_precondition("amount == 100 and (amount + 1 > 100)", |lowered| {
+                let add = lowered
+                    .arithmetic
+                    .iter_mut()
+                    .find(|probe| probe.operation == "Add")
+                    .expect("the generated precondition has an Add probe");
+                add.semantic_domain = Some((0, 100));
+            });
+        assert!(!source.contains("let expected ="), "{source}");
+        let cover = rendered_cover_expression(&source);
+        assert_eq!(
+            evaluate_rendered(&cover, 100),
+            Ok(Evaluated::Boolean(false)),
+            "the complete rendered cover rejects the refused Add"
         );
-        assert!(cover.contains("i128 :: from (amount)"), "{cover}");
 
-        let mut omitted_guard = lowered;
-        omitted_guard.arithmetic.clear();
-        let mutant = render_clause(&request, &omitted_guard).expect("the mutant also renders");
-        let mutant_source = &mutant.rust.contents;
-        let mutant_start = mutant_source
-            .find("kani::cover!")
-            .expect("the mutant cover");
-        let mutant_end = mutant_source[mutant_start..]
-            .find(';')
-            .map(|offset| mutant_start + offset)
-            .expect("the mutant cover terminator");
-        let mutant_cover = &mutant_source[mutant_start..mutant_end];
-        assert!(!mutant_cover.contains("<= 100_i128"), "{mutant_cover}");
+        let omitted =
+            rendered_native_precondition("amount == 100 and (amount + 1 > 100)", |lowered| {
+                lowered.arithmetic.clear()
+            });
+        let mutant_cover = rendered_cover_expression(&omitted);
+        assert_eq!(
+            evaluate_rendered(&mutant_cover, 100),
+            Ok(Evaluated::Boolean(true)),
+            "without the completion guard, the wide predicate is true"
+        );
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn rendered_cover_short_circuits_before_downstream_i128_overflow() {
+        let near_upper = i128::MAX - 100;
+        let source =
+            rendered_native_precondition("amount == 100 and (amount + 1 > 100)", |lowered| {
+                let first_add = lowered
+                    .arithmetic
+                    .iter_mut()
+                    .find(|probe| probe.operation == "Add")
+                    .expect("the generated precondition has an Add probe");
+                first_add.semantic_domain = Some((0, 100));
+                let first_expected = first_add.expected.clone();
+                let downstream_expected = format!("({first_expected} + {near_upper}_i128)");
+                lowered.arithmetic.push(ArithmeticProbe {
+                    operation_identity: "filament.op.integer.add".to_owned(),
+                    operation: "Add",
+                    expected: downstream_expected.clone(),
+                    operand_bounds: vec![(1, 100), (near_upper, near_upper)],
+                    semantic_domain: Some((i128::MAX - 99, i128::MAX)),
+                    guard: "true".to_owned(),
+                });
+                lowered.native_expectation = Some(format!(
+                    "((i128::from(amount) == 100_i128) && ({downstream_expected} > 0_i128))"
+                ));
+            });
+        assert!(!source.contains("let expected ="), "{source}");
+        let cover = rendered_cover_expression(&source);
+        assert_eq!(
+            evaluate_rendered(&cover, 100),
+            Ok(Evaluated::Boolean(false)),
+            "the first Add's false completion guard prevents evaluating the downstream Add"
+        );
+
+        let unguarded =
+            rendered_native_precondition("amount == 100 and (amount + 1 > 100)", |lowered| {
+                let first_add = lowered
+                    .arithmetic
+                    .iter_mut()
+                    .find(|probe| probe.operation == "Add")
+                    .expect("the generated precondition has an Add probe");
+                first_add.semantic_domain = Some((0, 100));
+                let first_expected = first_add.expected.clone();
+                let downstream_expected = format!("({first_expected} + {near_upper}_i128)");
+                lowered.arithmetic.clear();
+                lowered.native_expectation = Some(format!(
+                    "((i128::from(amount) == 100_i128) && ({downstream_expected} > 0_i128))"
+                ));
+            });
+        let unguarded_cover = rendered_cover_expression(&unguarded);
+        assert_eq!(
+            evaluate_rendered(&unguarded_cover, 100),
+            Err("addition overflowed i128"),
+            "the guard-omitted mutant exposes eager evaluation of the raw 101 intermediate"
+        );
     }
 
     #[trace("FR-038-AC-4", "TC-025")]
@@ -4111,7 +4313,7 @@ mod postcondition_signature_tests {
 
 #[cfg(test)]
 mod native_probe_tests {
-    use super::{escape_message_label, native_term, NativeBinding, NativeTerm};
+    use super::{NativeBinding, NativeTerm, escape_message_label, native_term};
     use crate::core::ir::clause::ClauseTerm;
     use ix_trace_rs::trace;
 
@@ -4191,8 +4393,8 @@ mod native_probe_tests {
 #[cfg(test)]
 mod state_postcondition_shape_tests {
     use super::{
-        record_state_input, state_parameters, state_reads, MachineScalar, ResultParameter,
-        ResultPostcondition, StateFieldDomains, StateParameter,
+        MachineScalar, ResultParameter, ResultPostcondition, StateFieldDomains, StateParameter,
+        record_state_input, state_parameters, state_reads,
     };
     use crate::core::ir::clause::{ClauseInput, ClauseInputSide, ClauseLeaf};
     use filament_contract_model::CheckedNodeId;
