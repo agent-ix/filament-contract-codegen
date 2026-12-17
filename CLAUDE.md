@@ -31,8 +31,12 @@ The runner starts Kani inside a host-enforced memory group with the smaller of t
 and the product-wide 16 GiB maximum, and stops the whole group at either its memory or wall-clock
 ceiling. It records the maximum process-group RSS sample as evidence; sampling does not enforce the
 limit. It refuses before launch if the host cannot enforce the ceiling and terminate the whole group.
-There is no namespace, bubblewrap or pidfd requirement. A structural scan
-(`tests/it/kani_run_scan.rs`) keeps those constructs out of `src/kani/run/`.
+Ordinary Kani runs retain their host filesystem and network environment. Generated proofs of
+user libraries run on Linux inside bubblewrap with network access disabled and writes limited to
+the staged proof package and its target directory; the existing cgroup launcher still wraps that
+process. User-library proofs refuse before launch when this boundary is unavailable and are not
+supported on other platforms. A structural scan (`tests/it/kani_run_scan.rs`) keeps platform and
+confinement implementation details out of `src/kani/run/`.
 
 ## Safety scaffolding
 
