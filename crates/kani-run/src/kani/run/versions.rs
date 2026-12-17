@@ -14,14 +14,14 @@ use std::{
 
 use filament_exact::Cancel;
 use filament_process_runner::version::{
-    confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
-    VersionCheckError, VersionProbePoint, VersionSelection,
+    ToolVersion, ToolVersionSet, VersionCheckError, VersionProbePoint, VersionSelection,
+    confirm_selected_version, select_supported_version,
 };
 use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::{
-    launch::{run_bounded_launcher, BoundedLaunch, LaunchOutcome},
+    launch::{BoundedLaunch, LaunchOutcome, run_bounded_launcher},
     memory::MemoryObservation,
     tool::KaniInstallation,
 };
@@ -68,7 +68,7 @@ pub enum KaniVersionCheckFailure {
     /// The version process timed out, was cancelled or stopped under a typed launch limit.
     Stopped {
         point: VersionProbePoint,
-        launch: BoundedLaunch,
+        stop: VersionProbeStop,
     },
     /// The observations were malformed, unsupported or unequal.
     Unavailable {
@@ -79,8 +79,14 @@ pub enum KaniVersionCheckFailure {
     },
 }
 
+/// The bounded stop from a version request, with proof-launch identity deliberately excluded.
+pub struct VersionProbeStop {
+    pub launch: BoundedLaunch,
+    pub started: bool,
+}
+
 enum KaniVersionProbeFailure {
-    Stopped(BoundedLaunch),
+    Stopped(VersionProbeStop),
     Unavailable(String),
 }
 
@@ -177,20 +183,26 @@ fn probe_version(
     probe_budget: Duration,
 ) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
     if let Some(source) = cancel.cause() {
-        return Err(KaniVersionProbeFailure::Stopped(BoundedLaunch {
-            launcher: None,
-            outcome: LaunchOutcome::Cancelled { source },
-            memory: MemoryObservation::default(),
-            memory_stop: None,
+        return Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
+            started: false,
+            launch: BoundedLaunch {
+                launcher: None,
+                outcome: LaunchOutcome::Cancelled { source },
+                memory: MemoryObservation::default(),
+                memory_stop: None,
+            },
         }));
     }
     let remaining = deadline.map(|until| until.saturating_duration_since(Instant::now()));
     if remaining.is_some_and(|duration| duration.is_zero()) {
-        return Err(KaniVersionProbeFailure::Stopped(BoundedLaunch {
-            launcher: None,
-            outcome: LaunchOutcome::TimedOut,
-            memory: MemoryObservation::default(),
-            memory_stop: None,
+        return Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
+            started: false,
+            launch: BoundedLaunch {
+                launcher: None,
+                outcome: LaunchOutcome::TimedOut,
+                memory: MemoryObservation::default(),
+                memory_stop: None,
+            },
         }));
     }
     let caller_deadline_limited = remaining.is_some_and(|duration| duration <= probe_budget);
@@ -232,9 +244,17 @@ fn probe_version(
             "version probe exited unsuccessfully ({exit_code:?}): {}",
             streams.merged_text()
         ))),
-        LaunchOutcome::Cancelled { .. } => Err(KaniVersionProbeFailure::Stopped(launch)),
+        LaunchOutcome::Cancelled { .. } => {
+            Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
+                started: launch.launcher.is_some(),
+                launch,
+            }))
+        }
         LaunchOutcome::TimedOut if caller_deadline_limited => {
-            Err(KaniVersionProbeFailure::Stopped(launch))
+            Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
+                started: launch.launcher.is_some(),
+                launch,
+            }))
         }
         LaunchOutcome::TimedOut => Err(KaniVersionProbeFailure::Unavailable(format!(
             "version probe exceeded its {budget:?} probe limit"
@@ -256,9 +276,10 @@ fn map_check_error(
     let expected = supported_versions();
     match error {
         VersionCheckError::Probe { point, source } => match source {
-            KaniVersionProbeFailure::Stopped(launch) => {
-                KaniVersionCheckFailure::Stopped { point, launch }
-            }
+            KaniVersionProbeFailure::Stopped(launch) => KaniVersionCheckFailure::Stopped {
+                point,
+                stop: launch,
+            },
             KaniVersionProbeFailure::Unavailable(cause) => KaniVersionCheckFailure::Unavailable {
                 point: Some(point),
                 expected,
@@ -353,7 +374,7 @@ mod tests {
     fn the_real_launcher_output_parses_and_noise_does_not() {
         assert_eq!(
             KaniToolVersions::parse(
-                "Kani Rust Verifier 1.2.3-test (cargo plugin)\nCBMC 4.5.6-test\n"
+                "Kani Rust Verifier 1.2.3-test (cargo plugin)\nCBMC 4.5.6-test (cbmc-4.5.6-test)\n"
             ),
             KaniToolVersions::Reported {
                 kani: "1.2.3-test".into(),

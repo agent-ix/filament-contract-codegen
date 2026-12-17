@@ -880,7 +880,11 @@ fn start(
             )
         })? {
             Ok(result) => Ok(result),
-            Err(launch) => Ok((launch, applied, not_probed_versions())),
+            Err(stop) => Ok((
+                stop.launch,
+                applied,
+                if stop.started { probe_failed_versions() } else { not_probed_versions() },
+            )),
         };
     }
     Ok((timed_out_before_launch(), applied, not_probed_versions()))
@@ -947,7 +951,11 @@ fn launch_with_policy(
         },
     )? {
         Ok((launch, versions)) => (launch, versions),
-        Err(launch) => return Ok((launch, applied, probe_failed_versions())),
+        Err(stop) => return Ok((
+            stop.launch,
+            applied,
+            if stop.started { probe_failed_versions() } else { not_probed_versions() },
+        )),
     };
     Ok((launch, applied, versions))
 }
@@ -959,11 +967,11 @@ fn admit_version_then<T>(
     cancel: &Cancel,
     deadline: Option<Instant>,
     launch: impl FnOnce(&KaniToolVersions) -> Result<T, KaniExecutionRefusal>,
-) -> Result<Result<(T, KaniToolVersions), BoundedLaunch>, KaniExecutionRefusal> {
+) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal> {
     match confirm_version(selection, installation, cancel, deadline) {
         Ok(versions) => launch(&versions).map(|launched| Ok((launched, versions))),
-        Err(KaniVersionCheckFailure::Stopped { launch, .. }) => {
-            Ok(Err(probe_stop_without_proof_identity(launch)))
+        Err(KaniVersionCheckFailure::Stopped { stop, .. }) => {
+            Ok(Err(probe_stop_without_proof_identity(stop)))
         }
         Err(KaniVersionCheckFailure::Unavailable {
             point,
@@ -1004,11 +1012,11 @@ fn launch_after_selection<T>(
     launch: impl FnOnce(
         filament_process_runner::version::VersionSelection,
     ) -> Result<T, KaniExecutionRefusal>,
-) -> Result<Result<T, BoundedLaunch>, KaniExecutionRefusal> {
+) -> Result<Result<T, super::versions::VersionProbeStop>, KaniExecutionRefusal> {
     match selection {
         Ok(selection) => launch(selection).map(Ok),
-        Err(KaniVersionCheckFailure::Stopped { launch, .. }) => {
-            Ok(Err(probe_stop_without_proof_identity(launch)))
+        Err(KaniVersionCheckFailure::Stopped { stop, .. }) => {
+            Ok(Err(probe_stop_without_proof_identity(stop)))
         }
         Err(failure) => Err(version_check_refusal(failure)),
     }
@@ -1026,9 +1034,11 @@ fn probe_failed_versions() -> KaniToolVersions {
     }
 }
 
-fn probe_stop_without_proof_identity(mut launch: BoundedLaunch) -> BoundedLaunch {
-    launch.launcher = None;
-    launch
+fn probe_stop_without_proof_identity(
+    mut stop: super::versions::VersionProbeStop,
+) -> super::versions::VersionProbeStop {
+    stop.launch.launcher = None;
+    stop
 }
 
 fn cancelled_before_launch(source: filament_exact::CancelCause) -> BoundedLaunch {
@@ -2738,7 +2748,8 @@ mod tests {
         let Err(stopped) = result else {
             panic!("selection deadline must prevent the final check and proof launch");
         };
-        assert!(matches!(stopped.outcome, LaunchOutcome::TimedOut));
+        assert!(stopped.started);
+        assert!(matches!(stopped.launch.outcome, LaunchOutcome::TimedOut));
         assert!(!later_launch_started);
         assert_eq!(
             fs::read_to_string(version_calls).unwrap().lines().count(),
@@ -2759,9 +2770,9 @@ mod tests {
     )]
     #[test]
     fn stopped_version_probes_do_not_trigger_single_or_batch_proof_observers() {
-        let single = StandIn::scaffold("version-stop-single-observer");
+        let mut single = StandIn::scaffold("version-stop-single-observer");
         let single_proof_marker = single.directory.join("proof-calls");
-        single.install(&format!(
+        write_launcher(&single.installation.launcher, &format!(
             "if [ \"$1\" = --version ]; then printf VERSION >> '{version_calls}'; sleep 5; {TEST_VERSION_OUTPUT}; fi\nprintf PROOF >> '{proof_marker}'\n{VERIFY_EVERY_HARNESS}",
             version_calls = single.directory.join("version-calls").display(),
             proof_marker = single_proof_marker.display(),
@@ -2772,9 +2783,9 @@ mod tests {
             .clone()
             .with_launch_observer(single_observer.clone());
         let mut single_harness = member("a", "check", 4);
-        single_harness.identity.ceilings.wall_clock = Duration::from_secs(1);
+        single_harness.identity.ceilings.wall_clock = Duration::from_millis(250);
         let single_result =
-            execute_kani_obligation(&single.request(&single_harness, Duration::from_secs(1)))
+            execute_kani_obligation(&single.request(&single_harness, Duration::from_millis(250)))
                 .expect("caller deadline is retained as bounded run evidence");
         assert!(matches!(
             single_result.outcome,
@@ -2793,9 +2804,9 @@ mod tests {
             1
         );
 
-        let batch = StandIn::scaffold("version-stop-batch-observer");
+        let mut batch = StandIn::scaffold("version-stop-batch-observer");
         let batch_proof_marker = batch.directory.join("proof-calls");
-        batch.install(&format!(
+        write_launcher(&batch.installation.launcher, &format!(
             "if [ \"$1\" = --version ]; then printf VERSION >> '{version_calls}'; sleep 5; {TEST_VERSION_OUTPUT}; fi\nprintf PROOF >> '{proof_marker}'\n{VERIFY_EVERY_HARNESS}",
             version_calls = batch.directory.join("version-calls").display(),
             proof_marker = batch_proof_marker.display(),
@@ -2807,23 +2818,15 @@ mod tests {
             .with_launch_observer(batch_observer.clone());
         let mut batch_harnesses = [member("a", "one", 4), member("a", "two", 4)];
         for harness in &mut batch_harnesses {
-            harness.identity.ceilings.wall_clock = Duration::from_secs(1);
+            harness.identity.ceilings.wall_clock = Duration::from_millis(250);
         }
         let groups = batch
-            .batch(&batch_harnesses, Duration::from_secs(1))
+            .batch(&batch_harnesses, Duration::from_millis(250))
             .expect("caller deadline is retained as a bounded group outcome");
-        assert!(groups
-            .iter()
-            .all(|group| group.evidence.as_ref().is_ok_and(|evidence| {
-                evidence.iter().all(|item| {
-                    matches!(
-                        item.outcome,
-                        KaniRunOutcome::Inconclusive {
-                            reason: KaniInconclusiveReason::TimedOut
-                        }
-                    ) && item.tool_versions == probe_failed_versions()
-                })
-            })));
+        assert!(groups.iter().all(|group| matches!(
+            group.evidence,
+            Err(KaniExecutionRefusal::BatchTimedOut { .. })
+        )));
         assert_eq!(batch_observer.0.load(Ordering::Relaxed), 0);
         assert!(!batch_proof_marker.exists());
         assert_eq!(
@@ -3648,7 +3651,7 @@ pub mod batch_tests {
 
     /// What a launcher stand-in does before anything else: it records that it ran and what it was
     /// given, and finds the report path (its last argument) and the harnesses it was asked for.
-    const PROLOGUE: &str = r#"if [ "$1" = --version ]; then
+    pub(super) const PROLOGUE: &str = r#"if [ "$1" = --version ]; then
   if [ -e "$VERSION_CALLS" ]; then
     observed_kani="${POLICY_KANI_SECOND:-$POLICY_KANI}"
     observed_cbmc="${POLICY_CBMC_SECOND:-$POLICY_CBMC}"
@@ -3922,13 +3925,6 @@ exit 0
             calls
         }
 
-        /// How many times the stand-in was asked for its version.
-        pub(super) fn probes(&self) -> usize {
-            self.all_calls()
-                .iter()
-                .filter(|call| Self::is_probe(call))
-                .count()
-        }
     }
 
     impl Drop for StandIn {
@@ -4497,7 +4493,7 @@ exec sleep 45
     }
 
     /// The public pre-spawn path retains the caller's source and starts no backend.
-    #[trace("FR-040-AC-1", "FR-040-AC-6", "FR-040-AC-7")]
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-040-AC-1", "FR-040-AC-6", "FR-040-AC-7", "FR-331-AC-93", "TC-039")]
     #[test]
     fn cancellation_before_spawn_has_no_backend_or_report() {
         for (cause, source) in [
@@ -4520,6 +4516,12 @@ exec sleep 45
                 assert!(evidence.checks.is_empty());
                 assert_eq!(evidence.success_checks, 0);
                 assert_eq!(evidence.exit_code, None);
+                assert_eq!(
+                    evidence.tool_versions,
+                    KaniToolVersions::Unreported {
+                        reason: super::super::versions::KaniToolVersionsAbsence::NotProbed
+                    }
+                );
                 assert!(stand_in.calls().is_empty());
                 let (ir, terminal) = evidence.cancellation_terminal_value().unwrap().unwrap();
                 assert_eq!(ir.kind(), KaniOutcomeKind::Cancelled { source });
