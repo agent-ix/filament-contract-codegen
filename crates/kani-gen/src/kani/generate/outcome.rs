@@ -620,6 +620,9 @@ pub enum UnsupportedObligation {
     V2ClauseOperatorNotSupported {
         /// Selected clause node.
         node_id: CheckedNodeId,
+        /// Exact owning node of the first unsupported operator when the checked walk retains it.
+        /// This can belong to an admitted dependency package for an expanded function call.
+        operator_node_id: Option<CheckedNodeId>,
         /// Exact checked operator identity found in the clause body.
         operation_identity: String,
     },

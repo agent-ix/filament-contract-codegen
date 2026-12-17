@@ -1056,6 +1056,7 @@ fn checked_node<'a>(
 
 struct Reader<'a, 'view> {
     package: &'a CheckedPackageV2,
+    package_identity: String,
     nodes: &'view ClauseGraphView<'a>,
     self_id: Option<CheckedNodeId>,
     result_id: Option<CheckedNodeId>,
@@ -1082,7 +1083,7 @@ impl Reader<'_, '_> {
         match value {
             CheckedTerm::Reference { target } => {
                 let id = target.clone();
-                let visit_key = (self.package.name().to_owned(), id.clone());
+                let visit_key = (self.package_identity.clone(), id.clone());
                 if !self.visiting.insert(visit_key.clone()) {
                     return None;
                 }
@@ -1234,7 +1235,7 @@ impl Reader<'_, '_> {
                         let (function_package, function_package_id, function_node_id) = match callee
                         {
                             CheckedTerm::Reference { target } => {
-                                (self.package, self.package.name().to_owned(), target)
+                                (self.package, self.package_identity.clone(), target)
                             }
                             CheckedTerm::DependencyReference { package, node } => {
                                 let dependency = self.nodes.dependency(self.package, package)?;
@@ -1271,8 +1272,9 @@ impl Reader<'_, '_> {
                             .ok()?
                             .callable()?
                             .clone();
-                        let body = read_value_clause_in(
+                        let body = read_value_clause_in_identity(
                             &callable.body,
+                            &function_package_id,
                             function_package,
                             self.nodes,
                             &callable.parameters,
@@ -1739,6 +1741,7 @@ pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<Cl
         .collect::<Option<_>>()?;
     read_condition(
         package,
+        package.name(),
         nodes,
         condition,
         Some(self_id),
@@ -1764,11 +1767,23 @@ pub fn read_value_clause_in(
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
 ) -> Option<ClauseCondition> {
+    read_value_clause_in_identity(root, package.name(), package, nodes, parameters)
+}
+
+/// Read a Boolean body with the exact lock identity by which its package was selected.
+fn read_value_clause_in_identity(
+    root: &CheckedNodeId,
+    package_identity: &str,
+    package: &CheckedPackageV2,
+    nodes: &ClauseGraphView<'_>,
+    parameters: &[CheckedNodeId],
+) -> Option<ClauseCondition> {
     let condition = CheckedTerm::Reference {
         target: root.clone(),
     };
     read_condition(
         package,
+        package_identity,
         nodes,
         &condition,
         None,
@@ -1779,6 +1794,7 @@ pub fn read_value_clause_in(
 
 fn read_condition(
     package: &CheckedPackageV2,
+    package_identity: &str,
     nodes: &ClauseGraphView<'_>,
     condition: &CheckedTerm,
     self_id: Option<CheckedNodeId>,
@@ -1787,6 +1803,7 @@ fn read_condition(
 ) -> Option<ClauseCondition> {
     let mut reader = Reader {
         package,
+        package_identity: package_identity.to_owned(),
         nodes,
         self_id,
         result_id,

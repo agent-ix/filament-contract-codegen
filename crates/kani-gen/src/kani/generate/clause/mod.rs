@@ -355,9 +355,13 @@ fn lower_with_census<'a>(
         node_id: clause.clone(),
     };
     match unsupported_checked_clause_operator(view, clause) {
-        Some(ClauseRefusal::Operator(operation_identity)) => {
+        Some(ClauseRefusal::Operator {
+            operation_identity,
+            node: operator_node_id,
+        }) => {
             return Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
                 node_id: clause.clone(),
+                operator_node_id,
                 operation_identity,
             }
             .into());
@@ -408,6 +412,7 @@ fn lower_with_census<'a>(
     if let Some(operation_identity) = unsupported_clause_operator(&condition.term) {
         return Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
             node_id: clause.clone(),
+            operator_node_id: None,
             operation_identity: operation_identity.to_owned(),
         }
         .into());
@@ -1471,7 +1476,10 @@ fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
 
 /// The first refusal the depth-first, left-to-right walk of a clause body meets.
 enum ClauseRefusal {
-    Operator(String),
+    Operator {
+        operation_identity: String,
+        node: Option<CheckedNodeId>,
+    },
     RequiresBound(CheckedNodeId),
     Control {
         reason: V2ClauseControlReason,
@@ -1686,7 +1694,7 @@ fn option_tuple_projection(
     option_payload_in(package, view, &option_node.semantic_type) == Some(declaration)
 }
 
-#[implements("FR-015-AC-181", "FR-015-AC-183")]
+#[implements("FR-015-AC-186", "FR-015-AC-183")]
 fn unsupported_condition_operator<'a>(
     view: &ClauseGraphView<'a>,
     condition: &'a CheckedTerm,
@@ -1696,6 +1704,7 @@ fn unsupported_condition_operator<'a>(
 ) -> Option<ClauseRefusal> {
     struct Pending<'a> {
         package: &'a CheckedPackageV2,
+        package_identity: String,
         term: &'a CheckedTerm,
         node: Option<CheckedNodeId>,
         parameters: Vec<CheckedNodeId>,
@@ -1704,6 +1713,7 @@ fn unsupported_condition_operator<'a>(
     }
     let mut terms = vec![Pending {
         package: view.package(),
+        package_identity: view.package().name().to_owned(),
         term: condition,
         node: node.cloned(),
         parameters: parameters.to_vec(),
@@ -1720,11 +1730,13 @@ fn unsupported_condition_operator<'a>(
         let mut push_term = |term: &'a CheckedTerm,
                              node: Option<CheckedNodeId>,
                              package: &'a CheckedPackageV2,
+                             package_identity: &str,
                              parameters: &[CheckedNodeId],
                              value_clause: bool,
                              functions: &[(String, CheckedNodeId)]| {
             terms.push(Pending {
                 package,
+                package_identity: package_identity.to_owned(),
                 term,
                 node,
                 parameters: parameters.to_vec(),
@@ -1734,7 +1746,7 @@ fn unsupported_condition_operator<'a>(
         };
         match current.term {
             CheckedTerm::Reference { target } => {
-                let visit_key = (current.package.name().to_owned(), target.clone());
+                let visit_key = (current.package_identity.clone(), target.clone());
                 if visited.insert(visit_key) {
                     if !current.value_clause && current.parameters.contains(target) {
                         let ty = &view.node(target)?.semantic_type;
@@ -1746,6 +1758,7 @@ fn unsupported_condition_operator<'a>(
                         current.package.term(target)?,
                         Some(target.clone()),
                         current.package,
+                        &current.package_identity,
                         &current.parameters,
                         current.value_clause,
                         &current.functions,
@@ -1803,6 +1816,7 @@ fn unsupported_condition_operator<'a>(
                                 argument,
                                 None,
                                 current.package,
+                                &current.package_identity,
                                 &current.parameters,
                                 current.value_clause,
                                 &current.functions,
@@ -1819,6 +1833,7 @@ fn unsupported_condition_operator<'a>(
                             term,
                             None,
                             current.package,
+                            &current.package_identity,
                             &current.parameters,
                             current.value_clause,
                             &current.functions,
@@ -1846,7 +1861,12 @@ fn unsupported_condition_operator<'a>(
                     }
                 }
                 if identity == "filament.op.function.call" {
-                    let target = match resolve_function_target(view, current.package, arguments) {
+                    let target = match resolve_function_target(
+                        view,
+                        current.package,
+                        &current.package_identity,
+                        arguments,
+                    ) {
                         Ok(target) => target,
                         Err((function_name, reason)) => {
                             return Some(ClauseRefusal::Function {
@@ -1862,26 +1882,30 @@ fn unsupported_condition_operator<'a>(
                             reason: V2ClauseFunctionRefusalReason::Recursive,
                         });
                     }
+                    let mut functions = current.functions.clone();
+                    functions.push(function_identity);
+                    // The worklist is LIFO. Push the body first so each call-site argument is
+                    // visited, left to right, before entering the callee body.
+                    push_term(
+                        target.package.term(&target.body)?,
+                        Some(target.body),
+                        target.package,
+                        &target.package_id,
+                        &target.parameters,
+                        true,
+                        &functions,
+                    );
                     for argument in arguments.iter().skip(1).rev() {
                         push_term(
                             argument,
                             None,
                             current.package,
+                            &current.package_identity,
                             &current.parameters,
                             current.value_clause,
                             &current.functions,
                         );
                     }
-                    let mut functions = current.functions;
-                    functions.push(function_identity);
-                    push_term(
-                        target.package.term(&target.body)?,
-                        Some(target.body),
-                        target.package,
-                        &target.parameters,
-                        true,
-                        &functions,
-                    );
                     continue;
                 }
                 if matches!(identity, CONTROL_LET | CONTROL_IF | CONTROL_CASE) {
@@ -1898,6 +1922,7 @@ fn unsupported_condition_operator<'a>(
                                     term,
                                     None,
                                     current.package,
+                                    &current.package_identity,
                                     &current.parameters,
                                     current.value_clause,
                                     &current.functions,
@@ -1918,13 +1943,17 @@ fn unsupported_condition_operator<'a>(
                     && !(current.value_clause && matches!(identity, "filament.op.integer.div"))
                     && identity != "filament.op.numeric.narrow"
                 {
-                    return Some(ClauseRefusal::Operator(identity.to_owned()));
+                    return Some(ClauseRefusal::Operator {
+                        operation_identity: identity.to_owned(),
+                        node: current.node.clone(),
+                    });
                 }
                 for argument in arguments.iter().rev() {
                     push_term(
                         argument,
                         None,
                         current.package,
+                        &current.package_identity,
                         &current.parameters,
                         current.value_clause,
                         &current.functions,
@@ -2011,7 +2040,7 @@ fn function_call_refusal(
     view: &ClauseGraphView<'_>,
     arguments: &[CheckedTerm],
 ) -> Option<ClauseRefusal> {
-    resolve_function_target(view, view.package(), arguments)
+    resolve_function_target(view, view.package(), view.package().name(), arguments)
         .err()
         .map(|refusal| ClauseRefusal::Function {
             function_name: refusal.0,
@@ -2032,6 +2061,7 @@ fn require_evaluable_function(
 fn resolve_function_target<'a>(
     view: &ClauseGraphView<'a>,
     caller: &'a CheckedPackageV2,
+    caller_package_id: &str,
     arguments: &[CheckedTerm],
 ) -> Result<FunctionTarget<'a>, (String, V2ClauseFunctionRefusalReason)> {
     let target_name = |node: &CheckedNodeId| {
@@ -2053,7 +2083,7 @@ fn resolve_function_target<'a>(
         )
     })?;
     let (package, package_id, node_id) = match callee {
-        CheckedTerm::Reference { target } => (caller, caller.name().to_owned(), target),
+        CheckedTerm::Reference { target } => (caller, caller_package_id.to_owned(), target),
         CheckedTerm::DependencyReference { package, node } => {
             let dependency = view.dependency(caller, package).ok_or_else(|| {
                 (
@@ -2134,6 +2164,7 @@ mod function_call_refusal_tests {
         ));
     }
 
+    #[ix_trace_rs::trace("FR-015-AC-186", "TC-025")]
     #[test]
     fn imported_callee_refusal_retains_its_function_name() {
         let (package, _) =
