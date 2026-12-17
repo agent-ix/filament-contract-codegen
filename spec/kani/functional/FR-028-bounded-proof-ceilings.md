@@ -181,8 +181,8 @@ other.
 - The generator shall enforce `min(identity memory ceiling, 16 GiB)` resident memory on each Kani
   process group. If measured group memory exceeds the applied ceiling, it shall stop the group and classify the run
   as `Inconclusive(MemoryExhausted)` (FR-028-AC-3, FR-028-AC-21).
-- Before starting Kani, the generator shall check that host process-group memory monitoring works;
-  otherwise it shall refuse with a typed reason and start no Kani process (FR-028-AC-21).
+- When the host cannot provide working process-group memory monitoring, the generator shall refuse
+  with a typed reason before starting Kani (FR-028-AC-21).
 - The execution evidence shall record the enforced memory ceiling and, when sampled, the process
   group's peak resident memory and source (FR-028-AC-21).
 - If the backend's report states the `out_of_memory` exit status, then the generator shall classify
