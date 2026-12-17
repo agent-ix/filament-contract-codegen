@@ -15,16 +15,17 @@ use std::{
     io::{self, Read},
     num::{NonZeroU64, NonZeroUsize},
     path::Path,
-    time::Duration,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use filament_codegen_rule_function::{ResolvedFunction, ResolvedParameter};
 use filament_codegen_user_source::{
-    create_confined_launcher, SnapshotError, UserProofBoundaryError, UserSourceSnapshot,
+    SnapshotError, UserProofBoundaryError, UserSourceSnapshot, create_confined_launcher,
 };
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun,
+    ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, run_bounded_process,
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,9 @@ use serde::{Deserialize, Serialize};
 pub const MAX_TARGET_SOURCE_BYTES: usize = 512 * 1024;
 /// Maximum result envelope read from the generated target.
 pub const MAX_RESULT_BYTES: u64 = 64 * 1024;
+
+static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const RESULT_MAGIC: &[u8; 8] = b"FSLRUN01";
 
 /// A named concrete value already selected by the generated item.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -115,6 +119,10 @@ pub struct NamedConcreteValue {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConcreteObservation {
+    /// Parent-chosen identity for this run's single result record.
+    pub run_value: String,
+    /// Trust assumption attached to every concrete observation.
+    pub trust_assumption: ReplayTrustAssumption,
     /// Fully-qualified linked receiver type.
     pub receiver_type: String,
     /// Fully-qualified linked function.
@@ -129,27 +137,57 @@ pub struct ConcreteObservation {
     pub post_state: Vec<NamedConcreteValue>,
 }
 
+/// Named assumption under which linked user code is executed.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayTrustAssumption {
+    /// The user's linked code is the subject and is run as written; the boundary protects the
+    /// machine and against mistakes, not code deliberately written to deceive the tool.
+    UserCodeRunsAsWritten,
+}
+
+impl std::fmt::Display for ReplayTrustAssumption {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::UserCodeRunsAsWritten => {
+                "user code runs as written; runtime controls protect the machine and against mistakes, not deliberate deception"
+            }
+        })
+    }
+}
+
 /// Result of one bounded user-function invocation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionRunOutcome {
     /// The function returned and the complete typed output was read.
     Completed(ConcreteObservation),
-    /// The function panicked; a matching proof prediction remains inconclusive, not refuted.
-    Panicked {
-        /// Whether the proof predicted this panic for the same concrete inputs.
-        predicted: bool,
-    },
     /// The generated process did not finish before its wall-clock ceiling.
     TimedOut,
     /// The generated process exceeded its memory ceiling.
     MemoryLimitExceeded,
     /// The process output stream exceeded its configured bound.
     OutputOverLimit,
-    /// The process ended without a trusted result envelope.
+    /// The process ended without a complete result record.
     DidNotReturn {
         /// Child exit code, when the process supplied one.
         exit_code: Option<i32>,
         /// Terminating signal, when the process supplied one.
+        signal: Option<i32>,
+    },
+    /// The process exited successfully without the one result record for this run.
+    ExitedWithoutRecord,
+    /// The result path contained a partial, malformed, or additional record.
+    InvalidRecord,
+    /// The result record belonged to an earlier run value.
+    StaleRecord,
+    /// The linked function panicked and no normal-return observation was written.
+    Panicked {
+        /// Whether the proof predicted a panic for the same concrete inputs.
+        predicted: bool,
+    },
+    /// The linked function aborted rather than returning normally.
+    Aborted {
+        /// Terminating signal, when the operating system supplied one.
         signal: Option<i32>,
     },
     /// The caller cancelled the run.
@@ -185,21 +223,13 @@ pub enum FunctionRunError {
         /// Bounded build diagnostic from the isolated package.
         detail: String,
     },
-    /// The generated result envelope was missing, oversized, malformed or inconsistent.
-    #[error("generated function-run result was not a complete typed envelope")]
-    InvalidResult,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-enum WireReport {
-    Completed {
-        format: String,
-        observation: ConcreteObservation,
-    },
-    Panicked {
-        format: String,
-    },
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResultRecordIssue {
+    Missing,
+    Invalid,
+    Stale,
 }
 
 /// Build and run one generated target against the exact sealed source snapshot.
@@ -210,7 +240,14 @@ enum WireReport {
 pub fn run_function(
     request: &FunctionRunRequest<'_>,
 ) -> Result<FunctionRunOutcome, FunctionRunError> {
-    let (source, expected) = render_target(request.function, request.inputs)?;
+    let run_value = next_run_value();
+    let result_relative = format!("target/.function-run-result-{run_value}.json");
+    let (source, expected) = render_target(
+        request.function,
+        request.inputs,
+        &run_value,
+        &result_relative,
+    )?;
     if !request.cargo.is_absolute() {
         return Err(refusal("cargo", "selected executable must be absolute"));
     }
@@ -267,30 +304,63 @@ pub fn run_function(
         }
     }
     request.user_source.verify()?;
-    let result_path = target.join(".function-run-result.json");
+    let result_path = target.join(format!(".function-run-result-{run_value}.json"));
+    remove_previous_record(&result_path)?;
     let executable = target.join("debug/filament-function-runner");
-    let run = bounded_process(
-        &launcher,
-        vec![
-            executable.into_os_string(),
-            result_path.clone().into_os_string(),
-        ],
-        request,
-    )?;
+    let run = bounded_process(&launcher, vec![executable.into_os_string()], request)?;
     request.user_source.verify()?;
-    if let Some(outcome) = classify_process_outcome(&run.outcome) {
+    if let Some(outcome) = classify_process_outcome(&run.outcome, request.proof_predicted_panic) {
         return Ok(outcome);
     }
-    parse_result(&result_path, &expected, request.proof_predicted_panic)
+    match parse_result(&result_path, &expected) {
+        Ok(observation) => Ok(FunctionRunOutcome::Completed(observation)),
+        Err(ResultRecordIssue::Missing) => Ok(FunctionRunOutcome::ExitedWithoutRecord),
+        Err(ResultRecordIssue::Invalid) => Ok(FunctionRunOutcome::InvalidRecord),
+        Err(ResultRecordIssue::Stale) => Ok(FunctionRunOutcome::StaleRecord),
+    }
 }
 
-fn classify_process_outcome(outcome: &ProcessOutcome) -> Option<FunctionRunOutcome> {
+fn next_run_value() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{timestamp}-{sequence}", std::process::id())
+}
+
+fn remove_previous_record(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn classify_process_outcome(
+    outcome: &ProcessOutcome,
+    proof_predicted_panic: bool,
+) -> Option<FunctionRunOutcome> {
     match outcome {
         ProcessOutcome::Completed { success: true, .. } => None,
         ProcessOutcome::TimedOut => Some(FunctionRunOutcome::TimedOut),
         ProcessOutcome::MemoryLimitExceeded => Some(FunctionRunOutcome::MemoryLimitExceeded),
         ProcessOutcome::OutputOverLimit { .. } => Some(FunctionRunOutcome::OutputOverLimit),
         ProcessOutcome::Cancelled { .. } => Some(FunctionRunOutcome::Cancelled),
+        ProcessOutcome::Completed {
+            exit_code: Some(101),
+            signal: None,
+            ..
+        } => Some(FunctionRunOutcome::Panicked {
+            predicted: proof_predicted_panic,
+        }),
+        ProcessOutcome::Completed {
+            exit_code,
+            signal: Some(signal),
+            ..
+        } if *signal == 6 => Some(FunctionRunOutcome::Aborted {
+            signal: Some(*signal),
+        }),
         ProcessOutcome::Completed {
             exit_code, signal, ..
         } => Some(FunctionRunOutcome::DidNotReturn {
@@ -341,7 +411,7 @@ fn prepare_package(proof: &Path, user: &UserSourceSnapshot, source: &str) -> io:
     let user_path = toml_string(&format!("../{peer}"));
     let package_name = toml_string(user.package_name());
     let manifest = format!(
-        "[package]\nname = 'filament-function-runner'\nversion = '0.0.0'\nedition = {}\npublish = false\n[workspace]\n[dependencies]\nreplay_user_crate = {{ package = {package_name}, path = {user_path} }}\nserde_json = '=1.0.151'\n",
+        "[package]\nname = 'filament-function-runner'\nversion = '0.0.0'\nedition = {}\npublish = false\n[workspace]\n[dependencies]\nreplay_user_crate = {{ package = {package_name}, path = {user_path} }}\n",
         toml_string(user.edition())
     );
     fs::write(proof.join("Cargo.toml"), manifest)?;
@@ -358,6 +428,7 @@ fn toml_string(value: &str) -> String {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Expected {
+    run_value: String,
     receiver_type: String,
     function: String,
     pre_state: Vec<(String, String)>,
@@ -369,6 +440,8 @@ struct Expected {
 fn render_target(
     function: &ResolvedFunction,
     inputs: &[NamedInput],
+    run_value: &str,
+    result_relative: &str,
 ) -> Result<(String, Expected), FunctionRunError> {
     if function.fields.len() != function.receiver_field_count {
         return Err(refusal(
@@ -429,11 +502,15 @@ fn render_target(
         ));
     }
 
-    let mut source = String::from(
-        "use std::{fs::OpenOptions, io::Write, panic::{catch_unwind, AssertUnwindSafe}};\n\
-         fn main() {\nlet result_path = std::env::args_os().nth(1).expect(\"result path\");\n",
-    );
+    let mut source = String::from("use std::{fs::OpenOptions, io::Write};\nfn main() {\n");
+    writeln!(
+        source,
+        "let result_path = {} ;",
+        json_string(result_relative)
+    )
+    .ok();
     let mut expected = Expected {
+        run_value: run_value.to_owned(),
         receiver_type: receiver.clone(),
         function: function_path.clone(),
         pre_state: Vec::new(),
@@ -471,18 +548,6 @@ fn render_target(
         "let mut receiver: ::replay_user_crate::{receiver} = ::replay_user_crate::{receiver} {{ {initializer} }};"
     )
     .ok();
-    for (index, field) in function.fields.iter().enumerate() {
-        writeln!(
-            source,
-            "let before_{index} = {};",
-            value_expression(
-                &field.model_name,
-                &field.rust_type,
-                &format!("field_{index}")
-            )
-        )
-        .ok();
-    }
     let mut parameters: Vec<&ResolvedParameter> = function.parameters.iter().collect();
     parameters.sort_by_key(|parameter| parameter.rust_position);
     for (index, parameter) in parameters.iter().enumerate() {
@@ -509,52 +574,76 @@ fn render_target(
         .map(|index| format!("parameter_{index}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let args_json = parameters
-        .iter()
-        .enumerate()
-        .map(|(index, parameter)| {
-            value_expression(
+    let comma = if arguments.is_empty() { "" } else { ", " };
+    let call = format!("::replay_user_crate::{function_path}(&mut receiver{comma}{arguments})");
+    writeln!(source, "let result = {call};").ok();
+    source.push_str(
+        "let mut record = Vec::new();\nrecord.extend_from_slice(b\"FSLRUN01\");\nrecord.push(1);\n",
+    );
+    writeln!(
+        source,
+        "put_bytes(&mut record, {}.as_bytes());",
+        json_string(run_value)
+    )
+    .ok();
+    source.push_str("record.push(1);\n");
+    writeln!(
+        source,
+        "put_bytes(&mut record, {}.as_bytes());",
+        json_string(&receiver)
+    )
+    .ok();
+    writeln!(
+        source,
+        "put_bytes(&mut record, {}.as_bytes());",
+        json_string(&function_path)
+    )
+    .ok();
+    writeln!(source, "put_count(&mut record, {});", function.fields.len()).ok();
+    for (index, field) in function.fields.iter().enumerate() {
+        writeln!(
+            source,
+            "{}",
+            record_value_expression(
+                &field.model_name,
+                &field.rust_type,
+                &format!("field_{index}"),
+            )
+        )
+        .ok();
+    }
+    writeln!(source, "put_count(&mut record, {});", parameters.len()).ok();
+    for (index, parameter) in parameters.iter().enumerate() {
+        writeln!(
+            source,
+            "{}",
+            record_value_expression(
                 &parameter.model_name,
                 &parameter.rust_type,
                 &format!("parameter_{index}"),
             )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let before_json = (0..function.fields.len())
-        .map(|index| format!("before_{index}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    writeln!(
-        source,
-        "let before = serde_json::json!({{\"pre_state\":[{before_json}],\"arguments\":[{args_json}]}});"
-    )
-    .ok();
-    let comma = if arguments.is_empty() { "" } else { ", " };
-    let call = format!("::replay_user_crate::{function_path}(&mut receiver{comma}{arguments})");
-    let post_json = function
-        .fields
-        .iter()
-        .map(|field| {
-            let rust_field = rust_ident(&field.rust_name).unwrap_or_default();
-            value_expression(
+        )
+        .ok();
+    }
+    source.push_str(&record_result_expression(function.return_type.as_deref()));
+    writeln!(source, "put_count(&mut record, {});", function.fields.len()).ok();
+    for field in &function.fields {
+        let rust_field = rust_ident(&field.rust_name)
+            .ok_or_else(|| refusal(&field.model_name, "resolved field name is invalid"))?;
+        writeln!(
+            source,
+            "{}",
+            record_value_expression(
                 &field.model_name,
                 &field.rust_type,
                 &format!("receiver.{rust_field}"),
             )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let result_json = result_expression(function.return_type.as_deref());
-    writeln!(
-        source,
-        "let outcome = catch_unwind(AssertUnwindSafe(|| {call}));\nlet report = match outcome {{\nErr(_) => serde_json::json!({{\"format\":\"filament.function-run/v1\",\"status\":\"panicked\"}}),\nOk(result) => {{ let post_state = serde_json::json!([{post_json}]); let result = {result_json}; serde_json::json!({{\"format\":\"filament.function-run/v1\",\"status\":\"completed\",\"observation\":{{\"receiver_type\":{},\"function\":{},\"pre_state\":before[\"pre_state\"].clone(),\"arguments\":before[\"arguments\"].clone(),\"result\":result,\"post_state\":post_state}}}}) }}\n}};\nlet mut output = OpenOptions::new().write(true).create_new(true).open(result_path).expect(\"new result file\");\nlet bytes = serde_json::to_vec(&report).expect(\"serializable result\");\noutput.write_all(&bytes).expect(\"result write\");\n}}",
-        json_string(&receiver),
-        json_string(&function_path)
-    )
-    .ok();
+        )
+        .ok();
+    }
+    source.push_str("if record.len() > 65536 { panic!(\"function result record exceeds bound\"); }\nlet mut output = OpenOptions::new().write(true).create_new(true).open(result_path).expect(\"single new result record\");\noutput.write_all(&record).expect(\"single result write\");\n}\n");
     source.push_str(
-        "\n#[derive(serde::Serialize)] #[serde(tag=\"kind\",content=\"value\",rename_all=\"snake_case\")] enum ConcreteValue { Boolean(bool), Integer(String), Unit }\n#[derive(serde::Serialize)] struct NamedValue { name: &'static str, rust_type: &'static str, value: ConcreteValue }\nfn boolean(name: &'static str, rust_type: &'static str, value: bool) -> NamedValue { NamedValue { name, rust_type, value: ConcreteValue::Boolean(value) } }\nfn integer<T: ToString>(name: &'static str, rust_type: &'static str, value: T) -> NamedValue { NamedValue { name, rust_type, value: ConcreteValue::Integer(value.to_string()) } }\n",
+        "\nfn put_count(output: &mut Vec<u8>, count: usize) { let count = u16::try_from(count).expect(\"record count bound\"); output.extend_from_slice(&count.to_be_bytes()); }\nfn put_bytes(output: &mut Vec<u8>, bytes: &[u8]) { put_count(output, bytes.len()); output.extend_from_slice(bytes); }\nfn write_record_bool(output: &mut Vec<u8>, name: &str, rust_type: &str, value: bool) { put_bytes(output, name.as_bytes()); put_bytes(output, rust_type.as_bytes()); output.push(1); output.push(u8::from(value)); }\nfn write_record_integer<T: ToString>(output: &mut Vec<u8>, name: &str, rust_type: &str, value: T) { put_bytes(output, name.as_bytes()); put_bytes(output, rust_type.as_bytes()); output.push(2); let value = value.to_string(); put_bytes(output, value.as_bytes()); }\nfn write_record_unit(output: &mut Vec<u8>, name: &str, rust_type: &str) { put_bytes(output, name.as_bytes()); put_bytes(output, rust_type.as_bytes()); output.push(3); }\n",
     );
     if source.len() > MAX_TARGET_SOURCE_BYTES {
         return Err(refusal("target", "generated source exceeds its bound"));
@@ -574,63 +663,176 @@ fn render_target(
     Ok((source, expected))
 }
 
-fn result_expression(return_type: Option<&str>) -> String {
-    match return_type {
-        None => "NamedValue { name: \"result\", rust_type: \"()\", value: ConcreteValue::Unit }".to_owned(),
-        Some("bool") => "boolean(\"result\", \"bool\", result)".to_owned(),
-        Some(ty) if signed_width(ty).is_some() => {
-            format!("integer(\"result\", {}, result)", json_string(ty))
+fn record_value_expression(name: &str, rust_type: &str, expression: &str) -> String {
+    let name = json_string(name);
+    let rust_type_literal = json_string(rust_type);
+    match rust_type {
+        "bool" => {
+            format!("write_record_bool(&mut record, {name}, {rust_type_literal}, {expression});")
         }
-        Some(_) => "NamedValue { name: \"result\", rust_type: \"unsupported\", value: ConcreteValue::Unit }".to_owned(),
+        "()" => format!("write_record_unit(&mut record, {name}, {rust_type_literal});"),
+        ty if signed_width(ty).is_some() => {
+            format!("write_record_integer(&mut record, {name}, {rust_type_literal}, {expression});")
+        }
+        _ => "unreachable!()".to_owned(),
     }
 }
 
-fn value_expression(name: &str, rust_type: &str, expression: &str) -> String {
-    let constructor = if rust_type == "bool" {
-        "boolean"
-    } else {
-        "integer"
-    };
-    format!(
-        "{constructor}({}, {}, {expression})",
-        json_string(name),
-        json_string(rust_type)
-    )
+fn record_result_expression(return_type: Option<&str>) -> String {
+    match return_type {
+        None => record_value_expression("result", "()", "result"),
+        Some(ty) => record_value_expression("result", ty, "result"),
+    }
 }
 
 fn parse_result(
     path: &Path,
     expected: &Expected,
-    predicted_panic: bool,
-) -> Result<FunctionRunOutcome, FunctionRunError> {
-    let file = fs::File::open(path).map_err(|_| FunctionRunError::InvalidResult)?;
+) -> Result<ConcreteObservation, ResultRecordIssue> {
+    let file = fs::File::open(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            ResultRecordIssue::Missing
+        } else {
+            ResultRecordIssue::Invalid
+        }
+    })?;
     let mut bytes = Vec::new();
     file.take(MAX_RESULT_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| FunctionRunError::InvalidResult)?;
+        .map_err(|_| ResultRecordIssue::Invalid)?;
     if bytes.len() as u64 > MAX_RESULT_BYTES {
-        return Err(FunctionRunError::InvalidResult);
+        return Err(ResultRecordIssue::Invalid);
     }
-    let report: WireReport =
-        serde_json::from_slice(&bytes).map_err(|_| FunctionRunError::InvalidResult)?;
-    match report {
-        WireReport::Panicked { format } if format == "filament.function-run/v1" => {
-            Ok(FunctionRunOutcome::Panicked {
-                predicted: predicted_panic,
-            })
-        }
-        WireReport::Completed {
-            format,
-            observation,
-        } if format == "filament.function-run/v1" && matches_expected(&observation, expected) => {
-            Ok(FunctionRunOutcome::Completed(observation))
-        }
-        _ => Err(FunctionRunError::InvalidResult),
+    let mut cursor = RecordCursor {
+        bytes: &bytes,
+        offset: 0,
+    };
+    if cursor.take(8)? != RESULT_MAGIC || cursor.byte()? != 1 {
+        return Err(ResultRecordIssue::Invalid);
+    }
+    let run_value = cursor.text()?;
+    let trust_assumption = match cursor.byte()? {
+        1 => ReplayTrustAssumption::UserCodeRunsAsWritten,
+        _ => return Err(ResultRecordIssue::Invalid),
+    };
+    let receiver_type = cursor.text()?;
+    let function = cursor.text()?;
+    let pre_state = cursor.values()?;
+    let arguments = cursor.values()?;
+    let result = cursor.value()?;
+    let post_state = cursor.values()?;
+    if cursor.offset != bytes.len() {
+        return Err(ResultRecordIssue::Invalid);
+    }
+    if run_value != expected.run_value {
+        return Err(ResultRecordIssue::Stale);
+    }
+    let observation = ConcreteObservation {
+        run_value,
+        trust_assumption,
+        receiver_type,
+        function,
+        pre_state,
+        arguments,
+        result,
+        post_state,
+    };
+    if matches_expected(&observation, expected) {
+        Ok(observation)
+    } else {
+        Err(ResultRecordIssue::Invalid)
+    }
+}
+
+struct RecordCursor<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl RecordCursor<'_> {
+    fn take(&mut self, length: usize) -> Result<&[u8], ResultRecordIssue> {
+        let end = self
+            .offset
+            .checked_add(length)
+            .ok_or(ResultRecordIssue::Invalid)?;
+        let value = self
+            .bytes
+            .get(self.offset..end)
+            .ok_or(ResultRecordIssue::Invalid)?;
+        self.offset = end;
+        Ok(value)
+    }
+
+    fn byte(&mut self) -> Result<u8, ResultRecordIssue> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn count(&mut self) -> Result<usize, ResultRecordIssue> {
+        let bytes: [u8; 2] = self
+            .take(2)?
+            .try_into()
+            .map_err(|_| ResultRecordIssue::Invalid)?;
+        Ok(u16::from_be_bytes(bytes) as usize)
+    }
+
+    fn text(&mut self) -> Result<String, ResultRecordIssue> {
+        let length = self.count()?;
+        String::from_utf8(self.take(length)?.to_vec()).map_err(|_| ResultRecordIssue::Invalid)
+    }
+
+    fn values(&mut self) -> Result<Vec<NamedConcreteValue>, ResultRecordIssue> {
+        let count = self.count()?;
+        (0..count).map(|_| self.value()).collect()
+    }
+
+    fn value(&mut self) -> Result<NamedConcreteValue, ResultRecordIssue> {
+        let name = self.text()?;
+        let rust_type = self.text()?;
+        let value = match self.byte()? {
+            1 => match self.byte()? {
+                0 => ConcreteValue::Boolean(false),
+                1 => ConcreteValue::Boolean(true),
+                _ => return Err(ResultRecordIssue::Invalid),
+            },
+            2 => {
+                let integer = self.text()?;
+                if !canonical_integer(&integer, &rust_type) {
+                    return Err(ResultRecordIssue::Invalid);
+                }
+                ConcreteValue::Integer(integer)
+            }
+            3 if rust_type == "()" => ConcreteValue::Unit,
+            _ => return Err(ResultRecordIssue::Invalid),
+        };
+        Ok(NamedConcreteValue {
+            name,
+            rust_type,
+            value,
+        })
+    }
+}
+
+fn canonical_integer(value: &str, rust_type: &str) -> bool {
+    let Some(width) = signed_width(rust_type) else {
+        return false;
+    };
+    let Ok(parsed) = value.parse::<i128>() else {
+        return false;
+    };
+    if parsed.to_string() != value {
+        return false;
+    }
+    if width == 128 {
+        true
+    } else {
+        (-(1_i128 << (width - 1))..=(1_i128 << (width - 1)) - 1).contains(&parsed)
     }
 }
 
 fn matches_expected(observation: &ConcreteObservation, expected: &Expected) -> bool {
-    observation.receiver_type == expected.receiver_type
+    observation.run_value == expected.run_value
+        && observation.trust_assumption == ReplayTrustAssumption::UserCodeRunsAsWritten
+        && observation.receiver_type == expected.receiver_type
         && observation.function == expected.function
         && named_match(&observation.pre_state, &expected.pre_state)
         && named_match(&observation.arguments, &expected.arguments)
@@ -796,8 +998,33 @@ mod tests {
         ]
     }
 
-    fn expected() -> Expected {
+    fn linked_method(method: &str) -> ResolvedFunction {
+        let mut linked = function();
+        *linked.function.last_mut().expect("method path") = method.to_owned();
+        linked
+    }
+
+    fn invoke_fixture(
+        user_source: &UserSourceSnapshot,
+        function: &ResolvedFunction,
+        cargo: &Path,
+        limits: RunLimits,
+        proof_predicted_panic: bool,
+    ) -> Result<FunctionRunOutcome, FunctionRunError> {
+        run_function(&FunctionRunRequest {
+            user_source,
+            function,
+            inputs: &inputs(),
+            cargo,
+            proof_predicted_panic,
+            limits,
+            cancel: &Cancel::new(),
+        })
+    }
+
+    fn expected(run_value: &str) -> Expected {
         Expected {
+            run_value: run_value.to_owned(),
             receiver_type: "sample::Counter".to_owned(),
             function: "sample::Counter::step".to_owned(),
             pre_state: vec![("count".to_owned(), "i64".to_owned())],
@@ -806,8 +1033,10 @@ mod tests {
         }
     }
 
-    fn observation(result: bool) -> ConcreteObservation {
+    fn observation(run_value: &str, result: bool) -> ConcreteObservation {
         ConcreteObservation {
+            run_value: run_value.to_owned(),
+            trust_assumption: ReplayTrustAssumption::UserCodeRunsAsWritten,
             receiver_type: "sample::Counter".to_owned(),
             function: "sample::Counter::step".to_owned(),
             pre_state: vec![NamedConcreteValue {
@@ -841,8 +1070,51 @@ mod tests {
         ))
     }
 
-    fn write_report(path: &Path, report: serde_json::Value) {
-        fs::write(path, serde_json::to_vec(&report).unwrap()).unwrap();
+    fn encode_observation(observation: &ConcreteObservation) -> Vec<u8> {
+        fn count(bytes: &mut Vec<u8>, value: usize) {
+            bytes.extend_from_slice(&(value as u16).to_be_bytes());
+        }
+        fn text(bytes: &mut Vec<u8>, value: &str) {
+            count(bytes, value.len());
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        fn value(bytes: &mut Vec<u8>, value: &NamedConcreteValue) {
+            text(bytes, &value.name);
+            text(bytes, &value.rust_type);
+            match &value.value {
+                ConcreteValue::Boolean(value) => {
+                    bytes.push(1);
+                    bytes.push(u8::from(*value));
+                }
+                ConcreteValue::Integer(value) => {
+                    bytes.push(2);
+                    text(bytes, value);
+                }
+                ConcreteValue::Unit => bytes.push(3),
+            }
+        }
+        fn values(bytes: &mut Vec<u8>, values: &[NamedConcreteValue]) {
+            count(bytes, values.len());
+            for item in values {
+                value(bytes, item);
+            }
+        }
+
+        let mut bytes = RESULT_MAGIC.to_vec();
+        bytes.push(1);
+        text(&mut bytes, &observation.run_value);
+        bytes.push(1);
+        text(&mut bytes, &observation.receiver_type);
+        text(&mut bytes, &observation.function);
+        values(&mut bytes, &observation.pre_state);
+        values(&mut bytes, &observation.arguments);
+        value(&mut bytes, &observation.result);
+        values(&mut bytes, &observation.post_state);
+        bytes
+    }
+
+    fn write_observation(path: &Path, observation: &ConcreteObservation) {
+        fs::write(path, encode_observation(observation)).unwrap();
     }
 
     fn fixture_snapshot() -> UserSourceSnapshot {
@@ -854,10 +1126,24 @@ mod tests {
 
     #[test]
     fn generated_target_calls_linked_method_and_writes_typed_result_out_of_band() {
-        let (source, expected) =
-            render_target(&function(), &inputs()).expect("valid generated link");
-        assert!(source
-            .contains("::replay_user_crate::sample::Counter::step(&mut receiver, parameter_0)"));
+        let (source, expected) = render_target(
+            &function(),
+            &inputs(),
+            "run-123",
+            "target/.function-run-result-run-123.json",
+        )
+        .expect("valid generated link");
+        assert!(
+            source
+                .contains("::replay_user_crate::sample::Counter::step(&mut receiver, parameter_0)")
+        );
+        assert!(source.contains("let result = ::replay_user_crate::sample::Counter::step"));
+        assert!(!source.contains("serde_json"));
+        assert!(source.contains("user_code_runs_as_written"));
+        assert!(source.contains("run-123"));
+        assert!(!source.contains("std::env::args"));
+        assert!(!source.contains("std::env::var"));
+        assert!(!source.contains("catch_unwind"));
         assert!(source.contains("OpenOptions::new().write(true).create_new(true)"));
         assert!(!source.contains("std::io::stdout"));
         assert_eq!(
@@ -868,6 +1154,28 @@ mod tests {
             expected.arguments,
             vec![("delta".to_owned(), "i64".to_owned())]
         );
+        assert_eq!(expected.run_value, "run-123");
+    }
+
+    #[implements("FR-017-AC-74", "FR-017-AC-76")]
+    #[test]
+    fn isolated_runner_has_no_third_party_dependencies_and_keeps_user_lock_seed() {
+        let user_source = fixture_snapshot();
+        let proof = std::env::temp_dir().join(format!(
+            "function-runner-manifest-{}-{}",
+            std::process::id(),
+            RESULT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&proof).unwrap();
+        prepare_package(&proof, &user_source, "fn main() {}\n").unwrap();
+        let manifest = fs::read_to_string(proof.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("replay_user_crate"));
+        assert!(!manifest.contains("serde_json"));
+        assert_eq!(manifest.matches("[dependencies]").count(), 1);
+        let staged_lock = fs::read(proof.join("Cargo.lock")).unwrap();
+        assert_eq!(Some(staged_lock.as_slice()), user_source.lockfile());
+        assert!(String::from_utf8(staged_lock).unwrap().contains("1.0.229"));
+        fs::remove_dir_all(proof).unwrap();
     }
 
     #[test]
@@ -902,100 +1210,142 @@ mod tests {
         let mut values = inputs();
         values[0].value = InputValue::Integer(128);
         assert!(matches!(
-            render_target(&linked, &values),
+            render_target(&linked, &values, "run-1", "target/result.json"),
             Err(FunctionRunError::Refused { name, .. }) if name == "count"
         ));
     }
 
+    #[implements("FR-017-AC-76")]
     #[test]
     fn result_reader_ignores_stdout_and_requires_private_result_file() {
         let path = result_path("missing");
         assert!(matches!(
-            parse_result(&path, &expected(), false),
-            Err(FunctionRunError::InvalidResult)
+            parse_result(&path, &expected("run-missing")),
+            Err(ResultRecordIssue::Missing)
         ));
     }
 
+    #[implements("FR-017-AC-76")]
     #[test]
     fn completed_observation_retains_concrete_mismatch_for_driver_settlement() {
         let path = result_path("mismatch");
-        write_report(
-            &path,
-            serde_json::json!({
-                "status": "completed",
-                "format": "filament.function-run/v1",
-                "observation": observation(false),
-            }),
-        );
+        write_observation(&path, &observation("run-mismatch", false));
 
-        let result = parse_result(&path, &expected(), false).unwrap();
+        let result = parse_result(&path, &expected("run-mismatch")).unwrap();
         assert_eq!(
             result,
-            FunctionRunOutcome::Completed(observation(false)),
+            observation("run-mismatch", false),
             "the Codegen runner returns observed values; the later Driver join compares them"
         );
+        let public = serde_json::to_value(&result).unwrap();
+        assert_eq!(public["trust_assumption"], "user_code_runs_as_written");
+        assert!(
+            ReplayTrustAssumption::UserCodeRunsAsWritten
+                .to_string()
+                .contains("not deliberate deception")
+        );
+        assert!(public.get("verdict").is_none());
         fs::remove_file(path).unwrap();
     }
 
+    #[implements("FR-017-AC-76")]
     #[test]
-    fn proof_predicted_and_unpredicted_panics_remain_distinct() {
-        let path = result_path("panic");
-        write_report(
-            &path,
-            serde_json::json!({
-                "status": "panicked",
-                "format": "filament.function-run/v1",
-            }),
+    fn stale_partial_and_additional_records_are_not_observations() {
+        let stale_path = result_path("stale");
+        write_observation(&stale_path, &observation("older-run", false));
+        assert_eq!(
+            parse_result(&stale_path, &expected("current-run")),
+            Err(ResultRecordIssue::Stale)
         );
+        fs::remove_file(stale_path).unwrap();
 
+        let partial_path = result_path("partial");
+        fs::write(
+            &partial_path,
+            &encode_observation(&observation("partial-run", false))[..10],
+        )
+        .unwrap();
         assert_eq!(
-            parse_result(&path, &expected(), true).unwrap(),
-            FunctionRunOutcome::Panicked { predicted: true }
+            parse_result(&partial_path, &expected("partial-run")),
+            Err(ResultRecordIssue::Invalid)
         );
+        fs::remove_file(partial_path).unwrap();
+
+        let multiple_path = result_path("multiple");
+        let mut bytes = encode_observation(&observation("multiple-run", false));
+        bytes.extend_from_slice(&encode_observation(&observation("multiple-run", false)));
+        fs::write(&multiple_path, bytes).unwrap();
         assert_eq!(
-            parse_result(&path, &expected(), false).unwrap(),
-            FunctionRunOutcome::Panicked { predicted: false }
+            parse_result(&multiple_path, &expected("multiple-run")),
+            Err(ResultRecordIssue::Invalid)
         );
-        fs::remove_file(path).unwrap();
+        fs::remove_file(multiple_path).unwrap();
     }
 
+    #[implements("FR-017-AC-76")]
     #[test]
     fn oversized_private_result_is_rejected() {
         let path = result_path("oversized");
         fs::write(&path, vec![b'x'; MAX_RESULT_BYTES as usize + 1]).unwrap();
         assert!(matches!(
-            parse_result(&path, &expected(), false),
-            Err(FunctionRunError::InvalidResult)
+            parse_result(&path, &expected("too-large")),
+            Err(ResultRecordIssue::Invalid)
         ));
         fs::remove_file(path).unwrap();
     }
 
+    #[implements("FR-017-AC-76")]
     #[test]
     fn deadline_memory_and_stream_limits_remain_noncompletion_outcomes() {
         assert_eq!(
-            classify_process_outcome(&ProcessOutcome::TimedOut),
+            classify_process_outcome(&ProcessOutcome::TimedOut, false),
             Some(FunctionRunOutcome::TimedOut)
         );
         assert_eq!(
-            classify_process_outcome(&ProcessOutcome::MemoryLimitExceeded),
+            classify_process_outcome(&ProcessOutcome::MemoryLimitExceeded, false),
             Some(FunctionRunOutcome::MemoryLimitExceeded)
         );
         assert_eq!(
-            classify_process_outcome(&ProcessOutcome::OutputOverLimit {
-                stream: filament_process_runner::launch::CaptureStream::Stdout,
-            }),
+            classify_process_outcome(
+                &ProcessOutcome::OutputOverLimit {
+                    stream: filament_process_runner::launch::CaptureStream::Stdout,
+                },
+                false
+            ),
             Some(FunctionRunOutcome::OutputOverLimit)
         );
         assert_eq!(
-            classify_process_outcome(&ProcessOutcome::Completed {
-                success: false,
-                exit_code: Some(101),
-                signal: None,
-            }),
-            Some(FunctionRunOutcome::DidNotReturn {
-                exit_code: Some(101),
-                signal: None,
-            })
+            classify_process_outcome(
+                &ProcessOutcome::Completed {
+                    success: false,
+                    exit_code: Some(101),
+                    signal: None,
+                },
+                false
+            ),
+            Some(FunctionRunOutcome::Panicked { predicted: false })
+        );
+        assert_eq!(
+            classify_process_outcome(
+                &ProcessOutcome::Completed {
+                    success: false,
+                    exit_code: None,
+                    signal: Some(6),
+                },
+                false
+            ),
+            Some(FunctionRunOutcome::Aborted { signal: Some(6) })
+        );
+        assert_eq!(
+            classify_process_outcome(
+                &ProcessOutcome::Completed {
+                    success: true,
+                    exit_code: Some(0),
+                    signal: None,
+                },
+                false
+            ),
+            None
         );
     }
 
@@ -1012,8 +1362,30 @@ mod tests {
         assert_eq!(limits.output_bytes, requested.output_bytes);
     }
 
+    #[implements("FR-017-AC-76")]
+    #[test]
+    fn parent_removes_a_previous_record_and_create_new_rejects_a_second_write() {
+        let path = result_path("single-write");
+        fs::write(&path, b"old record").unwrap();
+        remove_previous_record(&path).unwrap();
+        assert!(!path.exists());
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        assert!(
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .is_err()
+        );
+        fs::remove_file(path).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
-    #[implements("FR-017-AC-75")]
+    #[implements("FR-017-AC-75", "FR-017-AC-76")]
     #[test]
     fn confined_runner_observes_real_linked_function_not_printed_json() {
         let user_source = fixture_snapshot();
@@ -1021,20 +1393,68 @@ mod tests {
         let cargo = Path::new(&cargo);
         assert!(cargo.is_absolute(), "Cargo executable must be absolute");
         let cancel = Cancel::new();
-        let result = run_function(&FunctionRunRequest {
-            user_source: &user_source,
-            function: &function(),
-            inputs: &inputs(),
-            cargo,
-            proof_predicted_panic: false,
-            limits: RunLimits {
-                wall_clock: Duration::from_secs(90),
-                memory_bytes: NonZeroU64::new(1024 * 1024 * 1024).unwrap(),
-                output_bytes: NonZeroUsize::new(4096).unwrap(),
-            },
-            cancel: &cancel,
-        })
-        .expect("sandboxed linked call should produce a typed result");
-        assert_eq!(result, FunctionRunOutcome::Completed(observation(false)));
+        let limits = RunLimits {
+            wall_clock: Duration::from_secs(90),
+            memory_bytes: NonZeroU64::new(1024 * 1024 * 1024).unwrap(),
+            output_bytes: NonZeroUsize::new(4096).unwrap(),
+        };
+        let result = invoke_fixture(&user_source, &function(), cargo, limits, false)
+            .expect("sandboxed linked call should produce a typed result");
+        let FunctionRunOutcome::Completed(observed) = result else {
+            panic!("normal method return must be the only completed observation: {result:?}");
+        };
+        assert_eq!(observed.receiver_type, "sample::Counter");
+        assert_eq!(observed.function, "sample::Counter::step");
+        assert_eq!(
+            observed.pre_state[0].value,
+            ConcreteValue::Integer("5".to_owned())
+        );
+        assert_eq!(
+            observed.arguments[0].value,
+            ConcreteValue::Integer("2".to_owned())
+        );
+        assert_eq!(observed.result.value, ConcreteValue::Boolean(false));
+        assert_eq!(
+            observed.post_state[0].value,
+            ConcreteValue::Integer("7".to_owned())
+        );
+        assert_eq!(
+            observed.trust_assumption,
+            ReplayTrustAssumption::UserCodeRunsAsWritten
+        );
+
+        assert_eq!(
+            invoke_fixture(
+                &user_source,
+                &linked_method("exit_without_record"),
+                cargo,
+                limits,
+                false
+            )
+            .expect("early successful process exit is a typed no-record stop"),
+            FunctionRunOutcome::ExitedWithoutRecord
+        );
+        assert_eq!(
+            invoke_fixture(
+                &user_source,
+                &linked_method("panic_without_record"),
+                cargo,
+                limits,
+                true
+            )
+            .expect("panic is distinct from normal return"),
+            FunctionRunOutcome::Panicked { predicted: true }
+        );
+        assert!(matches!(
+            invoke_fixture(
+                &user_source,
+                &linked_method("abort_without_record"),
+                cargo,
+                limits,
+                false
+            )
+            .expect("abort is distinct from normal return"),
+            FunctionRunOutcome::Aborted { signal: Some(6) }
+        ));
     }
 }
