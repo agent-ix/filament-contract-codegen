@@ -1003,16 +1003,16 @@ fn wait_until(
                         }
                     }
                 }
-                if status.killed() || status.dumped() {
-                    if memory_scope.is_some() {
-                        return Ok(WaitResult {
-                            conclusion: WaitConclusion::MemoryObservationFailed {
-                                detail: "signal termination lacked authoritative memory exhaustion evidence".to_owned(),
-                            },
-                            memory_peak_bytes,
-                            memory_cleanup_error,
-                        });
-                    }
+                if (status.killed() || status.dumped()) && memory_scope.is_some() {
+                    return Ok(WaitResult {
+                        conclusion: WaitConclusion::MemoryObservationFailed {
+                            detail:
+                                "signal termination lacked authoritative memory exhaustion evidence"
+                                    .to_owned(),
+                        },
+                        memory_peak_bytes,
+                        memory_cleanup_error,
+                    });
                 }
                 return Ok(WaitResult {
                     conclusion: WaitConclusion::Completed,

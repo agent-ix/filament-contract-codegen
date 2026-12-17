@@ -347,182 +347,106 @@ fn confirm_memory_scope(
     cancel: &filament_exact::Cancel,
     deadline: Option<Instant>,
 ) -> Result<MemoryScope, PreflightError> {
-    confirm_memory_scope_with(
-        unit,
-        limit,
-        launcher,
-        (cancel, deadline),
-        Path::new("/sys/fs/cgroup"),
-        || {
-            bounded_output(
-            Command::new("systemctl").args([
-                "--user",
-                "show",
-                "--property=LoadState,ControlGroup,MemoryMax,MemorySwapMax,OOMPolicy,ActiveState,Result",
-                unit,
-            ]),
-            Some((cancel, deadline)),
-        )
-        },
-    )
+    let output = bounded_output(
+        Command::new("systemctl").args([
+            "--user",
+            "show",
+            "--property=LoadState,ControlGroup,MemoryMax,MemorySwapMax,OOMPolicy,ActiveState,Result",
+            unit,
+        ]),
+        Some((cancel, deadline)),
+    )?;
+    confirm_memory_scope_output(unit, limit, launcher, Path::new("/sys/fs/cgroup"), &output)
 }
 
 #[implements("FR-028-AC-21", "FR-045-AC-3")]
-pub(super) fn confirm_memory_scope_with(
+fn confirm_memory_scope_output(
     unit: &str,
     limit: u64,
     launcher: u32,
-    (cancel, confirmation_deadline): (&filament_exact::Cancel, Option<Instant>),
     cgroup_mount: &Path,
-    mut query: impl FnMut() -> Result<std::process::Output, PreflightError>,
+    output: &std::process::Output,
 ) -> Result<MemoryScope, PreflightError> {
-    loop {
-        let output = query()?;
-        let properties = String::from_utf8_lossy(&output.stdout);
-        let property = |key: &str| {
-            properties
-                .lines()
-                .find_map(|line| line.strip_prefix(&format!("{key}=")))
-        };
-        if property("LoadState") == Some("not-found") {
-            return Err(PreflightError::Host(io::Error::new(
-                io::ErrorKind::NotFound,
-                "launch memory scope was removed before confirmation",
-            )));
-        }
-        if !output.status.success() {
-            return Err(PreflightError::Host(io::Error::other(
-                "host could not inspect the launched memory scope",
-            )));
-        }
-        let unit_terminal = matches!(property("ActiveState"), Some("inactive" | "failed"));
-        let Some(cgroup) = property("ControlGroup").filter(|value| !value.is_empty()) else {
-            if unit_terminal {
-                return Err(PreflightError::Host(io::Error::other(format!(
-                    "launch scope reached terminal state before cgroup confirmation (ActiveState={:?}, Result={:?})",
-                    property("ActiveState"),
-                    property("Result")
-                ))));
-            }
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        if !Path::new(cgroup).is_absolute()
-            || Path::new(cgroup)
-                .components()
-                .any(|component| matches!(component, std::path::Component::ParentDir))
-        {
-            return Err(PreflightError::Host(io::Error::other(format!(
-                "host returned an invalid cgroup path for the memory scope: {cgroup:?}"
-            ))));
-        }
-        let Some(memory_max) = property("MemoryMax").and_then(|value| value.parse::<u64>().ok())
-        else {
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        let Some(swap_max) = property("MemorySwapMax").and_then(|value| value.parse::<u64>().ok())
-        else {
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        let Some(oom_policy) = property("OOMPolicy") else {
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        if memory_max != limit || swap_max != 0 || oom_policy != "kill" {
-            return Err(PreflightError::Host(io::Error::other(
-                "launched scope does not have the requested memory and OOM policy",
-            )));
-        }
-        let path = cgroup_mount.join(cgroup.trim_start_matches('/'));
-        let read = |file: &Path| match fs::read_to_string(file) {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(PreflightError::Host(error)),
-        };
-        let Some(cgroup_max) = read(&path.join("memory.max"))? else {
-            if unit_terminal {
-                return Err(PreflightError::Host(io::Error::other(
-                    "launch scope exited before cgroup memory enforcement was confirmed",
-                )));
-            }
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        let Some(cgroup_swap) = read(&path.join("memory.swap.max"))? else {
-            if unit_terminal {
-                return Err(PreflightError::Host(io::Error::other(
-                    "launch scope exited before cgroup swap policy was confirmed",
-                )));
-            }
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        if cgroup_max.trim().parse::<u64>().ok() != Some(limit) || cgroup_swap.trim() != "0" {
-            return Err(PreflightError::Host(io::Error::other(
-                "launched cgroup does not enforce the exact memory and swap ceilings",
-            )));
-        }
-        let Some(oom_group) = read(&path.join("memory.oom.group"))? else {
-            if unit_terminal {
-                return Err(PreflightError::Host(io::Error::other(
-                    "launch scope exited before whole-group OOM enforcement was confirmed",
-                )));
-            }
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        if oom_group.trim() != "1" {
-            return Err(PreflightError::Host(io::Error::other(
-                "launched cgroup does not enable whole-group OOM killing",
-            )));
-        }
-        let Some(members) = read(&path.join("cgroup.procs"))? else {
-            if unit_terminal {
-                return Err(PreflightError::Host(io::Error::other(
-                    "launch scope exited before process membership was confirmed",
-                )));
-            }
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        let Some(events) = read(&path.join("cgroup.events"))? else {
-            if unit_terminal {
-                return Err(PreflightError::Host(io::Error::other(
-                    "launch scope exited before recursive containment was confirmed",
-                )));
-            }
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        };
-        if !members
+    let properties = String::from_utf8_lossy(&output.stdout);
+    let property = |key: &str| {
+        properties
             .lines()
-            .any(|line| line.trim().parse() == Ok(launcher))
-        {
-            return Err(PreflightError::Host(io::Error::other(
-                "memory scope waiter is not in the confirmed cgroup",
-            )));
-        }
-        if !events.lines().any(|line| line.trim() == "populated 1") {
-            wait_scope_confirmation(cancel, confirmation_deadline)?;
-            continue;
-        }
-        return Ok(MemoryScope {
-            unit: unit.to_owned(),
-            path,
-            observed_oom_kills: Arc::new(AtomicU64::new(0)),
-        });
+            .find_map(|line| line.strip_prefix(&format!("{key}=")))
+    };
+    if property("LoadState") == Some("not-found") {
+        return Err(PreflightError::Host(io::Error::new(
+            io::ErrorKind::NotFound,
+            "launch memory scope was removed before confirmation",
+        )));
     }
-}
-
-pub(super) fn wait_scope_confirmation(
-    cancel: &filament_exact::Cancel,
-    deadline: Option<Instant>,
-) -> Result<(), PreflightError> {
-    check_manager_stop((cancel, deadline))?;
-    thread::sleep(Duration::from_millis(20));
-    check_manager_stop((cancel, deadline))
+    if !output.status.success() {
+        return Err(PreflightError::Host(io::Error::other(
+            "host could not inspect the launched memory scope",
+        )));
+    }
+    if property("LoadState") != Some("loaded") || property("ActiveState") != Some("active") {
+        return Err(PreflightError::Host(io::Error::other(format!(
+            "launch memory scope was not active (ActiveState={:?}, Result={:?})",
+            property("ActiveState"),
+            property("Result")
+        ))));
+    }
+    let Some(cgroup) = property("ControlGroup").filter(|value| !value.is_empty()) else {
+        return Err(PreflightError::Host(io::Error::other(
+            "active launch memory scope did not report a cgroup",
+        )));
+    };
+    if !Path::new(cgroup).is_absolute()
+        || Path::new(cgroup)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(PreflightError::Host(io::Error::other(format!(
+            "host returned an invalid cgroup path for the memory scope: {cgroup:?}"
+        ))));
+    }
+    if property("MemoryMax").and_then(|value| value.parse::<u64>().ok()) != Some(limit)
+        || property("MemorySwapMax") != Some("0")
+        || property("OOMPolicy") != Some("kill")
+    {
+        return Err(PreflightError::Host(io::Error::other(
+            "launched scope does not have the requested memory and OOM policy",
+        )));
+    }
+    let path = cgroup_mount.join(cgroup.trim_start_matches('/'));
+    let read = |file: &str| {
+        fs::read_to_string(path.join(file)).map_err(|error| {
+            PreflightError::Host(io::Error::new(error.kind(), format!("{file}: {error}")))
+        })
+    };
+    let cgroup_max = read("memory.max")?;
+    let cgroup_swap = read("memory.swap.max")?;
+    if cgroup_max.trim().parse::<u64>().ok() != Some(limit) || cgroup_swap.trim() != "0" {
+        return Err(PreflightError::Host(io::Error::other(
+            "launched cgroup does not enforce the exact memory and swap ceilings",
+        )));
+    }
+    if read("memory.oom.group")?.trim() != "1" {
+        return Err(PreflightError::Host(io::Error::other(
+            "launched cgroup does not enable whole-group OOM killing",
+        )));
+    }
+    if !read("cgroup.procs")?
+        .lines()
+        .any(|line| line.trim().parse() == Ok(launcher))
+        || !read("cgroup.events")?
+            .lines()
+            .any(|line| line.trim() == "populated 1")
+    {
+        return Err(PreflightError::Host(io::Error::other(
+            "memory scope waiter is not in the confirmed cgroup",
+        )));
+    }
+    Ok(MemoryScope {
+        unit: unit.to_owned(),
+        path,
+        observed_oom_kills: Arc::new(AtomicU64::new(0)),
+    })
 }
 
 fn cgroup_counter(path: &Path, counter: &str) -> io::Result<u64> {
@@ -1004,16 +928,15 @@ mod tests {
             let cancel = filament_exact::Cancel::new();
             let deadline = Some(Instant::now() + Duration::from_secs(5));
             let result = gate.authorize(&cancel, deadline, || {
-                confirm_memory_scope_with(
-                    "wrong.scope", limit, child.id(), (&cancel, deadline), &root, || {
-                        Ok(std::process::Output {
+                confirm_memory_scope_output(
+                    "wrong.scope", limit, child.id(), &root,
+                        &std::process::Output {
                             status: ExitStatus::from_raw(0),
                             stdout: format!(
                                 "LoadState=loaded\nActiveState=active\nControlGroup=/\nMemoryMax={manager_limit}\nMemorySwapMax=0\nOOMPolicy=kill\n"
                             ).into_bytes(),
                             stderr: Vec::new(),
-                        })
-                    },
+                        },
                 )
             });
             assert!(matches!(
@@ -1032,32 +955,41 @@ mod tests {
     #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]
     #[test]
     fn scope_gate_refuses_a_removed_unit_on_the_first_manager_read() {
+        let marker = std::env::temp_dir().join(fresh_memory_unit());
         for status in [ExitStatus::from_raw(0), ExitStatus::from_raw(1 << 8)] {
+            let mut target = Command::new("/usr/bin/touch");
+            target.arg(&marker);
+            let (mut command, gate) = scope_gate::prepare(None, &target).unwrap();
+            let mut child = command.spawn().unwrap();
             let cancel = filament_exact::Cancel::new();
-            let deadline = Some(Instant::now() + Duration::from_secs(5));
-            let mut reads = 0;
-            let result = confirm_memory_scope_with(
-                "removed.scope",
-                64 * 1024 * 1024,
-                std::process::id(),
-                (&cancel, deadline),
-                Path::new("/sys/fs/cgroup"),
-                || {
-                    reads += 1;
-                    assert_eq!(reads, 1, "a removed unit should never be polled again");
-                    Ok(std::process::Output {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let result = gate.authorize(&cancel, Some(deadline), || {
+                confirm_memory_scope_output(
+                    "removed.scope",
+                    64 * 1024 * 1024,
+                    child.id(),
+                    Path::new("/sys/fs/cgroup"),
+                    &std::process::Output {
                         status,
                         stdout: b"LoadState=not-found\nActiveState=inactive\nControlGroup=\n"
                             .to_vec(),
                         stderr: Vec::new(),
-                    })
-                },
-            );
+                    },
+                )
+            });
             assert!(matches!(
                 result,
                 Err(PreflightError::Host(error)) if error.kind() == io::ErrorKind::NotFound
             ));
-            assert_eq!(reads, 1);
+            assert!(
+                Instant::now() < deadline,
+                "removed scope reached the launch deadline"
+            );
+            assert!(!child.wait().unwrap().success());
+            assert!(
+                !marker.exists(),
+                "target executed after the scope was removed"
+            );
         }
     }
 

@@ -3,13 +3,14 @@
 use std::{
     io::{self, Read, Write},
     os::unix::net::UnixStream,
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 use ix_trace_rs::implements;
 
 use crate::{
-    memory::{check_manager_stop, wait_scope_confirmation, PreflightError},
+    memory::{check_manager_stop, PreflightError},
     scope_gate_wire::{GRANT, READY},
 };
 
@@ -35,7 +36,7 @@ impl ScopeGate {
                     )));
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    wait_scope_confirmation(cancel, deadline)?;
+                    thread::sleep(Duration::from_millis(20));
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(PreflightError::Host(error)),
@@ -52,6 +53,7 @@ impl ScopeGate {
 pub(super) use linux::prepare;
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)] // Passing inherited descriptors requires a pre-exec hook.
 mod linux {
     use std::{
         ffi::CStr,
