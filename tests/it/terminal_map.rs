@@ -23,9 +23,9 @@ use fsl_replay::{
     DependencyInput, DependencyInputRefusal, DisagreementCause, FieldName, FrameCounterexample,
     Identifier, ImportedFunctionName, IncompleteCause, InconclusiveCause, LibraryName,
     MalformedTranscript, OperationName, ProofBasis, ProofRefusalCause, QualifiedName, ReplayLimits,
-    ReplayRefusal, ReplayResultVerdict as Verdict, ReplayTargetMembers, ReportedInconclusiveCause,
-    ScalarLimits, SourceIdentity, StateClauseCounterexample, Std001Code, SuppliedLibrary,
-    TerminalValue, UnavailabilityCause, Witness, WitnessEnvelope, WitnessFailure, WitnessPacket,
+    ReplayRefusal, ReplayResultVerdict as Verdict, ReplayTargetMembers, ScalarLimits,
+    SourceIdentity, StateClauseCounterexample, Std001Code, SuppliedLibrary, TerminalValue,
+    UnavailabilityCause, Witness, WitnessEnvelope, WitnessFailure, WitnessPacket,
 };
 use ix_trace_rs::trace;
 
@@ -124,9 +124,20 @@ fn direct_cancelled_run_maps_exact_source_and_rejects_settlement() {
     }
 }
 
+fn map_run_with_checks(
+    outcome: &KaniRunOutcome,
+    success_checks: u32,
+    settlement: Option<ReplaySettlement<'_>>,
+) -> TerminalValue {
+    run_terminal_value(
+        &synthetic_evidence(outcome.clone(), success_checks),
+        settlement,
+    )
+    .expect("a well-paired outcome maps")
+}
+
 fn map_run(outcome: &KaniRunOutcome, settlement: Option<ReplaySettlement<'_>>) -> TerminalValue {
-    run_terminal_value(&synthetic_evidence(outcome.clone(), 3), settlement)
-        .expect("a well-paired outcome maps")
+    map_run_with_checks(outcome, 3, settlement)
 }
 
 fn map_settled<'a>(settlement: impl Into<ReplaySettlement<'a>>) -> TerminalValue {
@@ -175,7 +186,7 @@ fn non_fault_refusal() -> ReplayRefusal {
     ReplayRefusal::SourceCount(2)
 }
 
-/// `verified` with three SUCCESS checks is a certified `Proved` with three checks. A
+/// `verified` with three SUCCESS checks is an uncertified `Proved` with three checks. A
 /// `falsified` run with a reproduced replay is `Refuted`.
 #[trace("FR-029-AC-1", "TC-040")]
 #[test]
@@ -184,7 +195,7 @@ fn tc_040_verified_proves_its_checks_and_a_reproduced_falsification_refutes() {
         map_run(&KaniRunOutcome::Verified, None),
         TerminalValue::Proved {
             basis: ProofBasis::Checks { success_checks: 3 },
-            certification: Certification::Certified,
+            certification: Certification::Uncertified,
         }
     ));
     assert!(matches!(
@@ -193,11 +204,17 @@ fn tc_040_verified_proves_its_checks_and_a_reproduced_falsification_refutes() {
     ));
 }
 
-/// The vacuous-proof reason and `cover-unsatisfied` each map to a certified `Proved` with
-/// zero checks, which FSL reads as category `inconclusive` with the vacuity cause.
+/// Zero-check verified, vacuous-proof and `cover-unsatisfied` outcomes map directly to
+/// `Inconclusive(KaniVacuousProof)`, with no proof fields in the record.
 #[trace("FR-029-AC-2", "TC-040")]
 #[test]
-fn tc_040_a_vacuous_proof_and_an_unsatisfied_cover_are_proved_with_zero_checks() {
+fn tc_040_zero_check_verified_vacuous_and_unsatisfied_cover_are_inconclusive() {
+    let zero_check = map_run_with_checks(&KaniRunOutcome::Verified, 0, None);
+    assert!(matches!(
+        zero_check,
+        TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
+    ));
+    assert_eq!(zero_check.category(), Category::Inconclusive);
     for outcome in [
         inconclusive(KaniInconclusiveReason::VacuousProof),
         KaniRunOutcome::CoverUnsatisfied {
@@ -208,15 +225,12 @@ fn tc_040_a_vacuous_proof_and_an_unsatisfied_cover_are_proved_with_zero_checks()
         let value = map_run(&outcome, None);
         assert!(matches!(
             value,
-            TerminalValue::Proved {
-                basis: ProofBasis::Checks { success_checks: 0 },
-                certification: Certification::Certified,
-            }
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
         ));
         assert_eq!(value.category(), Category::Inconclusive);
         assert!(matches!(
-            value.vacuous_proof_cause(),
-            Some(ReportedInconclusiveCause::KaniVacuousProof)
+            value,
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
         ));
     }
 }
@@ -1203,7 +1217,7 @@ fn tc_041_a_limit_or_a_cancellation_is_incomplete_with_its_cause() {
     }
 }
 
-/// `Proved` carries the transcript's SUCCESS check count, zero included, and a `Counterexample`
+/// `Proved` carries the transcript's SUCCESS check count and is uncertified; a `Counterexample`
 /// with a reproduced replay is `Refuted`.
 #[trace("FR-030-AC-1", "FR-030-AC-4", "FR-030-AC-18", "TC-041")]
 #[test]
@@ -1214,7 +1228,7 @@ fn tc_041_a_proof_carries_its_check_count_and_a_reproduced_counterexample_refute
         ir_outcome_terminal_value(&proved, None),
         Ok(TerminalValue::Proved {
             basis: ProofBasis::Checks { success_checks: 3 },
-            certification: Certification::Certified,
+            certification: Certification::Uncertified,
         })
     ));
     assert!(matches!(
@@ -1238,18 +1252,15 @@ fn tc_041_a_proof_carries_its_check_count_and_a_reproduced_counterexample_refute
     }
 }
 
-/// `Inconclusive` with `kani_vacuous_proof` is a certified `Proved` with zero checks whatever
-/// count the caller passes; IR refuses any other `Inconclusive` cause.
+/// `Inconclusive` with `kani_vacuous_proof` maps directly to an inconclusive value with no proof
+/// fields; IR refuses any other `Inconclusive` cause.
 #[trace("FR-030-AC-5", "FR-030-AC-18", "TC-041")]
 #[test]
-fn tc_041_a_vacuous_proof_is_proved_with_zero_checks_and_other_inconclusive_is_refused() {
+fn tc_041_a_vacuous_proof_is_inconclusive_and_other_inconclusive_is_refused() {
     let outcome = |code| ir(KaniOutcomeKind::Inconclusive, code);
     assert!(matches!(
         map_ir(&outcome(Std001Code::KANI_VACUOUS_PROOF)),
-        TerminalValue::Proved {
-            basis: ProofBasis::Checks { success_checks: 0 },
-            certification: Certification::Certified,
-        }
+        TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
     ));
     for code in [
         Std001Code::KANI_BOUND_INVALID,
@@ -1349,7 +1360,7 @@ fn tc_041_the_map_is_one_match_over_the_pair_with_no_wildcard_arm() {
 
     let sources = crate::layout::source_files();
     let source = sources
-        .get("kani/terminal.rs")
+        .get("crates/kani-run/src/kani/terminal.rs")
         .expect("the terminal map's source");
     let file = syn::parse_file(source).expect("terminal.rs parses");
     let map = file
@@ -1568,14 +1579,19 @@ fn repeated_terminal(mut make: impl FnMut() -> TerminalValue) -> [TerminalValue;
 
 fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 6]> {
     use KaniInconclusiveReason as R;
-    use TerminalValue::{Failed, Incomplete};
+    use TerminalValue::{Failed, Incomplete, Inconclusive};
     let proved = |success_checks| TerminalValue::Proved {
         basis: ProofBasis::Checks { success_checks },
-        certification: Certification::Certified,
+        certification: Certification::Uncertified,
     };
     Some(match outcome {
+        KaniRunOutcome::Verified if count == 0 => {
+            repeated_terminal(|| Inconclusive(InconclusiveCause::KaniVacuousProof))
+        }
         KaniRunOutcome::Verified => repeated_terminal(|| proved(count)),
-        KaniRunOutcome::CoverUnsatisfied { .. } => repeated_terminal(|| proved(0)),
+        KaniRunOutcome::CoverUnsatisfied { .. } => {
+            repeated_terminal(|| Inconclusive(InconclusiveCause::KaniVacuousProof))
+        }
         KaniRunOutcome::Falsified { .. } => return None,
         KaniRunOutcome::Cancelled { source } => repeated_terminal(|| {
             Incomplete(IncompleteCause::Cancelled {
@@ -1586,7 +1602,9 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
             })
         }),
         KaniRunOutcome::Inconclusive { reason } => match reason {
-            R::VacuousProof => repeated_terminal(|| proved(0)),
+            R::VacuousProof => {
+                repeated_terminal(|| Inconclusive(InconclusiveCause::KaniVacuousProof))
+            }
             R::TimedOut => repeated_terminal(|| Incomplete(IncompleteCause::TimedOut)),
             R::MemoryExhausted => {
                 repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
@@ -1750,16 +1768,20 @@ fn cause_matrix_preserves_literal_terminal_rows_and_pair_refusals() {
                                     ProofBasis::Checks {
                                         success_checks: actual_checks,
                                     },
-                                certification: Certification::Certified,
+                                certification: Certification::Uncertified,
                             },
                             TerminalValue::Proved {
                                 basis:
                                     ProofBasis::Checks {
                                         success_checks: expected_checks,
                                     },
-                                certification: Certification::Certified,
+                                certification: Certification::Uncertified,
                             },
                         ) if actual_checks == expected_checks => {}
+                        (
+                            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
+                            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
+                        ) => {}
                         (
                             TerminalValue::Incomplete(IncompleteCause::TimedOut),
                             TerminalValue::Incomplete(IncompleteCause::TimedOut),
@@ -1788,17 +1810,10 @@ fn cause_matrix_preserves_literal_terminal_rows_and_pair_refusals() {
                         _ => panic!("terminal row differs for {evidence:?}"),
                     }
                     if matches!(
-                        outcome,
-                        KaniRunOutcome::CoverUnsatisfied { .. }
-                            | KaniRunOutcome::Inconclusive {
-                                reason: KaniInconclusiveReason::VacuousProof
-                            }
+                        value,
+                        TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
                     ) {
                         assert_eq!(value.category(), Category::Inconclusive);
-                        assert!(matches!(
-                            value.vacuous_proof_cause(),
-                            Some(ReportedInconclusiveCause::KaniVacuousProof)
-                        ));
                     }
                     assert!(matches!(
                         map(&evidence, Some(ReplaySettlement::Reproduced)),

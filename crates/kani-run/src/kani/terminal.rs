@@ -25,7 +25,7 @@ use fsl_replay_base::{
         Certification, DeclineCode, InconclusiveCause, ProofBasis, ProofRefusalCause,
         TerminalValue, UnavailabilityCause,
     },
-    result::{DisagreementCause, ReplayResult, WitnessSettlement, terminal_data::IncompleteCause},
+    result::{terminal_data::IncompleteCause, DisagreementCause, ReplayResult, WitnessSettlement},
 };
 use ix_trace_rs::implements;
 
@@ -225,13 +225,14 @@ impl std::error::Error for TerminalPairError {}
 /// terminal value (FR-029). Outcome, SUCCESS count and CBMC cause come from the same evidence.
 /// A resource cause affects only failure-without-counterexample; diagnostics are not read.
 ///
-/// A vacuous proof and a cover-unsatisfied run have a zero-check `Checks` basis and
-/// `Certified` certification. FSL reads them as category `inconclusive`; no outcome maps to
-/// `Tested`.
+/// A verified result is uncertified because Kani is not an independent checker. A zero-check
+/// verified result, a vacuous proof and a cover-unsatisfied run map directly to an inconclusive
+/// value with no proof basis or certification; no outcome maps to `Tested`.
 ///
 /// # Errors
 ///
 /// [`TerminalPairError`] when a falsified outcome has no settlement, or another outcome has one.
+#[implements("FR-029-AC-1", "FR-029-AC-2", "FR-029-AC-25")]
 pub fn run_terminal_value(
     evidence: &KaniExecutionEvidence,
     settlement: Option<ReplaySettlement<'_>>,
@@ -239,25 +240,24 @@ pub fn run_terminal_value(
     use KaniInconclusiveReason as Reason;
     use KaniRunOutcome::{Cancelled, CoverUnsatisfied, Falsified, Inconclusive, Verified};
     Ok(match (&evidence.outcome, settlement) {
+        (Verified, None) if evidence.success_checks == 0 => {
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
+        }
         (Verified, None) => TerminalValue::Proved {
             basis: ProofBasis::Checks {
                 success_checks: evidence.success_checks,
             },
-            certification: Certification::Certified,
+            certification: Certification::Uncertified,
         },
-        (CoverUnsatisfied { .. }, None) => TerminalValue::Proved {
-            basis: ProofBasis::Checks { success_checks: 0 },
-            certification: Certification::Certified,
-        },
+        (CoverUnsatisfied { .. }, None) => {
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
+        }
         (
             Inconclusive {
                 reason: Reason::VacuousProof,
             },
             None,
-        ) => TerminalValue::Proved {
-            basis: ProofBasis::Checks { success_checks: 0 },
-            certification: Certification::Certified,
-        },
+        ) => TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
         (
             Inconclusive {
                 reason: Reason::TimedOut,
@@ -315,13 +315,14 @@ pub fn run_terminal_value(
 /// only for `Unavailable` and `Inconclusive`, plus the `Declined` kinds, whose code is carried
 /// as the STD-001 code IR issued: [`DeclineCode::Std001`], never respelled as a FSL catalog
 /// code and never checked for registration (FSL records no issuer and refuses no unregistered
-/// code). It never reads `source_id` or `context`. A vacuous proof has a zero-check `Checks`
-/// basis and `Certified` certification; no outcome maps to `Tested`.
+/// code). It never reads `source_id` or `context`. A vacuous outcome has no proof fields, and no
+/// outcome maps to `Tested`.
 ///
 /// # Errors
 ///
 /// [`TerminalPairError`] when a `Counterexample` has no settlement, another kind has one,
 /// a proved outcome has no retained count, or the retained proof count exceeds FSL's `u32` range.
+#[implements("FR-030-AC-4", "FR-030-AC-5", "FR-030-AC-18")]
 pub fn ir_outcome_terminal_value(
     outcome: &KaniOutcome,
     settlement: Option<ReplaySettlement<'_>>,
@@ -343,7 +344,7 @@ pub fn ir_outcome_terminal_value(
             })?;
             TerminalValue::Proved {
                 basis: ProofBasis::Checks { success_checks },
-                certification: Certification::Certified,
+                certification: Certification::Uncertified,
             }
         }
         (Kind::Counterexample, Some(settlement)) => settled(settlement),
@@ -362,10 +363,7 @@ pub fn ir_outcome_terminal_value(
         }
         (Kind::Cancelled { source }, None) => cancelled_value(*source),
         (Kind::Inconclusive, None) if outcome.code() == Std001Code::KANI_VACUOUS_PROOF => {
-            TerminalValue::Proved {
-                basis: ProofBasis::Checks { success_checks: 0 },
-                certification: Certification::Certified,
-            }
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
         }
         (Kind::Inconclusive, None) => TerminalValue::Failed,
         (

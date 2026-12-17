@@ -246,10 +246,19 @@ fn proved(count: u32) -> TerminalValue {
     }
 }
 
+fn uncertified_proved(count: u32) -> TerminalValue {
+    TerminalValue::Proved {
+        basis: ProofBasis::Checks {
+            success_checks: count,
+        },
+        certification: Certification::Uncertified,
+    }
+}
+
 /// FR-029-AC-19 and FR-033-AC-8: FSL derives the claim's positions and decides coverage from the
 /// bounds the harness drew. Exhaustive refinement over the declared bounds is `Proved n`; a
-/// sampled one is `Tested`; a refinement ceiling is `Incomplete(ResourceExhausted)`; zero checks
-/// are the vacuous record, never promoted by the refinement.
+/// sampled one is `Tested`; a refinement ceiling is `Incomplete(ResourceExhausted)`. A zero-check
+/// FSL proof record is exposed by Codegen as direct `Inconclusive(KaniVacuousProof)`.
 #[trace("TC-048", "FR-029-AC-19")]
 #[trace("TC-048", "FR-029-AC-23")]
 #[trace("TC-048", "FR-029-AC-26")]
@@ -259,9 +268,12 @@ fn tc_048_a_verified_shadow_settles_through_fsl_by_refinement_and_coverage() {
     let fx = fixture_default();
     let verified = |checks, refinement| settle(&fx, KaniRunOutcome::Verified, checks, refinement);
     let covered = verified(5, EXHAUSTIVE);
-    crate::assert_terminal_value_eq!(covered.terminal, proved(5));
+    crate::assert_terminal_value_eq!(covered.terminal, uncertified_proved(5));
     assert_eq!(covered.route, ShadowRoute::Parity);
-    assert!(matches!(covered.report, Some(ParityReport::Verified(_))));
+    let Some(ParityReport::Verified(report)) = covered.report.as_ref() else {
+        panic!("the FSL verified-shadow report is retained");
+    };
+    crate::assert_terminal_value_eq!(report.settlement().unwrap().terminal_value(), proved(5));
     crate::assert_terminal_value_eq!(verified(5, SAMPLED).terminal, TerminalValue::Tested);
     crate::assert_terminal_value_eq!(verified(5, None).terminal, TerminalValue::Tested);
     crate::assert_terminal_value_eq!(
@@ -269,10 +281,19 @@ fn tc_048_a_verified_shadow_settles_through_fsl_by_refinement_and_coverage() {
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
     for refinement in [EXHAUSTIVE, SAMPLED, None] {
+        let zero = verified(0, refinement);
         crate::assert_terminal_value_eq!(
-            verified(0, refinement).terminal,
+            zero.terminal,
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
+            "{refinement:?}: zero checks are recorded as inconclusive"
+        );
+        let Some(ParityReport::Verified(report)) = zero.report.as_ref() else {
+            panic!("the FSL verified-shadow report is retained");
+        };
+        crate::assert_terminal_value_eq!(
+            report.settlement().unwrap().terminal_value(),
             proved(0),
-            "{refinement:?}: zero checks stay the vacuous record"
+            "{refinement:?}: preserve FSL's original report"
         );
     }
     // A ceiling wins over zero checks.
@@ -368,24 +389,26 @@ fn tc_048_a_retained_disagreement_fails_every_backend_outcome() {
     assert!(defect.defect.is_some() && defect.report.is_none());
 }
 
-/// FR-029-AC-25 and AC-26: with no disagreement every shadow-inconclusive reason maps through the
-/// ordinary rows, and none is coerced into verified evidence.
+/// FR-029-AC-25: with no disagreement every shadow-inconclusive reason maps through the ordinary
+/// rows, and none is coerced into verified evidence.
 #[trace("TC-048", "FR-029-AC-23")]
 #[trace("TC-048", "FR-029-AC-25")]
-#[trace("TC-048", "FR-029-AC-26")]
 #[trace("TC-048", "FR-029-AC-30")]
 #[test]
 fn tc_048_a_shadow_inconclusive_outcome_maps_through_the_ordinary_rows() {
     let fx = fixture_default();
     let reason = |reason| KaniRunOutcome::Inconclusive { reason };
     let cases = [
-        (reason(KaniInconclusiveReason::VacuousProof), proved(0)),
+        (
+            reason(KaniInconclusiveReason::VacuousProof),
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
+        ),
         (
             KaniRunOutcome::CoverUnsatisfied {
                 satisfied: 0,
                 total: 1,
             },
-            proved(0),
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
         ),
         (
             reason(KaniInconclusiveReason::TimedOut),
@@ -393,6 +416,10 @@ fn tc_048_a_shadow_inconclusive_outcome_maps_through_the_ordinary_rows() {
         ),
         (
             reason(KaniInconclusiveReason::UnwindBoundExhausted),
+            TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
+        ),
+        (
+            reason(KaniInconclusiveReason::MemoryExhausted),
             TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
         ),
         (

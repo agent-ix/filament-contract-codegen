@@ -31,7 +31,11 @@ use fsl_replay::{
     CompositeEvidence, CompositeIdentity, EqualityOutcome, FalsifiedParity,
     NativeParityObservation, Refinement, VerifiedShadow,
 };
-use fsl_replay_base::{proof_result::TerminalValue, witness::WitnessValue};
+use fsl_replay_base::{
+    proof_result::{Certification, InconclusiveCause, ProofBasis, TerminalValue},
+    witness::WitnessValue,
+};
+use ix_trace_rs::implements;
 
 use super::{
     composite_artifact::AuthenticatedCompositeArtifact,
@@ -494,6 +498,7 @@ fn claim_request(
     )?)
 }
 
+#[implements("FR-029-AC-19", "FR-029-AC-26")]
 fn verified_entry(
     request: OriginalCompositeEqRequest,
     evidence: &KaniExecutionEvidence,
@@ -511,6 +516,17 @@ fn verified_entry(
         .settlement()
         .map_err(|cause| CompositeShadowError::from(CompositeBuildError::Report(cause)))?
         .terminal_value();
+    let terminal = match terminal {
+        TerminalValue::Proved {
+            basis: ProofBasis::Checks { success_checks: 0 },
+            ..
+        } => TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
+        TerminalValue::Proved { basis, .. } => TerminalValue::Proved {
+            basis,
+            certification: Certification::Uncertified,
+        },
+        value => value,
+    };
     Ok(CompositeShadowSettlement {
         terminal,
         route: ShadowRoute::Parity,

@@ -72,7 +72,7 @@ fn bounded_five_member_batch_keeps_classifications_and_agrees_on_timeouts() {
             proved,
             TerminalValue::Proved {
                 basis: ProofBasis::Checks { success_checks },
-                certification: Certification::Certified
+                certification: Certification::Uncertified
             } if *success_checks == evidence[0].success_checks
         ));
         assert!(matches!(failed_first, TerminalValue::Failed));
