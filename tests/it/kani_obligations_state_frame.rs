@@ -8374,7 +8374,7 @@ mod invariant_preservation {
                     "pub struct Account {{ pub balance: i64 }}
                  impl Account {{
                      pub fn deposit(&mut self) {{}}
-                     pub fn transfer(&mut self) -> Result<(), u8> {{ {transfer_body} }}
+                     pub fn transfer(&mut self, amount: i64) -> Result<i64, u8> {{ {transfer_body} }}
                  }}"
                 ),
             )
@@ -8405,7 +8405,7 @@ abstraction Bindings using links {
     type Bank::Account to "Account" { balance to "balance"; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
-    operation Bank::Account::transfer to "Account::transfer" receiver "self" ();
+    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount");
 }
 "#,
                 path,
@@ -8492,7 +8492,7 @@ abstraction Bindings using links {
     #[trace("FSpec-FR-196-AC-7")]
     #[test]
     fn missing_operation_refuses_the_retained_invariant() {
-        let fixture = Fixture::new("self.balance >= 0", "Ok(())");
+        let fixture = Fixture::new("self.balance >= 0", "Ok(amount)");
         let generated = fixture.generate(&[&fixture.links[0]]);
         assert!(generated.checked_rule_harness(0).is_none());
         assert!(
@@ -8510,7 +8510,7 @@ abstraction Bindings using links {
     #[trace("FSpec-FR-196-AC-7")]
     #[test]
     fn foreign_operation_refuses_the_retained_invariant() {
-        let fixture = Fixture::new("self.balance >= 0", "Ok(())");
+        let fixture = Fixture::new("self.balance >= 0", "Ok(amount)");
         let twin = Twin::with_preservation_contract("self.balance >= 0")
             .with_source_identity("test:foreign-invariant-operations");
         let (package, _) = twin.emitted_package("NonNegative");
@@ -8534,7 +8534,10 @@ abstraction Bindings using links {
     #[test]
     #[ignore = "kani lane: run through ix-build with installed Kani"]
     fn only_the_second_operation_breaks_the_invariant_on_err() {
-        let fixture = Fixture::new("self.balance >= 0", "self.balance = -1; Err(1)");
+        let fixture = Fixture::new(
+            "self.balance >= 0 and amount > 0",
+            "if amount > 0 { self.balance = -1; Err(1) } else { Ok(amount) }",
+        );
         // The request order is deliberately reversed. The result follows the checked census.
         let generated = fixture.generate(&[&fixture.links[1], &fixture.links[0]]);
         let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
@@ -8584,11 +8587,20 @@ abstraction Bindings using links {
         let prepared = replay(0).expect("exact operation prepared for owner playback");
         assert_eq!(prepared.operation.name, "transfer");
         assert_eq!(prepared.link.resolved.error_type.as_deref(), Some("u8"));
-        assert_eq!(prepared.inputs.len(), 1);
+        assert_eq!(
+            prepared.link.resolved.function.return_type.as_deref(),
+            Some("i64")
+        );
+        assert_eq!(prepared.inputs.len(), 2);
         assert_eq!(prepared.inputs[0].name, "balance");
         assert!(matches!(
             prepared.inputs[0].value,
             KaniPreservationInputValue::Integer(0..=5)
+        ));
+        assert_eq!(prepared.inputs[1].name, "amount");
+        assert!(matches!(
+            prepared.inputs[1].value,
+            KaniPreservationInputValue::Integer(1..=10)
         ));
         let different_obligation =
             ObligationIdentity::new(fixture.claim.obligation.node().clone(), None, 99);
@@ -8608,7 +8620,7 @@ abstraction Bindings using links {
     #[test]
     #[ignore = "kani lane: run through ix-build with installed Kani"]
     fn an_operation_without_admitted_state_makes_the_item_vacuous() {
-        let fixture = Fixture::new("self.balance > 5", "Ok(())");
+        let fixture = Fixture::new("self.balance > 5", "Ok(amount)");
         let generated = fixture.generate(&[&fixture.links[0], &fixture.links[1]]);
         let evidence = fixture.run(&generated);
         assert_eq!(evidence.operations.len(), 2);
