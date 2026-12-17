@@ -5462,6 +5462,18 @@ abstraction Bindings using links {
     assert!(generated.frame.rust.contents.contains("audit"));
     assert!(generated.frame.rust.contents.contains("balance"));
 
+    let linked = generated_from_twin(
+        &twin,
+        "BalanceNeverDrops",
+        &STATE_FIELDS,
+        "crate::subject::Account::deposit_narrow_range",
+    );
+    assert!(linked
+        .postcondition
+        .rust
+        .contents
+        .contains("Account::deposit_narrow_range"));
+
     let missing_audit_mapping = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
@@ -7526,7 +7538,7 @@ fn tc_025_real_kani_inherited_postcondition_and_frame_check_linked_functions() {
         &twin,
         "BalanceNeverDrops",
         &STATE_FIELDS,
-        "crate::subject::deposit_narrow_range",
+        "crate::subject::Account::deposit_narrow_range",
     );
     assert_eq!(prove(&healthy.postcondition), KaniRunOutcome::Verified);
     assert_eq!(prove(&healthy.frame), KaniRunOutcome::Verified);

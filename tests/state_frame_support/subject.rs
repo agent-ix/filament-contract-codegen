@@ -30,6 +30,12 @@ impl Account {
         deposit(self);
     }
 
+    pub fn deposit_narrow_range(&mut self) {
+        if self.balance < 500 {
+            self.balance += 1;
+        }
+    }
+
     pub fn deposit_touching_audit(&mut self) {
         deposit_touching_audit(self);
     }
@@ -79,13 +85,6 @@ impl Account {
 /// Credits one unit to `balance`, the field the frame grants.
 pub fn deposit(account: &mut Account) {
     if account.balance < 1000 {
-        account.balance += 1;
-    }
-}
-
-/// Credits one unit without exceeding the narrowed model range used by the inheritance control.
-pub fn deposit_narrow_range(account: &mut Account) {
-    if account.balance < 500 {
         account.balance += 1;
     }
 }
