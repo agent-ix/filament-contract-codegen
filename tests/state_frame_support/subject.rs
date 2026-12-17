@@ -30,6 +30,12 @@ impl Account {
         deposit(self);
     }
 
+    pub fn deposit_narrow_range(&mut self) {
+        if self.balance < 500 {
+            self.balance += 1;
+        }
+    }
+
     pub fn deposit_touching_audit(&mut self) {
         deposit_touching_audit(self);
     }

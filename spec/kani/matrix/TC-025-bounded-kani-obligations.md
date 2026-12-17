@@ -823,15 +823,18 @@ each claims: the opposite operator on all 2,916 cases, `absent` equal to `null` 
 many on 9, an optional field declared required as a `ConstructionRefused` (`MissingField`) on 2,592,
 and a legal pair `Refused` on 126.
 
-## State field ranges from the package FSL emits (planned, IR-624)
+## State field ranges from the package FSL emits (partial, IR-624, IR-1459)
 
-37. Call `model_object_fields(&object_id)` for the FSL-emitted twin's model declaration
-    object and read both `balance` and unread `audit` as `IntRange { lower: 0, upper: 1000 }`;
-    convert their `i128` endpoints to `i64`, and compare the resulting `domains` with the
-    state-clause replay's declared ranges. Admit a second unit with the same declaration but
-    no read of `audit` and observe its range unchanged; cite IR FR-038-AC-140 for the
-    independent post-admission body mutation (FR-015-AC-77; emitted path awaits CG's dependency
-    update and implementation).
+37. ✅ For the FSL-emitted twin package, call `model_object_fields` on the selected model
+    declaration and assert both `balance` and unread `audit` have inclusive range `0..=1000`;
+    generate the frame and postcondition and compare their `domains` with the state-clause
+    replay's declared ranges. A second admitted unit leaves `audit` unread and has the same
+    accessor range. The emitted object body is empty; no range is read from it or a read's
+    `result_type` (FR-015-AC-77; `tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits`).
+    Separately, for the emitted two-level twin, assert `audit` is declared by `BaseAccount` at
+    `0..=1000`, and redefined `balance` by `MiddleAccount` at `0..=500`, with selected `Account`
+    distinct; assert generator and precondition/postcondition/invariant oracle provenance against
+    those independently identified nodes (FR-015-AC-39, AC-77; IR-1459).
 38. For a model declaration, request an accessor-absent field; exercise each accessor error
     (`UnknownNode`, `NotModelObjectType`, `AmbiguousField`) and check a typed refusal without
     falling back to a body or read. Exercise a present `None`, unread `Integer`,
@@ -849,19 +852,30 @@ and a legal pair `Refused` on 126.
     whose nonempty body is read by the state clause and verify IR admission refuses
     `StaleNodeKey` before CG receives a package; do not expect a CG `NotModelObjectType`
     result from that rejected input (FR-015-AC-78; IR TC-227).
-39. Generate both roles of each twin clause from the emitted package with no `Twin::aligned`;
-    assert request order rather than accessor name order for `state_fields`, accessor ranges
-    for `domains`, and scope ids equal to `call_site`'s. An absent accessor field, an omitted
-    clause field and an omitted granted field each refuse (FR-015-AC-79).
-40. With installed Kani, run the healthy, debiting, granted-write and forbidden-write subjects
-    against harnesses generated from the emitted package (FR-015-AC-80).
+39. ✅ From the FSL-emitted twin package, generate both roles of each clause (`BalanceNeverDrops`,
+    `AuditNeverDrops`); assert accessor-order `state_fields`, accessor ranges, and `scope.anchor`
+    and `scope.frame` equal to `call_site` ids before replay. The selected-owner unit control
+    proves owner lookup is skipped and an absent name is refused by `require_state_field` as
+    `UnknownStateField` (`selected_frame_field_owner_defers_absent_name_to_state_field_check`);
+    competing Creates, Deletes and authored-order Relationship refusals are covered by
+    `frame_effect_refusal_follows_production_grant_order`.
+    Inherited `audit` without an explicit Rust mapping refuses with `InvalidField` naming
+    `audit`. Separately generate the two-level inherited frame and
+    postcondition without `Twin::aligned`; assert selected `Account`, effective domains and
+    independently identified Base/Middle declaring nodes. Existing omitted-field, caller-name
+    and unselected-object controls remain in the rows above (FR-015-AC-79; IR-1459).
+40. ✅ On serial Kani request `r20763`, the inherited linked-operation control passed: the healthy
+    method verified the postcondition and frame, the debiting mutant falsified the postcondition,
+    and the audit-writing mutant falsified the frame (FR-015-AC-80; IR-1459).
 41. Generate a harness with an unread present ranged field, and another with a present
     non-range field; check the first has a `domains` entry and no unranged reason, the second
     has no range assumption and records `TypeNotRange` in identity and persisted record.
     Regenerate for byte identity, and reject a record naming a field twice (FR-015-AC-81).
 
-Steps 37 to 41 are planned. The IR-628 accessor has merged; the FSL-emitted model declaration
-path awaits CG's dependency update and implementation. The hand-built non-declaration
+Steps 37 and 39 restore the original emitted-package generator/replay and both-role identity
+controls, with the inherited/redefined checks appended; step 40's installed-Kani receipt is
+recorded above. Steps 38 and 41 remain open. The IR-628 accessor has merged; the FSL-emitted model declaration
+path is now exercised for these inherited cases. The hand-built non-declaration
 body-member range path is retired; an agreeing read does not make that body trusted. The code change
 replaces `tc_035_the_generator_reads_no_field_range_from_the_object_shape_fsl_emits`, updates
 the typed accessor refusal and AC-66 mapping tests, and edits or supersedes the test of
