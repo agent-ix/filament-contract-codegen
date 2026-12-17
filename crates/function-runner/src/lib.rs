@@ -135,7 +135,10 @@ pub enum FunctionRunOutcome {
     /// The function returned and the complete typed output was read.
     Completed(ConcreteObservation),
     /// The function panicked; a matching proof prediction remains inconclusive, not refuted.
-    Panicked { predicted: bool },
+    Panicked {
+        /// Whether the proof predicted this panic for the same concrete inputs.
+        predicted: bool,
+    },
     /// The generated process did not finish before its wall-clock ceiling.
     TimedOut,
     /// The generated process exceeded its memory ceiling.
@@ -144,7 +147,9 @@ pub enum FunctionRunOutcome {
     OutputOverLimit,
     /// The process ended without a trusted result envelope.
     DidNotReturn {
+        /// Child exit code, when the process supplied one.
         exit_code: Option<i32>,
+        /// Terminating signal, when the process supplied one.
         signal: Option<i32>,
     },
     /// The caller cancelled the run.
@@ -165,13 +170,21 @@ pub enum FunctionRunError {
     Stage(#[from] io::Error),
     /// A selected input, path, or type could not be represented safely.
     #[error("function replay refused for {name}: {reason}")]
-    Refused { name: String, reason: &'static str },
+    Refused {
+        /// Linked declaration or target component that could not be represented.
+        name: String,
+        /// Safe reason the declaration was refused.
+        reason: &'static str,
+    },
     /// A bounded process operation could not be supervised.
     #[error(transparent)]
     Process(#[from] filament_process_runner::process::ProcessError),
     /// Cargo could not build the generated function-run target.
     #[error("isolated function-run target build failed: {detail}")]
-    Build { detail: String },
+    Build {
+        /// Bounded build diagnostic from the isolated package.
+        detail: String,
+    },
     /// The generated result envelope was missing, oversized, malformed or inconsistent.
     #[error("generated function-run result was not a complete typed envelope")]
     InvalidResult,
