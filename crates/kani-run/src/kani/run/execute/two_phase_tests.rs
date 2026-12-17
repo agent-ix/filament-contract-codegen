@@ -491,16 +491,19 @@ fn a_witness_phase_cancelled_by_its_source_is_cancelled() {
     assert_eq!(stand_in.calls().len(), 2);
 }
 
-/// (c) A witness report that is refused, and a witness launch that is refused, refuse the run with
-/// `WitnessPhaseRefused` retaining the proof evidence, never classifying from the proof phase.
+/// A refused witness report refuses the run with `WitnessPhaseRefused` retaining proof evidence.
 #[trace("TC-027", "FR-017-AC-63", "FR-017-AC-42")]
 #[test]
-fn a_refused_witness_report_or_launch_refuses_the_run_with_the_proof_evidence() {
-    let stand_in = failing_then(
-        "two-phase-report-refused",
-        &[FAIL_10],
-        (Some(b"not json"), "", 1),
-    );
+fn a_refused_witness_report_refuses_the_run_with_the_proof_evidence() {
+    let proof_report = report_at("a::check", "Failure", &[FAIL_10]);
+    let stand_in = StandIn::scaffold("two-phase-report-refused");
+    let proof = answer(&stand_in, "proof", Some(&proof_report), "", 1)
+        .replace("exit 1\n", "sleep 1\nexit 1\n");
+    let witness = answer(&stand_in, "witness", Some(b"not json"), "", 1)
+        .replace("exit 1\n", "sleep 1\nexit 1\n");
+    stand_in.install(&format!(
+        "if [ \"$witness\" = yes ]; then\n{witness}\nelse\n{proof}\nfi\n"
+    ));
     let refusal = execute_kani_obligation(&stand_in.request(&member("a", "check", 4), T))
         .expect_err("a refused witness report refuses the run");
     let KaniExecutionRefusal::WitnessPhaseRefused {
@@ -516,14 +519,19 @@ fn a_refused_witness_report_or_launch_refuses_the_run_with_the_proof_evidence() 
         proof_evidence[0].outcome,
         inconclusive(KaniInconclusiveReason::FailedWithoutCounterexample)
     );
+}
 
-    // The proof launch removes the launcher, so the witness launch cannot start.
+/// (c) A proof launcher that disappears before witness admission refuses with the proof evidence.
+#[trace("TC-027", "FR-017-AC-63", "FR-017-AC-42")]
+#[test]
+fn a_launcher_disappearing_before_witness_admission_refuses_with_proof_evidence() {
     let proof = report_at("a::check", "Failure", &[FAIL_10]);
     let stand_in = StandIn::scaffold("two-phase-launch-refused");
     let exported = stand_in.directory.join("proof-report.json");
     fs::write(&exported, &proof).unwrap();
     stand_in.install(&format!(
-        "cp '{}' \"$last\"\nrm -f \"$0\"\nexit 1\n",
+        // Keep the proof process alive long enough for the host memory scope to confirm it.
+        "cp '{}' \"$last\"\nrm -f \"$0\"\nsleep 1\nexit 1\n",
         exported.display()
     ));
     let refusal = execute_kani_obligation(&stand_in.request(&member("a", "check", 4), T))
@@ -535,14 +543,21 @@ fn a_refused_witness_report_or_launch_refuses_the_run_with_the_proof_evidence() 
     else {
         panic!("expected WitnessPhaseRefused: {refusal:?}");
     };
-    assert!(
-        matches!(
-            *refusal,
-            KaniExecutionRefusal::ToolUnavailableBeforeAdmission(_)
-        ),
-        "{refusal:?}"
-    );
+    let KaniExecutionRefusal::ToolUnavailableBeforeAdmission(KaniToolError::Io {
+        tool: KaniTool::Launcher,
+        path,
+        error,
+    }) = *refusal
+    else {
+        panic!("expected pre-admission launcher refusal: {refusal:?}");
+    };
+    assert_eq!(path, stand_in.installation.launcher);
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert_eq!(proof_evidence.len(), 1);
+    assert_eq!(
+        proof_evidence[0].outcome,
+        inconclusive(KaniInconclusiveReason::FailedWithoutCounterexample)
+    );
 }
 
 /// (d, f) Only a failed non-unwinding check launches the witness phase: every other proof report
