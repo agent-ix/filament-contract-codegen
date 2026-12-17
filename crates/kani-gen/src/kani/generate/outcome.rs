@@ -316,6 +316,8 @@ pub enum V2ClauseControlReason {
 pub enum OptionNotLoweredReason {
     /// A payload leaf is of a family other than Boolean or a bounded integer.
     PayloadNotScalar,
+    /// A tuple payload whose layout the linked option generator does not yet read.
+    TuplePayloadNotLowered,
     /// An option of an option, or a record or tuple payload holding an option leaf.
     NestedOption,
     /// A record field read as an option: the checked package types a `field?` slot and a required
@@ -443,6 +445,22 @@ pub enum UnsupportedObligation {
         name: String,
         /// The exact refused occurrence.
         occurrence: Box<RequirementOccurrence>,
+    },
+    /// The invariant's bound operation-link collection is incomplete or contains a foreign link.
+    InvariantOperationLink {
+        /// The selected invariant name.
+        invariant: String,
+        /// The operation that is missing, duplicated, or outside the selected context.
+        operation: String,
+        /// Stable reason for rejecting the collection.
+        reason: InvariantOperationLinkReason,
+    },
+    /// A checked preservation premise or assertion cannot be represented by the linked harness.
+    InvariantOperationPredicate {
+        /// The operation being proved.
+        operation: String,
+        /// The checked invariant, precondition, postcondition, or frame that could not be read.
+        node_id: CheckedNodeId,
     },
     /// An operation clause cannot call the selected Rust implementation.
     RuleFunction {
@@ -806,6 +824,20 @@ pub enum UnsupportedObligation {
     },
 }
 
+/// Why one invariant operation link collection cannot cover its checked context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvariantOperationLinkReason {
+    /// The context census contains an operation with no link.
+    Missing,
+    /// More than one entry names the same checked operation.
+    Duplicate,
+    /// An entry names an operation outside the selected context.
+    Foreign,
+    /// The operation's frame binding does not match the selected operation node.
+    WrongFrame,
+}
+
 /// Why a guard of an item's path condition is not lowered.
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -914,6 +946,11 @@ pub enum ObligationDisposition {
     Supported {
         /// Its proof function symbol.
         harness_symbol: HarnessSymbol,
+    },
+    /// An invariant item emits one proof per checked operation.
+    SupportedInvariant {
+        /// Proof functions in checked model operation order.
+        harness_symbols: Vec<HarnessSymbol>,
     },
     /// An unbounded type has no bounding domain.
     RequiresBound {
@@ -1164,6 +1201,15 @@ impl KaniObligationOutcome {
                     | CheckedRuleKind::Graph
                     | CheckedRuleKind::Invariant
                     | CheckedRuleKind::Unsupported => None,
+                }
+            }
+            CheckedRuleHarnessIndex::InvariantClauses { start, end } => {
+                if rule.kind == CheckedRuleKind::Invariant {
+                    Some(CheckedRuleHarness::Invariant(
+                        v2_clause_harnesses.get(start..end)?,
+                    ))
+                } else {
+                    None
                 }
             }
             CheckedRuleHarnessIndex::Frame(index) => state_frame_harnesses

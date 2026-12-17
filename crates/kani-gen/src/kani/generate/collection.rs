@@ -694,6 +694,7 @@ pub(super) fn render_collection_operation(
             }
         }),
         collection_operation: Some(context.clone()),
+        preservation_operation: None,
         value_clause: None,
         kind: if operation.spec.postcondition {
             ObligationKind::Postcondition
@@ -704,6 +705,8 @@ pub(super) fn render_collection_operation(
         oracle_symbol: "oracle_clause".to_owned(),
         subject_path,
         arguments: Vec::new(),
+        argument_groups: Vec::new(),
+        boolean_draws: Vec::new(),
         state_fields: Vec::new(),
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),

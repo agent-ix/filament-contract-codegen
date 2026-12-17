@@ -200,7 +200,14 @@ pub fn resolve(
     user_crate: &Path,
     ranges: &RangeFacts,
 ) -> Result<ResolvedFunction, ResolveError> {
-    resolve_source(bound, LibrarySource::from_verus(user_crate)?, ranges, true)
+    resolve_source(
+        bound,
+        LibrarySource::from_verus(user_crate)?,
+        ranges,
+        true,
+        false,
+    )
+    .map(|selection| selection.function)
 }
 
 /// Resolve the authored implementation that a staged Kani proof calls through its library dependency.
@@ -209,7 +216,38 @@ pub fn resolve_in_crate(
     user_crate: &Path,
     ranges: &RangeFacts,
 ) -> Result<ResolvedFunction, ResolveError> {
-    resolve_source(bound, LibrarySource::from_crate(user_crate)?, ranges, false)
+    resolve_source(
+        bound,
+        LibrarySource::from_crate(user_crate)?,
+        ranges,
+        false,
+        false,
+    )
+    .map(|selection| selection.function)
+}
+
+/// One preservation target and the optional Rust Result ABI around its model result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedPreservationFunction {
+    /// The ordinary resolved link. Its return type describes the success value.
+    pub function: ResolvedFunction,
+    /// Authored error payload type when the operation returns a Rust Result.
+    pub error_type: Option<String>,
+}
+
+/// Resolve a preservation target, which can return a `Result` around the model result.
+pub fn resolve_in_crate_for_preservation(
+    bound: &BoundItem,
+    user_crate: &Path,
+    ranges: &RangeFacts,
+) -> Result<ResolvedPreservationFunction, ResolveError> {
+    resolve_source(
+        bound,
+        LibrarySource::from_crate(user_crate)?,
+        ranges,
+        false,
+        true,
+    )
 }
 
 fn resolve_source(
@@ -217,7 +255,8 @@ fn resolve_source(
     library: LibrarySource,
     ranges: &RangeFacts,
     verus_profile: bool,
-) -> Result<ResolvedFunction, ResolveError> {
+    allow_fallible: bool,
+) -> Result<ResolvedPreservationFunction, ResolveError> {
     let fail = |code, element: &str| source::error(code, element);
     let frames: Vec<_> = bound
         .bindings
@@ -329,7 +368,12 @@ fn resolve_source(
         syn::ReturnType::Type(_, ty) => Some(ty.as_ref()),
     };
     let mut return_aggregate = None;
-    let return_type = match return_ty {
+    let result = return_ty
+        .filter(|_| allow_fallible)
+        .and_then(|ty| result_payloads(ty, items));
+    let success_ty = result.map(|(success, _)| success);
+    let error_type = result.map(|(_, error)| error.to_token_stream_string());
+    let return_type = match success_ty.or(return_ty) {
         None => None,
         Some(Type::Tuple(unit)) if !verus_profile && unit.elems.is_empty() => None,
         Some(ty) if verus_profile => {
@@ -391,7 +435,7 @@ fn resolve_source(
             syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some((index, argument)),
             _ => None,
         }).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
-        let (rust_type, rust_width, aggregate) = method_abi(&argument.ty, verus_profile, items, modules)
+        let (rust_type, rust_width, aggregate) = parameter_abi(&argument.ty, verus_profile, items, modules)
             .ok_or_else(|| if verus_profile {
                 fail(ResolveCode::InvalidFunction, spelling)
             } else {
@@ -420,7 +464,7 @@ fn resolve_source(
     if verus_profile && parameters.is_empty() != return_type.is_some() {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
-    Ok(ResolvedFunction {
+    let function = ResolvedFunction {
         model_operation: operation.operation.as_str().to_owned(),
         declaring_object: fsl_semantics::model::key::object_type_node_key(&operation.declaring)
             .map_err(|_| {
@@ -446,7 +490,37 @@ fn resolve_source(
         mutable_receiver: receiver_arg.mutability.is_some(),
         single_field_receiver,
         receiver_field_count,
+    };
+    Ok(ResolvedPreservationFunction {
+        function,
+        error_type,
     })
+}
+
+fn result_payloads<'a>(ty: &'a Type, items: &[Item]) -> Option<(&'a Type, &'a Type)> {
+    let path = plain_type_path(ty)?;
+    let segment = path.segments.last()?;
+    let mut names = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string());
+    let standard = match names.next()?.as_str() {
+        "Result" => names.next().is_none() && !can_shadow_type(items, &segment.ident),
+        "core" | "std" => names.eq(["result", "Result"]),
+        _ => false,
+    };
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    if !standard || args.args.len() != 2 {
+        return None;
+    }
+    match (args.args.first()?, args.args.last()?) {
+        (syn::GenericArgument::Type(success), syn::GenericArgument::Type(error)) => {
+            Some((success, error))
+        }
+        _ => None,
+    }
 }
 
 fn read_source(path: &Path) -> Result<String, ResolveCode> {
@@ -643,6 +717,53 @@ fn method_abi(
     ))
 }
 
+#[implements("FR-054-AC-8")]
+fn parameter_abi(
+    ty: &Type,
+    verus_profile: bool,
+    items: &[Item],
+    modules: &[String],
+) -> Option<(String, Option<u32>, Option<ResolvedAggregate>)> {
+    if let Some(abi) = method_abi(ty, verus_profile, items, modules) {
+        return Some(abi);
+    }
+    if verus_profile {
+        return None;
+    }
+    let payload = option_payload_type(plain_type_path(ty)?, items)?;
+    let (spelling, _, aggregate) = method_abi(payload, false, items, modules)?;
+    let aggregate = aggregate.filter(|shape| shape.passing == AggregatePassing::Value)?;
+    Some((format!("Option<{spelling}>"), None, Some(aggregate)))
+}
+
+fn option_payload_type<'a>(path: &'a syn::Path, items: &[Item]) -> Option<&'a Type> {
+    if path.leading_colon.is_none() && can_shadow_type(items, &path.segments.first()?.ident) {
+        return None;
+    }
+    let names = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>();
+    if !matches!(
+        names
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["Option"] | ["std" | "core", "option", "Option"]
+    ) {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &path.segments.last()?.arguments else {
+        return None;
+    };
+    let syn::GenericArgument::Type(element) = args.args.first()? else {
+        return None;
+    };
+    (args.args.len() == 1).then_some(element)
+}
+
 fn abi_type(ty: &Type, verus_profile: bool, items: &[Item]) -> Option<(String, Option<u32>)> {
     let path = plain_type_path(ty)?;
     if path.leading_colon.is_none() && can_shadow_type(items, &path.segments.first()?.ident) {
@@ -657,29 +778,7 @@ fn abi_type(ty: &Type, verus_profile: bool, items: &[Item]) -> Option<(String, O
     if primitive_ident(path).is_some_and(|name| name == "bool") {
         return Some(("bool".to_owned(), None));
     }
-    let segment = path.segments.last()?;
-    let path_names = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect::<Vec<_>>();
-    if matches!(
-        path_names
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice(),
-        ["Option"] | ["std" | "core", "option", "Option"]
-    ) {
-        let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
-            return None;
-        };
-        if args.args.len() != 1 {
-            return None;
-        }
-        let Some(syn::GenericArgument::Type(element)) = args.args.first() else {
-            return None;
-        };
+    if let Some(element) = option_payload_type(path, items) {
         let (payload, width) = abi_type(element, false, items)?;
         if payload != "bool" && width.is_none() {
             return None;
