@@ -1133,7 +1133,9 @@ fn dispatch_checked_rule<'a>(
                 return Ok(refuse_checked_rule(rule));
             };
             let lookup = checked_lookup(checked_lookups, rule.package);
-            let mut state = lower_checked_rule(rule, inputs, request, lookup, route, decider);
+            let mut state = lower_checked_rule(
+                rule, inputs, request, lookup, route, decider, context, index,
+            )?;
             state.subject = ObligationSubject::CheckedNode {
                 node_id: rule.occurrence.node_id.clone(),
                 source_map: vec![source.clone()],
@@ -1196,8 +1198,22 @@ fn lower_checked_rule<'a>(
     lookup: &mut CheckedLookup<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-) -> ItemState {
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
     let clause = &rule.occurrence.node_id;
+    let operation = match inputs {
+        CheckedRuleInputs::Condition(_) => "lower checked Kani condition",
+        CheckedRuleInputs::Frame { .. } => "lower checked Kani frame",
+        CheckedRuleInputs::Record(_) => "lower checked Kani record",
+        CheckedRuleInputs::Collection { .. } | CheckedRuleInputs::CollectionOperation(_) => {
+            "lower checked Kani collection"
+        }
+        CheckedRuleInputs::Graph { .. } => "lower checked Kani graph",
+    };
+    context
+        .charge(index, operation)
+        .map_err(KaniObligationError::Stopped)?;
     let lower_clause =
         |lookup: &mut CheckedLookup<'a>, inputs: CheckedClauseInputs<'a>, generator| {
             if &inputs.claim.record.occurrence != rule.occurrence {
@@ -1214,7 +1230,7 @@ fn lower_checked_rule<'a>(
                 generator,
             )
         };
-    match inputs {
+    Ok(match inputs {
         CheckedRuleInputs::Condition(inputs) => {
             lower_clause(lookup, inputs, ClauseGenerator::Condition)
         }
@@ -1252,7 +1268,7 @@ fn lower_checked_rule<'a>(
                         rule.name,
                     ),
                 });
-                return state;
+                return Ok(state);
             }
             classify_state_frame(
                 &StateFrameRequest {
@@ -1267,7 +1283,7 @@ fn lower_checked_rule<'a>(
                 lookup,
             )
         }
-    }
+    })
 }
 
 fn refuse_checked_rule(rule: SelectedCheckedRule<'_>) -> ItemState {

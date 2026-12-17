@@ -1483,7 +1483,7 @@ fn checked_rule_condition_calls_the_resolved_method() {
             outcome.records()
         );
     };
-    assert_eq!(harness.identity.obligation, claim.obligation);
+    assert_eq!(harness.obligation, claim.obligation);
     assert_eq!(
         outcome.records()[0]
             .checked_rule
@@ -1637,7 +1637,7 @@ abstraction Bindings using links {
         );
     };
     assert_eq!(frame.identity.obligation, frame_obligation);
-    assert_eq!(record.identity.obligation, claim.obligation);
+    assert_eq!(record.obligation, claim.obligation);
     for source in [&frame.rust.contents, &record.rust.contents] {
         assert!(source.contains("::filament_user_crate::Account::deposit"));
     }
@@ -1689,15 +1689,16 @@ abstraction Bindings using links {
     ));
     assert!(refused.checked_rule_harness(0).is_none());
 
-    let mut budget = NativeJoinBudget::new(0, 0);
+    // The first admission spends one unit. The checked source selection uses the same ledger.
+    let mut budget = NativeJoinBudget::new(1, 4096);
     let cancel = Cancel::new();
     let result =
         negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
     assert!(matches!(
         result,
-        Err(KaniObligationError::Stopped(
-            CheckedTraversalBudgetError::Exhausted { .. }
-        ))
+        Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted {
+            locus, ..
+        })) if locus.form == "select Kani rule source occurrence"
     ));
     let mut budget = NativeJoinBudget::new(4096, 4096);
     cancel.cancel(CancelCause::Requested);
