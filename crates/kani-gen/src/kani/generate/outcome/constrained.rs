@@ -92,6 +92,14 @@ pub enum ConstrainedMethodRefusal {
     /// The owner oracle cannot render the checked condition.
     #[error("checked owner condition is unsupported")]
     Condition,
+    /// An operation's applicable type invariants could not be checked.
+    #[error("type invariants could not be checked for operation {operation}")]
+    TypeInvariant {
+        /// Selected operation.
+        operation: String,
+        /// Original invariant or table read refusal.
+        reason: super::TypeInvariantRefusal,
+    },
     /// A Rust path, unwind or horizon is invalid.
     #[error("invalid method execution provision")]
     Provision,

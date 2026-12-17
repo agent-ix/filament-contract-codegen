@@ -1463,6 +1463,7 @@ pub(super) struct ConstrainedConditionsSpec {
     pub(super) safety: ConstrainedConditionSpec,
     pub(super) constraint: Option<ConstrainedConditionSpec>,
     pub(super) preconditions: Vec<Vec<ConstrainedConditionSpec>>,
+    pub(super) type_invariants: Vec<Vec<super::clause::invariant::LinkedInvariant>>,
 }
 
 #[derive(Clone, Debug)]

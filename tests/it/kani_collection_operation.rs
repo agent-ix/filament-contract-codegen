@@ -71,6 +71,15 @@ pub(crate) fn fixture(doc: &Value, preconditions: &str) -> CheckedPackageV2 {
 }
 
 fn fixture_with_body(doc: &Value, preconditions: &str, body: &str) -> CheckedPackageV2 {
+    fixture_with_invariant_table(doc, preconditions, body, true)
+}
+
+fn fixture_with_invariant_table(
+    doc: &Value,
+    preconditions: &str,
+    body: &str,
+    carry_invariants: bool,
+) -> CheckedPackageV2 {
     let bytes = filament_canonical::to_vec(doc, filament_canonical::Limits::new(1 << 20)).unwrap();
     let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\n{preconditions}\npost CollectionReady using v on M::Node::step {{ {body} }}\n");
     let site = call_site(
@@ -92,13 +101,59 @@ fn fixture_with_body(doc: &Value, preconditions: &str, body: &str) -> CheckedPac
     evidence
         .insert_domain_package_document(MODEL, bytes)
         .unwrap();
-    match CheckedPackageV2::read(
-        &site.package,
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-    ) {
+    let package = if carry_invariants {
+        site.package.to_vec()
+    } else {
+        let mut wire: Value = serde_json::from_slice(&site.package).unwrap();
+        assert_eq!(
+            wire.as_object_mut().unwrap().remove("type_invariant_forms"),
+            Some(json!([]))
+        );
+        filament_canonical::to_vec(&wire, filament_canonical::Limits::new(1 << 20)).unwrap()
+    };
+    match CheckedPackageV2::read(&package, CheckedPackageReadLimits::bounded(), &evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => *package,
         other => panic!("strict reader must admit FSL emission: {other:?}"),
+    }
+}
+
+#[trace("FR-015-AC-178", "TC-025")]
+#[test]
+fn ir1675_linked_collection_refuses_applicable_or_unavailable_invariants() {
+    use filament_codegen_kani_gen::kani::generate::outcome::{
+        TypeInvariantRefusal, TypeInvariantSlot,
+    };
+    let mut authored = document();
+    let identity = format!("{OBJECT}/PositiveCount");
+    authored["types"][1]["clauses"] = json!([{
+        "identity": identity,
+        "clauseId": "PositiveCount",
+        "language": "filament",
+        "text": "self.m_count >= 1",
+        "origin": origin(&identity),
+    }]);
+    for (doc, carries) in [(&authored, true), (&document(), false)] {
+        let package = fixture_with_invariant_table(
+            doc,
+            "",
+            "forall(item in self.z_items: item >= 0)",
+            carries,
+        );
+        let outcome = negotiate(&package, &clauses(&package));
+        assert_eq!(outcome.records().len(), 1);
+        let ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::TypeInvariant { operation, reason },
+        } = &outcome.records()[0].disposition
+        else {
+            panic!("expected typed invariant refusal: {:?}", outcome.records());
+        };
+        assert_eq!(operation, "step");
+        if carries {
+            assert!(matches!(reason, TypeInvariantRefusal::Unsupported(original)
+                if original.slot == TypeInvariantSlot::Receiver && original.invariant.clause.as_ref() == "PositiveCount"));
+        } else {
+            assert_eq!(reason, &TypeInvariantRefusal::Unavailable);
+        }
     }
 }
 
@@ -1696,7 +1751,7 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
         unwind: 4,
     };
     assert!(matches!(
-        filament_contract_codegen::generate_state_frame_obligations(
+        filament_contract_codegen::generate_state_frame_obligations(crate::generation_context::generation_context!(),
             &frame_request,
             crate::common::state_frame_identities::roles(),
         ),

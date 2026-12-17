@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A constrained search method retains its boundary separately from its safety obligation.
 
-use super::outcome::constrained::*;
+use super::clause::invariant::{member_invariant_type, InvariantFacts, InvariantField};
+use super::outcome::{constrained::*, TypeInvariantSlot};
 use super::rule_function::{
     check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
 };
@@ -18,9 +19,10 @@ use crate::{
 };
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
-    CheckedMemberType, CheckedNodeId, CheckedPackageV2, CheckedTerm, ContractSourceV1,
-    StateClauseKind,
+    CheckedMemberType, CheckedNativeTraversalBudget, CheckedNodeId, CheckedPackageV2, CheckedTerm,
+    ContractSourceV1, NativeJoinBudget, StateClauseKind,
 };
+use filament_exact::Cancel;
 use ix_trace_rs::implements;
 
 fn owner(package: &CheckedPackageV2) -> ContractSourceV1 {
@@ -146,15 +148,18 @@ fn prepare_condition(
 ///
 /// # Errors
 /// Returns a typed selection, domain, binding or provision refusal before exposing a harness.
-#[implements("FR-015-AC-174")]
-pub(super) fn lower(
+#[implements("FR-015-AC-174", "FR-015-AC-178")]
+pub(super) fn lower_with_budget(
     request: &ConstrainedMethodRequest<'_>,
     ceilings: ProofCeilings,
     unwind: u32,
     native_only: bool,
     view: &crate::core::ir::clause::ClauseGraphView<'_>,
+    budget: &mut NativeJoinBudget,
+    cancel: &Cancel,
 ) -> Result<LoweredConstrainedMethod, ConstrainedMethodRefusal> {
     use ConstrainedMethodRefusal as R;
+    let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
     let package = request.safety.package;
     if let Some(constraint) = request.constraint {
         if !std::ptr::eq(package, constraint.package) {
@@ -215,6 +220,17 @@ pub(super) fn lower(
     if census.operations().len() != request.operations.len() {
         return Err(R::OperationBindings);
     }
+    let invariant_facts = census
+        .operations()
+        .first()
+        .filter(|_| request.maximum_steps > 0)
+        .map(|first| {
+            InvariantFacts::read(package, budget).map_err(|reason| R::TypeInvariant {
+                operation: first.name().to_owned(),
+                reason,
+            })
+        })
+        .transpose()?;
     let mut preconditions = vec![Vec::new(); census.operations().len()];
     let mut precondition_nodes = vec![Vec::new(); census.operations().len()];
     for node in &package.resolved_graph().nodes {
@@ -268,8 +284,32 @@ pub(super) fn lower(
         }
     }
     let mut operations = Vec::new();
+    let mut type_invariants = Vec::new();
     let mut user_crate = None;
     for (choice, operation) in census.operations().iter().enumerate() {
+        let invariant_refused = |reason| R::TypeInvariant {
+            operation: operation.name().to_owned(),
+            reason,
+        };
+        if let Some(facts) = &invariant_facts {
+            for parameter in operation.parameters() {
+                if let Some(target) = parameter.member_type().and_then(member_invariant_type) {
+                    facts
+                        .for_slot(
+                            target,
+                            TypeInvariantSlot::Argument(parameter.name().to_owned()),
+                            None,
+                            budget,
+                        )
+                        .map_err(invariant_refused)?;
+                }
+            }
+            if let Some(target) = operation.result().flatten().and_then(member_invariant_type) {
+                facts
+                    .for_slot(target, TypeInvariantSlot::Result, None, budget)
+                    .map_err(invariant_refused)?;
+            }
+        }
         let matches = request
             .operations
             .iter()
@@ -357,6 +397,38 @@ pub(super) fn lower(
                 Ok((rust.rust_name.clone(), rust.rust_width))
             })
             .collect::<Result<Vec<_>, R>>()?;
+        let invariants = if let Some(facts) = &invariant_facts {
+            let linked_fields = fields
+                .iter()
+                .zip(&rust_fields)
+                .filter_map(|(field, (name, width))| {
+                    let bounds = match field.domain {
+                        SymbolicBounds::Integer { minimum, maximum } if width.is_some() => {
+                            Some((minimum, maximum))
+                        }
+                        SymbolicBounds::Boolean => None,
+                        _ => return None,
+                    };
+                    Some(InvariantField {
+                        declaring: &field.declaring_node,
+                        model_name: &field.name,
+                        rust_value: format!("subject.{name}"),
+                        bounds,
+                    })
+                })
+                .collect::<Vec<_>>();
+            facts
+                .for_slot(
+                    request.context,
+                    TypeInvariantSlot::Receiver,
+                    Some(&linked_fields),
+                    budget,
+                )
+                .map_err(invariant_refused)?
+        } else {
+            Vec::new()
+        };
+        type_invariants.push(invariants);
         let mut ordered = resolved.parameters.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|parameter| parameter.rust_position);
         if ordered.len() != parameters.len() {
@@ -427,7 +499,29 @@ pub(super) fn lower(
             .map(|selection| prepare_condition(package, view, selection.clause, native_only))
             .transpose()?,
         preconditions,
+        type_invariants,
     };
+    let type_invariant_attributions = operations
+        .iter()
+        .zip(&prepared.type_invariants)
+        .filter(|(_, invariants)| !invariants.is_empty())
+        .map(|(operation, invariants)| {
+            Ok((
+                operation.name.clone(),
+                invariants
+                    .iter()
+                    .map(|invariant| {
+                        invariant.fund_rendering(budget, 2, true)?;
+                        invariant.clone_attribution(budget)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|reason| R::TypeInvariant {
+                        operation: operation.name.clone(),
+                        reason,
+                    })?,
+            ))
+        })
+        .collect::<Result<Vec<_>, R>>()?;
     let l = request.evaluator_limits;
     let mut identity = ConstrainedMethodIdentity {
         obligation: ConstrainedObligationIdentity {
@@ -475,6 +569,7 @@ pub(super) fn lower(
                 Ok((condition.oracle.descriptor.node_id.clone(), digest))
             })
             .collect::<Result<Vec<_>, R>>()?,
+        type_invariants: type_invariant_attributions,
         module_symbol: String::new(),
         options: Vec::new(),
         witness_options: Vec::new(),

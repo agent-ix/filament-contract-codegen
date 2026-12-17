@@ -2778,6 +2778,7 @@ fn boolean_literal(value: bool) -> serde_json::Value {
 
 fn state_frame_base_package() -> PackageBuilder {
     let mut builder = PackageBuilder::default();
+    builder.set_empty_type_invariants();
     for (code, form) in [
         (T_BOOLEAN, "boolean"),
         (T_INTEGER, "integer"),
@@ -3310,6 +3311,7 @@ fn request<'a>(fixture: &'a Fixture, _fields: &[&str]) -> StateFrameRequest<'a> 
 
 fn generate(fixture: &Fixture) -> StateFrameObligations {
     generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &request(fixture, &STATE_FIELDS),
         crate::common::state_frame_identities::roles(),
     )
@@ -3332,6 +3334,7 @@ fn both_state_obligation_identities_change_with_either_required_ceiling() {
         unwind: 4,
     };
     let baseline = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &requested,
         crate::common::state_frame_identities::roles(),
     )
@@ -3344,6 +3347,7 @@ fn both_state_obligation_identities_change_with_either_required_ceiling() {
             requested.ceilings.wall_clock /= 2;
         }
         let changed = generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &requested,
             crate::common::state_frame_identities::roles(),
         )
@@ -3388,6 +3392,7 @@ fn generated_from_twin_with_ceilings(
 ) -> StateFrameObligations {
     let (package, clause) = twin.emitted_package(clause_name);
     generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings,
             package: &package,
@@ -3611,6 +3616,7 @@ pub(crate) fn guard_sources() -> Vec<(&'static str, String)> {
 fn refusal(shape: &Shape, fields: &[&str]) -> StateFrameRefusal {
     let fixture = fixture(shape);
     generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &request(&fixture, fields),
         crate::common::state_frame_identities::roles(),
     )
@@ -3823,6 +3829,7 @@ fn tc_025_a_postcondition_yields_a_contract_harness_and_a_scoped_frame_harness()
     // Equal inputs regenerate byte-identically, and the unwind bound is part of the identity.
     assert_eq!(generate(&fixture), generated);
     let unwound = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             unwind: 5,
@@ -3879,6 +3886,7 @@ fn linked_out_of_line_state_frame_runs_in_the_staged_user_crate() {
     let link = out_of_line_link(&twin, &user.path);
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let generated = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
@@ -3964,6 +3972,7 @@ fn linked_nested_declarations_refuse_by_name_before_harness_emission() {
             .unwrap();
         }
         let outcome = generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &StateFrameRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
                     KANI_TIMEOUT,
@@ -4152,8 +4161,12 @@ fn tc_025_two_clauses_of_one_operation_never_share_a_frame_record_path() {
 fn tc_025_malformed_requests_and_non_clause_nodes_are_refused() {
     let fixture = fixture(&Shape::HEALTHY);
     let refused = |request: StateFrameRequest<'_>| {
-        generate_state_frame_obligations(&request, crate::common::state_frame_identities::roles())
-            .expect_err("refused")
+        generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
+            &request,
+            crate::common::state_frame_identities::roles(),
+        )
+        .expect_err("refused")
     };
     assert_eq!(
         refused(StateFrameRequest {
@@ -4211,6 +4224,7 @@ fn tc_025_a_non_identifier_graph_field_name_is_a_malformed_clause() {
     let (read_fixture, read_ids) = fixture_with_resolver(&read);
     assert_eq!(
         generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &request(&read_fixture, &STATE_FIELDS),
             crate::common::state_frame_identities::roles()
         )
@@ -4230,6 +4244,7 @@ fn tc_025_a_non_identifier_graph_field_name_is_a_malformed_clause() {
     let (keyword_fixture, keyword_ids) = fixture_with_resolver(&keyword_read);
     assert_eq!(
         generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &request(&keyword_fixture, &STATE_FIELDS),
             crate::common::state_frame_identities::roles()
         )
@@ -4260,6 +4275,7 @@ fn tc_025_an_unselected_model_body_never_supplies_a_range() {
     let fixture = fixture(&Shape::HEALTHY);
     assert_eq!(
         generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &request(&fixture, &STATE_FIELDS),
             crate::common::state_frame_identities::roles()
         )
@@ -4665,6 +4681,7 @@ fn tc_025_a_supported_state_frame_item_returns_the_harness_the_engine_generates(
     let items = [selected(Frame), selected(Contract)];
     let (records, harnesses) = emitted_state_frame(negotiate(&items));
     let engine = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &fixture.package,
@@ -4726,6 +4743,7 @@ fn tc_025_a_state_frame_item_with_no_bound_is_requires_bound() {
     let (package, audit) = twin.emitted_package("AuditNeverDrops");
     let balance = twin.emitted_package("BalanceNeverDrops").1;
     let expected = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
@@ -5061,6 +5079,7 @@ fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse
     let world = world_for(&[NEGATION_GRANTS_ALL, GRANTS_ALL]);
     let refuse = |shape: usize, _fields: &[&str]| {
         generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &StateFrameRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
                     KANI_TIMEOUT,
@@ -5090,6 +5109,7 @@ fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse
         "BalanceNeverDrops",
     );
     let all_fields_refusal = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &request(&all_fields, &[]),
         crate::common::state_frame_identities::roles(),
     )
@@ -5117,6 +5137,7 @@ fn tc_025_the_two_roles_of_a_state_clause_settle_independently() {
     use StateFrameRole::{Contract, Frame};
     let engine = |fixture: &Fixture| {
         generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &StateFrameRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
                     KANI_TIMEOUT,
@@ -6067,6 +6088,7 @@ fn tc_025_model_member_types_without_i64_ranges_remain_unranged() {
             ),
         }
         let generated = generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &StateFrameRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
                     KANI_TIMEOUT,
@@ -6129,6 +6151,7 @@ fn selected_model_clock_reference_field_is_unranged_in_generated_frame_identity(
         })
     );
     let generated = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
@@ -6194,6 +6217,7 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
         })
     );
     let generated = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
@@ -6346,6 +6370,7 @@ fn tc_035_a_source_model_range_within_jcs_safe_integer_replays_without_override(
         })
     );
     let harness = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
@@ -6422,6 +6447,7 @@ fn tc_025_wide_model_override_preserves_unranged_context_without_a_replay_claim(
         })
     );
     let harness = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
@@ -6975,6 +7001,7 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
         "FSL emits the object type with no members in its body"
     );
     let generated = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
@@ -7050,6 +7077,7 @@ fn tc_025_model_field_table_supplies_all_fields_in_model_order() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let generated = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
@@ -7082,6 +7110,7 @@ fn tc_025_model_field_table_supplies_all_fields_in_model_order() {
         }
     }
     let absent = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             link: incomplete.as_link(),

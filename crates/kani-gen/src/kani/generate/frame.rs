@@ -34,7 +34,8 @@ use filament_contract_model::{
     ApplicationOperator, CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView,
     CheckedModelFieldReadError, CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId,
     CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm, CheckedTraversalFootprint,
-    CompleteLoweringProfileV2, CompleteLoweringRecordV2, LiteralKind, StateForm, ValueForm,
+    CompleteLoweringProfileV2, CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm,
+    NativeJoinLocus, NativeJoinLocusSource, StateForm, ValueForm,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -45,15 +46,16 @@ use crate::oracle::operator_catalog::{FrameSymbol, Operator as CatalogOperator};
 use crate::{
     core::artifact::Artifact,
     core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol, SymbolError},
-    core::ir::checked_term::{aggregate_members, application, bound_members, literal},
+    core::ir::checked_term::{aggregate_members, application, bound_members, literal, reference},
     core::ir::clause::ClauseGraphView,
     core::ir::frame::{
         application_identity, clause_kind, parameter_references, projected_field, Located,
     },
     kani::abi::KaniSolver,
+    kani::generate::clause::invariant::{self, InvariantFacts},
     kani::generate::outcome::{
         BoundNotResolvedCause, StateFrameLoweringRefusal, StateFrameRefusal, StateFrameRole,
-        UnsupportedFrameEffect, MAX_OBLIGATION_UNWIND,
+        TypeInvariantRefusal, TypeInvariantSlot, UnsupportedFrameEffect, MAX_OBLIGATION_UNWIND,
     },
     kani::generate::render::render as render_spec,
     kani::generate::rule_function::{
@@ -225,6 +227,7 @@ enum Side {
 /// A [`StateFrameRefusal`] naming why no harness can be produced; nothing is partially returned.
 #[implements("FR-015-AC-26")]
 pub fn generate_state_frame_obligations(
+    context: &mut GenerationContext<'_>,
     request: &StateFrameRequest<'_>,
     identities: StateFrameRoleIdentities,
 ) -> Result<StateFrameObligations, StateFrameRefusal> {
@@ -234,6 +237,7 @@ pub fn generate_state_frame_obligations(
     let fields = model_state_fields(request, &prepared.shape.scope.object)?;
     first_refusal(&prepared, &fields)?;
     let implementation = frame_implementation(request, &prepared, &fields)?;
+    require_renderable_invariants(context, request, &prepared)?;
     let StateFrameRoleIdentities { contract, frame } = identities;
     let frame = frame_harness(request, &prepared, &fields, &implementation, &frame)?;
     let postcondition = contract_harness(request, &prepared, &fields, &implementation, &contract)?;
@@ -251,7 +255,10 @@ pub fn generate_state_frame_obligations(
 /// old entry: a malformed clause is common to both roles, so `prepare` returns a condition's
 /// `MalformedClause` before this reads the frame (a frame that creates an object beside a
 /// condition whose graph field name is a keyword used to report `FrameEffectUnsupported`).
-fn first_refusal(prepared: &Prepared, fields: &[ModelStateField]) -> Result<(), StateFrameRefusal> {
+fn first_refusal(
+    prepared: &Prepared<'_>,
+    fields: &[ModelStateField],
+) -> Result<(), StateFrameRefusal> {
     let granted = prepared.grants.as_ref().map_err(Clone::clone)?;
     let condition = prepared.condition.as_ref().map_err(Clone::clone)?;
     for field in granted
@@ -267,7 +274,7 @@ fn first_refusal(prepared: &Prepared, fields: &[ModelStateField]) -> Result<(), 
 
 /// The state fields the frame does not grant, or why there are none.
 fn checked_fields(
-    prepared: &Prepared,
+    prepared: &Prepared<'_>,
     fields: &[ModelStateField],
     granted: &BTreeSet<String>,
 ) -> Result<Vec<String>, StateFrameRefusal> {
@@ -286,7 +293,7 @@ fn checked_fields(
 
 /// The framed object must declare an `i64` integer range for the clause's field.
 fn require_bound(
-    prepared: &Prepared,
+    prepared: &Prepared<'_>,
     fields: &[ModelStateField],
     condition: &Condition,
 ) -> Result<(), StateFrameRefusal> {
@@ -318,11 +325,14 @@ fn require_bound(
 ///
 /// The role's first [`StateFrameRefusal`]; nothing is partially returned.
 pub fn generate_state_frame_role(
+    context: &mut GenerationContext<'_>,
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
     obligation: &ObligationIdentity,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
-    let plan = plan_state_frame_role(request, role)?;
+    let prepared = prepare(request)?;
+    let plan = plan_state_frame_role(request, role, &prepared)?;
+    require_renderable_invariants(context, request, &prepared)?;
     render_role(request, obligation, plan)
 }
 
@@ -366,7 +376,7 @@ pub(super) fn generate_state_frame_role_with_context(
         Ok(fields) => fields,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let plan = plan_prepared_state_frame_role(request, role, prepared, &fields);
+    let plan = plan_prepared_state_frame_role(request, role, &prepared, &fields);
     context
         .work(index, "plan Kani state frame", 0)
         .map_err(KaniObligationError::Stopped)?;
@@ -374,6 +384,14 @@ pub(super) fn generate_state_frame_role_with_context(
         Ok(plan) => plan,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    match require_renderable_invariants(context, request, &prepared) {
+        Ok(()) => {}
+        Err(StateFrameRefusal::TypeInvariant {
+            reason: TypeInvariantRefusal::Budget { source },
+            ..
+        }) => return Err(KaniObligationError::Stopped(*source)),
+        Err(refusal) => return Ok(Err(refusal)),
+    }
     let form = "render Kani state frame";
     for _ in &plan.implementation.fields {
         context
@@ -404,12 +422,74 @@ fn render_role(
     )
 }
 
+#[implements("FR-015-AC-178")]
+fn require_renderable_invariants(
+    context: &mut GenerationContext<'_>,
+    request: &StateFrameRequest<'_>,
+    prepared: &Prepared<'_>,
+) -> Result<(), StateFrameRefusal> {
+    let scope = &prepared.shape.scope;
+    let budget = &mut context.traversal();
+    let refused = |reason| StateFrameRefusal::TypeInvariant {
+        operation: scope.operation.clone(),
+        reason,
+    };
+    let invariants = InvariantFacts::read(request.package, budget).map_err(refused)?;
+    if invariants.is_empty() {
+        return Ok(());
+    }
+    let wrong_selection = || StateFrameRefusal::RuleFunction {
+        source: link_error(ResolveCode::WrongSelection, &scope.operation),
+    };
+    invariants
+        .for_slot(&scope.object, TypeInvariantSlot::Receiver, None, budget)
+        .map_err(refused)?;
+    let locus = NativeJoinLocus {
+        source: NativeJoinLocusSource::Package,
+        form: "kani_frame_invariant_slots",
+    };
+    for binder in prepared.shape.parameters.iter().skip(1) {
+        invariant::work(budget, locus, 1 + binder.path.len() as u128).map_err(refused)?;
+        let ty = &prepared
+            .graph
+            .node(binder)
+            .ok_or_else(wrong_selection)?
+            .semantic_type;
+        let target = match request.package.node_kind(ty) {
+            Some(CheckedNodeKind::Model(ModelForm::RecordValueType | ModelForm::EventType)) => ty,
+            Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Reference)) => {
+                let members =
+                    aggregate_members(request.package.term(ty)).ok_or_else(wrong_selection)?;
+                let [member] = members else {
+                    return Err(wrong_selection());
+                };
+                reference(member).ok_or_else(wrong_selection)?
+            }
+            _ => continue,
+        };
+        let parameter = request
+            .package
+            .parameter_declaration(binder)
+            .map_err(|_| wrong_selection())?;
+        let slot = if parameter.name.as_ref() == "result" {
+            TypeInvariantSlot::Result
+        } else {
+            TypeInvariantSlot::Argument(parameter.name.to_string())
+        };
+        invariants
+            .for_slot(target, slot, None, budget)
+            .map_err(refused)?;
+    }
+    Ok(())
+}
+
 /// Classify one state-frame form without constructing generated harness source.
 pub fn classify_state_frame_role(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
 ) -> Result<(), StateFrameRefusal> {
-    plan_state_frame_role(request, role).map(drop)
+    let prepared = prepare(request)?;
+    plan_state_frame_role(request, role, &prepared).map(drop)
 }
 
 struct StateFramePlan {
@@ -424,8 +504,8 @@ struct StateFramePlan {
 fn plan_state_frame_role(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
+    prepared: &Prepared<'_>,
 ) -> Result<StateFramePlan, StateFrameRefusal> {
-    let prepared = prepare(request)?;
     prepared.validate_role(role)?;
     let fields = model_state_fields(request, &prepared.shape.scope.object)?;
     plan_prepared_state_frame_role(request, role, prepared, &fields)
@@ -434,14 +514,14 @@ fn plan_state_frame_role(
 fn plan_prepared_state_frame_role(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
-    prepared: Prepared,
+    prepared: &Prepared<'_>,
     fields: &[ModelStateField],
 ) -> Result<StateFramePlan, StateFrameRefusal> {
     match role {
         StateFrameRole::Contract => {
             let condition = prepared.condition.as_ref().map_err(Clone::clone)?;
             require_state_field(fields, &condition.field)?;
-            require_bound(&prepared, fields, condition)?;
+            require_bound(prepared, fields, condition)?;
             let (domains, unranged) = state_domains(fields);
             Ok(StateFramePlan {
                 scope: prepared.shape.scope.clone(),
@@ -453,7 +533,7 @@ fn plan_prepared_state_frame_role(
                     left_is_pre: condition.left == Side::Pre,
                 },
                 module: format!("post_{}", short(request.package, request.clause)?),
-                implementation: frame_implementation(request, &prepared, fields)?,
+                implementation: frame_implementation(request, prepared, fields)?,
             })
         }
         StateFrameRole::Frame => {
@@ -461,7 +541,7 @@ fn plan_prepared_state_frame_role(
             for field in granted {
                 require_state_field(fields, field)?;
             }
-            let checked = checked_fields(&prepared, fields, granted)?;
+            let checked = checked_fields(prepared, fields, granted)?;
             let (domains, unranged) = state_domains(fields);
             Ok(StateFramePlan {
                 scope: prepared.shape.scope.clone(),
@@ -476,7 +556,7 @@ fn plan_prepared_state_frame_role(
                     short(request.package, &prepared.shape.scope.anchor)?,
                     short(request.package, request.clause)?
                 ),
-                implementation: frame_implementation(request, &prepared, fields)?,
+                implementation: frame_implementation(request, prepared, fields)?,
             })
         }
     }
@@ -485,7 +565,8 @@ fn plan_prepared_state_frame_role(
 /// What both roles start from: the request validated, its clause lowered and its shape read, with
 /// the frame and the condition each decoded once. A refusal of `prepare` is a ground common to
 /// both roles; a refusal a role finds in `grants` or `condition` is that role's own.
-struct Prepared {
+struct Prepared<'a> {
+    graph: ClauseGraphView<'a>,
     shape: ClauseShape,
     /// The frame's granted field names, or why the frame has no encoding.
     grants: Result<BTreeSet<String>, StateFrameRefusal>,
@@ -493,7 +574,7 @@ struct Prepared {
     condition: Result<Condition, StateFrameRefusal>,
 }
 
-impl Prepared {
+impl Prepared<'_> {
     fn validate_role(&self, role: StateFrameRole) -> Result<(), StateFrameRefusal> {
         match role {
             StateFrameRole::Contract => self.condition.as_ref().map(|_| ()).map_err(Clone::clone),
@@ -502,14 +583,14 @@ impl Prepared {
     }
 }
 
-fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared, StateFrameRefusal> {
+fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFrameRefusal> {
     prepare_with_graph(request, ClauseGraphView::new(request.package))
 }
 
 fn prepare_with_graph<'g>(
     request: &StateFrameRequest<'g>,
     graph: ClauseGraphView<'g>,
-) -> Result<Prepared, StateFrameRefusal> {
+) -> Result<Prepared<'g>, StateFrameRefusal> {
     validate_request(request)?;
     if crate::core::ir::frame::is_imported_operation_clause(request.package, request.clause) {
         return Err(StateFrameRefusal::ConditionNotSupported {
@@ -531,6 +612,7 @@ fn prepare_with_graph<'g>(
         }
     }
     Ok(Prepared {
+        graph,
         shape,
         grants,
         condition,
@@ -553,7 +635,7 @@ fn require_state_field(fields: &[ModelStateField], field: &str) -> Result<(), St
 /// is a malformed clause, which `prepare` already refused for both roles.
 fn contract_harness(
     request: &StateFrameRequest<'_>,
-    prepared: &Prepared,
+    prepared: &Prepared<'_>,
     fields: &[ModelStateField],
     implementation: &FrameImplementation,
     obligation: &ObligationIdentity,
@@ -582,7 +664,7 @@ fn contract_harness(
 /// decode is a malformed clause, which `prepare` already refused for both roles.
 fn frame_harness(
     request: &StateFrameRequest<'_>,
-    prepared: &Prepared,
+    prepared: &Prepared<'_>,
     fields: &[ModelStateField],
     implementation: &FrameImplementation,
     obligation: &ObligationIdentity,
@@ -1229,7 +1311,7 @@ struct FrameImplementation {
 #[implements("FR-015-AC-174")]
 fn frame_implementation(
     request: &StateFrameRequest<'_>,
-    prepared: &Prepared,
+    prepared: &Prepared<'_>,
     fields: &[ModelStateField],
 ) -> Result<FrameImplementation, StateFrameRefusal> {
     let object = &prepared.shape.scope.object;

@@ -109,7 +109,13 @@ fn funded_model_frame_fields_stop_after_the_graph_index() {
         let mut complete = NativeJoinBudget::new(16_000_000, 1_000_000);
         let cancel = Cancel::new();
         let obligation = role_identity(&identities, role);
-        let expected = generate_state_frame_role(&request, role, obligation).unwrap();
+        let expected = generate_state_frame_role(
+            crate::generation_context::generation_context!(),
+            &request,
+            role,
+            obligation,
+        )
+        .unwrap();
         let actual = generate_state_frame_role_with_context(
             &request,
             role,
@@ -318,7 +324,12 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
             if role == StateFrameRole::Frame { 0 } else { 1 }
         );
         assert_eq!(record.kind, Some(role.obligation_kind()));
-        match generate_state_frame_role(&direct, role, role_identity(&identities, role)) {
+        match generate_state_frame_role(
+            crate::generation_context::generation_context!(),
+            &direct,
+            role,
+            role_identity(&identities, role),
+        ) {
             Ok(expected) => {
                 let actual = emitted.next().expect("supported role has a harness");
                 assert_eq!(
@@ -363,12 +374,20 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
     assert_eq!(direct_refusal.is_some(), refused_role.is_some());
     if let Some(refusal) = direct_refusal {
         assert_eq!(
-            generate_state_frame_obligations(&direct, identities.clone()),
+            generate_state_frame_obligations(
+                crate::generation_context::generation_context!(),
+                &direct,
+                identities.clone()
+            ),
             Err(refusal)
         );
     } else {
-        let pair = generate_state_frame_obligations(&direct, identities.clone())
-            .expect("both roles generate");
+        let pair = generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
+            &direct,
+            identities.clone(),
+        )
+        .expect("both roles generate");
         let expected: [&StateFrameHarness; 2] = [&pair.frame, &pair.postcondition];
         assert_eq!(state_frame_harnesses.iter().collect::<Vec<_>>(), expected);
     }
@@ -432,7 +451,13 @@ fn state_frame_one_role_refused_matches_direct_generation() {
     assert_eq!(records.len(), roles.len());
     assert!(state_frame_harnesses.is_empty());
     let refusals = roles.map(|role| {
-        generate_state_frame_role(&direct, role, role_identity(&identities, role)).unwrap_err()
+        generate_state_frame_role(
+            crate::generation_context::generation_context!(),
+            &direct,
+            role,
+            role_identity(&identities, role),
+        )
+        .unwrap_err()
     });
     assert_eq!(refusals[0], refusals[1]);
     let StateFrameRefusal::NotLowered { refusal } = &refusals[0] else {
@@ -453,7 +478,11 @@ fn state_frame_one_role_refused_matches_direct_generation() {
     }
     assert_eq!(records[0].disposition, records[1].disposition);
     assert_eq!(
-        generate_state_frame_obligations(&direct, identities.clone()),
+        generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
+            &direct,
+            identities.clone()
+        ),
         Err(refusals[0].clone())
     );
 }

@@ -8,6 +8,7 @@ use crate::kani::generate::{
     spec::{ConstrainedConditionSpec, ConstrainedConditionsSpec},
 };
 use crate::kani::identity::{constrained::*, SymbolicBounds};
+use ix_trace_rs::implements;
 use std::fmt::Write;
 
 fn literal(
@@ -247,6 +248,7 @@ fn tuple_type(identity: &ConstrainedMethodIdentity) -> String {
     }
 }
 
+#[implements("FR-015-AC-179", "FR-015-AC-180")]
 pub(super) fn render(
     identity: &ConstrainedMethodIdentity,
     prepared: &ConstrainedConditionsSpec,
@@ -325,7 +327,8 @@ pub(super) fn render(
     }
     writeln!(
         source,
-        "let mut method_reached = false;\nfor depth in 0..={}u32 {{\nmethod_reached = true;",
+        "let mut method_reached = {};\nfor depth in 0..={}u32 {{",
+        identity.maximum_steps == 0 || identity.operations.is_empty(),
         identity.maximum_steps
     )
     .map_err(|_| R::Render)?;
@@ -436,6 +439,11 @@ pub(super) fn render(
                 members.join(","),
             )
             .map_err(|_| R::Render)?;
+            let invariants = prepared.type_invariants.get(index).ok_or(R::Render)?;
+            for invariant in invariants {
+                writeln!(source, "if !({}) {{ break; }}", invariant.condition)
+                    .map_err(|_| R::Render)?;
+            }
             let mut arguments = vec!["&mut subject".to_owned()];
             arguments.extend(
                 operation.rust_parameters.iter().map(|(parameter, width)| {
@@ -449,6 +457,7 @@ pub(super) fn render(
                 arguments.join(",")
             )
             .map_err(|_| R::Render)?;
+            source.push_str("method_reached = true;\n");
             if let Some(domain) = &operation.result {
                 let result = if operation.rust_integer_result {
                     "i128::from(result)"
@@ -496,6 +505,15 @@ pub(super) fn render(
                     }
                     writeln!(source, "state.{index} = subject.{name};").map_err(|_| R::Render)?;
                 }
+            }
+            for invariant in invariants {
+                writeln!(
+                    source,
+                    "assert!({}, {:?});",
+                    invariant.condition,
+                    invariant.message()
+                )
+                .map_err(|_| R::Render)?;
             }
             source.push_str("},\n");
         }
