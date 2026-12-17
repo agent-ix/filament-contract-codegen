@@ -30,7 +30,7 @@ for either symbolic family.
 
 ## Test Procedure
 
-For FR-015-AC-181 to FR-015-AC-185, emit linked operation clauses through
+For FR-015-AC-184 to FR-015-AC-188, emit linked operation clauses through
 FSL and admit them through Contract IR. Run real Kani serially under the
 16 GiB ceiling with a correct and a wrong Rust implementation for each
 supported construct. Require a reached cover on a maximum-length input for

@@ -143,7 +143,7 @@ pub(in crate::kani::generate::collection) fn has_collection_expression(
     false
 }
 
-#[implements("FR-015-AC-181", "FR-015-AC-184", "FR-015-AC-185")]
+#[implements("FR-015-AC-186", "FR-015-AC-184", "FR-015-AC-185")]
 pub(super) fn lower(
     graph: &CollectionGraph<'_>,
     clause: &CheckedNodeId,
