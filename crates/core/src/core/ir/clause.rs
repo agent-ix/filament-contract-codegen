@@ -1,13 +1,19 @@
 //! Admitted checked-package state-clause body access.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use super::checked_term::{application, reference};
 use filament_contract_model::{
-    ApplicationOperator, BoundedDomainForm, CheckedMemberType, CheckedNodeId, CheckedNodeKind,
-    CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, CompositeTypeForm, LiteralKind,
-    ScalarTypeForm,
+    ApplicationOperator, BoundedDomainForm, CheckedMemberType, CheckedMemberTypeView,
+    CheckedModelFieldReadError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
+    CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget,
+    CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm, LiteralKind, ModelForm,
+    NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
 };
+use ix_trace_rs::implements;
 
 pub const MAX_CONDITION_TERMS: usize = 256;
 
@@ -103,6 +109,7 @@ pub struct OptionLeaf {
 }
 
 /// What an option type's payload is.
+#[derive(Clone)]
 pub enum OptionShape {
     /// Boolean and bounded-integer leaves, in ascending path order.
     Leaves(Vec<OptionLeaf>),
@@ -111,11 +118,45 @@ pub enum OptionShape {
     /// An option of an option, or a payload leaf that is an option.
     Nested,
     /// An integer leaf with no declared bound.
-    Unbounded,
+    Unbounded(CheckedNodeId),
 }
 
 /// The payload shape of the option type `type_node`, or `None` when it is not an option type.
 pub fn option_shape(nodes: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> Option<OptionShape> {
+    let payload = option_payload(nodes, type_node)?;
+    if nodes.kind(payload) == Some(CheckedNodeKind::Model(ModelForm::RecordValueType)) {
+        if let Some(shape) = nodes.option_records.borrow().get(payload) {
+            return Some(shape.clone());
+        }
+        if nodes.direct {
+            return match nodes.read_option_record(
+                payload,
+                &mut DirectRead,
+                NativeJoinLocus {
+                    source: NativeJoinLocusSource::Package,
+                    form: "clause_option_record",
+                },
+            ) {
+                Ok(shape) => Some(shape),
+                Err(never) => match never {},
+            };
+        }
+        return Some(OptionShape::NotScalar("record_value_type".to_owned()));
+    }
+    let mut leaves = Vec::new();
+    let mut unbounded = None;
+    Some(finish_option_shape(
+        payload_leaves(nodes, payload, "", &mut leaves, &mut unbounded, 0),
+        leaves,
+        unbounded,
+    ))
+}
+
+/// The payload node referenced by an admitted Option type.
+pub fn option_payload<'a>(
+    nodes: &ClauseGraphView<'a>,
+    type_node: &CheckedNodeId,
+) -> Option<&'a CheckedNodeId> {
     if nodes.kind(type_node) != Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) {
         return None;
     }
@@ -125,20 +166,50 @@ pub fn option_shape(nodes: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> O
     let [payload] = members.as_slice() else {
         return None;
     };
-    let payload = reference(payload)?;
-    let mut leaves = Vec::new();
-    let mut unbounded = false;
-    Some(
-        match payload_leaves(nodes, payload, "", &mut leaves, &mut unbounded, 0) {
-            // A shape refusal decides which leaves exist, so it precedes a bound refusal.
-            Err(refusal) => refusal,
-            Ok(()) if unbounded => OptionShape::Unbounded,
-            Ok(()) => {
-                leaves.sort_by(|left, right| left.path.cmp(&right.path));
-                OptionShape::Leaves(leaves)
-            }
-        },
-    )
+    reference(payload)
+}
+
+fn finish_option_shape(
+    shape: Result<(), OptionShape>,
+    mut leaves: Vec<OptionLeaf>,
+    unbounded: Option<CheckedNodeId>,
+) -> OptionShape {
+    if let Err(refusal) = shape {
+        return refusal;
+    }
+    if let Some(node) = unbounded {
+        return OptionShape::Unbounded(node);
+    }
+    leaves.sort_by(|left, right| left.path.cmp(&right.path));
+    OptionShape::Leaves(leaves)
+}
+
+fn option_member_family(member: &CheckedMemberTypeView<'_>) -> &'static str {
+    match member {
+        CheckedMemberTypeView::Boolean => "boolean",
+        CheckedMemberTypeView::Integer => "integer",
+        CheckedMemberTypeView::IntRange { .. } => "integer_range",
+        CheckedMemberTypeView::Option(_) => "option",
+        CheckedMemberTypeView::Float32 | CheckedMemberTypeView::Float64 => "float",
+        CheckedMemberTypeView::String => "string",
+        CheckedMemberTypeView::Uuid => "uuid",
+        CheckedMemberTypeView::Timestamp => "timestamp",
+        CheckedMemberTypeView::Bytes => "bytes",
+        CheckedMemberTypeView::JsonObject => "json_object",
+        CheckedMemberTypeView::Clock => "clock",
+        CheckedMemberTypeView::ClockReference => "clock_reference",
+        CheckedMemberTypeView::RationalRange { .. } => "rational_range",
+        CheckedMemberTypeView::DecimalRange { .. } => "decimal_range",
+        CheckedMemberTypeView::CarriedRational { .. } | CheckedMemberTypeView::Quantity(_) => {
+            "quantity"
+        }
+        CheckedMemberTypeView::TextBounds { .. } => "text_bounds",
+        CheckedMemberTypeView::Reference(_) => "reference",
+        CheckedMemberTypeView::Record(_) => "record_value_type",
+        CheckedMemberTypeView::Tuple(_) => "tuple_value_type",
+        CheckedMemberTypeView::Variant(_) => "variant_type",
+        CheckedMemberTypeView::Collection { .. } => "collection",
+    }
 }
 
 fn payload_leaves(
@@ -146,7 +217,7 @@ fn payload_leaves(
     type_node: &CheckedNodeId,
     path: &str,
     out: &mut Vec<OptionLeaf>,
-    unbounded: &mut bool,
+    unbounded: &mut Option<CheckedNodeId>,
     depth: usize,
 ) -> Result<(), OptionShape> {
     let package = nodes.package();
@@ -159,7 +230,11 @@ fn payload_leaves(
             lower: 0,
             upper: 1,
         }),
-        Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)) => *unbounded = true,
+        Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)) => {
+            if unbounded.is_none() {
+                *unbounded = Some(type_node.clone());
+            }
+        }
         Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)) => {
             let (lower, upper) = integer_bound(package, type_node).ok_or_else(family)?;
             out.push(OptionLeaf {
@@ -258,12 +333,28 @@ pub struct ClauseGraphView<'a> {
     package: &'a CheckedPackageV2,
     index: ClauseNodeIndex<'a>,
     kinds: BTreeMap<&'a CheckedNodeId, CheckedNodeKind>,
+    option_records: RefCell<BTreeMap<CheckedNodeId, OptionShape>>,
+    integer: Option<&'a CheckedNodeId>,
+    direct: bool,
+}
+
+struct DirectRead;
+
+impl CheckedTraversalBudget for DirectRead {
+    type Error = std::convert::Infallible;
+
+    fn charge(&mut self, _: CheckedTraversalCharge) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 impl<'a> ClauseGraphView<'a> {
     pub fn new(package: &'a CheckedPackageV2) -> Self {
         match Self::try_new(package, || Ok::<(), std::convert::Infallible>(())) {
-            Ok(view) => view,
+            Ok(mut view) => {
+                view.direct = true;
+                view
+            }
             Err(never) => match never {},
         }
     }
@@ -275,6 +366,7 @@ impl<'a> ClauseGraphView<'a> {
     ) -> Result<Self, E> {
         let mut index = ClauseNodeIndex::new();
         let mut kinds = BTreeMap::new();
+        let mut integer = None;
         for (node, kind) in package
             .resolved_graph()
             .nodes
@@ -284,12 +376,129 @@ impl<'a> ClauseGraphView<'a> {
             admit_node()?;
             index.insert(node);
             kinds.entry(&node.node_id).or_insert(*kind);
+            if *kind == CheckedNodeKind::ScalarType(ScalarTypeForm::Integer) {
+                integer.get_or_insert(&node.node_id);
+            }
         }
         Ok(Self {
             package,
             index,
             kinds,
+            option_records: RefCell::default(),
+            integer,
+            direct: false,
         })
+    }
+
+    /// Retain the funded record layouts needed by the selected clause's parameter Options.
+    #[implements("FR-054-AC-8", "FR-054-AC-11", "FR-054-AC-16")]
+    pub fn prepare_option_records<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        clause: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<(), B::Error> {
+        let Some([CheckedTerm::Aggregate { members, .. }, _, _]) =
+            self.package.term(clause).and_then(|term| {
+                application(
+                    term,
+                    ApplicationOperator::StateClause,
+                    "filament.op.state.clause",
+                )
+            })
+        else {
+            return Ok(());
+        };
+        for term in members {
+            budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
+            let Some(payload) = reference(term)
+                .and_then(|id| self.node(id))
+                .and_then(|node| option_payload(self, &node.semantic_type))
+            else {
+                continue;
+            };
+            if self.kind(payload) != Some(CheckedNodeKind::Model(ModelForm::RecordValueType))
+                || self.option_records.borrow().contains_key(payload)
+            {
+                continue;
+            }
+            let shape = self.read_option_record(payload, budget, locus)?;
+            budget.charge(CheckedTraversalCharge::Storage {
+                footprint: CheckedTraversalFootprint {
+                    logical_units: 1,
+                    owned_bytes: 0,
+                },
+                locus,
+            })?;
+            self.option_records
+                .borrow_mut()
+                .insert(payload.clone(), shape);
+        }
+        Ok(())
+    }
+
+    fn read_option_record<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        declaration: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<OptionShape, B::Error> {
+        let unavailable = || OptionShape::NotScalar("record_value_type".to_owned());
+        let fields = match self
+            .package
+            .model_record_fields_with_budget(declaration, budget, locus)
+        {
+            Ok(fields) if !fields.fields().is_empty() => fields,
+            Err(
+                CheckedModelFieldReadError::Budget(error)
+                | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(error)),
+            ) => {
+                return Err(error);
+            }
+            _ => return Ok(unavailable()),
+        };
+        let mut leaves = Vec::new();
+        let mut unbounded = None;
+        for field in fields.fields() {
+            let Some(member) = field.member_type() else {
+                return Ok(unavailable());
+            };
+            if field.optional() {
+                return Ok(OptionShape::Nested);
+            }
+            let member = member.read(budget, locus)?;
+            let (boolean, lower, upper) = match member {
+                CheckedMemberTypeView::Boolean => (true, 0, 1),
+                CheckedMemberTypeView::IntRange { lower, upper } => (false, lower, upper),
+                CheckedMemberTypeView::Integer => {
+                    unbounded = self.integer.cloned();
+                    if unbounded.is_none() {
+                        return Ok(unavailable());
+                    }
+                    continue;
+                }
+                CheckedMemberTypeView::Option(_) => return Ok(OptionShape::Nested),
+                unsupported => {
+                    return Ok(OptionShape::NotScalar(
+                        option_member_family(&unsupported).to_owned(),
+                    ))
+                }
+            };
+            budget.charge(CheckedTraversalCharge::Storage {
+                footprint: CheckedTraversalFootprint {
+                    logical_units: 1,
+                    owned_bytes: field.name().len() as u128,
+                },
+                locus,
+            })?;
+            leaves.push(OptionLeaf {
+                path: field.name().to_owned(),
+                boolean,
+                lower,
+                upper,
+            });
+        }
+        Ok(finish_option_shape(Ok(()), leaves, unbounded))
     }
 
     pub fn package(&self) -> &'a CheckedPackageV2 {
@@ -723,6 +932,20 @@ pub fn union_members(
     type_node: &CheckedNodeId,
 ) -> Option<Vec<(String, usize)>> {
     let declaration = nodes.node(type_node)?;
+    if nodes.kind(type_node) == Some(CheckedNodeKind::Model(ModelForm::VariantType)) {
+        let body = package.model_variant_body(type_node)?;
+        if body.family() != "union" {
+            return None;
+        }
+        let mut members = body.cases().collect::<Vec<_>>();
+        members.sort_by_key(|case| case.position());
+        return Some(
+            members
+                .into_iter()
+                .map(|case| (case.name().to_owned(), case.arity()))
+                .collect(),
+        );
+    }
     if &*declaration.node_tag != "composite_type" || &*declaration.semantic_form != "union" {
         return None;
     }

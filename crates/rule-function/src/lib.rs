@@ -391,7 +391,7 @@ fn resolve_source(
             syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some((index, argument)),
             _ => None,
         }).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
-        let (rust_type, rust_width, aggregate) = method_abi(&argument.ty, verus_profile, items, modules)
+        let (rust_type, rust_width, aggregate) = parameter_abi(&argument.ty, verus_profile, items, modules)
             .ok_or_else(|| if verus_profile {
                 fail(ResolveCode::InvalidFunction, spelling)
             } else {
@@ -643,6 +643,53 @@ fn method_abi(
     ))
 }
 
+#[implements("FR-054-AC-8")]
+fn parameter_abi(
+    ty: &Type,
+    verus_profile: bool,
+    items: &[Item],
+    modules: &[String],
+) -> Option<(String, Option<u32>, Option<ResolvedAggregate>)> {
+    if let Some(abi) = method_abi(ty, verus_profile, items, modules) {
+        return Some(abi);
+    }
+    if verus_profile {
+        return None;
+    }
+    let payload = option_payload_type(plain_type_path(ty)?, items)?;
+    let (spelling, _, aggregate) = method_abi(payload, false, items, modules)?;
+    let aggregate = aggregate.filter(|shape| shape.passing == AggregatePassing::Value)?;
+    Some((format!("Option<{spelling}>"), None, Some(aggregate)))
+}
+
+fn option_payload_type<'a>(path: &'a syn::Path, items: &[Item]) -> Option<&'a Type> {
+    if path.leading_colon.is_none() && can_shadow_type(items, &path.segments.first()?.ident) {
+        return None;
+    }
+    let names = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>();
+    if !matches!(
+        names
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["Option"] | ["std" | "core", "option", "Option"]
+    ) {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &path.segments.last()?.arguments else {
+        return None;
+    };
+    let syn::GenericArgument::Type(element) = args.args.first()? else {
+        return None;
+    };
+    (args.args.len() == 1).then_some(element)
+}
+
 fn abi_type(ty: &Type, verus_profile: bool, items: &[Item]) -> Option<(String, Option<u32>)> {
     let path = plain_type_path(ty)?;
     if path.leading_colon.is_none() && can_shadow_type(items, &path.segments.first()?.ident) {
@@ -657,29 +704,7 @@ fn abi_type(ty: &Type, verus_profile: bool, items: &[Item]) -> Option<(String, O
     if primitive_ident(path).is_some_and(|name| name == "bool") {
         return Some(("bool".to_owned(), None));
     }
-    let segment = path.segments.last()?;
-    let path_names = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect::<Vec<_>>();
-    if matches!(
-        path_names
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice(),
-        ["Option"] | ["std" | "core", "option", "Option"]
-    ) {
-        let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
-            return None;
-        };
-        if args.args.len() != 1 {
-            return None;
-        }
-        let Some(syn::GenericArgument::Type(element)) = args.args.first() else {
-            return None;
-        };
+    if let Some(element) = option_payload_type(path, items) {
         let (payload, width) = abi_type(element, false, items)?;
         if payload != "bool" && width.is_none() {
             return None;

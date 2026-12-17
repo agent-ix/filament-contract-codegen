@@ -10,8 +10,8 @@
 
 use filament_contract_codegen::{
     generate_v2_clause_native_oracle, negotiate_kani_native_obligations, KaniObligationOutcome,
-    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationItem,
-    OptionNotLoweredReason, UnsupportedObligation,
+    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition,
+    ObligationItem, OptionNotLoweredReason, UnsupportedObligation,
 };
 use ix_trace_rs::trace;
 
@@ -43,18 +43,28 @@ fn linked_option_twin(condition: &str) -> Twin {
     option_twin(&format!("result = ({expression} and self.balance >= 0)"))
 }
 
-fn option_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
+fn option_link(twin: &Twin, method: &str) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    rule_link(twin, method, "amount to \"amount\"")
+}
+
+fn rule_link(
+    twin: &Twin,
+    method: &str,
+    parameters: &str,
+) -> filament_contract_codegen::OwnedRuleFunctionLink {
     capture_recipe::bound_link::link_for(
         twin,
         "BalanceNeverDrops",
-        r#"
+        &r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
     type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::check_option" receiver "self" (amount to "amount");
+    operation Bank::Account::deposit to "Account::METHOD" receiver "self" (PARAMETERS);
 }
-"#,
+"#
+        .replace("METHOD", method)
+        .replace("PARAMETERS", parameters),
         std::path::Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/state_frame_support"
@@ -67,8 +77,20 @@ fn composite_twin(condition: &str) -> Twin {
 }
 
 fn harness_of(twin: &Twin) -> KaniV2ClauseObligationHarness {
+    linked_harness(twin, "check_option")
+}
+
+pub(super) fn linked_harness(twin: &Twin, method: &str) -> KaniV2ClauseObligationHarness {
+    linked_harness_with_parameters(twin, method, "amount to \"amount\"")
+}
+
+pub(super) fn linked_harness_with_parameters(
+    twin: &Twin,
+    method: &str,
+    parameters: &str,
+) -> KaniV2ClauseObligationHarness {
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = option_link(twin);
+    let link = rule_link(twin, method, parameters);
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
@@ -174,7 +196,7 @@ fn tc_068_an_option_is_drawn_as_a_presence_bool_and_a_native_i64() {
 fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload() {
     let twin = linked_option_twin(GUARDED);
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = option_link(&twin);
+    let link = option_link(&twin, "check_option");
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
@@ -378,28 +400,277 @@ fn tc_068_the_abstract_domain_of_an_int_option_is_exactly_1002_draws() {
         .any(|draw| draw.present && draw.value == 1001));
 }
 
-#[trace("FR-054-AC-10", "TC-068")]
+#[trace("FR-054-AC-8", "FR-054-AC-18", "TC-068")]
 #[test]
-fn tc_068_a_record_option_is_not_reachable_the_checked_record_carries_no_fields() {
-    // Measured: the admitted checked package holds the record type as a `record_value_type`
-    // model node whose term is an empty aggregate, so no field layout reaches the lowering.
-    let twin = composite_twin(PRESENT);
-    let (package, _clause) = twin.emitted_package("BalanceNeverDrops");
-    let record = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|node| &*node.semantic_form == "record_value_type")
-        .expect("the record type node");
-    let Some(filament_contract_model::CheckedTerm::Aggregate { members, .. }) =
-        package.term(&record.node_id)
+fn tc_068_record_option_draws_and_links_the_admitted_record() {
+    let harness = composite_harness();
+    let source = &harness.rust.contents;
+    let present = source
+        .find("parameter_amount_present_current: bool = kani::any()")
+        .unwrap();
+    let flag = source
+        .find("parameter_amount_value_flag_current: bool = kani::any()")
+        .unwrap();
+    let n = source
+        .find("parameter_amount_value_n_current: i64 = kani::any()")
+        .unwrap();
+    assert!(present < flag && flag < n, "{source}");
+    assert!(
+        source.contains("parameter_amount_present_current.then_some(::filament_user_crate::Pair")
+    );
+    assert!(source.contains("!parameter_amount_value_flag_current"));
+    assert!(source.contains("parameter_amount_value_n_current == 0"));
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        presence,
+        record: Some(_),
+        payload,
+        canonical_absent: true,
+        ..
+    }] = harness.identity.argument_groups.as_slice()
     else {
-        panic!("the record type term is an aggregate");
+        panic!(
+            "sealed composite argument: {:?}",
+            harness.identity.argument_groups
+        );
     };
-    assert!(members.is_empty(), "the record type carries no members");
-    let (reason, detail) = option_refusal(&twin);
-    assert_eq!(reason, OptionNotLoweredReason::PayloadNotScalar);
-    assert_eq!(detail, "record_value_type");
+    assert_eq!(presence, "parameter_amount_present_current");
+    assert_eq!(
+        payload
+            .iter()
+            .map(|leaf| leaf.path.as_str())
+            .collect::<Vec<_>>(),
+        ["n", "flag"]
+    );
+    let mut mutant = harness;
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        canonical_absent, ..
+    }] = mutant.identity.argument_groups.as_mut_slice()
+    else {
+        unreachable!()
+    };
+    *canonical_absent = false;
+    assert!(!mutant.has_valid_provenance());
+}
+
+fn composite_harness() -> KaniV2ClauseObligationHarness {
+    let twin = composite_twin(
+        "result = ((present(amount) implies value(amount).n <= 1000) and self.balance >= 0)",
+    );
+    linked_harness(&twin, "check_record_option")
+}
+
+fn composite_subject(comparison: &str) -> String {
+    format!(
+        r#"
+extern crate self as filament_user_crate;
+pub struct Pair {{ pub n: i64, pub flag: bool }}
+pub struct Account {{ pub balance: i64, pub audit: i64 }}
+impl Account {{
+    pub fn check_record_option(&mut self, amount: Option<Pair>) -> bool {{
+        amount.is_none_or(|value| value.n {comparison} 1000)
+    }}
+}}
+"#
+    )
+}
+
+const COMPOSITE_ENUMERATION: &str = r#"
+    #[test]
+    fn enumerate_record_domain() {
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut absent = 0;
+        let mut present = 0;
+        for flag in [false, true] {
+            for n in -1_i64..=1001 {
+                for is_present in [false, true] {
+                    let captures = vec![
+                        0_i64.to_le_bytes().to_vec(), 0_i64.to_le_bytes().to_vec(),
+                        vec![u8::from(is_present)], vec![u8::from(flag)], n.to_le_bytes().to_vec(),
+                    ];
+                    if std::panic::catch_unwind(|| kani::concrete_playback_run(captures, prove_clause)).is_ok() {
+                        if is_present {
+                            assert!((0..=1000).contains(&n));
+                            present += 1;
+                        } else {
+                            assert_eq!(n, 0);
+                            assert!(!flag, "an absent record carries no true flag");
+                            absent += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!((absent, present), (1, 2002));
+    }
+"#;
+
+#[trace("FR-054-AC-9", "TC-068")]
+#[test]
+fn tc_068_the_composite_option_admits_exactly_2003_draws() {
+    let harness = composite_harness();
+    let source = host_source(&append_inside_module(
+        &harness.rust.contents,
+        COMPOSITE_ENUMERATION,
+    ));
+    let subject = composite_subject("<=");
+    let scratch = ScratchCrate::new(
+        "ir1448-record-domain",
+        &format!("{source}{HOST_KANI}{subject}"),
+        None,
+    );
+    let (success, output) = scratch.host_test("enumerate_record_domain");
+    assert!(success, "{output}");
+    let mutant = source.replace("!parameter_amount_value_flag_current && ", "");
+    assert_ne!(
+        mutant, source,
+        "the mutant removes only the absent flag constraint"
+    );
+    let scratch = ScratchCrate::new(
+        "ir1448-record-domain-mutant",
+        &format!("{mutant}{HOST_KANI}{subject}"),
+        None,
+    );
+    let (success, output) = scratch.host_test("enumerate_record_domain");
+    assert!(!success, "{output}");
+    assert!(output.contains("test result: FAILED"), "{output}");
+}
+
+#[trace("FR-054-AC-8", "FR-054-AC-21", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_068_installed_composite_option_verifies() {
+    let harness = composite_harness();
+    let scratch = ScratchCrate::new(
+        "ir1448-record-healthy",
+        &format!("{}{}", harness.rust.contents, composite_subject("<=")),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(run
+        .evidence
+        .checks
+        .iter()
+        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+}
+
+#[trace("FR-054-AC-8", "FR-054-AC-21", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_068_installed_composite_option_checks_the_present_payload_boundary() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
+    };
+    use fsl_replay_base::witness::{WitnessSlot, WitnessValue};
+    let harness = composite_harness();
+    let scratch = ScratchCrate::new(
+        "ir1448-rm",
+        &format!("{}{}", harness.rust.contents, composite_subject("<")),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    let counterexample = assert_two_phase_structure(&run, &harness, RESULT_CHECK);
+    let limits = WitnessDecodeLimits {
+        bytes: 65_536,
+        values: 5,
+    };
+    let playback = parse_assertion_playback(
+        &counterexample,
+        harness.identity.harness_symbol.as_str(),
+        harness.identity.module_symbol.as_str(),
+        limits.bytes,
+        limits.values,
+    )
+    .expect("selected assertion playback");
+    let values = decode_v2_clause_falsification(&harness, &playback, limits)
+        .expect("typed composite playback");
+    let Some((_, WitnessValue::Option(Some(record)))) = values.last() else {
+        panic!("present record argument")
+    };
+    let WitnessValue::Record { fields, .. } = record.as_ref() else {
+        panic!("record payload")
+    };
+    assert!(fields.iter().any(|field| field.name == "n"
+        && matches!(
+            field.slot,
+            WitnessSlot::Present(WitnessValue::Integer(1000))
+        )));
+}
+
+#[trace("FR-054-AC-19", "FR-054-AC-20", "TC-068")]
+#[test]
+fn tc_068_composite_playback_rebuilds_the_option_and_requires_canonical_absence() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
+    };
+    use fsl_replay_base::witness::{WitnessSlot, WitnessValue};
+    let harness = composite_harness();
+    let identity = &harness.identity;
+    let limits = WitnessDecodeLimits {
+        bytes: 8192,
+        values: 5,
+    };
+    let decode = |present: u8, flag: u8, n: i64| {
+        let bytes = n.to_le_bytes().map(|value| value.to_string()).join(", ");
+        let transcript = format!(
+            r#"/// Test generated for harness `{}::{}`
+/// Check for `assertion`: "failed"
+#[test]
+fn kani_concrete_playback_test() {{
+    let concrete_vals: Vec<Vec<u8>> = vec![
+        // 0
+        vec![0, 0, 0, 0, 0, 0, 0, 0],
+        // 0
+        vec![0, 0, 0, 0, 0, 0, 0, 0],
+        // {present}
+        vec![{present}],
+        // {flag}
+        vec![{flag}],
+        // {n}
+        vec![{bytes}],
+    ];
+    kani::concrete_playback_run(concrete_vals, test);
+}}
+"#,
+            identity.module_symbol, identity.harness_symbol
+        );
+        let playback = parse_assertion_playback(
+            &transcript,
+            identity.harness_symbol.as_str(),
+            identity.module_symbol.as_str(),
+            limits.bytes,
+            limits.values,
+        )
+        .expect("the complete typed playback transcript parses");
+        decode_v2_clause_falsification(&harness, &playback, limits)
+    };
+    let absent = decode(0, 0, 0).expect("canonical absent playback");
+    assert!(matches!(absent.last(), Some((name, WitnessValue::Option(None))) if name == "amount"));
+    let present = decode(1, 1, 1000).expect("present playback");
+    let Some((name, WitnessValue::Option(Some(record)))) = present.last() else {
+        panic!("expected a grouped argument");
+    };
+    assert_eq!(name, "amount");
+    let WitnessValue::Record { fields, .. } = record.as_ref() else {
+        panic!("expected a record payload");
+    };
+    let [n, flag] = fields.as_slice() else {
+        panic!("both record fields")
+    };
+    assert_eq!(n.name, "n");
+    assert_eq!(flag.name, "flag");
+    assert!(matches!(
+        n.slot,
+        WitnessSlot::Present(WitnessValue::Integer(1000))
+    ));
+    assert!(matches!(
+        flag.slot,
+        WitnessSlot::Present(WitnessValue::Boolean(true))
+    ));
+    for (flag, n) in [(1, 0), (0, 1)] {
+        let refusal = decode(0, flag, n).expect_err("a noncanonical absent payload is refused");
+        assert_eq!(refusal.code, "cg_witness_out_of_domain");
+    }
 }
 
 // ---- the operations (FR-054-AC-3 to AC-7) ----------------------------------------------------
@@ -529,6 +800,27 @@ fn tc_068_a_non_scalar_payload_is_refused_naming_its_family() {
     );
 }
 
+#[trace("FR-054-AC-14", "FR-054-AC-17", "TC-068")]
+#[test]
+fn tc_068_first_refusal_follows_the_clause_walk_and_shape_precedes_bounds() {
+    let mixed = |condition| {
+        Twin::with_bounded_amount_implication_condition(condition).with_record_option_amount_of(&[
+            ("unbounded", "ix://filament/native/Integer".to_owned()),
+            ("wrong_family", "ix://filament/native/String".to_owned()),
+        ])
+    };
+    let operator_first = mixed(r#"result = (("a" = "b") and present(amount))"#);
+    assert!(matches!(
+        negotiate_twin(&operator_first),
+        Err(UnsupportedObligation::V2ClauseOperatorNotSupported { operation_identity, .. })
+            if operation_identity == "filament.op.string.eq"
+    ));
+    let option_first = mixed(r#"result = (present(amount) and ("a" = "b"))"#);
+    let (reason, family) = option_refusal(&option_first);
+    assert_eq!(reason, OptionNotLoweredReason::PayloadNotScalar);
+    assert_eq!(family, "string");
+}
+
 #[trace("FR-054-AC-12", "TC-068")]
 #[test]
 fn tc_068_a_record_field_read_as_an_option_is_refused_nullable_presence() {
@@ -603,18 +895,63 @@ fn tc_068_fsl_has_no_spelling_for_an_option_of_an_option_so_nesting_is_unreachab
     assert!(text.contains("Option<Option<T>> has no spelling"), "{text}");
 }
 
+#[trace("FR-054-AC-11", "FR-054-AC-14", "TC-068")]
+#[test]
+fn tc_068_a_nested_option_leaf_in_an_admitted_record_keeps_its_typed_refusal() {
+    let twin = Twin::with_bounded_amount_implication_condition(PRESENT)
+        .with_record_option_amount_of(&[("nested", "ix://test/bank/other_option".to_owned())])
+        .with_additional_option_parameter();
+    let (reason, detail) = option_refusal(&twin);
+    assert_eq!(reason, OptionNotLoweredReason::NestedOption);
+    assert_eq!(detail, "option");
+}
+
 #[trace("FR-054-AC-16", "TC-068")]
 #[test]
-fn tc_068_an_option_of_a_native_integer_is_refused_generically_not_with_requires_bound() {
-    // Measured: Contract IR admits `Option<native Integer>` and it reaches the lowering, which
-    // refuses it with the generic `V2ClauseConditionNotRendered`. The owed `requires_bound`
-    // refusal is not implemented, so AC-16 is PARTIAL.
+fn tc_068_an_option_of_a_native_integer_requires_the_payload_bound() {
     let twin = Twin::with_bounded_amount_implication_condition(PRESENT)
         .with_option_amount_over("ix://filament/native/Integer".to_owned());
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let payload = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| &*node.node_tag == "scalar_type" && &*node.semantic_form == "integer")
+        .expect("the admitted native Integer type");
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                std::time::Duration::from_secs(30 * 60),
+            ),
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &clause,
+                claim: &crate::common::v2_claim::claim_for(&package, &clause),
+                link: None,
+                dependencies: None,
+            }],
+            unwind: 3,
+        },
+    )
+    .expect("the admitted clause settles");
+    let [record] = outcome.records() else {
+        panic!(
+            "expected exactly one disposition, got {:?}",
+            outcome.records()
+        );
+    };
     assert!(matches!(
-        negotiate_twin(&twin),
-        Err(UnsupportedObligation::V2ClauseConditionNotRendered { .. })
+        &record.disposition,
+        ObligationDisposition::RequiresBound { unbounded_type } if unbounded_type == &payload.node_id
     ));
+    if let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        ..
+    } = outcome
+    {
+        assert!(v2_clause_harnesses.is_empty());
+    }
 }
 
 #[trace("FR-054-AC-15", "TC-068")]
@@ -622,7 +959,7 @@ fn tc_068_an_option_of_a_native_integer_is_refused_generically_not_with_requires
 fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
     let twin = linked_option_twin(GUARDED);
     let (supported_package, supported_clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = option_link(&twin);
+    let link = option_link(&twin, "check_option");
     let (refused_package, refused_clause) =
         Twin::with_bounded_amount_implication_condition(PRESENT)
             .with_scalar_option_amount("string")
@@ -680,7 +1017,7 @@ fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
 // ---- kani lane (FR-054-AC-21) ----------------------------------------------------------------
 
 /// Execute a direct General/Exact oracle call in a compiled scratch crate.
-fn direct_oracle_result(label: &str, source: &str, call: &str) -> String {
+pub(super) fn direct_oracle_result(label: &str, source: &str, call: &str) -> String {
     let test = format!(
         "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX }});\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
     );

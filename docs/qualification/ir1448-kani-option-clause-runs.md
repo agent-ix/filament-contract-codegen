@@ -42,16 +42,9 @@ admitted at payload 1 as well; with the present bound widened payload 1001 is ad
 
 ## Not reachable or not run (PARTIAL, unowned, planner to assign)
 
-- Composite option (FR-054-AC-8, AC-9): FSL accepts `Option<Record>` and `value(x).n`, but the
-  admitted checked package holds the record type as a `record_value_type` model node whose term is
-  an empty aggregate. No field layout reaches the lowering, so the option is refused
-  `PayloadNotScalar` naming `record_value_type`. A constructed package would need the checked
-  package schema to carry record fields.
-- Option of an option (FR-054-AC-11): Contract IR intake refuses it (`Option<Option<T>> has no
-  spelling`), so no package reaches the lowering. A record payload holding an option is not run.
-- Unbounded integer option (FR-054-AC-16): a declared value type `integer` is refused at admission
-  (`OperatorIneligible`), but `Option<native Integer>` is admitted, reaches the lowering and is
-  refused by the generic `V2ClauseConditionNotRendered`. `requires_bound` is not emitted.
+- A linked tuple payload remains open.
+- The direct option of an option (FR-054-AC-11) is refused by the pinned model intake with
+  `Option<Option<T>> has no spelling`.
 - Record field read as an option (FR-054-AC-12): a `field?` slot and a required `Option<T>` field
   are both typed option by the checked package, and both are refused `NullablePresence`.
 - `Some` (FR-054-AC-13): the FSL checker elides it, so no `filament.op.option.some` node exists and
@@ -65,6 +58,25 @@ admitted at payload 1 as well; with the present bound widened payload 1001 is ad
   latter is only an integer-vs-Boolean mismatch against the fixture's Boolean result, so it says
   nothing about an option read under an integer result. An integer-result fixture and an option
   state field fixture are not built (unowned, planner to assign).
-- Non-scalar payload (FR-054-AC-10): only a bounded text payload is run (reason `PayloadNotScalar`,
-  family `text_bounds`); the other families are not run.
-- Not run: FR-054-AC-14, AC-17 to AC-20, and the Kani mutant of AC-6.
+- Non-scalar payload (FR-054-AC-10): bounded text and String have source-backed typed refusals.
+  Other payload families still lack a complete fixture matrix. The eager-read mutant of AC-6
+  remains a host stop probe, and the combined refusal and precedence matrices remain partial.
+
+## Linked record Option evidence
+
+The harness reads the selected model record fields through Contract IR and draws presence, Boolean
+`flag` and bounded integer `n`. The host runs enumerate 2003 admitted draws exactly once and
+distinguish a mutant that permits a true flag on an absent record. Strict playback restores one
+logical Option and checks the canonical absent payload. The host tests also exercise a record-held
+Option's `NestedOption` refusal, a native Integer payload's `requires_bound` disposition naming
+the payload node, and the first refusal between an option and an unsupported operator.
+
+| Fixture | Receipt | Outcome | Process-group peak RSS |
+| --- | --- | --- | --- |
+| Healthy linked `Option<Pair>`, `n <= 1000` | ix-build r20460 | Verified, cover satisfied | 60,252,160 B |
+| Linked subject uses `n < 1000` | ix-build r20461 | Falsified in the witness phase, produced-result assertion, present record with `n = 1000` | 32,296,960 B |
+
+Installed Kani 0.68.0 and CBMC 6.11.0 ran serially with a 16 GB ix-build memory request.
+The retained mutant wall time is 1.2 s. The healthy test's individual wall time was not printed.
+The first mutant attempt in r20460 hit a Kani compiler filename limit before a verdict.
+The successful r20461 retry changed only the scratch crate name.
