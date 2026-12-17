@@ -2098,7 +2098,7 @@ fn classify_verification_completion(
         && result["is-verifying-entire-crate"] == false
         && summary["func-details"]
             .as_object()
-            .is_some_and(|details| details.contains_key(format!("lib::{selected_function}")))
+            .is_some_and(|details| details.contains_key(&format!("lib::{selected_function}")))
         && summary["verus"]["version"] == SUPPORTED_VERUS_VERSION
     {
         if let Some(diagnostic) = solver_resource_limit_diagnostic(stderr) {
