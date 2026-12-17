@@ -40,7 +40,7 @@ pub enum TypedValueSlot {
     },
     /// A direct invariant state field at one side of an existing transition.
     InvariantField {
-        /// The exact operation whose existing transition is being preserved.
+        /// The exact operation anchor whose existing transition is being preserved.
         operation: CheckedNodeId,
         /// The exact object or record declaration containing the field.
         declaration: CheckedNodeId,

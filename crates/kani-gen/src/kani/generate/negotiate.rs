@@ -82,11 +82,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    compare_checked_node_ids, ApplicationOperator, CheckedMemberType, CheckedNodeComparisonError,
-    CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedPackageV2,
-    CheckedReferenceTraversalError, CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm,
-    CheckedTraversalBudgetError, CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1,
-    StateClauseKind,
+    compare_checked_node_ids, ApplicationOperator, CheckedMemberType, CheckedMemberTypeView,
+    CheckedModelFieldReadError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
+    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
+    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError, CheckedTraversalFootprint,
+    ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -99,7 +99,7 @@ use super::{
     context::GenerationContext,
     typed_value::{
         admit_typed_value, selected_views_work, validate_selected_views, AdmittedTypedValue,
-        AdmittedTypedValueKind, TypedValueSlot, TypedValueViewRefusal,
+        AdmittedTypedValueKind, InvariantSide, TypedValueSlot, TypedValueViewRefusal,
     },
 };
 
@@ -1389,7 +1389,7 @@ fn dispatch_checked_rule<'a>(
     };
     if !matches!(
         rule.kind,
-        CheckedRuleKind::Condition | CheckedRuleKind::Record
+        CheckedRuleKind::Condition | CheckedRuleKind::Record | CheckedRuleKind::Invariant
     ) && typed_values
         .iter()
         .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Enum(_)))
@@ -1548,6 +1548,116 @@ fn selected_rule_member(
         return Ok(None);
     }
     let package = rule.package;
+    if let CheckedRuleInputs::Invariant(invariant) = inputs {
+        let Some([_, anchor, _]) = package.term(&rule.occurrence.node_id).and_then(|term| {
+            application(
+                term,
+                ApplicationOperator::StateClause,
+                "filament.op.state.clause",
+            )
+        }) else {
+            return Ok(None);
+        };
+        let Some(authority) = reference(anchor) else {
+            return Ok(None);
+        };
+        let operation_anchor = match slot {
+            TypedValueSlot::Parameter { operation, .. }
+            | TypedValueSlot::InvariantField { operation, .. } => operation,
+            _ => return Ok(None),
+        };
+        let Some(entry) = invariant.operations.iter().find(|entry| {
+            entry
+                .link
+                .operation_anchor_matches(package, operation_anchor)
+        }) else {
+            return Ok(None);
+        };
+        if !entry
+            .link
+            .operation_package_matches(package, entry.operation)
+            || !entry.link.operation_context_matches(package, authority)
+            || !entry.link.operation_frame_matches(package, entry.operation)
+        {
+            return Ok(None);
+        }
+        return match slot {
+            TypedValueSlot::Parameter { position, name, .. } => {
+                let Some(operation_name) = super::rule_function::operation_name(entry.link) else {
+                    return Ok(None);
+                };
+                let census = context
+                    .model_operations(index, package, authority)
+                    .map_err(KaniObligationError::Stopped)?;
+                Ok(census.ok().and_then(|census| {
+                    let operation = census
+                        .operations()
+                        .iter()
+                        .find(|op| op.name() == operation_name)?;
+                    operation
+                        .parameters()
+                        .get(*position as usize)
+                        .filter(|parameter| parameter.name() == name)?
+                        .member_type()
+                        .cloned()
+                }))
+            }
+            TypedValueSlot::InvariantField {
+                declaration, name, ..
+            } if claim.record.state_reads.iter().any(|read| {
+                &read.declaring_node_id == declaration
+                    && &read.field_name == name
+                    && read.element.is_none()
+            }) =>
+            {
+                let locus = GenerationContext::locus(index, "select Kani invariant enum field");
+                match package.model_object_fields_with_budget(
+                    authority,
+                    &mut context.traversal(),
+                    locus,
+                ) {
+                    Ok(fields) => {
+                        let member = fields
+                            .fields()
+                            .iter()
+                            .find(|field| {
+                                field.name() == name && field.declaring_node_id() == declaration
+                            })
+                            .and_then(|field| field.member_type())
+                            .map(|member| member.read(&mut context.traversal(), locus))
+                            .transpose()
+                            .map_err(KaniObligationError::Stopped)?;
+                        Ok(match member {
+                            Some(CheckedMemberTypeView::Variant(declaration)) => {
+                                Some(CheckedMemberType::Variant(declaration.clone()))
+                            }
+                            Some(CheckedMemberTypeView::Boolean) => {
+                                Some(CheckedMemberType::Boolean)
+                            }
+                            Some(CheckedMemberTypeView::IntRange { lower, upper }) => {
+                                Some(CheckedMemberType::IntRange { lower, upper })
+                            }
+                            _ => None,
+                        })
+                    }
+                    Err(
+                        CheckedModelFieldReadError::Budget(stop)
+                        | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(
+                            stop,
+                        )),
+                    ) => Err(KaniObligationError::Stopped(stop)),
+                    Err(
+                        CheckedModelFieldReadError::Allocation { requested }
+                        | CheckedModelFieldReadError::Compare(
+                            CheckedNodeComparisonError::Allocation { requested, .. },
+                        ),
+                    ) => Err(KaniObligationError::CheckedSelectionAllocation { requested }),
+                    Err(_) => Ok(None),
+                }
+            }
+            _ => Ok(None),
+        };
+    }
     if let TypedValueSlot::Field { declaration, name } = slot {
         if !claim.record.state_reads.iter().any(|read| {
             &read.declaring_node_id == declaration
@@ -1771,9 +1881,16 @@ fn lower_checked_rule<'a>(
             )
         };
     match inputs {
-        CheckedRuleInputs::Invariant(inputs) => {
-            lower_invariant_checked_rule(rule, inputs, lookup, route, decider, context, index)
-        }
+        CheckedRuleInputs::Invariant(inputs) => lower_invariant_checked_rule(
+            rule,
+            inputs,
+            lookup,
+            route,
+            decider,
+            typed_values,
+            context,
+            index,
+        ),
         CheckedRuleInputs::ValueClause { .. } => Ok(refuse_checked_rule(rule)),
         CheckedRuleInputs::Condition(inputs) => {
             lower_clause(lookup, inputs, ClauseGenerator::Condition)
@@ -1841,6 +1958,7 @@ fn lower_invariant_checked_rule<'a>(
     lookup: &mut CheckedLookup<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
+    typed_values: &[AdmittedTypedValue],
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
@@ -1850,6 +1968,34 @@ fn lower_invariant_checked_rule<'a>(
         .map(|selected| (selected.node.clone(), selected.occurrence.clone()));
     if inputs.claim.record.occurrence != *rule.occurrence {
         return Ok(refuse_checked_rule(rule));
+    }
+    for value in typed_values {
+        let TypedValueSlot::InvariantField {
+            operation,
+            declaration,
+            side,
+            name,
+        } = value.slot()
+        else {
+            continue;
+        };
+        let opposite = match side {
+            InvariantSide::Pre => InvariantSide::Post,
+            InvariantSide::Post => InvariantSide::Pre,
+        };
+        let Some(other) = typed_values.iter().find(|other| matches!(
+            other.slot(),
+            TypedValueSlot::InvariantField { operation: frame, declaration: owner, side: other_side, name: field }
+                if frame == operation && owner == declaration && *other_side == opposite && field == name
+        )) else {
+            return Ok(refuse_typed_value(rule, TypedValueViewRefusal::MissingView));
+        };
+        if value.kind() != other.kind() {
+            return Ok(refuse_typed_value(
+                rule,
+                TypedValueViewRefusal::KindMismatch,
+            ));
+        }
     }
     let Some(state_clause) = rule.package.term(clause) else {
         return Ok(refuse_checked_rule(rule));
@@ -2023,7 +2169,7 @@ fn lower_invariant_checked_rule<'a>(
         route,
         decider,
         ClauseGenerator::Condition,
-        &[],
+        typed_values,
         context,
         index,
     )?;
@@ -2059,7 +2205,15 @@ fn lower_invariant_checked_rule<'a>(
             context,
             index,
         )?;
-        match base.preserve_operation(view, operation, entry, selected, context, index)? {
+        match base.preserve_operation(
+            view,
+            operation,
+            entry,
+            selected,
+            typed_values,
+            context,
+            index,
+        )? {
             Ok(mut proof) => {
                 let selected_suffix = selected_identity
                     .as_ref()

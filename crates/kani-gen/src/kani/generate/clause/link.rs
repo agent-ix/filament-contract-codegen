@@ -814,16 +814,11 @@ impl LinkedClause {
         Ok(())
     }
 
-    pub(super) fn preservation_input_fields(&self) -> Vec<InvariantPreservationInput> {
-        self.preservation_input_fields_for(
-            crate::kani::identity::InvariantPreservationObject::Receiver,
-        )
-    }
-
     #[implements("FR-196-AC-8")]
     pub(super) fn preservation_input_fields_for(
         &self,
         object: crate::kani::identity::InvariantPreservationObject,
+        operation: &CheckedNodeId,
     ) -> Vec<InvariantPreservationInput> {
         self.fields
             .iter()
@@ -833,7 +828,15 @@ impl LinkedClause {
                 receiver: object == crate::kani::identity::InvariantPreservationObject::Receiver,
                 object: Some(object),
                 primitive: KaniPrimitiveType::I64,
-                boolean: field.width.is_none(),
+                boolean: field.width.is_none() && field.enumeration.is_none(),
+                enum_slot: field.enumeration.as_ref().map(|_| {
+                    super::super::typed_value::TypedValueSlot::InvariantField {
+                        operation: operation.clone(),
+                        declaration: field.declaring.clone(),
+                        side: super::super::typed_value::InvariantSide::Pre,
+                        name: field.model.clone(),
+                    }
+                }),
                 bounds: (field.range.lower, field.range.upper),
             })
             .collect()
@@ -860,6 +863,7 @@ impl LinkedClause {
                             KaniPrimitiveType::I64
                         },
                         boolean,
+                        enum_slot: None,
                         bounds: (field.range.lower, field.range.upper),
                     }
                 })
@@ -1038,27 +1042,8 @@ impl LinkedClause {
         body: &mut Vec<Statement>,
         reads: &[StateRead],
     ) -> Result<(), UnsupportedObligation> {
+        self.observe_enum_fields(body, reads)?;
         for field in &self.fields {
-            if let Some(adapter) = &field.enumeration {
-                if let Some(read) = reads.iter().find(|read| {
-                    read.declaring_node_id == field.declaring && read.field_name == field.model
-                }) {
-                    let value = adapter
-                        .domain
-                        .rank_for_rust_value(
-                            &adapter.rust_type,
-                            &format!("&linked_state.{}", field.rust),
-                        )
-                        .map_err(|_| refuse(ResolveCode::InvalidEnumAbi, &field.model))?;
-                    body.push(Statement::Let(LetBinding {
-                        name: read.post.clone(),
-                        ty: Some(LetType::I64),
-                        mutable: false,
-                        init: Init::Expression(expression(value)?),
-                    }));
-                }
-                continue;
-            }
             if field.width.is_none() {
                 continue;
             }
@@ -1080,6 +1065,34 @@ impl LinkedClause {
                     init: Init::Expression(expression(format!("{value} as i64"))?),
                 }));
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn observe_enum_fields(
+        &self,
+        body: &mut Vec<Statement>,
+        reads: &[StateRead],
+    ) -> Result<(), UnsupportedObligation> {
+        for field in &self.fields {
+            let Some(adapter) = &field.enumeration else {
+                continue;
+            };
+            let Some(read) = reads.iter().find(|read| {
+                read.declaring_node_id == field.declaring && read.field_name == field.model
+            }) else {
+                continue;
+            };
+            let value = adapter
+                .domain
+                .rank_for_rust_value(&adapter.rust_type, &format!("&linked_state.{}", field.rust))
+                .map_err(|_| refuse(ResolveCode::InvalidEnumAbi, &field.model))?;
+            body.push(Statement::Let(LetBinding {
+                name: read.post.clone(),
+                ty: Some(LetType::I64),
+                mutable: false,
+                init: Init::Expression(expression(value)?),
+            }));
         }
         Ok(())
     }

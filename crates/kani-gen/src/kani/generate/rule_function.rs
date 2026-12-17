@@ -137,6 +137,7 @@ impl RuleFunctionLink<'_> {
         operation: &CheckedModelOperation<'_>,
         context: &CheckedNodeId,
         facts: &RangeFacts,
+        enums: &EnumAbiFacts,
     ) -> Result<ResolvedPreservationFunction, ResolveError> {
         let (key, frame) = self
             .bound
@@ -167,7 +168,11 @@ impl RuleFunctionLink<'_> {
                 key.operation.as_str(),
             ));
         }
-        let resolved = resolve_in_crate_for_preservation(self.bound, self.user_crate, facts)?;
+        let resolved = if enums == &EnumAbiFacts::default() {
+            resolve_in_crate_for_preservation(self.bound, self.user_crate, facts)?
+        } else {
+            resolve_in_crate_with_enum_abi(self.bound, self.user_crate, facts, enums, true)?
+        };
         if resolved.function.model_operation != operation.name()
             || operation.context() != context
             || key.operation.as_str() != operation.name()
@@ -246,6 +251,19 @@ impl RuleFunctionLink<'_> {
                 }
                 _ => None,
             })
+    }
+
+    pub(super) fn operation_anchor_matches(
+        self,
+        package: &CheckedPackageV2,
+        anchor: &CheckedNodeId,
+    ) -> bool {
+        self.operation_anchor().is_some_and(|exported| {
+            package
+                .structural_key(anchor)
+                .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
+                .is_some_and(|expected| expected == exported)
+        })
     }
 }
 

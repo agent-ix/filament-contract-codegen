@@ -721,6 +721,33 @@ impl Twin {
         self
     }
 
+    pub fn with_enum_preservation_contract() -> Self {
+        let mut twin = Self::with_preservation_contract("amount = amount").with_variant_audit();
+        let mut document: Value = serde_json::from_slice(&twin.domain).unwrap();
+        let account = document["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .unwrap();
+        account["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(field(&account_type(), "audit"));
+        let transfer = account["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|op| op["name"] == "transfer")
+            .unwrap();
+        transfer["params"][0]["typeRef"] = json!(range_type("audit"));
+        twin.domain = document.to_string().into_bytes();
+        twin.unit = String::from_utf8(twin.unit).unwrap()
+            .replace("invariant NonNegative using v on Bank::Account at current { self.balance >= 0 }",
+                "invariant NonNegative using v on Bank::Account at current { self.audit = self.audit }").into_bytes();
+        twin
+    }
+
     /// The `test/bank` domain package of the V2 pre/post/invariant profile: `Account` declares
     /// `balance: Int[balance]`, its operation `withdraw` takes `amount: Int[0, 100]` and its
     /// frame modifies `balance`. The unit authors a precondition, a postcondition and an

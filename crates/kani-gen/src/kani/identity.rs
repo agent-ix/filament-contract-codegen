@@ -697,6 +697,8 @@ pub struct InvariantPreservationInput {
     pub primitive: KaniPrimitiveType,
     /// Whether the linked input is a Boolean, including Boolean slots drawn over 0..=1.
     pub boolean: bool,
+    /// Exact admitted enum slot carried by this draw, when present.
+    pub enum_slot: Option<crate::core::typed_value::TypedValueSlot>,
     /// Inclusive admitted bounds.
     pub bounds: (i64, i64),
 }

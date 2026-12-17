@@ -1,6 +1,7 @@
 //! Bounded harnesses for admitted V2 scalar clauses (FR-015).
 
 mod division;
+mod enum_invariant;
 mod enum_postcondition;
 pub(super) mod invariant;
 mod link;
@@ -376,22 +377,28 @@ pub(super) fn lower(
         super::context::GenerationContext::locus(index, "read Kani option record"),
     )
     .map_err(ClauseLoweringError::Stopped)?;
-    if kind == ObligationKind::Postcondition
-        && typed_values.iter().any(|value| {
-            matches!(
-                value.kind(),
-                super::typed_value::AdmittedTypedValueKind::Enum(_)
-            )
-        })
-    {
-        return enum_postcondition::lower(
-            view,
-            clause,
-            claim,
-            typed_values,
-            decider,
-            |package, object| generation.model_operations(index, package, object),
-        );
+    if typed_values.iter().any(|value| {
+        matches!(
+            value.kind(),
+            super::typed_value::AdmittedTypedValueKind::Enum(_)
+        )
+    }) {
+        match kind {
+            ObligationKind::Postcondition => {
+                return enum_postcondition::lower(
+                    view,
+                    clause,
+                    claim,
+                    typed_values,
+                    decider,
+                    |package, object| generation.model_operations(index, package, object),
+                )
+            }
+            ObligationKind::Invariant => {
+                return enum_invariant::lower(view, clause, claim, typed_values, decider)
+            }
+            _ => {}
+        }
     }
     lower_with_census(
         view,

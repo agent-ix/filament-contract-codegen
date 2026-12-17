@@ -9808,6 +9808,203 @@ abstraction Bindings using links {{
         }
     }
 
+    #[trace("FR-015-AC-181")]
+    #[test]
+    fn checked_invariant_preserves_direct_enum_fields_and_parameters() {
+        use filament_contract_codegen::{InvariantSide, TypedValueSlot, V2ClauseRead};
+
+        let user = super::super::scratch_crate::TemporaryDirectory::new("ir1677-enum-preservation");
+        fs::write(
+            user.path.join("Cargo.toml"),
+            "[package]\nname = 'bank'\nversion = '0.0.0'\nedition = '2021'\n",
+        )
+        .unwrap();
+        fs::write(
+            user.path.join("src/lib.rs"),
+            r#"
+pub enum Audit { Tripped = 22, Empty = 3 }
+pub struct Account { pub balance: i64, pub audit: Audit }
+impl Account {
+    pub fn deposit(&mut self) {}
+    pub fn transfer(&mut self, amount: Audit) -> Result<i64, u8> { self.audit = amount; Ok(0) }
+}
+"#,
+        )
+        .unwrap();
+        let twin = Twin::with_enum_preservation_contract();
+        let (package, invariant) = twin.emitted_package("NonNegative");
+        let mut claim = crate::common::v2_claim::claim_for(&package, &invariant);
+        let links = ["DepositContract", "TransferContract"].map(|clause| {
+            let link = capture_recipe::bound_link::link_for(
+                &twin,
+                clause,
+                r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
+    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount");
+}
+"#,
+                &user.path,
+            );
+            (Fixture::frame(&package, &link), link)
+        });
+        let operations = links
+            .each_ref()
+            .map(|(frame, link)| CheckedInvariantOperationLink {
+                operation: frame,
+                link: link.as_link(),
+            });
+        let anchors = links.each_ref().map(|(_, link)| {
+            let owner_anchor = link
+                .bound
+                .bindings
+                .iter()
+                .find_map(|(_, binding)| match binding {
+                    fsl_semantics::check::CheckedBinding::Frame(frame) => {
+                        frame.frame_nodes().map(|nodes| nodes.anchor())
+                    }
+                    _ => None,
+                })
+                .expect("the owner exported the bound operation anchor");
+            package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .find(|node| {
+                    package
+                        .structural_key(&node.node_id)
+                        .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+                        .is_some_and(|key| key == owner_anchor)
+                })
+                .expect("the package contains the operation anchor")
+                .node_id
+                .clone()
+        });
+        assert_ne!(anchors[0], anchors[1]);
+        let field_view = variant_audit_view(&package, &claim.record.occurrence);
+        let TypedValueSlot::Field { declaration, name } = &field_view.selection.slot else {
+            panic!("the fixture selects the audit field");
+        };
+        claim.record.state_reads = vec![V2ClauseRead {
+            declaring_node_id: declaration.clone(),
+            field_name: name.clone(),
+            minimum: 0,
+            maximum: 1,
+            element: None,
+        }];
+        let mut views = Vec::new();
+        for anchor in &anchors {
+            for side in [InvariantSide::Pre, InvariantSide::Post] {
+                let mut view = field_view.clone();
+                view.selection.slot = TypedValueSlot::InvariantField {
+                    operation: anchor.clone(),
+                    declaration: declaration.clone(),
+                    side,
+                    name: name.clone(),
+                };
+                views.push(view);
+            }
+        }
+        let mut parameter = field_view;
+        parameter.selection.slot = TypedValueSlot::Parameter {
+            operation: anchors[1].clone(),
+            position: 0,
+            name: "amount".to_owned(),
+        };
+        views.push(parameter);
+        let generate = |typed_values| {
+            let rule = SelectedCheckedRule {
+                package: &package,
+                occurrence: &claim.record.occurrence,
+                name: "NonNegative",
+                kind: CheckedRuleKind::Invariant,
+                typed_values,
+            };
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                    items: &[rule.with_inputs(CheckedRuleInputs::Invariant(
+                        CheckedInvariantInputs {
+                            claim: &claim,
+                            operations: &operations,
+                            dependencies: None,
+                        },
+                    ))],
+                    unwind: 4,
+                },
+            )
+            .unwrap()
+        };
+        let generated = generate(&views);
+        let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
+        else {
+            panic!(
+                "the audited invariant preserves each linked operation: {:?}",
+                generated.records()
+            );
+        };
+        assert_eq!(harnesses.len(), 2);
+        for harness in harnesses {
+            let source = &harness.rust.contents;
+            let preservation = harness.identity.preservation_operation.as_ref().unwrap();
+            let transfer = preservation.name == "transfer";
+            let anchor = &anchors[usize::from(transfer)];
+            assert!(harness.identity.typed_values.iter().all(|value| {
+                match &value.selection.slot {
+                    TypedValueSlot::InvariantField { operation, .. }
+                    | TypedValueSlot::Parameter { operation, .. } => operation == anchor,
+                    _ => false,
+                }
+            }));
+            assert_eq!(
+                harness.identity.typed_values.len(),
+                if transfer { 3 } else { 2 }
+            );
+            assert_eq!(
+                source.matches("kani::any()").count(),
+                if transfer { 4 } else { 3 },
+                "{source}"
+            );
+            assert!(source.contains("compare_native_enum"), "{source}");
+            assert!(source.contains("Audit :: Tripped => 1"), "{source}");
+            let inputs = &harness.preservation_link().unwrap().inputs;
+            assert!(inputs
+                .iter()
+                .filter_map(|input| input.enum_slot.as_ref())
+                .all(|slot| match slot {
+                    TypedValueSlot::InvariantField {
+                        operation,
+                        side: InvariantSide::Pre,
+                        ..
+                    }
+                    | TypedValueSlot::Parameter { operation, .. } => operation == anchor,
+                    _ => false,
+                }));
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input.enum_slot.is_some())
+                    .count(),
+                if transfer { 2 } else { 1 }
+            );
+        }
+        let mut missing_post = views.clone();
+        missing_post.remove(1);
+        assert!(matches!(
+            generate(&missing_post).records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::TypedValueView {
+                    reason: filament_contract_codegen::TypedValueViewRefusal::MissingView,
+                    ..
+                }
+            }
+        ));
+    }
+
     #[trace("FR-015-AC-176")]
     #[test]
     fn missing_operation_refuses_the_retained_invariant() {

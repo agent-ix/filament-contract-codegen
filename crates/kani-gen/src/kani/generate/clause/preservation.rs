@@ -1,7 +1,7 @@
 //! Bound operation preservation of one checked context invariant.
 
 use filament_contract_model::{
-    CheckedModelOperation, CheckedModelPopulationCatalogError,
+    CheckedMemberType, CheckedModelOperation, CheckedModelPopulationCatalogError,
     CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits, CheckedNodeId,
     CheckedOccurrence, CheckedTraversalFootprint,
 };
@@ -9,7 +9,7 @@ use ix_trace_rs::implements;
 
 use super::{
     append_arithmetic_probes, binding, expression, harness_path, machine_scalar, native_term,
-    read_clause, render as rust, ClauseGraphView, ClauseInputSide, ClauseLeaf, Cover, HarnessSpec,
+    render as rust, state_reads, ClauseGraphView, ClauseInputSide, ClauseLeaf, Cover, HarnessSpec,
     Init, KaniObligationRequest, KaniPrimitiveType, KaniSolver, KaniV2ClauseObligationHarness,
     LoweredV2Clause, MachineScalar, NativeBinding, NativeTerm, ProofKind, ResultParameter,
     ResultPostcondition, ScalarObligationArgument, Statement, UnsupportedObligation,
@@ -18,8 +18,13 @@ use super::{
 use crate::kani::{
     census::{dependency_readiness, ProofExecutionState},
     generate::{
-        checked_rule::CheckedInvariantOperationLink, context::GenerationContext,
+        checked_rule::CheckedInvariantOperationLink,
+        context::GenerationContext,
         outcome::KaniObligationError,
+        typed_value::{
+            AdmittedTypedValue, AdmittedTypedValueKind, InvariantSide, TypedValueKindIdentity,
+            TypedValueSlot,
+        },
     },
     identity::{
         InvariantPreservationInput, InvariantPreservationLink, InvariantPreservationObject,
@@ -52,6 +57,7 @@ impl LoweredV2Clause {
         operation: &CheckedModelOperation<'_>,
         entry: CheckedInvariantOperationLink<'_>,
         clauses: PreservationClauses<'_>,
+        typed_values: &[AdmittedTypedValue],
         context: &mut GenerationContext<'_>,
         index: usize,
     ) -> Result<Result<Self, UnsupportedObligation>, KaniObligationError> {
@@ -66,7 +72,16 @@ impl LoweredV2Clause {
                 },
             )
             .map_err(KaniObligationError::Stopped)?;
-        let generated = lower(self, view, operation, entry, clauses, context, index);
+        let generated = lower(
+            self,
+            view,
+            operation,
+            entry,
+            clauses,
+            typed_values,
+            context,
+            index,
+        );
         context
             .work(index, form, 0)
             .map_err(KaniObligationError::Stopped)?;
@@ -80,6 +95,7 @@ fn lower(
     operation: &CheckedModelOperation<'_>,
     entry: CheckedInvariantOperationLink<'_>,
     clauses: PreservationClauses<'_>,
+    typed_values: &[AdmittedTypedValue],
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<LoweredV2Clause, UnsupportedObligation> {
@@ -99,14 +115,68 @@ fn lower(
                 .ok_or_else(invalid_signature)
         })
         .transpose()?;
+    let selected = typed_values
+        .iter()
+        .filter(|value| match value.slot() {
+            TypedValueSlot::Parameter { operation, .. }
+            | TypedValueSlot::InvariantField { operation, .. } => {
+                entry.link.operation_anchor_matches(package, operation)
+            }
+            _ => false,
+        })
+        .collect::<Vec<_>>();
+    let typed_operation = selected
+        .iter()
+        .find_map(|value| match value.slot() {
+            TypedValueSlot::Parameter { operation, .. }
+            | TypedValueSlot::InvariantField { operation, .. } => Some(operation),
+            _ => None,
+        })
+        .unwrap_or(entry.operation);
+    let enum_fields = selected
+        .iter()
+        .filter_map(|value| match (value.slot(), value.kind()) {
+            (
+                TypedValueSlot::InvariantField {
+                    declaration,
+                    name,
+                    side: InvariantSide::Pre,
+                    ..
+                },
+                AdmittedTypedValueKind::Enum(domain),
+            ) => Some(((declaration.clone(), name.clone()), domain.clone())),
+            _ => None,
+        })
+        .collect();
     let parameters = operation
         .parameters()
         .iter()
-        .map(|parameter| {
-            let scalar = parameter
-                .member_type()
-                .and_then(machine_scalar)
-                .ok_or_else(invalid_signature)?;
+        .enumerate()
+        .map(|(position, parameter)| {
+            let scalar = match parameter.member_type() {
+                Some(CheckedMemberType::Variant(declaration)) => {
+                    selected.iter().find_map(|value| {
+                        let (
+                            TypedValueSlot::Parameter {
+                                position: slot,
+                                name,
+                                ..
+                            },
+                            AdmittedTypedValueKind::Enum(domain),
+                        ) = (value.slot(), value.kind())
+                        else {
+                            return None;
+                        };
+                        (*slot as usize == position
+                            && name == parameter.name()
+                            && domain.declaration() == declaration)
+                            .then(|| MachineScalar::Enum(domain.clone()))
+                    })
+                }
+                Some(member) => machine_scalar(member),
+                None => None,
+            }
+            .ok_or_else(invalid_signature)?;
             Ok(ResultParameter {
                 name: parameter.name().to_owned(),
                 scalar,
@@ -120,24 +190,31 @@ fn lower(
         operation: operation.name().to_owned(),
         result,
         parameters,
-        enum_fields: Default::default(),
+        enum_fields,
     };
+    let enum_shapes = signature.enum_shapes();
+    let enum_reads = state_reads(
+        signature.enum_fields.iter().map(|((declaration, name), domain)| {
+            ((name.clone(), declaration.clone()), domain.rank_bounds())
+        }).collect(),
+    ).ok_or_else(|| refuse(entry.operation))?;
     let linked = {
         let mut budget = context.traversal();
-        super::link::LinkedClause::bind(package, &signature, &mut budget, |facts, _| {
+        super::link::LinkedClause::bind(package, &signature, &mut budget, |facts, enums| {
             entry.link.resolve_for_operation(
                 package,
                 entry.operation,
                 operation,
                 operation.context(),
                 facts,
+                enums,
             )
         })?
     };
     let mut body = Vec::new();
     let mut arguments = Vec::new();
-    let fields = linked.draw_fields(&mut body, &[]);
-    let mut playback_inputs = linked.preservation_input_fields();
+    let fields = linked.draw_fields(&mut body, &enum_reads);
+    let mut playback_inputs = linked.preservation_input_fields_for(InvariantPreservationObject::Receiver, typed_operation);
     // A pointwise constraint must hold for the receiver and for any other object of its type.
     // Draw one arbitrary peer only when the admitted population census proves one may exist.
     let other_object = clauses
@@ -158,7 +235,7 @@ fn lower(
         let other_fields =
             linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field");
         playback_inputs
-            .extend(linked.preservation_input_fields_for(InvariantPreservationObject::Other));
+            .extend(linked.preservation_input_fields_for(InvariantPreservationObject::Other, typed_operation));
         Some(other_fields)
     } else {
         None
@@ -190,6 +267,13 @@ fn lower(
             object: None,
             primitive: KaniPrimitiveType::I64,
             boolean: matches!(parameter.scalar, MachineScalar::Boolean),
+            enum_slot: matches!(&parameter.scalar, MachineScalar::Enum(_)).then(|| {
+                TypedValueSlot::Parameter {
+                    operation: typed_operation.clone(),
+                    position: position as u32,
+                    name: parameter.name.clone(),
+                }
+            }),
             bounds: (minimum, maximum),
         });
     }
@@ -207,8 +291,9 @@ fn lower(
             MachineScalar::Aggregate { .. } | MachineScalar::Option { .. } => None,
         }
     };
-    let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str| {
-        let condition = read_clause(node, view).ok_or_else(|| refuse(node))?;
+    let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str, side: InvariantSide| {
+        let condition = crate::core::ir::clause::read_clause_with_enums(node, view, &enum_shapes)
+            .ok_or_else(|| refuse(node))?;
         let mut slots = Vec::new();
         for input in &condition.inputs {
             // A selected state constraint is pointwise over each object. A field read that is
@@ -217,26 +302,44 @@ fn lower(
             if input.leaf != ClauseLeaf::Whole {
                 return Err(refuse(node));
             }
-            let value = match input.side {
-                ClauseInputSide::Current => input.declaring_node_id.as_ref().and_then(|owner| {
-                    linked.field_access(object, owner, &input.name, input.boolean)
-                }),
-                ClauseInputSide::Parameter if allow_parameters => argument(&input.name),
-                _ => None,
-            }
-            .ok_or_else(|| refuse(node))?;
-            slots.push(value);
+            let (value, enumeration) = match input.side {
+                ClauseInputSide::Current => {
+                    let owner = input
+                        .declaring_node_id
+                        .as_ref()
+                        .ok_or_else(|| refuse(node))?;
+                    let selected = enum_reads.iter().find(|read| {
+                        &read.declaring_node_id == owner && read.field_name == input.name
+                    });
+                    let value = match (selected, object) {
+                        (Some(read), "linked_state") => Some(match side {
+                            InvariantSide::Pre => read.pre.clone(),
+                            InvariantSide::Post => read.post.clone(),
+                        }),
+                        (Some(_), _) => other_fields.as_ref().and_then(|fields| fields.iter()
+                            .find(|field| &field.declaring_node_id == owner && field.field_name == input.name)
+                            .map(|field| field.identifier.clone())),
+                        (None, _) => linked.field_access(object, owner, &input.name, input.boolean),
+                    };
+                    (value, signature.enum_field(owner, &input.name))
+                }
+                ClauseInputSide::Parameter if allow_parameters => {
+                    (argument(&input.name), signature.enum_parameter(&input.name))
+                }
+                _ => (None, None),
+            };
+            slots.push((value.ok_or_else(|| refuse(node))?, enumeration));
         }
         let bindings = condition
             .inputs
             .iter()
             .zip(&slots)
-            .map(|(input, symbolic)| NativeBinding {
+            .map(|(input, (symbolic, enumeration))| NativeBinding {
                 side: input.side,
                 name: &input.name,
                 leaf: input.leaf.clone(),
                 symbolic,
-                enumeration: None,
+                enumeration: *enumeration,
             })
             .collect::<Vec<_>>();
         let mut arithmetic = Vec::new();
@@ -252,7 +355,7 @@ fn lower(
         // Admit only self-local constraints before lowering the predicate into the harness. In
         // particular, allInstances, lookup, navigation, and population quantification are
         // unsupported here rather than approximated by the receiver and one arbitrary other.
-        let _ = predicate(constraint, false, "linked_state")?;
+        let _ = predicate(constraint, false, "linked_state", InvariantSide::Pre)?;
     }
     linked.init_receiver(&mut body, &fields)?;
     if let Some(other_fields) = &other_fields {
@@ -272,7 +375,7 @@ fn lower(
     for node in clauses.invariants.iter().copied().chain(missing_selected) {
         body.push(Statement::Assume {
             condition: expression({
-                let (completed, expectation) = predicate(node, false, "linked_state")?;
+                let (completed, expectation) = predicate(node, false, "linked_state", InvariantSide::Pre)?;
                 format!("({completed}) && ({expectation})")
             })?,
         });
@@ -280,7 +383,7 @@ fn lower(
             body.push(Statement::Assume {
                 condition: expression({
                     let (completed, expectation) =
-                        predicate(node, false, "preservation_other_state")?;
+                        predicate(node, false, "preservation_other_state", InvariantSide::Pre)?;
                     format!("({completed}) && ({expectation})")
                 })?,
             });
@@ -289,13 +392,13 @@ fn lower(
     for node in &clauses.preconditions {
         body.push(Statement::Assume {
             condition: expression({
-                let (completed, expectation) = predicate(node, true, "linked_state")?;
+                let (completed, expectation) = predicate(node, true, "linked_state", InvariantSide::Pre)?;
                 format!("({completed}) && ({expectation})")
             })?,
         });
     }
     if let Some((node, _occurrence)) = clauses.constraint {
-        let (completed, expectation) = predicate(node, false, "linked_state")?;
+        let (completed, expectation) = predicate(node, false, "linked_state", InvariantSide::Pre)?;
         let undefined_assertion = format!(
             "selected state constraint {} is undefined before operation {}",
             super::message_safe_node_label(node),
@@ -308,7 +411,7 @@ fn lower(
         });
         let other_predicate = other_fields
             .as_ref()
-            .map(|_| predicate(node, false, "preservation_other_state"))
+            .map(|_| predicate(node, false, "preservation_other_state", InvariantSide::Pre))
             .transpose()?;
         let other_completion_guard = other_predicate
             .as_ref()
@@ -350,11 +453,12 @@ fn lower(
         Init::Expression(expression(linked.call(argument)?)?),
         false,
     ));
+    linked.observe_enum_fields(&mut body, &enum_reads)?;
     let operation_label = super::escape_message_label(operation.name());
     let assertion = format!("{V2_INVARIANT_ASSERTION_MESSAGE} for operation {operation_label}");
     body.push(Statement::Assert {
         condition: expression(format!("!check_preservation || ({})", {
-            let (completed, expectation) = predicate(&lowered.node_id, false, "linked_state")?;
+            let (completed, expectation) = predicate(&lowered.node_id, false, "linked_state", InvariantSide::Post)?;
             format!("({completed}) && ({expectation})")
         }))?,
         message: assertion.clone(),
@@ -377,7 +481,7 @@ fn lower(
 
     Ok(LoweredV2Clause {
         dependencies: lowered.dependencies.clone(),
-        typed_values: lowered.typed_values.clone(),
+        typed_values: selected.iter().map(|value| value.identity()).collect(),
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
         kind: ObligationKind::Invariant,
@@ -620,11 +724,21 @@ pub(super) fn render(
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
     let linked = lowered.linked()?;
     let label = super::escape_message_label(&preservation.operation.name);
-    let spec = HarnessSpec::new_without_oracle(
-        format!(
-            "V2 invariant {} after operation {label}",
-            super::message_safe_node_label(&lowered.node_id)
-        ),
+    let title = format!(
+        "V2 invariant {} after operation {label}",
+        super::message_safe_node_label(&lowered.node_id)
+    );
+    let constructor = if lowered
+        .typed_values
+        .iter()
+        .any(|value| matches!(&value.kind, TypedValueKindIdentity::Enum(_)))
+    {
+        HarnessSpec::new_with_enum_comparisons
+    } else {
+        HarnessSpec::new_without_oracle
+    };
+    let spec = constructor(
+        title,
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
         ProofKind::Proof,
         preservation.body.clone(),
