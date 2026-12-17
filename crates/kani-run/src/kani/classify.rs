@@ -514,14 +514,13 @@ mod synthetic {
     fn a_failed_undefined_check_retains_only_its_sealed_checked_locus() {
         let failed = report("Failure", &[("Failure", "assertion")]);
         let playback = select_counterexample(ASSERTION_PLAYBACK, None);
-        let locus: filament_contract_model::CheckedNodeId = serde_json::from_value(
-            serde_json::json!({
+        let locus: filament_contract_model::CheckedNodeId =
+            serde_json::from_value(serde_json::json!({
                 "package": "checked-division-control",
-                "path": ["operation", 1],
+                "path": ["operation", "divide"],
                 "ordinal": 7,
-            }),
-        )
-        .expect("checked operation node");
+            }))
+            .expect("checked operation node");
         let marker = KaniUndefinedEvaluationMarker {
             line: 10,
             locus: locus.clone(),
@@ -536,7 +535,10 @@ mod synthetic {
             &[marker],
         )
         .expect("the undefined report is readable");
-        assert!(matches!(undefined.outcome, KaniRunOutcome::Falsified { .. }));
+        assert!(matches!(
+            undefined.outcome,
+            KaniRunOutcome::Falsified { .. }
+        ));
         assert_eq!(
             undefined.undefined_evaluation,
             Some(KaniUndefinedEvaluationEvidence {
@@ -555,7 +557,7 @@ mod synthetic {
                 line: 11,
                 locus: serde_json::from_value(serde_json::json!({
                     "package": "checked-division-control",
-                    "path": ["operation", 1],
+                    "path": ["operation", "divide"],
                     "ordinal": 7,
                 }))
                 .expect("checked node"),
