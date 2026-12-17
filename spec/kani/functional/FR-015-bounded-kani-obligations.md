@@ -1030,9 +1030,9 @@ Generated artifacts and canonical identity inputs SHALL bind the actual selected
 
 For a rule about linked user code, the Kani generator consumes the checked conversion identity and its admitted integer operand and result types. It evaluates the operand once. An exact conversion preserves the integer value. A checked range narrowing preserves that value at both inclusive endpoints and every point between them. A value outside the target interval cannot complete the narrowing or supply a result to the rest of the rule. Decimal scale reduction, quantity conversion, and IEEE conversions retain their named unsupported dispositions.
 
-| Criterion | Acceptance criterion | Verification |
+| ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-015-AC-181 | A rule that reads a parameter or field of plain `Integer` requires a declared finite bound. The Kani disposition is `RequiresBound`, identifies the authored parameter or field, suggests `Int[lo, hi]`, and emits no harness. An interval in a precondition does not change the declaration. | Test (TC-025) |
+| FR-015-AC-181 | A state clause that reads a parameter or field of plain `Integer` requires a declared finite bound. Codegen returns `RequiresBound` with the admitted unbounded type node and emits no harness. FSL reports the authored parameter or field and the `Int[lo, hi]` suggestion. A precondition interval does not change the declaration. | Test (TC-025) |
 | FR-015-AC-182 | A linked rule containing `filament.op.numeric.convert` between integer types preserves the exact operand. `filament.op.numeric.narrow` checks the admitted inclusive target interval and does not round, clamp or wrap. Lower and upper endpoints complete. A reached value outside the target interval does not complete. A healthy implementation verifies and a differing in-domain implementation falsifies for each operation. | Test (TC-025) |
 | FR-015-AC-183 | Decimal scale reduction (`filament.op.numeric.convert_rounding`), quantity or IEEE conversions, and mixed-family numeric conversions are refused with the checked operation identity and emit no Kani clause harness. | Test (TC-025) |
 

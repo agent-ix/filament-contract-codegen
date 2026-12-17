@@ -1023,9 +1023,8 @@ fn read_state_postcondition(
         {
             return Err(not_rendered());
         }
-        // Division, remainder and modulo retain the existing Exact-backed sibling oracle.
-        // Other sibling conditions use the native machine expression so the new native
-        // harness path remains Exact-free.
+        // These operations can stop. The oracle supplies the sibling's completion check
+        // before the harness assumes its predicate.
         if sibling_oracle
             .descriptor
             .operation_identities
@@ -1036,6 +1035,7 @@ fn read_state_postcondition(
                     "filament.op.integer.div"
                         | "filament.op.integer.rem"
                         | "filament.op.integer.mod"
+                        | "filament.op.numeric.narrow"
                 )
             })
         {
@@ -1608,6 +1608,7 @@ fn unsupported_checked_clause_operator(
     unsupported_condition_operator(view, condition, None, &parameters, false)
 }
 
+#[implements("FR-015-AC-181", "FR-015-AC-183")]
 fn unsupported_condition_operator(
     view: &ClauseGraphView<'_>,
     condition: &CheckedTerm,
@@ -1626,6 +1627,12 @@ fn unsupported_condition_operator(
         match term {
             CheckedTerm::Reference { target } => {
                 if visited.insert(target) {
+                    if !value_clause && parameters.contains(target) {
+                        let ty = &view.node(target)?.semantic_type;
+                        if unbounded_integer(view, ty) {
+                            return Some(ClauseRefusal::RequiresBound(ty.clone()));
+                        }
+                    }
                     terms.push((view.package().term(target)?, Some(target.clone())));
                 }
             }
@@ -1662,6 +1669,9 @@ fn unsupported_condition_operator(
                     }
                 }
                 if identity == "filament.op.record.project" {
+                    if !value_clause && unbounded_integer(view, result_type) {
+                        return Some(ClauseRefusal::RequiresBound(result_type.clone()));
+                    }
                     // A projection of an option payload (FR-054-AC-8) walks its option read.
                     if let [argument] = arguments.as_slice() {
                         let read = match argument {
@@ -1678,10 +1688,12 @@ fn unsupported_condition_operator(
                     }
                     continue;
                 }
-                if matches!(
-                    identity,
-                    "filament.op.state.pre" | "filament.op.model.deref"
-                ) {
+                if identity == "filament.op.state.pre" {
+                    // A pre-state field read needs the same finite declaration as a current read.
+                    terms.extend(arguments.iter().rev().map(|argument| (argument, None)));
+                    continue;
+                }
+                if identity == "filament.op.model.deref" {
                     continue;
                 }
                 if identity.starts_with("filament.op.option.") {
@@ -1735,6 +1747,10 @@ fn unsupported_condition_operator(
         }
     }
     None
+}
+
+fn unbounded_integer(view: &ClauseGraphView<'_>, ty: &CheckedNodeId) -> bool {
+    view.kind(ty) == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer))
 }
 
 /// The harness variable of each physical draw of an option parameter: the presence draw, then the
