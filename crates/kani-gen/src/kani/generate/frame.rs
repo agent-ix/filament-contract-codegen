@@ -1064,6 +1064,16 @@ fn model_state_fields(
         .iter()
         .map(|field| field.name().to_owned())
         .collect::<Vec<_>>();
+    for requested in request.state_fields {
+        if !names.iter().any(|field| field == requested) {
+            return Err(StateFrameRefusal::BoundNotResolved {
+                field: (*requested).to_owned(),
+                cause: BoundNotResolvedCause::MemberAbsent {
+                    object: object.clone(),
+                },
+            });
+        }
+    }
     for name in &names {
         if !is_identifier(name) {
             return Err(StateFrameRefusal::InvalidField { name: name.clone() });

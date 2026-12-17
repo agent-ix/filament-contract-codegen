@@ -1,10 +1,6 @@
 //! The shared, process-free recipe for capturing the original native Twin frame pair.
 
-use super::{
-    model,
-    native_twin::{Run, Twin},
-    subject,
-};
+use super::{native_twin::{Run, Twin}, subject};
 use filament_contract_codegen::{
     generate_state_frame_obligations, parse_assertion_playback, FrameReplay, FrameReplayError,
     PlaybackRefusal, ProofCeilings, StateFrameHarness, StateFrameIdentity, StateFrameRefusal,
@@ -42,9 +38,12 @@ impl std::error::Error for NativeFrameCaptureError {
 /// The unchanged producer pair followed by its actual native pre-state and post-state.
 pub type NativeFramePair = (FrameReplay, (i64, i64), (i64, i64));
 
-/// Generate the original forbidden frame harness, retaining caller ceilings and unwind four.
+/// Generate the forbidden frame harness for the supplied caller-known fields.
 #[implements("FR-017-AC-70")]
-pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, StateFrameRefusal> {
+pub fn forbidden_harness(
+    ceilings: ProofCeilings,
+    state_fields: &[&str],
+) -> Result<StateFrameHarness, StateFrameRefusal> {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     generate_state_frame_obligations(
@@ -53,7 +52,7 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
             package: &package,
             clause: &clause,
             state_path: "crate::subject::Account",
-            state_fields: &[model::FIELDS[0].0, model::FIELDS[1].0],
+            state_fields,
             subject_path: "crate::subject::deposit_touching_audit",
             unwind: 4,
         },

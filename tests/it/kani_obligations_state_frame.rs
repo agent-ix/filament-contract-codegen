@@ -6669,10 +6669,11 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
     assert_eq!(audit.frame.identity.state_fields, STATE_FIELDS);
 }
 
-/// The accessor's sorted table validates names but never changes the caller's draw order.
+/// The accessor's model order supplies every draw, while the caller's requested names are still
+/// validated against the model and an absent name is refused explicitly.
 #[trace("FR-015-AC-77", "FR-015-AC-79")]
 #[test]
-fn tc_025_model_field_table_preserves_the_requested_draw_order() {
+fn tc_025_model_field_table_supplies_all_fields_in_model_order() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let fields = ["audit", "balance"];
@@ -6689,7 +6690,7 @@ fn tc_025_model_field_table_preserves_the_requested_draw_order() {
         crate::common::state_frame_identities::roles(),
     )
     .expect("both named fields resolve");
-    assert_eq!(generated.frame.identity.state_fields, fields);
+    assert_eq!(generated.frame.identity.state_fields, STATE_FIELDS);
     assert_eq!(
         generated
             .frame
@@ -6698,7 +6699,7 @@ fn tc_025_model_field_table_preserves_the_requested_draw_order() {
             .iter()
             .map(|domain| domain.field.as_str())
             .collect::<Vec<_>>(),
-        fields
+        STATE_FIELDS
     );
 
     let absent = generate_state_frame_obligations(
@@ -7011,7 +7012,11 @@ fn tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_fra
 #[test]
 fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusals() {
     use capture_recipe::{forbidden_pair, permitted_pair, NativeFrameCaptureError as E};
-    let harness = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS).unwrap();
+    let harness = capture_recipe::forbidden_harness(
+        SMALL_FRAME_CEILINGS,
+        &[model::FIELDS[0].0, model::FIELDS[1].0],
+    )
+    .unwrap();
     let transcript = playback_text(&harness.identity, FORBIDDEN_CHECK, &[5, 0]);
     let limits = filament_contract_codegen::WitnessDecodeLimits {
         bytes: transcript.len(),
@@ -7079,7 +7084,8 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
     ));
 }
 
-/// The forbidden frame counterexample Kani finds is executed natively, then replayed through
+/// The forbidden frame counterexample Kani finds despite omitting `audit` from the caller list is
+/// executed natively, then replayed through
 /// `FrameReplay::new` and `replay` from its harness's identity and the bounded parse of its
 /// complete retained playback text:
 /// no obligation identity and no transcript are supplied, the decoded pre state is tied to the
@@ -7096,8 +7102,8 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_035_real_kani_frame_counterexample_replays_through_qsl() {
-    let forbidden = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS)
-        .expect("the original native frame generates");
+    let forbidden = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS, &["balance"])
+        .expect("omitting audit cannot narrow the model-complete frame");
     let counterexample = falsified(
         prove(&forbidden),
         "changed `audit`, which its frame does not modify",
