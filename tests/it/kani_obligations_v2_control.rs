@@ -1278,7 +1278,7 @@ fn tc_025_installed_nested_mutant_is_falsified_at_500() {
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_installed_parameter_shadow_healthy_verifies() {
     assert_verified_renamed_let(
-        "ir1546-parameter-shadow-healthy",
+        "ir1546-p-h",
         "result = (let renamed = amount + 2 in renamed <= 1000)",
         "amount",
         "amount + 2 <= 1000",
@@ -1290,7 +1290,7 @@ fn tc_025_installed_parameter_shadow_healthy_verifies() {
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_installed_parameter_shadow_mutant_is_falsified_at_999() {
     assert_falsified_renamed_let_at(
-        "ir1546-parameter-shadow-mutant",
+        "ir1546-p-m",
         "result = (let renamed = amount + 2 in renamed <= 1000)",
         "amount",
         "amount <= 1000",
@@ -1303,7 +1303,7 @@ fn tc_025_installed_parameter_shadow_mutant_is_falsified_at_999() {
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_installed_nested_shadow_healthy_verifies() {
     assert_verified_renamed_let(
-        "ir1546-nested-shadow-healthy",
+        "ir1546-n-h",
         "result = (let outer = amount + 1 in (let renamed = outer + 1 in renamed <= 1000))",
         "outer",
         "amount + 2 <= 1000",
@@ -1315,7 +1315,7 @@ fn tc_025_installed_nested_shadow_healthy_verifies() {
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_installed_nested_shadow_mutant_is_falsified_at_999() {
     assert_falsified_renamed_let_at(
-        "ir1546-nested-shadow-mutant",
+        "ir1546-n-m",
         "result = (let outer = amount + 1 in (let renamed = outer + 1 in renamed <= 1000))",
         "outer",
         "amount + 1 <= 1000",
