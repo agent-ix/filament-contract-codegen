@@ -2041,10 +2041,14 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
     );
     assert!(
         harness.rust.contents.contains(&format!(
-            "NativeIntegerInterval::new({}_i128, {}_i128)",
-            completed.0, completed.1
-        )),
-        "the generated probe must use the selected completed interval"
+            " >= {}_i128 && ",
+            completed.0
+        )) && harness
+            .rust
+            .contents
+            .contains(&format!(" <= {}_i128)", completed.1)),
+        "the generated probe must use the selected completed interval: {}",
+        harness.rust.contents
     );
     assert!(harness.rust.contents.contains("if "));
     assert!(harness.rust.contents.contains("arithmetic subterm agrees"));
