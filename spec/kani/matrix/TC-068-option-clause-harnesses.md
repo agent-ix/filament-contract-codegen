@@ -47,10 +47,10 @@ mutant fails the step "produced result agrees with the independent checked condi
    that none is `NoFiniteEncoding`, `StateFrameRefused` or `V2ClauseOperatorNotSupported`
    (FR-054-AC-10 to FR-054-AC-14). Mutate by returning `V2ClauseOperatorNotSupported`, by
    classifying the record-held option leaf as `PayloadNotScalar`, and by lowering `field?` as a
-   two-state option; each must fail. While the funded Contract IR tuple layout read is pending,
-   request the admitted `Option` of an integer-range and Boolean tuple with guarded position
-   reads. Expect `OptionNotLowered` with reason `TuplePayloadNotLowered`, the clause node and
-   the exact `present(amount)` read node, detail `tuple_value_type`, and no harness (FR-054-AC-24).
+   two-state option; each must fail. Request the admitted `Option` of an integer-range and
+   Boolean tuple with guarded position reads. Expect a harness with presence, integer position 0
+   and Boolean position 1 draws, each absent payload canonical and each present bound preserved.
+   Check the tuple identity and canonical absent playback (FR-054-AC-24).
 9. Request a refused clause beside a supported sibling and assert the sibling keeps its harness
    (FR-054-AC-15). Request an option of an unbounded integer and assert `requires_bound`; mutate
    to `PayloadNotScalar` and require failure (FR-054-AC-16).
@@ -85,4 +85,6 @@ keeps the supported sibling and returns `requires_bound` with the native Integer
 Step 10 covers mixed operator/Option walk order and shape-before-bound precedence. Step 11
 checks the sealed record's absent rule, decodes present and absent records and refuses
 noncanonical absence. The installed healthy and boundary-mutant record verdicts are recorded
-with step 12's scalar evidence.
+with step 12's scalar evidence. Tuple option lowering, funded position reads, ordered draws,
+identity grouping and canonical absent playback are covered by host tests; installed tuple healthy
+and mutant runs are not yet recorded.

@@ -6,6 +6,10 @@ One job at a time, 24 GiB cgroup, no swap, each verdict in its own scope. The me
 scope's cgroup `memory.peak`, which covers the test binary and the backend. Probe context:
 `ir1448-kani-option-probe.md`, which is not CG evidence.
 
+This is a historical run snapshot from before the funded tuple-position accessor was integrated in
+Codegen. The tuple refusal below records the then-current implementation; the replacement tuple
+controls are in code but await validation with the coordinated Contract IR/FSL model cohort.
+
 | Criterion | Fixture | Verdict | Wall | cgroup memory.peak | Witness (presence, payload) |
 | --- | --- | --- | --- | --- | --- |
 | FR-054-AC-3 | `result = present(amount)`, subject `present` | Verified, cover satisfied | 3.1 s | 392,069,120 B | none |

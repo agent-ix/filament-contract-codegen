@@ -8,9 +8,9 @@ use std::{
 use super::checked_term::{application, reference};
 use filament_contract_model::{
     ApplicationOperator, BoundedDomainForm, CheckedMemberType, CheckedMemberTypeView,
-    CheckedModelFieldReadError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
-    CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm, FunctionForm,
+    CheckedModelFieldReadError, CheckedModelTupleReadError, CheckedNodeComparisonError,
+    CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm,
+    CheckedTraversalBudget, CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm,
     LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
 };
 use ix_trace_rs::implements;
@@ -118,7 +118,7 @@ pub enum ClauseTerm {
 pub const OPTION_PRESENT: &str = "filament.op.option.present";
 pub const OPTION_VALUE: &str = "filament.op.option.value";
 
-/// The draws of one option operand: its presence and its payload leaves in ascending path order.
+/// The draws of one option operand: its presence and its payload leaves in checked-layout order.
 struct OptionOperand {
     presence: ClauseInput,
     payload: Vec<ClauseInput>,
@@ -127,7 +127,7 @@ struct OptionOperand {
 /// One scalar leaf of an option payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OptionLeaf {
-    /// The leaf's path in the payload: empty for a scalar payload, a field name for a record leaf.
+    /// Empty for a scalar payload, a field name for a record leaf, or a decimal tuple position.
     pub path: String,
     pub boolean: bool,
     pub lower: i128,
@@ -137,32 +137,39 @@ pub struct OptionLeaf {
 /// What an option type's payload is.
 #[derive(Clone)]
 pub enum OptionShape {
-    /// Boolean and bounded-integer leaves, in ascending path order.
+    /// Boolean and bounded-integer leaves in the order supplied by their checked layout.
     Leaves(Vec<OptionLeaf>),
     /// A leaf of a family other than Boolean or a bounded integer, by its semantic form.
     NotScalar(String),
     /// An option of an option, or a payload leaf that is an option.
     Nested,
-    /// A tuple payload, by its semantic form.
-    Tuple(String),
     /// An integer leaf with no declared bound.
     Unbounded(CheckedNodeId),
 }
 
 /// The payload shape of the option type `type_node`, or `None` when it is not an option type.
+#[implements("FR-054-AC-24")]
 pub fn option_shape(nodes: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> Option<OptionShape> {
     let payload = option_payload(nodes, type_node)?;
     let payload_kind = nodes.kind(payload);
-    if matches!(
-        payload_kind,
-        Some(
-            CheckedNodeKind::CompositeType(CompositeTypeForm::Tuple)
-                | CheckedNodeKind::Model(ModelForm::TupleValueType)
-        )
-    ) {
-        return Some(OptionShape::Tuple(
-            nodes.node(payload)?.semantic_form.to_string(),
-        ));
+    if payload_kind == Some(CheckedNodeKind::Model(ModelForm::TupleValueType)) {
+        if let Some(shape) = nodes.option_tuples.borrow().get(payload) {
+            return Some(shape.clone());
+        }
+        if nodes.direct {
+            return match nodes.read_option_tuple(
+                payload,
+                &mut DirectRead,
+                NativeJoinLocus {
+                    source: NativeJoinLocusSource::Package,
+                    form: "clause_option_tuple",
+                },
+            ) {
+                Ok(shape) => Some(shape),
+                Err(never) => match never {},
+            };
+        }
+        return Some(OptionShape::NotScalar("tuple_value_type".to_owned()));
     }
     if payload_kind == Some(CheckedNodeKind::Model(ModelForm::RecordValueType)) {
         if let Some(shape) = nodes.option_records.borrow().get(payload) {
@@ -367,6 +374,7 @@ pub struct ClauseGraphView<'a> {
     index: ClauseNodeIndex<'a>,
     kinds: BTreeMap<&'a CheckedNodeId, CheckedNodeKind>,
     option_records: RefCell<BTreeMap<CheckedNodeId, OptionShape>>,
+    option_tuples: RefCell<BTreeMap<CheckedNodeId, OptionShape>>,
     integer: Option<&'a CheckedNodeId>,
     direct: bool,
 }
@@ -418,6 +426,7 @@ impl<'a> ClauseGraphView<'a> {
             index,
             kinds,
             option_records: RefCell::default(),
+            option_tuples: RefCell::default(),
             integer,
             direct: false,
         })
@@ -450,6 +459,23 @@ impl<'a> ClauseGraphView<'a> {
             else {
                 continue;
             };
+            if self.kind(payload) == Some(CheckedNodeKind::Model(ModelForm::TupleValueType)) {
+                if self.option_tuples.borrow().contains_key(payload) {
+                    continue;
+                }
+                let shape = self.read_option_tuple(payload, budget, locus)?;
+                budget.charge(CheckedTraversalCharge::Storage {
+                    footprint: CheckedTraversalFootprint {
+                        logical_units: 1,
+                        owned_bytes: 0,
+                    },
+                    locus,
+                })?;
+                self.option_tuples
+                    .borrow_mut()
+                    .insert(payload.clone(), shape);
+                continue;
+            }
             if self.kind(payload) != Some(CheckedNodeKind::Model(ModelForm::RecordValueType))
                 || self.option_records.borrow().contains_key(payload)
             {
@@ -534,6 +560,72 @@ impl<'a> ClauseGraphView<'a> {
         Ok(finish_option_shape(Ok(()), leaves, unbounded))
     }
 
+    #[implements("FR-054-AC-24")]
+    fn read_option_tuple<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        declaration: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<OptionShape, B::Error> {
+        let unavailable = || OptionShape::NotScalar("tuple_value_type".to_owned());
+        let positions = match self.package.model_tuple_positions_with_budget(
+            declaration,
+            budget,
+            locus,
+        ) {
+            Ok(positions) if !positions.positions().is_empty() => positions,
+            Err(
+                CheckedModelTupleReadError::Budget(error)
+                | CheckedModelTupleReadError::Compare(CheckedNodeComparisonError::Budget(error)),
+            ) => return Err(error),
+            _ => return Ok(unavailable()),
+        };
+        let mut leaves = Vec::new();
+        let mut unbounded = None;
+        for position in positions.positions() {
+            let Some(member) = position.member_type() else {
+                return Ok(OptionShape::NotScalar("tuple_position_unmapped".to_owned()));
+            };
+            let (boolean, lower, upper) = match member {
+                CheckedMemberType::Boolean => (true, 0, 1),
+                CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper),
+                CheckedMemberType::Integer => {
+                    unbounded = self.integer.cloned();
+                    if unbounded.is_none() {
+                        return Ok(unavailable());
+                    }
+                    continue;
+                }
+                CheckedMemberType::Option(_) => return Ok(OptionShape::Nested),
+                unsupported => {
+                    return Ok(OptionShape::NotScalar(checked_option_member_family(
+                        unsupported,
+                    )))
+                }
+            };
+            let path = position.position().to_string();
+            budget.charge(CheckedTraversalCharge::Storage {
+                footprint: CheckedTraversalFootprint {
+                    logical_units: 1,
+                    owned_bytes: path.len() as u128,
+                },
+                locus,
+            })?;
+            leaves.push(OptionLeaf {
+                path,
+                boolean,
+                lower,
+                upper,
+            });
+        }
+        // The accessor returns positions in declaration order; retaining that order preserves the
+        // numeric tuple paths (including positions 2 through 9 before position 10).
+        if let Some(node) = unbounded {
+            return Ok(OptionShape::Unbounded(node));
+        }
+        Ok(OptionShape::Leaves(leaves))
+    }
+
     pub fn package(&self) -> &'a CheckedPackageV2 {
         self.package
     }
@@ -545,6 +637,32 @@ impl<'a> ClauseGraphView<'a> {
     pub fn kind(&self, id: &CheckedNodeId) -> Option<CheckedNodeKind> {
         self.kinds.get(id).copied()
     }
+}
+
+fn checked_option_member_family(member: &CheckedMemberType) -> String {
+    match member {
+        CheckedMemberType::Boolean => "boolean",
+        CheckedMemberType::Integer | CheckedMemberType::IntRange { .. } => "integer",
+        CheckedMemberType::Option(_) => "option",
+        CheckedMemberType::Float32 | CheckedMemberType::Float64 => "float",
+        CheckedMemberType::String => "string",
+        CheckedMemberType::Uuid => "uuid",
+        CheckedMemberType::Timestamp => "timestamp",
+        CheckedMemberType::Bytes => "bytes",
+        CheckedMemberType::JsonObject => "json_object",
+        CheckedMemberType::Clock => "clock",
+        CheckedMemberType::ClockReference => "clock_reference",
+        CheckedMemberType::RationalRange { .. } => "rational_range",
+        CheckedMemberType::DecimalRange { .. } => "decimal_range",
+        CheckedMemberType::CarriedRational { .. } | CheckedMemberType::Quantity(_) => "quantity",
+        CheckedMemberType::TextBounds { .. } => "text_bounds",
+        CheckedMemberType::Reference(_) => "reference",
+        CheckedMemberType::Record(_) => "record_value_type",
+        CheckedMemberType::Tuple(_) => "tuple_value_type",
+        CheckedMemberType::Variant(_) => "variant_type",
+        CheckedMemberType::Collection { .. } => "collection",
+    }
+    .to_owned()
 }
 
 struct Reader<'a, 'view> {

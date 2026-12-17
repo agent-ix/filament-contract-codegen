@@ -1,8 +1,8 @@
 //! FR-054: `filament.op.option.present` and `filament.op.option.value` in a V2 clause harness.
 //!
 //! Each fixture is a clause compiled from FSL source through `Twin`, over an operation parameter
-//! `amount` typed by an option type (an `Option<Int[0, 1000]>`, or a record `Pair` of `n` and
-//! `flag` for the composite option). The default lane measures the generated source, the draw
+//! `amount` typed by an option type (an `Option<Int[0, 1000]>`, a record `Pair` of `n` and `flag`,
+//! or a tuple of those leaves). The default lane measures the generated source, the draw
 //! domain by host enumeration and the typed refusals; the `kani` lane (`#[ignore]`) runs the
 //! installed controls through CG's two-phase runner, one at a time.
 
@@ -74,6 +74,10 @@ abstraction Bindings using links {
 
 fn composite_twin(condition: &str) -> Twin {
     Twin::with_bounded_amount_implication_condition(condition).with_record_option_amount()
+}
+
+fn tuple_twin(condition: &str) -> Twin {
+    Twin::with_bounded_amount_implication_condition(condition).with_tuple_option_amount()
 }
 
 fn harness_of(twin: &Twin) -> KaniV2ClauseObligationHarness {
@@ -802,30 +806,123 @@ fn tc_068_a_non_scalar_payload_is_refused_naming_its_family() {
 
 #[trace("FR-054-AC-24", "TC-068")]
 #[test]
-fn tc_068_a_tuple_payload_has_its_own_located_refusal() {
-    let twin = Twin::with_bounded_amount_implication_condition(
+fn tc_068_a_tuple_payload_lowers_ordered_bounded_leaves_and_canonical_absence() {
+    let twin = tuple_twin(
         "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
-    )
-    .with_tuple_option_amount();
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let presence = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|node| node.semantic_form.as_ref() == "presence_read")
-        .expect("the admitted presence read");
-    let Err(UnsupportedObligation::OptionNotLowered {
-        node_id,
-        option_node_id,
-        reason: OptionNotLoweredReason::TuplePayloadNotLowered,
-        detail,
-    }) = super::kani_obligations_v2_control::negotiate_package(&package, &clause)
+    );
+    let harness = linked_harness(&twin, "check_tuple_option");
+    let source = &harness.rust.contents;
+    let present = source
+        .find("parameter_amount_present_current: bool = kani::any()")
+        .expect("presence draw");
+    let first = source
+        .find("parameter_amount_value_0_current: i64 = kani::any()")
+        .expect("integer tuple position draw");
+    let second = source
+        .find("parameter_amount_value_1_current: bool = kani::any()")
+        .expect("Boolean tuple position draw");
+    assert!(present < first && first < second, "{source}");
+    assert!(source.contains("!parameter_amount_value_1_current"));
+    assert!(source.contains("parameter_amount_value_0_current == 0"));
+    assert!(source.contains(
+        "parameter_amount_present_current.then_some((parameter_amount_value_0_current, parameter_amount_value_1_current))"
+    ));
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        record: None,
+        tuple: Some(_),
+        payload,
+        canonical_absent: true,
+        ..
+    }] = harness.identity.argument_groups.as_slice()
     else {
-        panic!("expected the named tuple refusal without a harness")
+        panic!(
+            "tuple option identity: {:?}",
+            harness.identity.argument_groups
+        );
     };
-    assert_eq!(node_id, clause);
-    assert_eq!(option_node_id, presence.node_id);
-    assert_eq!(detail, "tuple_value_type");
+    assert_eq!(
+        payload
+            .iter()
+            .map(|leaf| leaf.path.as_str())
+            .collect::<Vec<_>>(),
+        ["0", "1"]
+    );
+}
+
+#[trace("FR-054-AC-19", "FR-054-AC-20", "FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_absence() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
+    };
+    use fsl_replay_base::witness::WitnessValue;
+
+    let twin = tuple_twin(
+        "result = ((present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1])) and self.balance >= 0)",
+    );
+    let harness = linked_harness(&twin, "check_tuple_option");
+    let limits = WitnessDecodeLimits {
+        bytes: 8192,
+        values: 5,
+    };
+    let decode = |present: u8, integer: i64, boolean: u8| {
+        let integer_bytes = integer
+            .to_le_bytes()
+            .map(|value| value.to_string())
+            .join(", ");
+        let transcript = format!(
+            r#"/// Test generated for harness `{}::{}`
+/// Check for `assertion`: "failed"
+#[test]
+fn kani_concrete_playback_test() {{
+    let concrete_vals: Vec<Vec<u8>> = vec![
+        vec![0, 0, 0, 0, 0, 0, 0, 0],
+        vec![0, 0, 0, 0, 0, 0, 0, 0],
+        vec![{present}],
+        vec![{integer_bytes}],
+        vec![{boolean}],
+    ];
+    kani::concrete_playback_run(concrete_vals, test);
+}}
+"#,
+            harness.identity.module_symbol, harness.identity.harness_symbol
+        );
+        let playback = parse_assertion_playback(
+            &transcript,
+            harness.identity.harness_symbol.as_str(),
+            harness.identity.module_symbol.as_str(),
+            limits.bytes,
+            limits.values,
+        )
+        .expect("the typed tuple playback parses");
+        decode_v2_clause_falsification(&harness, &playback, limits)
+    };
+    let absent = decode(0, 0, 0).expect("canonical absent tuple");
+    assert!(matches!(absent.last(), Some((name, WitnessValue::Option(None))) if name == "amount"));
+    let present = decode(1, 1000, 1).expect("present tuple");
+    let Some((name, WitnessValue::Option(Some(tuple)))) = present.last() else {
+        panic!("present tuple argument");
+    };
+    assert_eq!(name, "amount");
+    let WitnessValue::Tuple { components, .. } = tuple.as_ref() else {
+        panic!("tuple payload");
+    };
+    assert!(matches!(
+        components.as_slice(),
+        [WitnessValue::Integer(1000), WitnessValue::Boolean(true)]
+    ));
+    assert_eq!(
+        decode(0, 1, 0)
+            .expect_err("absent integer must be zero")
+            .code,
+        "cg_witness_out_of_domain"
+    );
+    assert_eq!(
+        decode(0, 0, 1)
+            .expect_err("absent Boolean must be false")
+            .code,
+        "cg_witness_out_of_domain"
+    );
 }
 
 #[trace("FR-054-AC-14", "FR-054-AC-17", "TC-068")]
