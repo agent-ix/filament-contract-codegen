@@ -766,9 +766,13 @@ impl KaniV2ClauseObligationHarness {
         locus: CheckedNodeId,
         harness_path: String,
     ) -> Self {
+        let draw_count = self.identity.arguments.len()
+            + self.identity.boolean_draws.len()
+            + self.identity.state_fields.len();
         for marker in &mut self.stop_assertion_markers {
             marker.locus = Some(locus.clone());
             marker.harness_path = Some(harness_path.clone());
+            marker.draw_count = Some(draw_count);
         }
         self.generated_stop_assertion_markers = self.stop_assertion_markers.clone();
         self
@@ -882,6 +886,9 @@ pub struct KaniPremiseStopMarker {
     /// Complete typed assumptions emitted by the same harness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_facts: Option<KaniAssumptionList>,
+    /// Exact number of physical input values the harness draws.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draw_count: Option<usize>,
 }
 
 /// A generated undefined-evaluation assertion bound to its original checked expression node.
@@ -938,6 +945,7 @@ fn premise_stop_markers(source: &str) -> Vec<KaniPremiseStopMarker> {
                 locus: None,
                 harness_path: None,
                 generation_facts: None,
+                draw_count: None,
             })
         })
         .collect()

@@ -846,6 +846,7 @@ fn require_stop_assertions_in_crate(
             locus: marker.locus.clone(),
             harness_path: marker.harness_path.clone(),
             generation_facts: marker.generation_facts.clone(),
+            draw_count: marker.draw_count,
         });
     }
     Ok(mapped)

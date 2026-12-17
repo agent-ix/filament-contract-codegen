@@ -425,13 +425,18 @@ fn decode_premise_stop_playback(
     marker: &KaniPremiseStopMarker,
     playback: Option<CounterexamplePlayback>,
 ) -> KaniPremiseStopPlayback {
-    const MAX_STOP_PLAYBACK_BYTES: usize = 1_048_576;
-    const MAX_STOP_PLAYBACK_VALUES: usize = 256;
     let Some(harness_path) = marker.harness_path.as_deref() else {
         return KaniPremiseStopPlayback::Refused {
             code: crate::kani::output::playback::PlaybackRefusalCode::HarnessMissing,
             source_id: String::new(),
             context: "stop marker has no harness identity".to_owned(),
+        };
+    };
+    let Some(max_values) = marker.draw_count else {
+        return KaniPremiseStopPlayback::Refused {
+            code: crate::kani::output::playback::PlaybackRefusalCode::ValuesLimit,
+            source_id: harness_path.to_owned(),
+            context: "stop marker has no generated draw count".to_owned(),
         };
     };
     let Some((module, harness)) = harness_path.rsplit_once("::") else {
@@ -449,12 +454,14 @@ fn decode_premise_stop_playback(
         };
     };
     let test = playback.test();
+    // The launcher already refuses output beyond CAPTURE_LIMIT; reuse that same ceiling for this
+    // second parse, and cap decoded values at the exact draw count sealed with the harness.
     match parse_assertion_playback(
         test,
         harness,
         module,
-        MAX_STOP_PLAYBACK_BYTES,
-        MAX_STOP_PLAYBACK_VALUES,
+        crate::kani::run::launch::CAPTURE_LIMIT,
+        max_values,
     ) {
         Ok(decoded) => KaniPremiseStopPlayback::Decoded(
             decoded
@@ -581,6 +588,7 @@ mod synthetic {
                 locus: None,
                 harness_path: Some("m::h".to_owned()),
                 generation_facts: None,
+                draw_count: Some(1),
             };
             let stopped = super::classify_kani_run_with_stop_lines(
                 false,
@@ -615,6 +623,7 @@ mod synthetic {
                 locus: None,
                 harness_path: Some("m::h".to_owned()),
                 generation_facts: None,
+                draw_count: Some(1),
             }][..],
         ] {
             let ordinary = super::classify_kani_run_with_stop_lines(

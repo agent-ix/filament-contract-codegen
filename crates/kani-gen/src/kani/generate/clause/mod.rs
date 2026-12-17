@@ -4726,6 +4726,13 @@ mod machine_integer_exact_agreement_tests {
             harness.undefined_evaluation_markers()[0].locus,
             expected_locus
         );
+        assert!(!harness.stop_assertion_markers().is_empty());
+        assert!(harness.stop_assertion_markers().iter().all(|marker| {
+            marker.locus.as_ref() == Some(&clause)
+                && marker.harness_path.as_deref().is_some_and(|path| path.contains("::"))
+                && marker.generation_facts.is_some()
+                && marker.draw_count == Some(1)
+        }));
         assert!(harness.rust.contents.contains("undefined-evaluation:"));
         assert!(harness.has_valid_provenance());
     }
