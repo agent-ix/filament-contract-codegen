@@ -43,6 +43,7 @@ fn evidence(method: &ConstrainedMethodIdentity) -> ConstrainedBackendEvidence {
             },
             exit_code: Some(0),
             outcome: KaniRunOutcome::Verified,
+            undefined_evaluation: None,
             success_checks: 1,
             checks: vec![
                 check(

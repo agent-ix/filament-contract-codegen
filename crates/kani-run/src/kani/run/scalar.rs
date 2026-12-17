@@ -2112,6 +2112,7 @@ mod tests {
             },
             exit_code: None,
             outcome,
+            undefined_evaluation: None,
             success_checks: 0,
             checks: Vec::new(),
             batch: None,
@@ -2172,6 +2173,7 @@ mod tests {
             KaniInconclusiveReason::TimedOut => F,
             KaniInconclusiveReason::MemoryExhausted => F,
             KaniInconclusiveReason::WitnessDisagreed => F,
+            KaniInconclusiveReason::PremiseStopped { .. } => R,
         }
     }
 
