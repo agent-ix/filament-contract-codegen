@@ -206,6 +206,33 @@ pub fn witness_options(
     options
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-833-AC-29")]
+    #[test]
+    fn explicit_and_default_policies_have_distinct_cli_vectors() {
+        let explicit = adapter_options(
+            "controls::check",
+            KaniUnwind::Explicit(7),
+            KaniSolver::Cadical,
+            false,
+        );
+        assert!(explicit.windows(2).any(|pair| pair == ["--unwind", "7"]));
+
+        let default = adapter_options(
+            "controls::check",
+            KaniUnwind::ToolchainDefault,
+            KaniSolver::Cadical,
+            false,
+        );
+        assert!(!default.iter().any(|argument| argument == "--unwind"));
+        assert!(!default.iter().any(|argument| argument == "--default-unwind"));
+    }
+}
+
 /// `value` as a readable snake-case name component of at most 12 characters.
 pub fn readable_component(value: &str) -> String {
     crate::core::naming::readable_name_component(value, 12)
