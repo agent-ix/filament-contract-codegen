@@ -2400,7 +2400,7 @@ mod tests {
         },
     };
 
-    #[trace("FR-017-AC-69", "TC-025")]
+    #[trace("TC-025")]
     #[test]
     fn overlong_cargo_library_names_get_a_named_prelaunch_refusal() {
         let directory = discover_scratch("overlong-cargo-lib-name");
