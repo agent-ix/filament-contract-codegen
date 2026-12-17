@@ -465,6 +465,9 @@ fn plan_condition(
                 ClauseLeaf::Presence => "_present".to_owned(),
                 ClauseLeaf::Payload(path) if path.is_empty() => "_value".to_owned(),
                 ClauseLeaf::Payload(path) => format!("_value_{path}"),
+                ClauseLeaf::UnionPayload { member, component } => {
+                    format!("_member_{member}_component_{component}")
+                }
             };
             let candidate = format!("{side}_{}{leaf}", input.name);
             let name = if syn::parse_str::<syn::Ident>(&candidate).is_ok()
@@ -1027,14 +1030,33 @@ fn lower_in(
                 scope: scope.to_vec(),
             }
         }
-        ClauseTerm::Case { scrutinee, arms } => {
+        ClauseTerm::Case {
+            scrutinee,
+            payloads,
+            arms,
+        } => {
             if !names.contains_key(scrutinee) || arms.is_empty() {
                 return Err(V2ClauseRefusal::UnsupportedCondition);
             }
-            let arms = arms
-                .iter()
-                .map(|arm| lower_in(arm, names, plan, scope))
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut lowered_arms = Vec::with_capacity(arms.len());
+            for (member, arm) in arms.iter().enumerate() {
+                let mut inner = scope.to_vec();
+                for (binder, input) in arm.binders.iter().zip(&payloads[member]) {
+                    let source = lower_in(
+                        &ClauseTerm::Input(input.clone()),
+                        names,
+                        plan,
+                        scope,
+                    )?;
+                    inner.push(ScopedBinder {
+                        binder: *binder,
+                        kind: kind_of(plan, source)?,
+                        source,
+                    });
+                }
+                lowered_arms.push(lower_in(&arm.body, names, plan, &inner)?);
+            }
+            let arms = lowered_arms;
             let kind = kind_of(plan, arms[0])?;
             for arm in &arms {
                 if kind_of(plan, *arm)? != kind {
