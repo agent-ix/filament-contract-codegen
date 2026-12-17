@@ -143,7 +143,7 @@ pub struct KaniGenerationContext<'a> {
     /// Resource ceilings recorded by every generated harness.
     pub ceilings: crate::kani::identity::ProofCeilings,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind,
     /// The checked package's requirement records, keyed by occurrence. An empty map states that
     /// no record exists.
     pub requirement_records: &'a RequirementRecords,
