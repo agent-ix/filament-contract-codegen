@@ -21,11 +21,11 @@ use std::{
 
 use filament_codegen_rule_function::{ResolvedFunction, ResolvedParameter};
 use filament_codegen_user_source::{
-    create_confined_launcher, SnapshotError, UserProofBoundaryError, UserSourceSnapshot,
+    SnapshotError, UserProofBoundaryError, UserSourceSnapshot, create_confined_launcher,
 };
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun,
+    ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, run_bounded_process,
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -270,7 +270,13 @@ struct WireReport {
 ///
 /// The target uses the resolved Rust type metadata to construct the receiver and arguments.
 /// Printed text is captured only as bounded diagnostic output and is never parsed as a result.
-#[implements("FR-017-AC-74", "FR-017-AC-75", "FR-485-AC-10", "FR-485-AC-13")]
+#[implements(
+    "FR-017-AC-74",
+    "FR-017-AC-75",
+    "FR-017-AC-76",
+    "FR-485-AC-10",
+    "FR-485-AC-13"
+)]
 pub fn run_function(
     request: &FunctionRunRequest<'_>,
 ) -> Result<FunctionRunOutcome, FunctionRunError> {
@@ -369,6 +375,7 @@ fn remove_previous_record(path: &Path) -> io::Result<()> {
     }
 }
 
+#[implements("FR-017-AC-76")]
 fn classify_process_outcome(
     outcome: &ProcessOutcome,
     proof_predicted_panic: bool,
@@ -426,6 +433,7 @@ fn classify_process_outcome(
     }
 }
 
+#[implements("FR-017-AC-76")]
 fn phase_stop_outcome(
     outcome: &ProcessOutcome,
     phase: FunctionRunPhase,
@@ -500,7 +508,7 @@ struct Expected {
     result: (String, String),
 }
 
-#[implements("FR-485-AC-10", "FR-485-AC-13")]
+#[implements("FR-017-AC-76", "FR-485-AC-10", "FR-485-AC-13")]
 fn render_target(
     function: &ResolvedFunction,
     inputs: &[NamedInput],
@@ -800,6 +808,7 @@ fn json_result_expression(return_type: Option<&str>) -> String {
     }
 }
 
+#[implements("FR-017-AC-76")]
 fn parse_result(
     path: &Path,
     expected: &Expected,
@@ -940,6 +949,7 @@ fn process_detail(run: &ProcessRun) -> String {
 mod tests {
     use super::*;
     use filament_codegen_rule_function::{ResolvedField, ResolvedParameter};
+    use ix_trace_rs::trace;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static RESULT_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
@@ -1091,6 +1101,7 @@ mod tests {
         .unwrap()
     }
 
+    #[trace("FR-017-AC-76")]
     #[test]
     fn generated_target_calls_linked_method_and_writes_typed_result_out_of_band() {
         let (source, expected) = render_target(
@@ -1100,8 +1111,10 @@ mod tests {
             "target/.function-run-result-run-123.json",
         )
         .expect("valid generated link");
-        assert!(source
-            .contains("::replay_user_crate::sample::Counter::step(&mut receiver, parameter_0)"));
+        assert!(
+            source
+                .contains("::replay_user_crate::sample::Counter::step(&mut receiver, parameter_0)")
+        );
         assert!(source.contains("catch_unwind"));
         assert!(source.contains("::replay_user_crate::sample::Counter::step"));
         assert!(!source.contains("serde_json"));
@@ -1122,7 +1135,7 @@ mod tests {
         assert_eq!(expected.run_value, "run-123");
     }
 
-    #[implements("FR-017-AC-74", "FR-017-AC-76")]
+    #[trace("FR-017-AC-74", "FR-017-AC-76")]
     #[test]
     fn isolated_runner_has_no_third_party_dependencies_and_keeps_user_lock_seed() {
         let user_source = fixture_snapshot();
@@ -1143,6 +1156,7 @@ mod tests {
         fs::remove_dir_all(proof).unwrap();
     }
 
+    #[trace("FR-017-AC-76")]
     #[test]
     fn unsupported_input_refuses_by_declaration_name_before_rendering() {
         let mut linked = function();
@@ -1167,6 +1181,7 @@ mod tests {
         ));
     }
 
+    #[trace("FR-017-AC-76")]
     #[test]
     fn integer_width_mismatch_refuses_before_run() {
         let mut linked = function();
@@ -1180,7 +1195,7 @@ mod tests {
         ));
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn result_reader_ignores_stdout_and_requires_private_result_file() {
         let path = result_path("missing");
@@ -1190,7 +1205,7 @@ mod tests {
         ));
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn completed_observation_retains_concrete_mismatch_for_driver_settlement() {
         let path = result_path("mismatch");
@@ -1204,14 +1219,16 @@ mod tests {
         );
         let public = serde_json::to_value(&result).unwrap();
         assert_eq!(public["trust_assumption"], "user_code_runs_as_written");
-        assert!(ReplayTrustAssumption::UserCodeRunsAsWritten
-            .to_string()
-            .contains("not deliberate deception"));
+        assert!(
+            ReplayTrustAssumption::UserCodeRunsAsWritten
+                .to_string()
+                .contains("not deliberate deception")
+        );
         assert!(public.get("verdict").is_none());
         fs::remove_file(path).unwrap();
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn stale_partial_and_additional_records_are_not_observations() {
         let stale_path = result_path("stale");
@@ -1269,7 +1286,7 @@ mod tests {
         fs::remove_file(unknown_path).unwrap();
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn oversized_private_result_is_rejected() {
         let path = result_path("oversized");
@@ -1281,7 +1298,7 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn prepare_timeout_is_phase_specific_and_does_not_imply_function_execution() {
         assert_eq!(
@@ -1292,7 +1309,7 @@ mod tests {
         );
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn build_timeout_is_phase_specific_and_does_not_imply_function_execution() {
         assert_eq!(
@@ -1303,7 +1320,7 @@ mod tests {
         );
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn run_timeout_names_function_execution_as_the_incomplete_phase() {
         assert_eq!(
@@ -1314,7 +1331,7 @@ mod tests {
         );
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn memory_output_and_cancellation_stops_retain_their_phase() {
         for phase in [
@@ -1347,7 +1364,7 @@ mod tests {
         }
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn exit_101_is_not_misreported_as_a_panic() {
         assert_eq!(
@@ -1366,7 +1383,7 @@ mod tests {
         );
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn deadline_memory_and_stream_limits_remain_noncompletion_outcomes() {
         assert_eq!(
@@ -1417,7 +1434,7 @@ mod tests {
         assert_eq!(limits.output_bytes, requested.output_bytes);
     }
 
-    #[implements("FR-017-AC-76")]
+    #[trace("FR-017-AC-76")]
     #[test]
     fn parent_removes_a_previous_record_and_create_new_rejects_a_second_write() {
         let path = result_path("single-write");
@@ -1429,16 +1446,18 @@ mod tests {
             .create_new(true)
             .open(&path)
             .unwrap();
-        assert!(fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .is_err());
+        assert!(
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .is_err()
+        );
         fs::remove_file(path).unwrap();
     }
 
     #[cfg(target_os = "linux")]
-    #[implements("FR-017-AC-75", "FR-017-AC-76")]
+    #[trace("FR-017-AC-75", "FR-017-AC-76")]
     #[test]
     fn confined_runner_observes_real_linked_function_not_printed_json() {
         let user_source = fixture_snapshot();
