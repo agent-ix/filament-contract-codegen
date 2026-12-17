@@ -223,8 +223,9 @@ checked condition".
 
 PARTIAL (IR-1448; executed runs in `docs/qualification/ir1448-kani-option-clause-runs.md`).
 Implemented for the covered fixtures: AC-1 to AC-4, AC-7 to AC-9, AC-15, AC-16,
-AC-18 to AC-20 and AC-23. AC-24 implementation and focused host controls are added; validation
-is pending the coordinated Contract IR/FSL model cohort. Remaining evidence and shapes:
+AC-18 to AC-20, AC-23 and AC-24. AC-24 has focused host/playback controls, exact nominal tuple
+identity checks, qualified primitive ABI linkage and installed healthy/mutant Kani selector runs.
+Remaining evidence and shapes:
 
 - AC-5 and AC-22: the FSL checker refuses an unguarded `value()` (`unproved-presence`), so the
   unguarded claim has no admitted package. The generated oracle's `value` step is run on the host:
@@ -232,9 +233,9 @@ is pending the coordinated Contract IR/FSL model cohort. Remaining evidence and 
   produced-result failure and the assume-presence mutant are not run (unowned, planner to assign).
 - AC-6: a healthy Kani run and a host stop probe; the eager-read mutant has no admitted package.
 - AC-8 and AC-9: a selected nominal record with an integer range and Boolean field is supported.
-- AC-24: tuple lowering uses Contract IR's funded selected tuple-position read; focused host
-  controls cover declaration-order identities, canonical absence and playback, but have not yet
-  been validated against the coordinated dependency cohort.
+- AC-24 installed selector receipts `r20870` and `r20873` are attributed to committed snapshot
+  `f12a06649e48b4c70114c41a3939bb6d65a92cc9`; the tuple-position resolver and its caller funding
+  controls are in the current fix round.
 - AC-10: the bounded text and String refusals have fixtures. The other payload families lack
   equivalent end-to-end controls.
 - AC-11: a record-held Option is refused as `NestedOption`. Direct `Option<Option<T>>` still

@@ -315,7 +315,7 @@ impl LinkedClause {
                         tuple: None,
                         ..
                     } => {
-                        let [leaf] = leaves.as_slice() else {
+                        let [leaf] = leaves.as_ref() else {
                             return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
                         };
                         leaf.path.is_empty()

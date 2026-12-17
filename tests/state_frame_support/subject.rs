@@ -73,6 +73,13 @@ impl Account {
         amount.is_none_or(|(value, flag)| value <= 1000 && flag)
     }
 
+    pub fn check_tuple_option_qualified(
+        &mut self,
+        amount: Option<(::core::primitive::i64, ::std::primitive::bool)>,
+    ) -> bool {
+        amount.is_none_or(|(value, flag)| value <= 1000 && flag)
+    }
+
     pub fn check_case(&mut self, amount: i64) -> bool {
         amount == 1
     }

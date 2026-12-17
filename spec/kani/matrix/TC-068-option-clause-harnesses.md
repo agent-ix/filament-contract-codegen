@@ -50,7 +50,9 @@ mutant fails the step "produced result agrees with the independent checked condi
    two-state option; each must fail. Request the admitted `Option` of an integer-range and
    Boolean tuple with guarded position reads. Expect a harness with presence, integer position 0
    and Boolean position 1 draws, each absent payload canonical and each present bound preserved.
-   Check the tuple identity and canonical absent playback (FR-054-AC-24).
+   Check the tuple identity and canonical absent playback (FR-054-AC-24). Assert the sealed tuple
+   identity and decoded witness declaration equal the checked tuple declaration exactly; a
+   distinct tuple declaration with the same two leaf types must fail the seal check.
 9. Request a refused clause beside a supported sibling and assert the sibling keeps its harness
    (FR-054-AC-15). Request an option of an unbounded integer and assert `requires_bound`; mutate
    to `PayloadNotScalar` and require failure (FR-054-AC-16).
@@ -61,9 +63,10 @@ mutant fails the step "produced result agrees with the independent checked condi
     assert they differ (FR-054-AC-18). Decode a present and an absent playback to one option
     witness value each (FR-054-AC-19) and refuse an absent playback with payload 1
     (FR-054-AC-20).
-12. Run steps 3, 4, 6 and 7 through the two-phase runner, one run at a time, recording verdict and
-    wall time and the memory only where the environment supplies a source (FR-054-AC-21). Compile
-    the generated oracle of steps 5 and 6 in a scratch crate and observe each verdict
+12. Run steps 3, 4, 6, 7 and the healthy/boundary-mutant tuple controls of step 8 through the
+    two-phase runner, one run at a time, recording verdict and wall time and the memory only where
+    the environment supplies a source (FR-054-AC-21). Compile the generated oracle of steps 5 and
+    6 in a scratch crate and observe each verdict
     (FR-054-AC-22).
 13. Inspect FR-015-AC-42 for the amendment (FR-054-AC-23).
 
@@ -85,6 +88,7 @@ keeps the supported sibling and returns `requires_bound` with the native Integer
 Step 10 covers mixed operator/Option walk order and shape-before-bound precedence. Step 11
 checks the sealed record's absent rule, decodes present and absent records and refuses
 noncanonical absence. The installed healthy and boundary-mutant record verdicts are recorded
-with step 12's scalar evidence. Tuple option lowering, funded position reads, ordered draws,
-identity grouping and canonical absent playback are covered by host tests; installed tuple healthy
-and mutant runs are not yet recorded.
+with step 12's scalar evidence. Step 8 also covers tuple Option declaration-order draws, funded
+position reads, exact checked tuple identity, same-layout foreign-tuple refusal, and canonical
+absent playback. The installed healthy and boundary-mutant selectors passed at committed snapshot
+`f12a06649e48b4c70114c41a3939bb6d65a92cc9` (`r20870`, `r20873`).
