@@ -538,7 +538,6 @@ pub(super) mod tests {
                 },
                 input("x"),
                 call(),
-                Statement::CoverHere,
             ],
         );
         let source = render(&spec).unwrap().contents;
