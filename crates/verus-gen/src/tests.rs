@@ -601,22 +601,55 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
     let pre = occurrence(&package, "CanAfford");
     let post_bindings = bindings(&package, &post);
     let pre_bindings = bindings(&package, &pre);
-    for implementation in [
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(
+        &root,
         "pub mod store { pub struct Account { pub balance: i64 } impl Account { pub fn withdraw(&mut self, quantity: i64) { let balance = &mut self.balance; *balance -= quantity; } } }",
+    )
+    .unwrap();
+    let result = generate_verus_operation_contract(
+        post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
+        &mut Allowance::new(None),
+    );
+    assert!(matches!(
+        item_refusal(result),
+        VerusItemRefusal::InvalidRustBinding { .. }
+    ));
+
+    fs::write(
+        &root,
         "pub mod store { pub struct Account { pub balance: i64 } impl Account { pub fn withdraw(&mut self, amount: i32) { let balance = &mut self.balance; *balance -= amount as i64; } } }",
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("lib.rs");
-        fs::write(&root, implementation).unwrap();
-        let result = generate_verus_operation_contract(
-            post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
-            &mut Allowance::new(None),
-        );
-        assert!(matches!(
-            item_refusal(result),
-            VerusItemRefusal::InvalidRustBinding { .. }
-        ));
-    }
+    )
+    .unwrap();
+    let amount_range = filament_codegen_rule_function::IntegerRange {
+        lower: 0,
+        upper: 100,
+    };
+    let resolved = filament_codegen_rule_function::resolve(
+        &post_bindings,
+        &root,
+        &filament_codegen_rule_function::RangeFacts {
+            fields: [("balance".to_owned(), amount_range)].into(),
+            parameters: [("amount".to_owned(), amount_range)].into(),
+            assumed: vec![amount_range],
+        },
+    )
+    .expect("the checked integer range fits the Rust i32 parameter");
+    assert_eq!(resolved.parameters[0].rust_type, "i32");
+    assert_eq!(resolved.parameters[0].rust_width, Some(32));
+    let artifact = generate_verus_operation_contract(
+        post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
+        &mut Allowance::new(None),
+    )
+    .expect("a representable 32-bit binding retains the checked parameter");
+    let parameter = artifact.parameter().expect("checked amount parameter");
+    assert_eq!(parameter.rust_name, "amount");
+    assert_eq!((parameter.lower, parameter.upper), (0, 100));
+    let generated = &artifact.rust().contents;
+    assert!(generated.contains("0int <= (amount as ::vstd::prelude::int)"));
+    assert!(generated.contains("(amount as ::vstd::prelude::int) <= 100int"));
+    assert!(generated.contains("*balance -= amount as i64;"));
 
     let outside_zero_source = source.replace(
         "amount to \"amount\" means Int[0, 100]",
