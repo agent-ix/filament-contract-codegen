@@ -526,6 +526,59 @@ fn fsl_result_binder_is_not_drawn_as_a_postcondition_parameter() {
     )));
 }
 
+/// A native result predicate is evaluated only after the subject result has been bound, while
+/// the produced-result range remains an independent assertion.
+#[trace("FR-025-AC-11", "FR-025-AC-12", "FR-025-AC-13", "TC-036")]
+#[test]
+fn native_tc_036_integer_result_predicate_uses_the_returned_value() {
+    let (package, clause) =
+        Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        dependencies: None,
+    };
+    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        items: &[item],
+        subject_path: "crate::subject::check",
+        unwind: 3,
+    })
+    .expect("the native result clause is admitted");
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        records,
+        ..
+    } = outcome
+    else {
+        panic!("the native result clause emits a harness");
+    };
+    let [harness] = v2_clause_harnesses.as_slice() else {
+        panic!("one native result harness; records={records:#?}");
+    };
+    let source = &harness.rust.contents;
+    let call = source
+        .find("let subject_result: i64 = crate::subject::check();")
+        .expect("the subject result is called");
+    let binding = source
+        .find("let result_result = subject_result;")
+        .expect("the returned value is bound as the clause result");
+    let domain = source
+        .find("subject_result >= 0")
+        .expect("the independent produced-result assertion");
+    let predicate = source
+        .find("let expected =")
+        .expect("the checked result predicate");
+    assert!(call < binding && binding < domain && domain < predicate);
+    assert!(
+        source.contains("i128 :: from (result_result) >= 0_i128"),
+        "the predicate reads the subject's returned value:\n{source}"
+    );
+    assert!(!source.contains("filament_exact"), "{source}");
+    assert!(!source.contains("oracle_clause"), "{source}");
+}
+
 /// An unused result is still produced and checked, while the parameter is the sole draw.
 #[trace("FR-025-AC-11", "FR-025-AC-12", "FR-025-AC-13", "TC-036")]
 #[test]
@@ -1949,22 +2002,60 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
         .native_integer_selection
         .as_ref()
         .expect("native plan decisions");
+    let add = selected
+        .operations
+        .iter()
+        .find(|decision| decision.operation_identity == "filament.op.integer.add")
+        .expect("checked Add before Multiply");
     let multiply = selected
         .operations
         .iter()
         .find(|decision| decision.operation_identity == "filament.op.integer.mul")
         .expect("checked Multiply after bounded Add");
-    assert_eq!(multiply.operands[0].lower, "1");
-    assert_eq!(multiply.operands[0].upper, "1001");
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("NativeIntegerInterval::new(1_i128, 1001_i128)"),
-        "the generated probe must use the selected completed interval"
+    let add_capacity = add.capacity.as_ref().expect("Add capacity");
+    let completed = add.semantic_domain.as_ref().map_or_else(
+        || {
+            (
+                add_capacity.lower.parse::<i128>().unwrap(),
+                add_capacity.upper.parse::<i128>().unwrap(),
+            )
+        },
+        |domain| {
+            (
+                add_capacity
+                    .lower
+                    .parse::<i128>()
+                    .unwrap()
+                    .max(domain.lower.parse().unwrap()),
+                add_capacity
+                    .upper
+                    .parse::<i128>()
+                    .unwrap()
+                    .min(domain.upper.parse().unwrap()),
+            )
+        },
     );
-    assert!(harness.rust.contents.contains("if "));
-    assert!(harness.rust.contents.contains("arithmetic subterm agrees"));
+    assert_eq!(
+        (
+            multiply.operands[0].lower.parse::<i128>().unwrap(),
+            multiply.operands[0].upper.parse::<i128>().unwrap(),
+        ),
+        completed,
+        "the next Multiply selection consumes only the values completed by Add"
+    );
+    let source = &harness.rust.contents;
+    assert!(
+        source.contains("let expected ="),
+        "the native clause was emitted"
+    );
+    assert!(
+        source.contains("* 2_i128"),
+        "the chained Multiply is emitted:\n{source}"
+    );
+    assert!(
+        !source.contains("oracle_clause"),
+        "the native path stays Exact-free"
+    );
 }
 
 /// Equal checked clauses regenerate the same bytes, while unwind and subject request facts

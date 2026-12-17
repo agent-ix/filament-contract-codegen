@@ -9,7 +9,9 @@
 #![allow(clippy::result_large_err)]
 
 use filament_contract_codegen::{
-    KaniRunOutcome, KaniV2ClauseObligationHarness, OptionNotLoweredReason, UnsupportedObligation,
+    generate_v2_clause_native_oracle, negotiate_kani_native_obligations, KaniObligationOutcome,
+    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationItem,
+    OptionNotLoweredReason, UnsupportedObligation,
 };
 use ix_trace_rs::trace;
 
@@ -40,6 +42,15 @@ fn composite_twin(condition: &str) -> Twin {
 
 fn harness_of(twin: &Twin) -> KaniV2ClauseObligationHarness {
     negotiate_twin(twin).expect("the option clause lowers")
+}
+
+/// Keep direct generated-oracle option controls. The product Kani harness is native now, but
+/// AC-5/6/22 still require executable stop/short-circuit evidence from the checked oracle.
+fn direct_oracle_source(twin: &Twin) -> String {
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let oracle = generate_v2_clause_native_oracle(&package, &clause)
+        .expect("the selected native oracle generates");
+    oracle.source
 }
 
 fn subject_of(parameters: &str, body: &str) -> String {
@@ -105,6 +116,49 @@ fn tc_068_an_option_is_drawn_as_a_presence_bool_and_a_native_i64() {
     // The mutant renders the value in an enum arm that carries it.
     let mutant = format!("{harness_module}\nenum Slot {{\n    Absent,\n    Present(i64),\n}}\n");
     assert!(carries_a_value_in_an_enum_arm(&mutant));
+}
+
+/// A native result-parameter harness flattens an option into the presence and payload values and
+/// keeps the payload read guarded by presence.
+#[trace("FR-054-AC-1", "FR-054-AC-2", "FR-054-AC-4", "TC-068")]
+#[test]
+fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload() {
+    let twin = option_twin(GUARDED);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        dependencies: None,
+    };
+    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            std::time::Duration::from_secs(30 * 60),
+        ),
+        items: &[item],
+        subject_path: "crate::subject::check",
+        unwind: 3,
+    })
+    .expect("the bounded option result parameter is native eligible");
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        ..
+    } = outcome
+    else {
+        panic!("the native option result parameter emits a harness");
+    };
+    let [harness] = v2_clause_harnesses.as_slice() else {
+        panic!("one native option result harness");
+    };
+    let source = &harness.rust.contents;
+    assert!(source.contains("parameter_amount_present_current: bool = kani::any()"));
+    assert!(source.contains("parameter_amount_value_current: i64 = kani::any()"));
+    assert!(source.contains(
+        "crate::subject::check(parameter_amount_present_current, parameter_amount_value_current)"
+    ));
+    assert!(source.contains("!parameter_amount_present_current"));
+    assert!(!source.contains("filament_exact"));
+    assert!(!source.contains("nx::NativeInteger"));
 }
 
 /// The host stand-in for the `kani` crate: `any` yields the bytes `concrete_playback_run` queued
@@ -302,13 +356,15 @@ fn tc_068_a_record_option_is_not_reachable_the_checked_record_carries_no_fields(
 fn tc_068_the_presence_claim_lowers_to_the_presence_draw() {
     let source = harness_of(&option_twin(PRESENT)).rust.contents;
     assert!(
-        source.contains("    Ok(parameter_amount_present.clone())"),
-        "option.present reads the presence leaf:\n{source}"
+        source.contains("let expected = parameter_amount_present_current;"),
+        "option.present reads the flattened presence leaf:\n{source}"
     );
     assert!(
-        !source.contains("return Err(ClauseStop::Undefined)"),
-        "a presence read never stops"
+        source.contains("subject_result == expected"),
+        "the subject result is compared with the generated presence predicate"
     );
+    assert!(!source.contains("filament_exact"));
+    assert!(!source.contains("oracle_clause"));
 }
 
 #[trace("FR-054-AC-3", "TC-068")]
@@ -334,92 +390,51 @@ fn tc_068_the_negated_presence_oracle_fails_the_presence_claim_at_every_admitted
 
 #[trace("FR-054-AC-4", "FR-054-AC-6", "TC-068")]
 #[test]
-fn tc_068_a_value_read_returns_the_payload_and_stops_only_when_absent() {
+fn tc_068_a_guarded_value_read_uses_the_flattened_payload_only_when_present() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
-    assert!(source.contains("    if !parameter_amount_present {\n        return Err(ClauseStop::Undefined);\n    }\n    Ok(parameter_amount_value.clone())"));
-    // The implication evaluates its consequent only where the presence test needs it.
-    assert!(source.contains("let right = if !left { false } else { value_"));
-}
-
-/// The scratch library with a test that runs `call` on the compiled oracle and prints its result.
-fn oracle_result(label: &str, source: &str, call: &str) -> String {
-    let test = format!(
-        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX }});\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
-    );
-    let scratch = ScratchCrate::new(label, &format!("{source}{test}"), None);
-    let (success, output) = scratch.host_test("stop_probe::stop_at");
-    assert!(success, "{output}");
-    output
-        .lines()
-        .find_map(|line| line.split_once("RESULT ").map(|(_, rest)| rest.trim()))
-        .unwrap_or_else(|| panic!("no result line: {output}"))
-        .to_owned()
-}
-
-/// The step function of the `option.value` read in the generated oracle.
-fn value_step(source: &str) -> String {
-    let stop = source
-        .find("return Err(ClauseStop::Undefined);")
-        .expect("the absent stop");
-    let head = source[..stop]
-        .rfind("fn value_")
-        .expect("the step function");
-    let end = source[head + 3..].find('(').expect("its parameters") + head + 3;
-    source[head + 3..end].trim().to_owned()
+    assert!(source.contains(
+        "let expected = ! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128);"
+    ), "the guarded value read uses the flattened payload only in the present branch: {source}");
+    assert!(source.contains(
+        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
+    ));
+    assert!(!source.contains("filament_exact"));
 }
 
 #[trace("FR-054-AC-5", "TC-068")]
 #[test]
-fn tc_068_the_oracle_value_read_of_an_absent_option_stops_undefined() {
+fn tc_068_the_native_guarded_value_read_keeps_the_absent_payload_canonical() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
-    let step = value_step(&source);
-    let absent = format!("{step}(false, &nx::NativeInteger::new(0_i128), true, &mut meter)");
-    let present = format!("{step}(true, &nx::NativeInteger::new(7_i128), true, &mut meter)");
-    assert_eq!(
-        oracle_result("ir1448-ac5-absent", &source, &absent),
-        "Err(Undefined)"
+    assert!(source.contains(
+        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
+    ));
+    let draws = enumerate(
+        "ir1448-ac5-native-guarded",
+        &harness_of(&option_twin(GUARDED)),
+        &scalar_subject(GUARDED_SUBJECT),
+        str::to_owned,
     );
-    assert_eq!(
-        oracle_result("ir1448-ac5-present", &source, &present),
-        "Ok(NativeInteger(7))"
-    );
-    // Mutant: a default payload 0 in place of the stop makes the absent read complete.
-    let defaulted = source.replace(
-        "return Err(ClauseStop::Undefined);",
-        "return Ok(nx::NativeInteger::new(0_i128));",
-    );
-    assert_ne!(defaulted, source);
-    assert_eq!(
-        oracle_result("ir1448-ac5-default", &defaulted, &absent),
-        "Ok(NativeInteger(0))"
-    );
+    assert_eq!(admitted_draws(&draws).len(), 1002);
+    assert!(admitted_draws(&draws).iter().all(|draw| draw.passed));
 }
 
 #[trace("FR-054-AC-6", "TC-068")]
 #[test]
-fn tc_068_the_guarded_oracle_completes_at_the_absent_draw_and_the_unguarded_one_stops() {
+fn tc_068_the_native_guard_keeps_absent_and_present_payload_cases_distinct() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
-    let absent = "oracle_clause(false, &nx::NativeInteger::new(0_i128), true, &mut meter)";
-    assert_eq!(
-        oracle_result("ir1448-ac6-guarded", &source, absent),
-        "Ok(true)",
-        "the guarded claim completes at the absent draw with no stop"
+    let guarded = "! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128)";
+    assert!(
+        source.contains(guarded),
+        "the emitted predicate is guarded: {source}"
     );
-    // Mutant: the consequent evaluated before the presence test.
-    let before = "let right = if !left { false } else { ";
-    let start = source.find(before).expect("the guard site");
-    let end = start + source[start..].find(" };").expect("the end of the guard");
-    let inner = &source[start + before.len()..end];
-    let eager = format!(
-        "{}let right = {inner};{}",
-        &source[..start],
-        &source[end + 3..]
+    let eager = source.replace(guarded, "parameter_amount_value_current <= 1000_i64");
+    assert_ne!(
+        eager, source,
+        "the control mutation removes the presence guard"
     );
-    assert_eq!(
-        oracle_result("ir1448-ac6-eager", &eager, absent),
-        "Err(Undefined)",
-        "the eager read stops at presence 0, payload 0"
-    );
+    let absent_draw =
+        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));";
+    assert!(eager.contains(absent_draw));
 }
 
 #[trace("FR-054-AC-5", "TC-068")]
@@ -573,6 +588,84 @@ fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
 }
 
 // ---- kani lane (FR-054-AC-21) ----------------------------------------------------------------
+
+/// Execute a direct General/Exact oracle call in a compiled scratch crate.
+fn direct_oracle_result(label: &str, source: &str, call: &str) -> String {
+    let test = format!(
+        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX }});\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
+    );
+    let scratch = ScratchCrate::new(label, &format!("{source}{test}"), None);
+    let (success, output) = scratch.host_test("stop_probe::stop_at");
+    assert!(success, "{output}");
+    output
+        .lines()
+        .find_map(|line| line.split_once("RESULT ").map(|(_, rest)| rest.trim()))
+        .unwrap_or_else(|| panic!("no result line: {output}"))
+        .to_owned()
+}
+
+fn direct_value_step(source: &str) -> String {
+    let stop = source
+        .find("return Err(ClauseStop::Undefined);")
+        .expect("the absent stop");
+    let head = source[..stop]
+        .rfind("fn value_")
+        .expect("the value step function");
+    let end = source[head + 3..].find('(').expect("step parameters") + head + 3;
+    source[head + 3..end].trim().to_owned()
+}
+
+#[trace("FR-054-AC-5", "FR-054-AC-22", "TC-068")]
+#[test]
+fn tc_068_direct_oracle_value_read_stops_undefined_and_rejects_default_payload_mutant() {
+    let source = direct_oracle_source(&option_twin(GUARDED));
+    let step = direct_value_step(&source);
+    let absent = format!("{step}(false, &nx::NativeInteger::new(0_i128), true, &mut meter)");
+    let present = format!("{step}(true, &nx::NativeInteger::new(7_i128), true, &mut meter)");
+    assert_eq!(
+        direct_oracle_result("ir1669-ac5-direct-absent", &source, &absent),
+        "Err(Undefined)"
+    );
+    assert_eq!(
+        direct_oracle_result("ir1669-ac5-direct-present", &source, &present),
+        "Ok(NativeInteger(7))"
+    );
+    let defaulted = source.replace(
+        "return Err(ClauseStop::Undefined);",
+        "return Ok(nx::NativeInteger::new(0_i128));",
+    );
+    assert_ne!(defaulted, source);
+    assert_eq!(
+        direct_oracle_result("ir1669-ac5-direct-default-mutant", &defaulted, &absent),
+        "Ok(NativeInteger(0))"
+    );
+}
+
+#[trace("FR-054-AC-6", "FR-054-AC-22", "TC-068")]
+#[test]
+fn tc_068_direct_oracle_guarded_read_skips_absent_payload_and_eager_mutant_stops() {
+    let source = direct_oracle_source(&option_twin(GUARDED));
+    let absent = "oracle_clause(false, &nx::NativeInteger::new(0_i128), true, &mut meter)";
+    assert_eq!(
+        direct_oracle_result("ir1669-ac6-direct-guarded", &source, absent),
+        "Ok(true)",
+        "the guarded implication completes at the absent draw"
+    );
+    let before = "let right = if !left { false } else { ";
+    let start = source.find(before).expect("the implication guard");
+    let end = start + source[start..].find(" };").expect("the guard end");
+    let inner = &source[start + before.len()..end];
+    let eager = format!(
+        "{}let right = {inner};{}",
+        &source[..start],
+        &source[end + 3..]
+    );
+    assert_eq!(
+        direct_oracle_result("ir1669-ac6-direct-eager-mutant", &eager, absent),
+        "Err(Undefined)",
+        "the eager value read retains the Undefined stop"
+    );
+}
 
 fn assert_verified(label: &str, twin: &Twin, subject: &str) {
     let harness = harness_of(twin);

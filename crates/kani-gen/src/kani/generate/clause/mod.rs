@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use fsl_package::ObligationIdentity;
+use ix_trace_rs::implements;
 
 use crate::kani::tractability::{
     ClauseFeatures, Decision, InputBound, IntegerRoute, OperationWidth, TractabilityDecider,
@@ -44,8 +45,8 @@ use crate::{
             record::{harness_path, record},
             render,
             spec::{
-                Argument, Cover, ExprText, HarnessSpec, Init, LetBinding, LetType,
-                NativeAdmissionStage, ProofKind, Statement,
+                Argument, Cover, ExprText, HarnessSpec, Init, LetBinding, LetType, ProofKind,
+                Statement,
             },
         },
         identity::{
@@ -146,7 +147,7 @@ fn draw_option(
                 // The draw's declared domain also holds the canonical absent payload.
                 (i128::from(minimum.min(0)), i128::from(maximum.max(0))),
                 if native {
-                    format!("nx::NativeInteger::new(i128::from({symbolic}))")
+                    symbolic.clone()
                 } else {
                     format!("rt::Integer::from({symbolic})")
                 },
@@ -218,8 +219,6 @@ struct StatePostcondition {
     reads: Vec<StateRead>,
     parameters: Vec<StateParameter>,
     requires: Vec<StateRequire>,
-    /// Each oracle input name and the variable that supplies it.
-    oracle_inputs: Vec<(String, String)>,
 }
 
 struct StateRead {
@@ -243,9 +242,15 @@ struct StateParameter {
 /// A same-anchor precondition assumed through its own native oracle, embedded in a nested module.
 struct StateRequire {
     precondition: CheckedNodeId,
-    oracle: V2ClauseOracle,
-    /// Each oracle input name and the drawn pre-state or parameter variable that supplies it.
-    inputs: Vec<(String, String)>,
+    lowering: StateRequireLowering,
+}
+
+enum StateRequireLowering {
+    Native(String),
+    Oracle {
+        oracle: V2ClauseOracle,
+        inputs: Vec<(String, String)>,
+    },
 }
 
 /// Encode the complete structural key for a generated message. Escaping `%` keeps
@@ -372,7 +377,7 @@ fn lower_with_census<'a>(
                     .any(|input| input.state_field.is_some()) =>
         {
             let (state, expectation, arithmetic) =
-                read_state_postcondition(view, clause, &condition, &oracle, signature)?;
+                read_state_postcondition(view, clause, &condition, signature)?;
             (Some(state), Some(expectation), arithmetic)
         }
         _ => (None, None, Vec::new()),
@@ -463,14 +468,23 @@ fn lower_with_census<'a>(
         }
         let symbolic_name = format!("{input_name}_current");
         let mut arithmetic = Vec::new();
+        let mut overflow = None;
         let expectation = native_term(
             &condition.term,
             &[NativeBinding::parameter(input_name, &symbolic_name)],
             &[],
             &mut arithmetic,
+            &mut overflow,
         )
         .and_then(NativeTerm::boolean)
-        .ok_or_else(refusal)?;
+        .ok_or_else(|| {
+            overflow.map_or_else(refusal, |operation_identity| {
+                UnsupportedObligation::NativeIntegerIntermediateOverflow {
+                    node_id: clause.clone(),
+                    operation_identity,
+                }
+            })
+        })?;
         (Some(expectation), arithmetic, Some(symbolic_name))
     } else if kind == ObligationKind::Postcondition
         && result_postcondition
@@ -481,6 +495,7 @@ fn lower_with_census<'a>(
         if let [parameter] = signature.parameters.as_slice() {
             let symbolic_name = format!("parameter_{}_current", parameter.name);
             let mut arithmetic = Vec::new();
+            let mut overflow = None;
             let expectation = match (&parameter.scalar, result_expectation_term(&condition.term)) {
                 (MachineScalar::Option { leaves }, Some(term)) => {
                     let names = option_symbolics(&parameter.name, leaves);
@@ -493,17 +508,25 @@ fn lower_with_census<'a>(
                             symbolic,
                         })
                         .collect::<Vec<_>>();
-                    native_term(term, &bindings, &[], &mut arithmetic).and_then(NativeTerm::boolean)
+                    native_term(term, &bindings, &[], &mut arithmetic, &mut overflow)
+                        .and_then(NativeTerm::boolean)
                 }
                 (MachineScalar::Integer { .. }, Some(term)) => native_term(
                     term,
                     &[NativeBinding::parameter(&parameter.name, &symbolic_name)],
                     &[],
                     &mut arithmetic,
+                    &mut overflow,
                 )
                 .and_then(NativeTerm::boolean),
                 _ => None,
             };
+            if let Some(operation_identity) = overflow {
+                return Err(UnsupportedObligation::NativeIntegerIntermediateOverflow {
+                    node_id: clause.clone(),
+                    operation_identity,
+                });
+            }
             (expectation, arithmetic, Some(symbolic_name))
         } else {
             (None, Vec::new(), None)
@@ -699,7 +722,6 @@ fn read_state_postcondition(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,
     condition: &ClauseCondition,
-    oracle: &V2ClauseOracle,
     signature: &ResultPostcondition,
 ) -> Result<(StatePostcondition, String, Vec<ArithmeticProbe>), UnsupportedObligation> {
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
@@ -744,20 +766,34 @@ fn read_state_postcondition(
         bindings.push(NativeBinding::parameter(&parameter.name, &parameter.drawn));
     }
     let mut arithmetic = Vec::new();
-    let expectation = native_term(&condition.term, &bindings, &[], &mut arithmetic)
-        .and_then(NativeTerm::boolean)
-        .ok_or_else(refusal)?;
-    // A sibling is assumed through its own native oracle on the state the subject receives. An
-    // arithmetic sibling has no independent probes here, so it refuses.
+    let mut overflow = None;
+    let expectation = native_term(
+        &condition.term,
+        &bindings,
+        &[],
+        &mut arithmetic,
+        &mut overflow,
+    )
+    .and_then(NativeTerm::boolean)
+    .ok_or_else(|| {
+        overflow.map_or_else(refusal, |operation_identity| {
+            UnsupportedObligation::NativeIntegerIntermediateOverflow {
+                node_id: clause.clone(),
+                operation_identity,
+            }
+        })
+    })?;
+    // Sibling preconditions share the same machine-integer expression lowering as the clause.
     let mut requires = Vec::new();
     for precondition in siblings {
         let not_rendered = || UnsupportedObligation::V2ClauseSiblingRequiresNotRendered {
             node_id: clause.clone(),
             precondition: precondition.clone(),
         };
-        let sibling = generate_v2_clause_native_oracle_with_view(&precondition, view)
+        let sibling = read_clause(&precondition, view).ok_or_else(not_rendered)?;
+        let sibling_oracle = generate_v2_clause_native_oracle_with_view(&precondition, view)
             .map_err(|_| not_rendered())?;
-        if sibling
+        if sibling_oracle
             .descriptor
             .operation_identities
             .iter()
@@ -773,70 +809,108 @@ fn read_state_postcondition(
         {
             return Err(not_rendered());
         }
-        let mut inputs = Vec::new();
-        for input in &sibling.descriptor.inputs {
-            let source = if let Some(field) = input.state_field.as_ref().and_then(|field| {
-                reads.iter().find(|read| {
-                    read.field_name == field.field_name
-                        && read.declaring_node_id == field.declaring_node_id
-                })
-            }) {
-                input
-                    .name
-                    .starts_with("current_")
-                    .then(|| field.pre.clone())
-            } else {
-                input.name.strip_prefix("parameter_").and_then(|_| {
-                    parameters
-                        .iter()
-                        .find(|parameter| parameter.name == input.declared_name)
-                        .map(|parameter| parameter.drawn.clone())
-                })
-            };
-            if input.boolean {
-                return Err(not_rendered());
+        // Division, remainder and modulo retain the existing Exact-backed sibling oracle.
+        // Other sibling conditions use the native machine expression so the new native
+        // harness path remains Exact-free.
+        if sibling_oracle
+            .descriptor
+            .operation_identities
+            .iter()
+            .any(|identity| {
+                matches!(
+                    identity.as_str(),
+                    "filament.op.integer.div"
+                        | "filament.op.integer.rem"
+                        | "filament.op.integer.mod"
+                )
+            })
+        {
+            let oracle = sibling_oracle;
+            let mut inputs = Vec::new();
+            for input in &oracle.descriptor.inputs {
+                let source = if let Some(field) = input.state_field.as_ref().and_then(|field| {
+                    reads.iter().find(|read| {
+                        read.field_name == field.field_name
+                            && read.declaring_node_id == field.declaring_node_id
+                    })
+                }) {
+                    input
+                        .name
+                        .starts_with("current_")
+                        .then(|| field.pre.clone())
+                } else {
+                    input.name.strip_prefix("parameter_").and_then(|_| {
+                        parameters
+                            .iter()
+                            .find(|parameter| parameter.name == input.declared_name)
+                            .map(|parameter| parameter.drawn.clone())
+                    })
+                };
+                if input.boolean {
+                    return Err(not_rendered());
+                }
+                inputs.push((input.name.clone(), source.ok_or_else(not_rendered)?));
             }
-            inputs.push((input.name.clone(), source.ok_or_else(not_rendered)?));
+            requires.push(StateRequire {
+                precondition,
+                lowering: StateRequireLowering::Oracle { oracle, inputs },
+            });
+            continue;
         }
+        let mut sibling_bindings = Vec::new();
+        for input in &sibling.inputs {
+            let symbolic = match input.side {
+                ClauseInputSide::Parameter => parameters
+                    .iter()
+                    .find(|parameter| parameter.name == input.name)
+                    .map(|parameter| parameter.drawn.as_str()),
+                ClauseInputSide::Current => input
+                    .declaring_node_id
+                    .as_ref()
+                    .and_then(|declaring| {
+                        reads.iter().find(|read| {
+                            read.field_name == input.name && &read.declaring_node_id == declaring
+                        })
+                    })
+                    .map(|read| read.pre.as_str()),
+                ClauseInputSide::Pre | ClauseInputSide::Result => None,
+            }
+            .ok_or_else(not_rendered)?;
+            sibling_bindings.push(NativeBinding {
+                side: input.side,
+                name: &input.name,
+                leaf: input.leaf.clone(),
+                symbolic,
+            });
+        }
+        let mut sibling_arithmetic = Vec::new();
+        let mut sibling_overflow = None;
+        let native_expectation = native_term(
+            &sibling.term,
+            &sibling_bindings,
+            &[],
+            &mut sibling_arithmetic,
+            &mut sibling_overflow,
+        )
+        .and_then(NativeTerm::boolean)
+        .ok_or_else(|| {
+            sibling_overflow.map_or_else(not_rendered, |operation_identity| {
+                UnsupportedObligation::NativeIntegerIntermediateOverflow {
+                    node_id: clause.clone(),
+                    operation_identity,
+                }
+            })
+        })?;
         requires.push(StateRequire {
             precondition,
-            oracle: sibling,
-            inputs,
+            lowering: StateRequireLowering::Native(native_expectation),
         });
-    }
-    let mut oracle_inputs = Vec::new();
-    for input in &oracle.descriptor.inputs {
-        let declared = input.declared_name.as_str();
-        let source = if let Some(parameter) = input.name.strip_prefix("parameter_").and_then(|_| {
-            parameters
-                .iter()
-                .find(|parameter| parameter.name == declared)
-        }) {
-            parameter.drawn.clone()
-        } else if let Some(field) = input.state_field.as_ref().and_then(|field| {
-            reads.iter().find(|read| {
-                read.field_name == field.field_name
-                    && read.declaring_node_id == field.declaring_node_id
-            })
-        }) {
-            if input.name.starts_with("pre_") {
-                field.pre.clone()
-            } else if input.name.starts_with("current_") {
-                field.post.clone()
-            } else {
-                return Err(refusal());
-            }
-        } else {
-            return Err(refusal());
-        };
-        oracle_inputs.push((input.name.clone(), source));
     }
     Ok((
         StatePostcondition {
             reads,
             parameters,
             requires,
-            oracle_inputs,
         },
         expectation,
         arithmetic,
@@ -1552,10 +1626,59 @@ impl LoweredV2Clause {
         self.dependencies = dependencies;
     }
 
+    #[implements("FR-038-AC-4")]
     pub(in crate::kani::generate) fn select_native_integer(
         &mut self,
         package: &CheckedPackageV2,
     ) -> Result<(), UnsupportedObligation> {
+        if self.native_expectation.is_none() {
+            let view = ClauseGraphView::new(package);
+            let condition = read_clause(&self.node_id, &view).ok_or_else(|| {
+                UnsupportedObligation::V2ClauseConditionNotRendered {
+                    node_id: self.node_id.clone(),
+                }
+            })?;
+            let bindings = condition
+                .inputs
+                .iter()
+                .map(|input| NativeBinding {
+                    side: input.side,
+                    name: &input.name,
+                    leaf: input.leaf.clone(),
+                    symbolic: if input.side == ClauseInputSide::Result {
+                        "result_result"
+                    } else {
+                        &input.name
+                    },
+                })
+                .collect::<Vec<_>>();
+            let mut arithmetic = Vec::new();
+            let mut overflow = None;
+            self.native_expectation = Some(
+                native_term(
+                    &condition.term,
+                    &bindings,
+                    &[],
+                    &mut arithmetic,
+                    &mut overflow,
+                )
+                .and_then(NativeTerm::boolean)
+                .ok_or_else(|| {
+                    overflow.map_or_else(
+                        || UnsupportedObligation::V2ClauseConditionNotRendered {
+                            node_id: self.node_id.clone(),
+                        },
+                        |operation_identity| {
+                            UnsupportedObligation::NativeIntegerIntermediateOverflow {
+                                node_id: self.node_id.clone(),
+                                operation_identity,
+                            }
+                        },
+                    )
+                })?,
+            );
+            self.arithmetic = arithmetic;
+        }
         let oracle = generate_v2_clause_native_oracle(package, &self.node_id)
             .map_err(|refusal| UnsupportedObligation::NativeV2ClauseCapability { refusal })?;
         let selection = oracle
@@ -1592,6 +1715,7 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
     }
 }
 
+#[implements("FR-038-AC-4")]
 pub(in crate::kani::generate) fn render_clause(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
@@ -1614,6 +1738,8 @@ pub(in crate::kani::generate) fn render_clause(
     let mut arguments = Vec::new();
     let mut state_fields = Vec::new();
     let mut reachable = Vec::new();
+    let mut native_completion_prefix = None;
+    let mut native_precondition_expression = None;
     // A harness draws its state fields, then its parameters: the order the playback decoder
     // reads `state_fields` and `arguments` in. The oracle takes its inputs in its own order.
     let mut drawn = inputs.iter().enumerate().collect::<Vec<_>>();
@@ -1637,16 +1763,25 @@ pub(in crate::kani::generate) fn render_clause(
             });
             reachable.push(domain);
         }
-        then.push(LetBinding {
-            name: input.name.clone(),
-            ty: None,
-            mutable: false,
-            init: Init::Expression(ExprText::new(if lowered.native_integer {
-                format!("nx::NativeInteger::new(i128::from({}))", input.name)
-            } else {
-                format!("rt::Integer::from({})", input.name)
-            })?),
-        });
+        if lowered.native_integer && input.name != input.declared_name {
+            then.push(LetBinding {
+                name: input.declared_name.clone(),
+                ty: None,
+                mutable: false,
+                init: Init::Expression(expression(&input.name)?),
+            });
+        }
+        if !lowered.native_integer {
+            then.push(LetBinding {
+                name: input.name.clone(),
+                ty: None,
+                mutable: false,
+                init: Init::Expression(ExprText::new(format!(
+                    "rt::Integer::from({})",
+                    input.name
+                ))?),
+            });
+        }
         body.push(Statement::Input {
             name: input.name.clone(),
             ty: KaniPrimitiveType::I64,
@@ -1677,36 +1812,69 @@ pub(in crate::kani::generate) fn render_clause(
             false,
         ));
     }
-    let mut oracle_arguments = inputs
-        .iter()
-        .map(|input| Argument::Borrow(input.name.clone()))
-        .collect::<Vec<_>>();
-    if !direct_boolean {
-        body.push(Statement::Let(LetBinding {
-            name: "meter".to_owned(),
-            ty: None,
-            mutable: true,
-            init: Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-        }));
-        oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
-    }
-    body.push(Statement::Call {
-        result: "outcome".to_owned(),
-        callee: "oracle_clause".to_owned(),
-        args: oracle_arguments,
-    });
-    if invariant {
-        body.push(Statement::Assert {
-            condition: ExprText::new(if direct_boolean {
-                "outcome".to_owned()
-            } else {
-                format!(
-                    "matches!(&outcome, {})",
-                    outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
-                )
-            })?,
-            message: V2_INVARIANT_ASSERTION_MESSAGE.to_owned(),
+    if lowered.native_integer {
+        let expected = lowered.native_expectation.as_deref().ok_or(
+            UnsupportedObligation::V2ClauseConditionNotRendered {
+                node_id: lowered.node_id.clone(),
+            },
+        )?;
+        let expected = native_expected_expression(expected)?;
+        if invariant {
+            body.push(binding(
+                "expected",
+                Init::Expression(expression(expected)?),
+                false,
+            ));
+        } else {
+            // A precondition is a cover-only harness. Use the operation completion predicate to
+            // gate evaluation of the expectation itself. Keeping it in the right-hand side of
+            // the short-circuiting conjunction prevents a later i128 operation from being
+            // evaluated at an input where an earlier operation did not complete.
+            let mut discarded_assertions = Vec::new();
+            native_completion_prefix = Some(append_arithmetic_probes(
+                &mut discarded_assertions,
+                &lowered.arithmetic,
+            )?);
+            native_precondition_expression = Some(expected);
+        }
+        if invariant {
+            body.push(Statement::Assert {
+                condition: expression("expected".to_owned())?,
+                message: V2_INVARIANT_ASSERTION_MESSAGE.to_owned(),
+            });
+        }
+    } else {
+        let mut oracle_arguments = inputs
+            .iter()
+            .map(|input| Argument::Borrow(input.name.clone()))
+            .collect::<Vec<_>>();
+        if !direct_boolean {
+            body.push(Statement::Let(LetBinding {
+                name: "meter".to_owned(),
+                ty: None,
+                mutable: true,
+                init: Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
+            }));
+            oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
+        }
+        body.push(Statement::Call {
+            result: "outcome".to_owned(),
+            callee: "oracle_clause".to_owned(),
+            args: oracle_arguments,
         });
+        if invariant {
+            body.push(Statement::Assert {
+                condition: ExprText::new(if direct_boolean {
+                    "outcome".to_owned()
+                } else {
+                    format!(
+                        "matches!(&outcome, {})",
+                        outcome_pattern(false, OutcomeKind::CompletedTrue)
+                    )
+                })?,
+                message: V2_INVARIANT_ASSERTION_MESSAGE.to_owned(),
+            });
+        }
     }
     let (label, cover) = if invariant {
         (
@@ -1721,36 +1889,61 @@ pub(in crate::kani::generate) fn render_clause(
             },
         )
     } else {
+        let condition = if lowered.native_integer {
+            let expected = native_precondition_expression.as_deref().ok_or_else(|| {
+                UnsupportedObligation::V2ClauseConditionNotRendered {
+                    node_id: lowered.node_id.clone(),
+                }
+            })?;
+            format!(
+                "({}) && ({expected})",
+                native_completion_prefix.as_deref().unwrap_or("true")
+            )
+        } else if direct_boolean {
+            "outcome".to_owned()
+        } else {
+            format!(
+                "matches!(outcome, {})",
+                outcome_pattern(false, OutcomeKind::CompletedTrue)
+            )
+        };
         (
             "precondition",
             Cover {
-                condition: ExprText::new(if direct_boolean {
-                    "outcome".to_owned()
-                } else {
-                    format!(
-                        "matches!(outcome, {})",
-                        outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
-                    )
-                })?,
+                condition: ExprText::new(condition)?,
                 message: "the V2 precondition is satisfiable within admitted input bounds"
                     .to_owned(),
             },
         )
     };
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
-    if !direct_boolean {
-        body.extend(forget_fat_values(lowered.native_integer));
+    if !lowered.native_integer && !direct_boolean {
+        body.extend(forget_fat_values(false));
     }
-    let spec = HarnessSpec::new(
-        format!("V2 {label} {}", message_safe_node_label(&lowered.node_id)),
-        path,
-        lowered.oracle.source.clone(),
-        ProofKind::Proof,
-        body,
-        vec![cover],
-        request.unwind,
-        KaniSolver::Cadical,
-    )?;
+    let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_id));
+    let covers = vec![cover];
+    let spec = if lowered.native_integer {
+        HarnessSpec::new_without_oracle(
+            label,
+            path,
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    } else {
+        HarnessSpec::new(
+            label,
+            path,
+            lowered.oracle.source.clone(),
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    };
     let rust = render::render(&spec)?;
     let identity = V2ClauseObligationIdentity {
         dependencies: lowered.dependencies.clone(),
@@ -1769,7 +1962,11 @@ pub(in crate::kani::generate) fn render_clause(
         collection_operation: None,
         kind: lowered.kind,
         requires: Vec::new(),
-        oracle_symbol: "oracle_clause".to_owned(),
+        oracle_symbol: if lowered.native_integer {
+            "native_expectation".to_owned()
+        } else {
+            "oracle_clause".to_owned()
+        },
         subject_path: request.subject_path.to_owned(),
         arguments,
         state_fields,
@@ -1825,11 +2022,15 @@ fn native_expected_expression(text: &str) -> Result<String, UnsupportedObligatio
     Ok(expected.into_token_stream().to_string())
 }
 
+#[implements("FR-038-AC-4")]
 fn render_result_postcondition(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
     signature: &ResultPostcondition,
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
+    if lowered.native_integer {
+        return render_result_postcondition_machine(request, lowered, signature);
+    }
     let refusal = || UnsupportedObligation::V2ClauseSignatureMismatch {
         node_id: lowered.node_id.clone(),
     };
@@ -2087,11 +2288,197 @@ fn render_result_postcondition(
     ))
 }
 
+#[implements("FR-038-AC-4")]
+fn render_result_postcondition_machine(
+    request: &KaniObligationRequest<'_>,
+    lowered: &LoweredV2Clause,
+    signature: &ResultPostcondition,
+) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
+    let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
+        node_id: lowered.node_id.clone(),
+    };
+    let expectation = lowered.native_expectation.as_deref().ok_or_else(refusal)?;
+    let mut body = Vec::new();
+    let mut arguments = Vec::new();
+    let mut native_aliases = BTreeSet::new();
+    let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
+    drawn_parameters.sort_by(|left, right| left.name.cmp(&right.name));
+    for parameter in drawn_parameters {
+        if let MachineScalar::Option { leaves } = &parameter.scalar {
+            draw_option(
+                true,
+                &parameter.name,
+                leaves,
+                &mut body,
+                &mut arguments,
+                &mut native_aliases,
+            )?;
+            continue;
+        }
+        let symbolic = format!("parameter_{}_current", parameter.name);
+        let (ty, domain) = match parameter.scalar {
+            MachineScalar::Boolean => (KaniPrimitiveType::Boolean, (0, 1)),
+            MachineScalar::Integer { minimum, maximum } => (
+                KaniPrimitiveType::I64,
+                (i128::from(minimum), i128::from(maximum)),
+            ),
+            MachineScalar::Option { .. } => return Err(refusal()),
+        };
+        body.push(Statement::Input {
+            name: symbolic.clone(),
+            ty,
+            domain,
+            then: vec![LetBinding {
+                name: format!("parameter_{}", parameter.name),
+                ty: None,
+                mutable: false,
+                init: Init::Expression(expression(&symbolic)?),
+            }],
+        });
+        native_aliases.insert(format!("parameter_{}", parameter.name));
+        arguments.push(ScalarObligationArgument {
+            identifier: symbolic,
+            minimum: i64::try_from(domain.0).map_err(|_| refusal())?,
+            maximum: i64::try_from(domain.1).map_err(|_| refusal())?,
+        });
+    }
+    let subject_arguments = signature
+        .parameters
+        .iter()
+        .flat_map(|parameter| match &parameter.scalar {
+            MachineScalar::Option { leaves } => option_symbolics(&parameter.name, leaves)
+                .into_iter()
+                .map(|(_, symbolic)| symbolic)
+                .collect::<Vec<_>>(),
+            _ => vec![format!("parameter_{}_current", parameter.name)],
+        })
+        .collect::<Vec<_>>();
+    let (result_type, result_domain, is_boolean_result) = match signature.result {
+        Some(MachineScalar::Boolean) => (LetType::Boolean, None, true),
+        Some(MachineScalar::Integer { minimum, maximum }) => {
+            (LetType::I64, Some((minimum, maximum)), false)
+        }
+        Some(MachineScalar::Option { .. }) | None => return Err(refusal()),
+    };
+    body.push(Statement::Let(LetBinding {
+        name: "subject_result".to_owned(),
+        ty: Some(result_type),
+        mutable: false,
+        init: Init::Expression(expression(format!(
+            "{}({})",
+            request.subject_path,
+            subject_arguments.join(", ")
+        ))?),
+    }));
+    if lowered
+        .oracle
+        .descriptor
+        .inputs
+        .iter()
+        .any(|input| input.name == "result_result")
+    {
+        body.push(binding(
+            "result_result",
+            Init::Expression(expression("subject_result")?),
+            false,
+        ));
+        native_aliases.insert("result_result".to_owned());
+    }
+    if lowered
+        .oracle
+        .descriptor
+        .inputs
+        .iter()
+        .any(|input| !native_aliases.contains(&input.name))
+    {
+        return Err(refusal());
+    }
+    if let Some((minimum, maximum)) = result_domain {
+        body.push(Statement::ProducedResultDomainAssert {
+            condition: expression(format!(
+                "subject_result >= {} && subject_result <= {}",
+                crate::kani::abi::i64_literal(minimum),
+                crate::kani::abi::i64_literal(maximum)
+            ))?,
+            message: "the produced V2 result lies in its admitted domain".to_owned(),
+        });
+    }
+    // The checked predicate can read the produced result, so evaluate it after the subject call,
+    // result binding and independent produced-result domain assertion.
+    body.push(binding(
+        "expected",
+        Init::Expression(expression(native_expected_expression(expectation)?)?),
+        false,
+    ));
+    let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    body.push(Statement::Assert {
+        condition: expression(if is_boolean_result {
+            format!("({completed_prefix}) && (subject_result == expected)")
+        } else {
+            format!("({completed_prefix}) && expected")
+        })?,
+        message: "the produced V2 result agrees with the machine-integer clause".to_owned(),
+    });
+    let spec = HarnessSpec::new_without_oracle(
+        format!(
+            "V2 postcondition {}",
+            message_safe_node_label(&lowered.node_id)
+        ),
+        harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
+        ProofKind::Proof,
+        body,
+        vec![Cover {
+            condition: expression(if is_boolean_result {
+                format!("({completed_prefix}) && (subject_result == expected)")
+            } else {
+                format!("({completed_prefix}) && expected")
+            })?,
+            message: "the generated result postcondition holds within its admitted domains"
+                .to_owned(),
+        }],
+        request.unwind,
+        KaniSolver::Cadical,
+    )?;
+    let rust = render::render(&spec)?;
+    let identity = V2ClauseObligationIdentity {
+        dependencies: lowered.dependencies.clone(),
+        readiness: dependency_readiness(&lowered.dependencies),
+        proof_execution_state: ProofExecutionState::NotRun,
+        integer_representation: crate::kani::identity::ScalarIntegerRepresentation::Native,
+        native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        ceilings: request.ceilings,
+        package: lowered.package.clone(),
+        clause: lowered.node_id.clone(),
+        collection_precondition: None,
+        collection_operation: None,
+        kind: ObligationKind::Postcondition,
+        requires: Vec::new(),
+        oracle_symbol: "native_expectation".to_owned(),
+        subject_path: request.subject_path.to_owned(),
+        arguments,
+        state_fields: Vec::new(),
+        module_symbol: spec.path().module.clone(),
+        harness_symbol: spec.path().harness.clone(),
+        solver: spec.solver(),
+        unwind: spec.unwind(),
+        options: spec.options().to_vec(),
+        witness_options: spec.witness_options().to_vec(),
+    };
+    let record = record(&lowered.module_symbol, &identity, &rust)?;
+    Ok(KaniV2ClauseObligationHarness::generated(
+        identity,
+        lowered.obligation.clone(),
+        rust,
+        record,
+    ))
+}
+
 /// A postcondition over state: the harness draws the pre-state of each state field and each
 /// parameter within their declared domains, assumes every sibling precondition, copies each field
 /// into a harness-owned value, calls the subject with `&mut` to that value and then the
 /// parameters, asserts that each produced field lies in its domain, and asserts the clause over
 /// the pre-state copy and the produced state. The subject returns `()`.
+#[implements("FR-038-AC-4")]
 fn render_state_postcondition(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
@@ -2137,48 +2524,55 @@ fn render_state_postcondition(
     }
     let mut sibling_meters = Vec::new();
     for (index, require) in state.requires.iter().enumerate() {
-        let direct = require.oracle.descriptor.operation_identities.is_empty();
-        let mut call_arguments = Vec::new();
-        for (name, source) in &require.inputs {
-            let local = format!("requires_{index}_{name}");
-            body.push(binding(
-                &local,
-                Init::Expression(expression(format!(
-                    "nx::NativeInteger::new(i128::from({source}))"
-                ))?),
-                false,
-            ));
-            call_arguments.push(format!("&{local}"));
+        match &require.lowering {
+            StateRequireLowering::Native(expectation) => body.push(Statement::Assume {
+                condition: expression(expectation.clone())?,
+            }),
+            StateRequireLowering::Oracle { oracle, inputs } => {
+                let direct = oracle.descriptor.operation_identities.is_empty();
+                let mut call_arguments = Vec::new();
+                for (name, source) in inputs {
+                    let local = format!("requires_{index}_{name}");
+                    body.push(binding(
+                        &local,
+                        Init::Expression(expression(format!(
+                            "nx::NativeInteger::new(i128::from({source}))"
+                        ))?),
+                        false,
+                    ));
+                    call_arguments.push(format!("&{local}"));
+                }
+                if !direct {
+                    let meter = format!("requires_{index}_meter");
+                    body.push(binding(
+                        &meter,
+                        Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
+                        true,
+                    ));
+                    call_arguments.push(format!("&mut {meter}"));
+                    sibling_meters.push(meter);
+                }
+                let outcome = format!("requires_{index}_outcome");
+                body.push(binding(
+                    &outcome,
+                    Init::Expression(expression(format!(
+                        "requires_{index}::oracle_clause({})",
+                        call_arguments.join(", ")
+                    ))?),
+                    false,
+                ));
+                body.push(Statement::Assume {
+                    condition: expression(if direct {
+                        outcome
+                    } else {
+                        format!(
+                            "matches!(&{outcome}, {})",
+                            outcome_pattern(true, OutcomeKind::CompletedTrue)
+                        )
+                    })?,
+                });
+            }
         }
-        if !direct {
-            let meter = format!("requires_{index}_meter");
-            body.push(binding(
-                &meter,
-                Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-                true,
-            ));
-            call_arguments.push(format!("&mut {meter}"));
-            sibling_meters.push(meter);
-        }
-        let outcome = format!("requires_{index}_outcome");
-        body.push(binding(
-            &outcome,
-            Init::Expression(expression(format!(
-                "requires_{index}::oracle_clause({})",
-                call_arguments.join(", ")
-            ))?),
-            false,
-        ));
-        body.push(Statement::Assume {
-            condition: expression(if direct {
-                outcome
-            } else {
-                format!(
-                    "matches!(&{outcome}, {})",
-                    outcome_pattern(true, OutcomeKind::CompletedTrue)
-                )
-            })?,
-        });
     }
     for read in &state.reads {
         body.push(Statement::Let(LetBinding {
@@ -2226,87 +2620,66 @@ fn render_state_postcondition(
         Init::Expression(expression(native_expected_expression(expectation)?)?),
         false,
     ));
-    for (name, source) in &state.oracle_inputs {
-        body.push(binding(
-            name,
-            Init::Expression(expression(format!(
-                "nx::NativeInteger::new(i128::from({source}))"
-            ))?),
-            false,
-        ));
-    }
-    body.push(binding(
-        "meter",
-        Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-        true,
-    ));
-    let mut oracle_arguments = state
-        .oracle_inputs
-        .iter()
-        .map(|(name, _)| Argument::Borrow(name.clone()))
-        .collect::<Vec<_>>();
-    oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
-    body.push(Statement::Call {
-        result: "outcome".to_owned(),
-        callee: "oracle_clause".to_owned(),
-        args: oracle_arguments,
-    });
     let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
     body.extend([
         Statement::Assert {
-            condition: expression(format!(
-                "(({completed_prefix}) && matches!(&outcome, {completed})) || (!({completed_prefix}) && matches!(&outcome, {refused}))",
-                completed = outcome_pattern(true, OutcomeKind::Completed),
-                refused = outcome_pattern(true, OutcomeKind::OutOfDomain),
-            ))?,
-            message: "the clause oracle preserves completed and refused semantic domains".to_owned(),
+            condition: expression(format!("({completed_prefix})"))?,
+            message: "the generated clause intermediates stay within their derived domains"
+                .to_owned(),
         },
         Statement::Assert {
-            condition: expression(format!(
-                "!({completed_prefix}) || (matches!(&outcome, {completed_true}) == expected)",
-                completed_true = outcome_pattern(true, OutcomeKind::CompletedTrue),
-            ))?,
-            message: "the clause oracle agrees with the independent checked condition".to_owned(),
-        },
-        Statement::Assert {
-            condition: expression(format!(
-                "matches!(&outcome, {})",
-                outcome_pattern(true, OutcomeKind::CompletedTrue)
-            ))?,
+            condition: expression("expected".to_owned())?,
             message: "the V2 postcondition holds for the produced state".to_owned(),
         },
     ]);
-    body.extend(forget_fat_values(true));
     body.extend(sibling_meters.into_iter().map(Statement::Forget));
-    // Each sibling oracle sits in its own module: the oracles share item names.
-    let mut oracle_source = lowered.oracle.source.clone();
-    for (index, require) in state.requires.iter().enumerate() {
-        let _ = write!(
-            &mut oracle_source,
-            "\nmod requires_{index} {{\n{}\n}}\n",
-            require.oracle.source
-        );
-    }
-    let spec = HarnessSpec::new(
-        format!(
-            "V2 postcondition {}",
-            message_safe_node_label(&lowered.node_id)
-        ),
-        harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
-        oracle_source,
-        ProofKind::Proof,
-        body,
-        vec![Cover {
-            condition: expression(format!(
-                "({completed_prefix}) && matches!(&outcome, {completed})",
-                completed = outcome_pattern(true, OutcomeKind::Completed),
-            ))?,
-            message: "the V2 postcondition is evaluated on an admitted state and parameters"
-                .to_owned(),
-        }],
-        request.unwind,
-        KaniSolver::Cadical,
-    )?;
+    let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
+    let covers = vec![Cover {
+        condition: expression(format!("({completed_prefix}) && expected"))?,
+        message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
+    }];
+    let spec = if state
+        .requires
+        .iter()
+        .any(|require| matches!(&require.lowering, StateRequireLowering::Oracle { .. }))
+    {
+        let mut oracle_source = lowered.oracle.source.clone();
+        for (index, require) in state.requires.iter().enumerate() {
+            if let StateRequireLowering::Oracle { oracle, .. } = &require.lowering {
+                let _ = write!(
+                    &mut oracle_source,
+                    "\nmod requires_{index} {{\n{}\n}}\n",
+                    oracle.source
+                );
+            }
+        }
+        HarnessSpec::new(
+            format!(
+                "V2 postcondition {}",
+                message_safe_node_label(&lowered.node_id)
+            ),
+            path,
+            oracle_source,
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    } else {
+        HarnessSpec::new_without_oracle(
+            format!(
+                "V2 postcondition {}",
+                message_safe_node_label(&lowered.node_id)
+            ),
+            path,
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    };
     let rust = render::render(&spec)?;
     let identity = V2ClauseObligationIdentity {
         dependencies: lowered.dependencies.clone(),
@@ -2325,7 +2698,15 @@ fn render_state_postcondition(
             .iter()
             .map(|require| require.precondition.clone())
             .collect(),
-        oracle_symbol: "oracle_clause".to_owned(),
+        oracle_symbol: if state
+            .requires
+            .iter()
+            .any(|require| matches!(&require.lowering, StateRequireLowering::Oracle { .. }))
+        {
+            "oracle_clause".to_owned()
+        } else {
+            "native_expectation".to_owned()
+        },
         subject_path: request.subject_path.to_owned(),
         arguments,
         state_fields,
@@ -2345,12 +2726,13 @@ fn render_state_postcondition(
     ))
 }
 
+#[implements("FR-038-AC-4")]
 fn append_arithmetic_probes(
     body: &mut Vec<Statement>,
     arithmetic: &[ArithmeticProbe],
 ) -> Result<String, UnsupportedObligation> {
     let mut completed_prefix = "true".to_owned();
-    for (index, probe) in arithmetic.iter().enumerate() {
+    for probe in arithmetic {
         if probe.operation == DEFINED_PROBE {
             completed_prefix = format!(
                 "({completed_prefix}) && (!({}) || ({}))",
@@ -2358,8 +2740,6 @@ fn append_arithmetic_probes(
             );
             continue;
         }
-        let guard = format!("({}) && ({completed_prefix})", probe.guard);
-        let mut probe_body = Vec::new();
         let expected = native_expected_expression(&probe.expected)?;
         let in_domain = probe.semantic_domain.map_or_else(
             || "true".to_owned(),
@@ -2371,114 +2751,18 @@ fn append_arithmetic_probes(
                 )
             },
         );
-
-        let mut operands = Vec::new();
-        let mut intervals = Vec::new();
-        for (position, (operand, (lower, upper))) in
-            probe.operands.iter().zip(&probe.operand_bounds).enumerate()
-        {
-            let value = format!("arithmetic_operand_{index}_{position}");
-            probe_body.push(binding(
-                &value,
-                Init::Expression(expression(format!(
-                    "nx::NativeInteger::new(i128::from({operand}))"
-                ))?),
-                false,
-            ));
-            operands.push(value);
-            let interval = format!("arithmetic_interval_{index}_{position}");
-            probe_body.push(binding(
-                &interval,
-                Init::NativeAdmission {
-                    checked: expression(format!(
-                        "nx::NativeIntegerInterval::new({}, {})",
-                        crate::core::rust_literal::i128_literal(*lower),
-                        crate::core::rust_literal::i128_literal(*upper)
-                    ))?,
-                    stage: NativeAdmissionStage::OperandInterval,
-                },
-                false,
-            ));
-            intervals.push(interval);
+        if probe.semantic_domain.is_some() {
+            body.push(Statement::ConditionalProbe {
+                condition: expression(format!("({}) && ({completed_prefix})", probe.guard))?,
+                body: vec![Statement::Assert {
+                    condition: expression(in_domain.clone())?,
+                    message: format!(
+                        "the generated {} intermediate lies in its declared domain",
+                        probe.operation_identity
+                    ),
+                }],
+            });
         }
-        let (descriptor, payload) = if probe.operation == "Negate" {
-            let ([operand], [interval]) = (operands.as_slice(), intervals.as_slice()) else {
-                return Err(UnsupportedObligation::RenderFailed);
-            };
-            (
-                format!("nx::NativeIntegerOperation::Negate {{ operand: {interval} }}"),
-                format!("nx::NativeIntegerOperands::Unary {{ operand: {operand} }}"),
-            )
-        } else {
-            let ([left, right], [left_interval, right_interval]) =
-                (operands.as_slice(), intervals.as_slice())
-            else {
-                return Err(UnsupportedObligation::RenderFailed);
-            };
-            (
-                format!(
-                    "nx::NativeIntegerOperation::{} {{ left: {left_interval}, right: {right_interval} }}",
-                    probe.operation
-                ),
-                format!("nx::NativeIntegerOperands::Binary {{ left: {left}, right: {right} }}"),
-            )
-        };
-        let domain = probe.semantic_domain.map_or_else(
-            || "None".to_owned(),
-            |(lower, upper)| {
-                format!(
-                    "Some(nx::NativeIntegerInterval::new({}, {}).expect(\"selected semantic domain\"))",
-                    crate::core::rust_literal::i128_literal(lower),
-                    crate::core::rust_literal::i128_literal(upper)
-                )
-            },
-        );
-        let plan = format!("arithmetic_plan_{index}");
-        probe_body.push(binding(
-            &plan,
-            Init::NativeAdmission {
-                checked: expression(format!(
-                    "nx::NativeIntegerPlan::new({descriptor}, {domain})"
-                ))?,
-                stage: NativeAdmissionStage::PlanCapacity,
-            },
-            false,
-        ));
-        let admitted = format!("arithmetic_admitted_{index}");
-        probe_body.push(binding(
-            &admitted,
-            Init::NativeAdmission {
-                checked: expression(format!("{plan}.admit({payload})"))?,
-                stage: NativeAdmissionStage::OperandPopulation,
-            },
-            false,
-        ));
-        let meter = format!("arithmetic_meter_{index}");
-        probe_body.push(binding(
-            &meter,
-            Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-            true,
-        ));
-        let outcome = format!("arithmetic_outcome_{index}");
-        probe_body.push(binding(
-            &outcome,
-            Init::Expression(expression(format!(
-                "nx::evaluate_native_integer_arithmetic({admitted}, &mut {meter})"
-            ))?),
-            false,
-        ));
-        probe_body.push(Statement::Assert {
-            condition: expression(format!(
-                "match &{outcome} {{ rt::Outcome::Completed(value) => ({in_domain}) && value.value() == {expected}, rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ .. }}) => !({in_domain}), _ => false }}"
-            ))?,
-            message: "arithmetic subterm agrees with independent i128 expectation".to_owned(),
-        });
-        probe_body.push(Statement::Forget(outcome));
-        probe_body.push(Statement::Forget(meter));
-        body.push(Statement::ConditionalProbe {
-            condition: expression(guard)?,
-            body: probe_body,
-        });
         completed_prefix = format!(
             "({completed_prefix}) && (!({}) || ({in_domain}))",
             probe.guard
@@ -2487,6 +2771,7 @@ fn append_arithmetic_probes(
     Ok(completed_prefix)
 }
 
+#[implements("FR-038-AC-4")]
 fn render_postcondition(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
@@ -2504,83 +2789,112 @@ fn render_postcondition(
         .ok_or(UnsupportedObligation::RenderFailed)?;
     let minimum = i64::try_from(input.lower).map_err(|_| UnsupportedObligation::RenderFailed)?;
     let maximum = i64::try_from(input.upper).map_err(|_| UnsupportedObligation::RenderFailed)?;
-    let mut body = vec![
-        Statement::Input {
-            name: symbolic.to_owned(),
-            ty: KaniPrimitiveType::I64,
-            domain: (input.lower, input.upper),
-            then: vec![LetBinding {
+    let mut body = vec![Statement::Input {
+        name: symbolic.to_owned(),
+        ty: KaniPrimitiveType::I64,
+        domain: (input.lower, input.upper),
+        then: if lowered.native_integer {
+            Vec::new()
+        } else {
+            vec![LetBinding {
                 name: input.name.clone(),
                 ty: None,
                 mutable: false,
-                init: Init::Expression(expression(format!(
-                    "nx::NativeInteger::new(i128::from({symbolic}))"
-                ))?),
-            }],
+                init: Init::Expression(expression(format!("rt::Integer::from({symbolic})"))?),
+            }]
         },
-        binding(
+    }];
+    if lowered.native_integer {
+        body.push(binding(
             "expected",
             Init::Expression(expression(native_expected_expression(expectation)?)?),
             false,
-        ),
-        binding(
+        ));
+    } else {
+        body.push(binding(
             "meter",
             Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
             true,
-        ),
-        Statement::Call {
+        ));
+        body.push(Statement::Call {
             result: "outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
             args: vec![
                 Argument::Borrow(input.name.clone()),
                 Argument::BorrowMut("meter".to_owned()),
             ],
-        },
-        Statement::Let(LetBinding {
-            name: "subject".to_owned(),
-            ty: Some(LetType::Unit),
-            mutable: false,
-            init: Init::Expression(expression(format!("{}({symbolic})", request.subject_path))?),
-        }),
-    ];
+        });
+    }
+    body.push(Statement::Let(LetBinding {
+        name: "subject".to_owned(),
+        ty: Some(LetType::Unit),
+        mutable: false,
+        init: Init::Expression(expression(format!("{}({symbolic})", request.subject_path))?),
+    }));
     let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
-    body.extend([
-        Statement::Assert {
+    if lowered.native_integer {
+        body.push(Statement::Assert {
+            condition: expression(format!("({completed_prefix}) && expected"))?,
+            message: "the independent machine-integer clause condition holds".to_owned(),
+        });
+    } else {
+        body.extend([
+            Statement::Assert {
             condition: expression(format!(
                 "(({completed_prefix}) && matches!(&outcome, {completed})) || (!({completed_prefix}) && matches!(&outcome, {refused}))",
                 completed = outcome_pattern(lowered.native_integer, OutcomeKind::Completed),
                 refused = outcome_pattern(lowered.native_integer, OutcomeKind::OutOfDomain),
             ))?,
             message: "the clause oracle preserves completed and refused semantic domains".to_owned(),
-        },
-        Statement::Assert {
+            },
+            Statement::Assert {
             condition: expression(format!(
                 "!({completed_prefix}) || (matches!(&outcome, {completed_true}) == expected)",
                 completed_true = outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue),
             ))?,
             message: "the clause oracle agrees with the independent checked condition".to_owned(),
-        },
-    ]);
-    body.extend(forget_fat_values(lowered.native_integer));
-    let spec = HarnessSpec::new(
-        format!(
-            "V2 postcondition {}",
-            message_safe_node_label(&lowered.node_id)
-        ),
-        harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
-        lowered.oracle.source.clone(),
-        ProofKind::Proof,
-        body,
-        vec![Cover {
-            condition: expression(format!(
+            },
+        ]);
+        body.extend(forget_fat_values(false));
+    }
+    let label = format!(
+        "V2 postcondition {}",
+        message_safe_node_label(&lowered.node_id)
+    );
+    let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
+    let covers = vec![Cover {
+        condition: expression(if lowered.native_integer {
+            format!("({completed_prefix}) && expected")
+        } else {
+            format!(
                 "({completed_prefix}) && matches!(&outcome, {completed})",
                 completed = outcome_pattern(lowered.native_integer, OutcomeKind::Completed),
-            ))?,
-            message: "the original V2 condition completes on an admitted parameter".to_owned(),
-        }],
-        request.unwind,
-        KaniSolver::Cadical,
-    )?;
+            )
+        })?,
+        message: "the original V2 condition completes on an admitted parameter".to_owned(),
+    }];
+    let spec = if lowered.native_integer {
+        HarnessSpec::new_without_oracle(
+            label,
+            path,
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    } else {
+        HarnessSpec::new(
+            label,
+            path,
+            lowered.oracle.source.clone(),
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    };
     let rust = render::render(&spec)?;
     let identity = V2ClauseObligationIdentity {
         dependencies: lowered.dependencies.clone(),
@@ -2595,7 +2909,11 @@ fn render_postcondition(
         collection_operation: None,
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
-        oracle_symbol: "oracle_clause".to_owned(),
+        oracle_symbol: if lowered.native_integer {
+            "native_expectation".to_owned()
+        } else {
+            "oracle_clause".to_owned()
+        },
         subject_path: request.subject_path.to_owned(),
         arguments: vec![ScalarObligationArgument {
             identifier: symbolic.to_owned(),
@@ -2636,7 +2954,6 @@ const DEFINED_PROBE: &str = "Defined";
 struct ArithmeticProbe {
     operation_identity: String,
     operation: &'static str,
-    operands: Vec<String>,
     expected: String,
     operand_bounds: Vec<(i128, i128)>,
     semantic_domain: Option<(i128, i128)>,
@@ -2790,11 +3107,13 @@ impl<'a> NativeBinding<'a> {
 /// binder was bound to: a read of the binder substitutes that value's expression, which was probed
 /// once where the `let` initializer evaluated. An `if` or `case` guards the probes of each branch or
 /// arm by its selection, so a probe runs only where the oracle evaluates that node.
+#[implements("FR-038-AC-4")]
 fn native_term(
     term: &ClauseTerm,
     bindings: &[NativeBinding<'_>],
     scope: &[(usize, NativeTerm)],
     arithmetic: &mut Vec<ArithmeticProbe>,
+    overflow: &mut Option<String>,
 ) -> Option<NativeTerm> {
     match term {
         ClauseTerm::Binder { binder } => scope
@@ -2806,21 +3125,22 @@ fn native_term(
             value,
             body,
         } => {
-            let value = native_term(value, bindings, scope, arithmetic)?;
+            let value = native_term(value, bindings, scope, arithmetic, overflow)?;
             let mut inner = scope.to_vec();
             inner.push((*binder, value));
-            native_term(body, bindings, &inner, arithmetic)
+            native_term(body, bindings, &inner, arithmetic, overflow)
         }
         ClauseTerm::If {
             condition,
             then,
             other,
         } => {
-            let selector = native_term(condition, bindings, scope, arithmetic)?.clone_boolean()?;
+            let selector =
+                native_term(condition, bindings, scope, arithmetic, overflow)?.clone_boolean()?;
             let first_then = arithmetic.len();
-            let then = native_term(then, bindings, scope, arithmetic)?;
+            let then = native_term(then, bindings, scope, arithmetic, overflow)?;
             let first_other = arithmetic.len();
-            let other = native_term(other, bindings, scope, arithmetic)?;
+            let other = native_term(other, bindings, scope, arithmetic, overflow)?;
             for probe in &mut arithmetic[first_then..first_other] {
                 probe.guard = format!("({}) && ({selector})", probe.guard);
             }
@@ -2844,7 +3164,7 @@ fn native_term(
             let mut selected = Vec::with_capacity(arms.len());
             for (member, arm) in arms.iter().enumerate() {
                 let first = arithmetic.len();
-                let value = native_term(arm, bindings, scope, arithmetic)?;
+                let value = native_term(arm, bindings, scope, arithmetic, overflow)?;
                 for probe in &mut arithmetic[first..] {
                     probe.guard = format!("({}) && ({selector} == {member}_i64)", probe.guard);
                 }
@@ -2873,11 +3193,10 @@ fn native_term(
                     && binding.name == input.name
                     && binding.leaf == input.leaf
             })?;
-            if input.boolean && input.leaf != ClauseLeaf::Whole {
+            if input.boolean {
                 return Some(NativeTerm::Boolean(binding.symbolic.to_owned()));
             }
-            if input.boolean
-                || input.lower > input.upper
+            if input.lower > input.upper
                 || i64::try_from(input.lower).is_err()
                 || i64::try_from(input.upper).is_err()
             {
@@ -2908,7 +3227,6 @@ fn native_term(
             arithmetic.push(ArithmeticProbe {
                 operation_identity: OPTION_VALUE.to_owned(),
                 operation: DEFINED_PROBE,
-                operands: Vec::new(),
                 expected: presence.to_owned(),
                 operand_bounds: Vec::new(),
                 semantic_domain: None,
@@ -2928,11 +3246,11 @@ fn native_term(
         ClauseTerm::Operation {
             identity,
             arguments,
-            ..
+            result_bound,
         } => {
             if identity == "filament.op.numeric.narrow" {
                 let literal = crate::oracle::clause::admitted_literal_narrow(term)?;
-                return native_term(literal, bindings, scope, arithmetic);
+                return native_term(literal, bindings, scope, arithmetic, overflow);
             }
             if let [left, right] = arguments.as_slice() {
                 let gate = match identity.as_str() {
@@ -2941,9 +3259,11 @@ fn native_term(
                     _ => None,
                 };
                 if let Some(invert) = gate {
-                    let left = native_term(left, bindings, scope, arithmetic)?.clone_boolean()?;
+                    let left = native_term(left, bindings, scope, arithmetic, overflow)?
+                        .clone_boolean()?;
                     let first_right = arithmetic.len();
-                    let right = native_term(right, bindings, scope, arithmetic)?.clone_boolean()?;
+                    let right = native_term(right, bindings, scope, arithmetic, overflow)?
+                        .clone_boolean()?;
                     let condition = if invert {
                         format!("!({left})")
                     } else {
@@ -2963,7 +3283,7 @@ fn native_term(
             }
             let values = arguments
                 .iter()
-                .map(|argument| native_term(argument, bindings, scope, arithmetic))
+                .map(|argument| native_term(argument, bindings, scope, arithmetic, overflow))
                 .collect::<Option<Vec<_>>>()?;
             match (identity.as_str(), values.as_slice()) {
                 ("filament.op.boolean.not", [value]) => Some(NativeTerm::Boolean(format!(
@@ -2987,25 +3307,33 @@ fn native_term(
                     let (expression, lower, upper, small) = value.clone_integer()?;
                     let operand_bounds = vec![(lower, upper)];
                     let expected = format!("(-{expression})");
-                    let (lower, upper) = (upper.checked_neg()?, lower.checked_neg()?);
+                    let Some((capacity_lower, capacity_upper)) =
+                        upper.checked_neg().zip(lower.checked_neg())
+                    else {
+                        *overflow = Some(identity.clone());
+                        return None;
+                    };
+                    let (lower, upper) = result_bound.map_or(
+                        (capacity_lower, capacity_upper),
+                        |(minimum, maximum)| {
+                            (capacity_lower.max(minimum), capacity_upper.min(maximum))
+                        },
+                    );
+                    if lower > upper {
+                        return None;
+                    }
                     let small_expression =
                         if i64::try_from(lower).is_ok() && i64::try_from(upper).is_ok() {
                             small.as_ref().map(|value| format!("(-{value})"))
                         } else {
                             None
                         };
-                    let operand = if small_expression.is_some() {
-                        small?
-                    } else {
-                        expression
-                    };
                     arithmetic.push(ArithmeticProbe {
                         operation_identity: identity.clone(),
                         operation: "Negate",
                         operand_bounds,
-                        operands: vec![operand],
                         expected: expected.clone(),
-                        semantic_domain: None,
+                        semantic_domain: *result_bound,
                         guard: "true".to_owned(),
                     });
                     Some(NativeTerm::Integer {
@@ -3023,20 +3351,31 @@ fn native_term(
                 ) => {
                     let (a, al, ah, a_small) = left.clone_integer()?;
                     let (b, bl, bh, b_small) = right.clone_integer()?;
-                    let (operator, operation, bounds) = match identity.as_str() {
+                    let (operator, operation, capacity) = match identity.as_str() {
                         "filament.op.integer.add" => {
-                            ("+", "Add", (al.checked_add(bl)?, ah.checked_add(bh)?))
+                            let Some(bounds) = al.checked_add(bl).zip(ah.checked_add(bh)) else {
+                                *overflow = Some(identity.clone());
+                                return None;
+                            };
+                            ("+", "Add", bounds)
                         }
                         "filament.op.integer.sub" => {
-                            ("-", "Subtract", (al.checked_sub(bh)?, ah.checked_sub(bl)?))
+                            let Some(bounds) = al.checked_sub(bh).zip(ah.checked_sub(bl)) else {
+                                *overflow = Some(identity.clone());
+                                return None;
+                            };
+                            ("-", "Subtract", bounds)
                         }
                         "filament.op.integer.mul" => {
-                            let corners = [
-                                al.checked_mul(bl)?,
-                                al.checked_mul(bh)?,
-                                ah.checked_mul(bl)?,
-                                ah.checked_mul(bh)?,
-                            ];
+                            let Some(corners) = al
+                                .checked_mul(bl)
+                                .zip(al.checked_mul(bh))
+                                .zip(ah.checked_mul(bl).zip(ah.checked_mul(bh)))
+                            else {
+                                *overflow = Some(identity.clone());
+                                return None;
+                            };
+                            let corners = [corners.0 .0, corners.0 .1, corners.1 .0, corners.1 .1];
                             (
                                 "*",
                                 "Multiply",
@@ -3045,6 +3384,12 @@ fn native_term(
                         }
                         _ => return None,
                     };
+                    let bounds = result_bound.map_or(capacity, |(minimum, maximum)| {
+                        (capacity.0.max(minimum), capacity.1.min(maximum))
+                    });
+                    if bounds.0 > bounds.1 {
+                        return None;
+                    }
                     let expected = format!("({a} {operator} {b})");
                     let small_expression =
                         if i64::try_from(bounds.0).is_ok() && i64::try_from(bounds.1).is_ok() {
@@ -3055,18 +3400,12 @@ fn native_term(
                         } else {
                             None
                         };
-                    let operands = if small_expression.is_some() {
-                        vec![a_small?, b_small?]
-                    } else {
-                        vec![a, b]
-                    };
                     arithmetic.push(ArithmeticProbe {
                         operation_identity: identity.clone(),
                         operation,
                         operand_bounds: vec![(al, ah), (bl, bh)],
-                        operands,
                         expected: expected.clone(),
-                        semantic_domain: None,
+                        semantic_domain: *result_bound,
                         guard: "true".to_owned(),
                     });
                     Some(NativeTerm::Integer {
@@ -3106,6 +3445,661 @@ fn native_term(
                 }
                 _ => None,
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod machine_integer_exact_agreement_tests {
+    use super::*;
+    use filament_exact::Integer;
+    use ix_trace_rs::trace;
+
+    #[derive(Debug, PartialEq)]
+    enum Evaluated {
+        Integer(i128),
+        Boolean(bool),
+    }
+
+    fn rendered_cover_expression(source: &str) -> syn::Expr {
+        const PREFIX: &str = "kani::cover!(";
+        const MESSAGE: &str =
+            ", \"the V2 precondition is satisfiable within admitted input bounds\"";
+        let start = source.find(PREFIX).expect("rendered precondition cover") + PREFIX.len();
+        let end = source[start..]
+            .find(MESSAGE)
+            .map(|offset| start + offset)
+            .expect("precondition cover message");
+        syn::parse_str(&source[start..end]).expect("the rendered cover condition is Rust")
+    }
+
+    fn evaluate_rendered(expression: &syn::Expr, amount: i128) -> Result<Evaluated, &'static str> {
+        use syn::{BinOp, Expr, UnOp};
+
+        match expression {
+            Expr::Paren(paren) => evaluate_rendered(&paren.expr, amount),
+            Expr::Group(group) => evaluate_rendered(&group.expr, amount),
+            Expr::Lit(literal) => match &literal.lit {
+                syn::Lit::Int(value) => value
+                    .base10_parse::<i128>()
+                    .map(Evaluated::Integer)
+                    .map_err(|_| "integer literal is outside i128"),
+                syn::Lit::Bool(value) => Ok(Evaluated::Boolean(value.value)),
+                _ => Err("unexpected literal in rendered cover"),
+            },
+            Expr::Path(path) => match path
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [name] if name == "amount" => Ok(Evaluated::Integer(amount)),
+                [ty, name] if ty == "i128" && name == "MAX" => Ok(Evaluated::Integer(i128::MAX)),
+                _ => Err("unexpected path in rendered cover"),
+            },
+            Expr::Call(call) => {
+                let Expr::Path(path) = call.func.as_ref() else {
+                    return Err("unexpected function in rendered cover");
+                };
+                let segments = path
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect::<Vec<_>>();
+                if segments != ["i128", "from"] || call.args.len() != 1 {
+                    return Err("unexpected function in rendered cover");
+                }
+                evaluate_rendered(call.args.first().expect("one argument"), amount)
+            }
+            Expr::Unary(unary) => match unary.op {
+                UnOp::Not(_) => match evaluate_rendered(&unary.expr, amount)? {
+                    Evaluated::Boolean(value) => Ok(Evaluated::Boolean(!value)),
+                    _ => Err("logical not requires a boolean"),
+                },
+                UnOp::Neg(_) => match evaluate_rendered(&unary.expr, amount)? {
+                    Evaluated::Integer(value) => value
+                        .checked_neg()
+                        .map(Evaluated::Integer)
+                        .ok_or("negation overflowed i128"),
+                    _ => Err("negation requires an integer"),
+                },
+                _ => Err("unexpected unary operator in rendered cover"),
+            },
+            Expr::Binary(binary) => {
+                let left = evaluate_rendered(&binary.left, amount)?;
+                match binary.op {
+                    BinOp::And(_) => match left {
+                        Evaluated::Boolean(false) => Ok(Evaluated::Boolean(false)),
+                        Evaluated::Boolean(true) => match evaluate_rendered(&binary.right, amount)?
+                        {
+                            Evaluated::Boolean(value) => Ok(Evaluated::Boolean(value)),
+                            _ => Err("logical and requires booleans"),
+                        },
+                        _ => Err("logical and requires booleans"),
+                    },
+                    BinOp::Or(_) => match left {
+                        Evaluated::Boolean(true) => Ok(Evaluated::Boolean(true)),
+                        Evaluated::Boolean(false) => {
+                            match evaluate_rendered(&binary.right, amount)? {
+                                Evaluated::Boolean(value) => Ok(Evaluated::Boolean(value)),
+                                _ => Err("logical or requires booleans"),
+                            }
+                        }
+                        _ => Err("logical or requires booleans"),
+                    },
+                    op => {
+                        let right = evaluate_rendered(&binary.right, amount)?;
+                        match (op, left, right) {
+                            (BinOp::Add(_), Evaluated::Integer(a), Evaluated::Integer(b)) => a
+                                .checked_add(b)
+                                .map(Evaluated::Integer)
+                                .ok_or("addition overflowed i128"),
+                            (BinOp::Sub(_), Evaluated::Integer(a), Evaluated::Integer(b)) => a
+                                .checked_sub(b)
+                                .map(Evaluated::Integer)
+                                .ok_or("subtraction overflowed i128"),
+                            (BinOp::Eq(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a == b))
+                            }
+                            (BinOp::Eq(_), Evaluated::Boolean(a), Evaluated::Boolean(b)) => {
+                                Ok(Evaluated::Boolean(a == b))
+                            }
+                            (BinOp::Ne(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a != b))
+                            }
+                            (BinOp::Gt(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a > b))
+                            }
+                            (BinOp::Ge(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a >= b))
+                            }
+                            (BinOp::Lt(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a < b))
+                            }
+                            (BinOp::Le(_), Evaluated::Integer(a), Evaluated::Integer(b)) => {
+                                Ok(Evaluated::Boolean(a <= b))
+                            }
+                            _ => Err("unexpected binary operator or operand in rendered cover"),
+                        }
+                    }
+                }
+            }
+            _ => Err("unexpected expression in rendered cover"),
+        }
+    }
+
+    fn generated(term: ClauseTerm) -> NativeTerm {
+        native_term(
+            &term,
+            &[
+                NativeBinding::parameter("left", "left_current"),
+                NativeBinding::parameter("right", "right_current"),
+            ],
+            &[],
+            &mut Vec::new(),
+            &mut None,
+        )
+        .expect("the operation is representable in i128")
+    }
+
+    fn binary(identity: &str) -> ClauseTerm {
+        ClauseTerm::Operation {
+            identity: identity.to_owned(),
+            arguments: vec![
+                ClauseTerm::Input(ClauseInput {
+                    side: ClauseInputSide::Parameter,
+                    name: "left".to_owned(),
+                    declaring_node_id: None,
+                    leaf: ClauseLeaf::Whole,
+                    boolean: false,
+                    lower: i128::from(i64::MIN),
+                    upper: i128::from(i64::MAX),
+                }),
+                ClauseTerm::Input(ClauseInput {
+                    side: ClauseInputSide::Parameter,
+                    name: "right".to_owned(),
+                    declaring_node_id: None,
+                    leaf: ClauseLeaf::Whole,
+                    boolean: false,
+                    lower: i128::from(i64::MIN),
+                    upper: i128::from(i64::MAX),
+                }),
+            ],
+            result_bound: None,
+        }
+    }
+
+    fn boundary_values() -> Vec<i64> {
+        (-4..=4)
+            .chain([i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX])
+            .collect()
+    }
+
+    fn rendered_native_precondition(
+        condition: &str,
+        adjust: impl FnOnce(&mut LoweredV2Clause),
+    ) -> String {
+        use crate::core::requirement::RequirementOccurrence;
+        use crate::kani::identity::V2ClauseObligationRecord;
+        use std::num::NonZeroU64;
+
+        let twin =
+            native_twin::Twin::with_bounded_amount_condition(condition).with_amount_maximum(100);
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let view = ClauseGraphView::new(&package);
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: V2ClauseObligationRecord {
+                occurrence: RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Precondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let mut lowered = lower(
+            &view,
+            &clause,
+            ObligationKind::Precondition,
+            &claim,
+            IntegerRoute::Native,
+            &crate::kani::tractability::TractabilityTable::empty(),
+        )
+        .expect("the native precondition lowers");
+        lowered
+            .select_native_integer(&package)
+            .expect("the checked expression has a native selection");
+        adjust(&mut lowered);
+
+        let ceilings = crate::kani::identity::ProofCeilings {
+            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+            wall_clock: std::time::Duration::from_secs(60),
+        };
+        let request = KaniObligationRequest {
+            ceilings,
+            items: &[],
+            subject_path: "crate::subject::check",
+            unwind: 3,
+        };
+        render_clause(&request, &lowered)
+            .expect("the clause renders")
+            .rust
+            .contents
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn precondition_cover_requires_bounded_arithmetic_to_complete() {
+        let addition = ClauseTerm::Operation {
+            identity: "filament.op.integer.add".to_owned(),
+            arguments: vec![
+                ClauseTerm::Input(ClauseInput {
+                    side: ClauseInputSide::Parameter,
+                    name: "amount".to_owned(),
+                    declaring_node_id: None,
+                    leaf: ClauseLeaf::Whole,
+                    boolean: false,
+                    lower: 0,
+                    upper: 100,
+                }),
+                ClauseTerm::Integer("1".to_owned()),
+            ],
+            result_bound: Some((0, 100)),
+        };
+        let mut arithmetic = Vec::new();
+        let mut overflow = None;
+        let NativeTerm::Integer { expression, .. } = native_term(
+            &addition,
+            &[NativeBinding::parameter("amount", "amount_current")],
+            &[],
+            &mut arithmetic,
+            &mut overflow,
+        )
+        .expect("bounded Add lowers to an i128 expression") else {
+            panic!("bounded Add lowers to an integer result");
+        };
+        assert!(expression.contains("amount_current") && expression.contains("1_i128"));
+        assert_eq!(arithmetic.len(), 1);
+        assert_eq!(arithmetic[0].semantic_domain, Some((0, 100)));
+        let prefix = append_arithmetic_probes(&mut Vec::new(), &arithmetic)
+            .expect("the bounded arithmetic probe renders");
+        assert!(prefix.contains("amount_current"));
+        assert!(prefix.contains(">= 0_i128"));
+        assert!(prefix.contains("<= 100_i128"));
+
+        // At amount 100 the wide predicate is true, while Add returns a value outside its
+        // declared result domain. A cover that tests only the wide predicate would be unsound.
+        let amount = 100_i128;
+        let wide_predicate = amount >= 100 && amount + 1 > 100;
+        let completed = (amount + 1) >= 0 && (amount + 1) <= 100;
+        assert!(wide_predicate);
+        assert!(!completed);
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn selected_multiply_uses_the_add_result_domain_intersection() {
+        let input = ClauseTerm::Input(ClauseInput {
+            side: ClauseInputSide::Parameter,
+            name: "amount".to_owned(),
+            declaring_node_id: None,
+            leaf: ClauseLeaf::Whole,
+            boolean: false,
+            lower: 0,
+            upper: 100,
+        });
+        let addition = ClauseTerm::Operation {
+            identity: "filament.op.integer.add".to_owned(),
+            arguments: vec![input, ClauseTerm::Integer("1".to_owned())],
+            result_bound: Some((0, 100)),
+        };
+        let multiply = ClauseTerm::Operation {
+            identity: "filament.op.integer.mul".to_owned(),
+            arguments: vec![addition, ClauseTerm::Integer("2".to_owned())],
+            result_bound: Some((0, 200)),
+        };
+        let mut arithmetic = Vec::new();
+        let NativeTerm::Integer {
+            expression,
+            lower,
+            upper,
+            ..
+        } = native_term(
+            &multiply,
+            &[NativeBinding::parameter("amount", "amount_current")],
+            &[],
+            &mut arithmetic,
+            &mut None,
+        )
+        .expect("the selected chain is representable")
+        else {
+            panic!("the selected multiply is integer-valued");
+        };
+        assert_eq!(
+            arithmetic[0].operand_bounds,
+            vec![(0, 100), (1, 1)],
+            "the Add retains its source operands"
+        );
+        assert_eq!(arithmetic[0].semantic_domain, Some((0, 100)));
+        assert_eq!(
+            arithmetic[1].operand_bounds,
+            vec![(1, 100), (2, 2)],
+            "Multiply consumes the intersection of Add capacity [1, 101] and result domain [0, 100]"
+        );
+        assert_eq!(arithmetic[1].semantic_domain, Some((0, 200)));
+        assert_eq!((lower, upper), (2, 200));
+        assert_eq!(
+            expression,
+            "((i128::from(amount_current) + 1_i128) * 2_i128)"
+        );
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn rendered_precondition_cover_requires_the_bounded_operation_to_complete() {
+        // The synthetic checked result domain narrows Add's capacity [1, 101] to [0, 100].
+        // At amount 100 the source predicate itself is true, but the checked Add is refused.
+        let source =
+            rendered_native_precondition("amount >= 100 and (amount + 1 > 100)", |lowered| {
+                let add = lowered
+                    .arithmetic
+                    .iter_mut()
+                    .find(|probe| probe.operation == "Add")
+                    .expect("the generated precondition has an Add probe");
+                add.semantic_domain = Some((0, 100));
+            });
+        assert!(!source.contains("let expected ="), "{source}");
+        let cover = rendered_cover_expression(&source);
+        assert_eq!(
+            evaluate_rendered(&cover, 100),
+            Ok(Evaluated::Boolean(false)),
+            "the complete rendered cover rejects the refused Add"
+        );
+
+        let omitted =
+            rendered_native_precondition("amount >= 100 and (amount + 1 > 100)", |lowered| {
+                lowered.arithmetic.clear()
+            });
+        let mutant_cover = rendered_cover_expression(&omitted);
+        assert_eq!(
+            evaluate_rendered(&mutant_cover, 100),
+            Ok(Evaluated::Boolean(true)),
+            "without the completion guard, the wide predicate is true"
+        );
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn rendered_cover_short_circuits_before_downstream_i128_overflow() {
+        let near_upper = i128::MAX - 100;
+        let source =
+            rendered_native_precondition("amount >= 100 and (amount + 1 > 100)", |lowered| {
+                let first_add = lowered
+                    .arithmetic
+                    .iter_mut()
+                    .find(|probe| probe.operation == "Add")
+                    .expect("the generated precondition has an Add probe");
+                first_add.semantic_domain = Some((0, 100));
+                let first_expected = first_add.expected.clone();
+                let downstream_expected = format!("({first_expected} + {near_upper}_i128)");
+                lowered.arithmetic.push(ArithmeticProbe {
+                    operation_identity: "filament.op.integer.add".to_owned(),
+                    operation: "Add",
+                    expected: downstream_expected.clone(),
+                    operand_bounds: vec![(1, 100), (near_upper, near_upper)],
+                    semantic_domain: Some((i128::MAX - 99, i128::MAX)),
+                    guard: "true".to_owned(),
+                });
+                lowered.native_expectation = Some(format!(
+                    "((i128::from(amount) == 100_i128) && ({downstream_expected} > 0_i128))"
+                ));
+            });
+        assert!(!source.contains("let expected ="), "{source}");
+        let cover = rendered_cover_expression(&source);
+        assert_eq!(
+            evaluate_rendered(&cover, 100),
+            Ok(Evaluated::Boolean(false)),
+            "the first Add's false completion guard prevents evaluating the downstream Add"
+        );
+
+        let unguarded =
+            rendered_native_precondition("amount >= 100 and (amount + 1 > 100)", |lowered| {
+                let first_add = lowered
+                    .arithmetic
+                    .iter_mut()
+                    .find(|probe| probe.operation == "Add")
+                    .expect("the generated precondition has an Add probe");
+                first_add.semantic_domain = Some((0, 100));
+                let first_expected = first_add.expected.clone();
+                let downstream_expected = format!("({first_expected} + {near_upper}_i128)");
+                lowered.arithmetic.clear();
+                lowered.native_expectation = Some(format!(
+                    "((i128::from(amount) == 100_i128) && ({downstream_expected} > 0_i128))"
+                ));
+            });
+        let unguarded_cover = rendered_cover_expression(&unguarded);
+        assert_eq!(
+            evaluate_rendered(&unguarded_cover, 100),
+            Err("addition overflowed i128"),
+            "the guard-omitted mutant exposes eager evaluation of the raw 101 intermediate"
+        );
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn generated_integer_operations_match_exact_on_small_and_boundary_values() {
+        let values = boundary_values();
+        let operations = [
+            ("filament.op.integer.add", "+"),
+            ("filament.op.integer.sub", "-"),
+            ("filament.op.integer.mul", "*"),
+        ];
+        for (identity, operator) in operations {
+            let NativeTerm::Integer { expression, .. } = generated(binary(identity)) else {
+                panic!("{identity} lowers to an integer expression");
+            };
+            assert_eq!(
+                expression,
+                format!("(i128::from(left_current) {operator} i128::from(right_current))"),
+                "a wrong translation of {identity} fails this generated-expression control"
+            );
+            for left in &values {
+                for right in &values {
+                    let left_exact = Integer::from(*left);
+                    let right_exact = Integer::from(*right);
+                    let expected = match identity {
+                        "filament.op.integer.add" => left_exact.add(&right_exact),
+                        "filament.op.integer.sub" => left_exact.sub(&right_exact),
+                        "filament.op.integer.mul" => left_exact.mul(&right_exact),
+                        _ => unreachable!(),
+                    };
+                    let machine = match identity {
+                        "filament.op.integer.add" => i128::from(*left) + i128::from(*right),
+                        "filament.op.integer.sub" => i128::from(*left) - i128::from(*right),
+                        "filament.op.integer.mul" => i128::from(*left) * i128::from(*right),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(
+                        expected.to_string(),
+                        machine.to_string(),
+                        "{identity} {left} {right}"
+                    );
+                }
+            }
+        }
+
+        for (identity, operator, predicate) in [
+            ("filament.op.integer.lt", "<", 0),
+            ("filament.op.integer.le", "<=", 1),
+            ("filament.op.integer.gt", ">", 2),
+            ("filament.op.integer.ge", ">=", 3),
+            ("filament.op.integer.eq", "==", 4),
+            ("filament.op.integer.ne", "!=", 5),
+        ] {
+            let term = binary(identity);
+            let NativeTerm::Boolean(expression) = generated(term) else {
+                panic!("{identity} lowers to a Boolean expression");
+            };
+            assert_eq!(
+                expression,
+                format!("(i128::from(left_current) {operator} i128::from(right_current))"),
+                "a wrong comparison translation of {identity} fails this generated-expression control"
+            );
+            for left in &values {
+                for right in &values {
+                    let left_exact = Integer::from(*left);
+                    let right_exact = Integer::from(*right);
+                    let order = left_exact.cmp(&right_exact);
+                    let exact = match predicate {
+                        0 => order.is_lt(),
+                        1 => !order.is_gt(),
+                        2 => order.is_gt(),
+                        3 => !order.is_lt(),
+                        4 => order.is_eq(),
+                        5 => !order.is_eq(),
+                        _ => unreachable!(),
+                    };
+                    let machine = match predicate {
+                        0 => left < right,
+                        1 => left <= right,
+                        2 => left > right,
+                        3 => left >= right,
+                        4 => left == right,
+                        5 => left != right,
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(exact, machine, "{identity} {left} {right}");
+                }
+            }
+        }
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn generated_negation_and_boolean_operations_match_exact_boundary_cases() {
+        let negated = ClauseTerm::Operation {
+            identity: "filament.op.integer.negate".to_owned(),
+            arguments: vec![ClauseTerm::Input(ClauseInput {
+                side: ClauseInputSide::Parameter,
+                name: "left".to_owned(),
+                declaring_node_id: None,
+                leaf: ClauseLeaf::Whole,
+                boolean: false,
+                lower: i128::from(i64::MIN),
+                upper: i128::from(i64::MAX),
+            })],
+            result_bound: None,
+        };
+        let NativeTerm::Integer { expression, .. } = generated(negated) else {
+            panic!("negation lowers to an integer expression");
+        };
+        assert_eq!(
+            expression, "(-i128::from(left_current))",
+            "a wrong translation of negate fails this generated-expression control"
+        );
+        for value in boundary_values() {
+            let exact = Integer::from(value).neg();
+            let machine = -i128::from(value);
+            assert_eq!(exact.to_string(), machine.to_string(), "negate {value}");
+        }
+
+        for (identity, expected_expression) in [
+            ("filament.op.boolean.and", "(left_current && right_current)"),
+            ("filament.op.boolean.or", "(left_current || right_current)"),
+            (
+                "filament.op.boolean.implies",
+                "(!left_current || right_current)",
+            ),
+        ] {
+            let boolean = |name: &str| {
+                ClauseTerm::Input(ClauseInput {
+                    side: ClauseInputSide::Parameter,
+                    name: name.to_owned(),
+                    declaring_node_id: None,
+                    leaf: ClauseLeaf::Whole,
+                    boolean: true,
+                    lower: 0,
+                    upper: 1,
+                })
+            };
+            let term = ClauseTerm::Operation {
+                identity: identity.to_owned(),
+                arguments: vec![boolean("left"), boolean("right")],
+                result_bound: None,
+            };
+            let NativeTerm::Boolean(expression) = generated(term) else {
+                panic!("{identity} lowers to a Boolean expression");
+            };
+            assert_eq!(
+                expression, expected_expression,
+                "a wrong Boolean translation of {identity} fails this generated-expression control"
+            );
+            for left in [false, true] {
+                for right in [false, true] {
+                    let machine = match identity {
+                        "filament.op.boolean.and" => left && right,
+                        "filament.op.boolean.or" => left || right,
+                        _ => !left || right,
+                    };
+                    let connective = match identity {
+                        "filament.op.boolean.and" => {
+                            filament_exact::BooleanConnective::And(left, right)
+                        }
+                        "filament.op.boolean.or" => {
+                            filament_exact::BooleanConnective::Or(left, right)
+                        }
+                        _ => filament_exact::BooleanConnective::Implies(left, right),
+                    };
+                    let mut meter =
+                        filament_exact::Meter::new(crate::kani::abi::SCALAR_HARNESS_LIMITS);
+                    let exact = filament_exact::evaluate_boolean(connective, &mut meter);
+                    assert_eq!(
+                        exact,
+                        filament_exact::Outcome::Completed(machine),
+                        "{identity} {left} {right}"
+                    );
+                }
+            }
+        }
+
+        let not_input = ClauseTerm::Input(ClauseInput {
+            side: ClauseInputSide::Parameter,
+            name: "left".to_owned(),
+            declaring_node_id: None,
+            leaf: ClauseLeaf::Whole,
+            boolean: true,
+            lower: 0,
+            upper: 1,
+        });
+        let not_term = ClauseTerm::Operation {
+            identity: "filament.op.boolean.not".to_owned(),
+            arguments: vec![not_input],
+            result_bound: None,
+        };
+        let NativeTerm::Boolean(expression) = generated(not_term) else {
+            panic!("Boolean not lowers to a Boolean expression");
+        };
+        assert_eq!(
+            expression, "(!left_current)",
+            "a wrong Boolean-not translation fails this generated-expression control"
+        );
+        for value in [false, true] {
+            let mut meter = filament_exact::Meter::new(crate::kani::abi::SCALAR_HARNESS_LIMITS);
+            let exact = filament_exact::evaluate_boolean(
+                filament_exact::BooleanConnective::Not(value),
+                &mut meter,
+            );
+            assert_eq!(
+                exact,
+                filament_exact::Outcome::Completed(!value),
+                "Boolean not {value}"
+            );
         }
     }
 }
@@ -3325,15 +4319,8 @@ mod postcondition_signature_tests {
 
 #[cfg(test)]
 mod native_probe_tests {
-    use super::{
-        bind_native_arithmetic_probes, escape_message_label, native_term, ArithmeticProbe,
-        NativeBinding, NativeTerm,
-    };
+    use super::{escape_message_label, native_term, NativeBinding, NativeTerm};
     use crate::core::ir::clause::ClauseTerm;
-    use crate::core::native_integer::{
-        NativeIntegerIntervalDecision as Interval, NativeIntegerOperationDecision as Decision,
-        NativeIntegerSelection,
-    };
     use ix_trace_rs::trace;
 
     /// The independent native expectation sees a checked literal narrow only as its integer, and
@@ -3352,6 +4339,7 @@ mod native_probe_tests {
                 &[NativeBinding::parameter("amount", "amount_current")],
                 &[],
                 &mut Vec::new(),
+                &mut None,
             )
         };
         for (value, expected) in [("0", 0_i128), ("1000", 1000)] {
@@ -3376,6 +4364,7 @@ mod native_probe_tests {
                 &[NativeBinding::parameter("amount", "amount_current")],
                 &[],
                 &mut Vec::new(),
+                &mut None,
             )
         };
         for (value, lower, upper) in [
@@ -3404,66 +4393,6 @@ mod native_probe_tests {
         assert_eq!(label, "p%257B%7B%22q%22%7D%5C%0A%0D");
         assert_ne!(escape_message_label("%7B"), escape_message_label("{"));
         assert!(!label.contains(['"', '\\', '{', '}', '\n', '\r']));
-    }
-
-    #[trace("FR-015-AC-125", "TC-025")]
-    #[test]
-    fn bounded_add_feeding_multiply_uses_the_typed_completed_interval() {
-        let node_id: filament_contract_model::CheckedNodeId =
-            serde_json::from_value(serde_json::json!({
-                "package": "kani-clause-v2-test",
-                "path": ["bounded-add"],
-                "ordinal": 0,
-            }))
-            .expect("checked clause key");
-        let interval = |lower: i128, upper: i128| Interval {
-            lower: lower.to_string(),
-            upper: upper.to_string(),
-        };
-        let mut selection = NativeIntegerSelection::new();
-        selection.operations = vec![
-            Decision {
-                node_id: node_id.clone(),
-                step: 0,
-                operation_identity: "filament.op.integer.add".to_owned(),
-                operands: vec![interval(0, 1000), interval(1, 1)],
-                capacity: Some(interval(1, 1001)),
-                semantic_domain: Some(interval(0, 1000)),
-                division_profile: None,
-            },
-            Decision {
-                node_id,
-                step: 1,
-                operation_identity: "filament.op.integer.mul".to_owned(),
-                operands: vec![interval(1, 1000), interval(2, 2)],
-                capacity: Some(interval(2, 2000)),
-                semantic_domain: None,
-                division_profile: None,
-            },
-        ];
-        let mut probes = vec![
-            ArithmeticProbe {
-                operation_identity: "filament.op.integer.add".to_owned(),
-                operation: "Add",
-                operands: vec!["amount".to_owned(), "1".to_owned()],
-                expected: "amount + 1".to_owned(),
-                operand_bounds: vec![(0, 1000), (1, 1)],
-                semantic_domain: None,
-                guard: "true".to_owned(),
-            },
-            ArithmeticProbe {
-                operation_identity: "filament.op.integer.mul".to_owned(),
-                operation: "Multiply",
-                operands: vec!["amount + 1".to_owned(), "2".to_owned()],
-                expected: "(amount + 1) * 2".to_owned(),
-                operand_bounds: vec![(1, 1001), (2, 2)],
-                semantic_domain: None,
-                guard: "true".to_owned(),
-            },
-        ];
-        bind_native_arithmetic_probes(&mut probes, &selection).expect("admitted typed plan");
-        assert_eq!(probes[0].semantic_domain, Some((0, 1000)));
-        assert_eq!(probes[1].operand_bounds, [(1, 1000), (2, 2)]);
     }
 }
 
@@ -3592,6 +4521,7 @@ mod control_expectation_tests {
             &[NativeBinding::parameter("kind", "parameter_kind_current")],
             &[],
             &mut Vec::new(),
+            &mut None,
         )
         .expect("the case has an expectation");
         let NativeTerm::Integer { expression, .. } = value else {
@@ -3630,6 +4560,7 @@ mod control_expectation_tests {
             &[NativeBinding::parameter("amount", "amount_current")],
             &[],
             &mut arithmetic,
+            &mut None,
         )
         .expect("the nested let has an expectation");
         let NativeTerm::Integer { expression, .. } = value else {
@@ -3667,6 +4598,7 @@ mod control_expectation_tests {
             &[NativeBinding::parameter("amount", "amount_current")],
             &[],
             &mut arithmetic,
+            &mut None,
         )
         .expect("the if has an expectation");
         let [then, other] = arithmetic.as_slice() else {

@@ -295,6 +295,26 @@ pub(crate) struct ScratchCrate {
 }
 
 impl ScratchCrate {
+    /// An Exact-free scratch crate for generated machine-integer harnesses whose source has no
+    /// runtime or semantic-value imports. Keeping the dependency closure empty is part of the
+    /// native Kani control.
+    pub(crate) fn new_native(label: &str, lib: &str) -> Self {
+        let directory = TemporaryDirectory::new(label);
+        let package = format!("ir1669-native-controls-{label}");
+        let manifest = format!(
+            "[package]\nname = \"{package}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\n[workspace]\n"
+        );
+        write_manifest(&directory.path, &manifest);
+        fs::write(
+            directory.path.join("build.rs"),
+            "fn main() { println!(\"cargo:rustc-check-cfg=cfg(kani)\"); }\n",
+        )
+        .expect("write the native scratch build script");
+        fs::write(directory.path.join("src/lib.rs"), lib).expect("write the native scratch source");
+        resolve_seeded_lock(&directory.path);
+        Self { directory }
+    }
+
     pub(crate) fn new(label: &str, lib: &str, owner: Option<&OwnerMutation>) -> Self {
         let directory = TemporaryDirectory::new(label);
         let mut patch = String::new();
@@ -1410,7 +1430,21 @@ fn run_result_domain(label: &str, produced: i64) -> InstalledRun {
         harness.rust.contents,
         result_subject_module(produced)
     );
-    let scratch = ScratchCrate::new(label, &lib, None);
+    let scratch = ScratchCrate::new_native(label, &lib);
+    run_installed(&scratch, &harness)
+}
+
+fn run_result_predicate(label: &str, condition: &str, produced: i64) -> InstalledRun {
+    let harness = fixture_of(
+        Twin::with_bounded_result_postcondition_condition(condition),
+        "DepositResult",
+    );
+    let lib = format!(
+        "{}{}",
+        harness.rust.contents,
+        result_subject_module(produced)
+    );
+    let scratch = ScratchCrate::new_native(label, &lib);
     run_installed(&scratch, &harness)
 }
 
@@ -1452,6 +1486,29 @@ fn tc_036_real_kani_runner_falsifies_an_out_of_domain_produced_result() {
         .filter(|check| format!("{:?}", check.status) == "Failure")
         .count();
     assert_eq!(failed, 1, "only the domain assertion fails");
+}
+
+/// A returned value can satisfy its produced domain while falsifying the separately evaluated
+/// result predicate; binding the subject result must not conflate the two checks.
+#[trace("FR-025-AC-11", "FR-025-AC-12", "FR-025-AC-13", "TC-036")]
+#[test]
+#[ignore = "kani lane: focused native result-predicate control"]
+fn tc_036_real_kani_runner_falsifies_an_in_domain_result_predicate() {
+    let run = run_result_predicate("ir948-result-predicate", "result >= 1", 0);
+    let KaniRunOutcome::Falsified { counterexample } = &run.evidence.outcome else {
+        panic!(
+            "expected predicate Falsified, got {:?}",
+            run.evidence.outcome
+        );
+    };
+    assert!(
+        counterexample.contains("the produced V2 result agrees with the machine-integer clause"),
+        "the predicate assertion fails for in-domain zero:\n{counterexample}"
+    );
+    assert!(
+        !counterexample.contains("the produced V2 result lies in its admitted domain"),
+        "the produced-result domain remains satisfied:\n{counterexample}"
+    );
 }
 
 /// The FSL precondition `other > 1000` over the `Int[0, 1000]` parameter `other` cannot hold on

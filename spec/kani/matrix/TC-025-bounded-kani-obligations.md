@@ -455,10 +455,16 @@ unsatisfiable requires as `cover_unsatisfied`.
    finds the allowed run inside its frame (FR-015-AC-30 to FR-015-AC-32). The default suite builds that
    replay's request and envelope through `fsl_replay::call_site` and settles a forbidden and a
    granted write without Kani, and refuses an operation with no frame, declared or not (FR-015-AC-33 to FR-015-AC-36).
-9. Generate the scalar harness of each integer operation (add, subtract, multiply, negate). Each
-   asserts the oracle's outcome against the operation evaluated natively in `i128`, with a `Completed`
-   arm, a `Refused` arm and a failing catch-all. The installed backend verifies the healthy `x + 1`
-   harness and falsifies it with the oracle's `Add` replaced by `Subtract` (FR-015-AC-37).
+9. Historical scalar controls above remain for the scalar family. For the bounded V2 clause family,
+   generate an Exact-free harness for bounded integer addition, subtraction, multiplication,
+   negation, comparisons and Boolean results. The harness uses `i64` inputs with `i128`
+   intermediates; before emission, the generator derives each intermediate interval and returns a
+   typed refusal if any interval may exceed `i128`. Division remains on its existing route. The
+   generated IR-948 control verifies the healthy withdrawal, falsifies the under-debit subject and
+   provides native playback. Generated-expression controls discriminate each operation from a
+   wrong translation, while separate tests compare with Exact exhaustively over a small range and
+   at boundary values. This finite differential does not establish universal agreement; IR-1696
+   owns that proof (FR-038-AC-4, FR-015-AC-40).
 
 ## V2 clause claims and the V2 census
 
@@ -483,7 +489,7 @@ referenced operators and an inline Boolean literal. Other V2 controls retain the
     referenced nodes' body roots under FSpec FR-322's flat body grammar, rather than
     nested in the clause's condition argument. Then generate the
     arithmetic postcondition `amount < 1000` implies `amount + 1 <= 1000`, check the
-    native `i128` assertion of each arithmetic subterm. Admit FSL's checked
+    generated machine expectation for each arithmetic subterm. Admit FSL's checked
     `numeric.narrow` wrapper around literal `1` through FR-014-AC-54, without
     treating it as an arbitrary conversion or adding an admission charge.
 
