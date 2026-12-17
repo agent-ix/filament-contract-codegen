@@ -9537,7 +9537,7 @@ mod invariant_preservation {
         },
         CheckedInvariantInputs, CheckedInvariantOperationLink, CheckedRuleHarness,
         CheckedRuleInputs, CheckedRuleKind, KaniInconclusiveReason, OwnedRuleFunctionLink,
-        SelectedCheckedRule, WitnessDecodeLimits,
+        SelectedCheckedRule, TypedValueView, WitnessDecodeLimits,
     };
 
     struct Fixture {
@@ -9705,6 +9705,23 @@ abstraction Bindings using links {{
             links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
             constraint: Option<(CheckedNodeId, CheckedOccurrence)>,
         ) -> KaniObligationOutcome {
+            self.generate_with_views_and_constraint(links, &[], constraint)
+        }
+
+        fn generate_with_views(
+            &self,
+            links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
+            typed_values: &[TypedValueView],
+        ) -> KaniObligationOutcome {
+            self.generate_with_views_and_constraint(links, typed_values, None)
+        }
+
+        fn generate_with_views_and_constraint(
+            &self,
+            links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
+            typed_values: &[TypedValueView],
+            constraint: Option<(CheckedNodeId, CheckedOccurrence)>,
+        ) -> KaniObligationOutcome {
             let operations = links
                 .iter()
                 .map(|(frame, link)| CheckedInvariantOperationLink {
@@ -9717,7 +9734,7 @@ abstraction Bindings using links {{
                 occurrence: &self.claim.record.occurrence,
                 name: "NonNegative",
                 kind: CheckedRuleKind::Invariant,
-                typed_values: &[],
+                typed_values,
             };
             let constraint = constraint.as_ref().map(|(node, occurrence)| {
                 filament_contract_codegen::kani::generate::checked_rule::CheckedStateConstraint {
@@ -9808,9 +9825,9 @@ abstraction Bindings using links {{
         }
     }
 
-    #[trace("FR-015-AC-181")]
-    #[test]
-    fn checked_invariant_preserves_direct_enum_fields_and_parameters() {
+    fn enum_preservation_fixture(
+        condition: &str,
+    ) -> (Fixture, Vec<TypedValueView>, [CheckedNodeId; 2]) {
         use filament_contract_codegen::{InvariantSide, TypedValueSlot, V2ClauseRead};
 
         let user = super::super::scratch_crate::TemporaryDirectory::new("ir1677-enum-preservation");
@@ -9831,7 +9848,7 @@ impl Account {
 "#,
         )
         .unwrap();
-        let twin = Twin::with_enum_preservation_contract();
+        let twin = Twin::with_enum_preservation_contract(condition);
         let (package, invariant) = twin.emitted_package("NonNegative");
         let mut claim = crate::common::v2_claim::claim_for(&package, &invariant);
         let links = ["DepositContract", "TransferContract"].map(|clause| {
@@ -9851,12 +9868,6 @@ abstraction Bindings using links {
             );
             (Fixture::frame(&package, &link), link)
         });
-        let operations = links
-            .each_ref()
-            .map(|(frame, link)| CheckedInvariantOperationLink {
-                operation: frame,
-                link: link.as_link(),
-            });
         let anchors = links.each_ref().map(|(_, link)| {
             let owner_anchor = link
                 .bound
@@ -9915,30 +9926,26 @@ abstraction Bindings using links {
             name: "amount".to_owned(),
         };
         views.push(parameter);
-        let generate = |typed_values| {
-            let rule = SelectedCheckedRule {
-                package: &package,
-                occurrence: &claim.record.occurrence,
-                name: "NonNegative",
-                kind: CheckedRuleKind::Invariant,
-                typed_values,
-            };
-            negotiate_kani_obligations(
-                crate::generation_context::generation_context!(),
-                &KaniObligationRequest {
-                    ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    items: &[rule.with_inputs(CheckedRuleInputs::Invariant(
-                        CheckedInvariantInputs {
-                            claim: &claim,
-                            operations: &operations,
-                            dependencies: None,
-                        },
-                    ))],
-                    unwind: 4,
-                },
-            )
-            .unwrap()
-        };
+        (
+            Fixture {
+                user,
+                package,
+                claim,
+                links,
+            },
+            views,
+            anchors,
+        )
+    }
+
+    #[trace("FR-015-AC-181")]
+    #[test]
+    fn checked_invariant_preserves_direct_enum_fields_and_parameters() {
+        use filament_contract_codegen::{InvariantSide, TypedValueSlot};
+
+        let (fixture, views, anchors) = enum_preservation_fixture("self.audit = self.audit");
+        let generate =
+            |typed_values| fixture.generate_with_views(&fixture.links.each_ref(), typed_values);
         let generated = generate(&views);
         let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
         else {
@@ -10003,6 +10010,94 @@ abstraction Bindings using links {
                 }
             }
         ));
+    }
+
+    #[trace("FR-015-AC-181")]
+    #[test]
+    #[ignore = "kani lane: run through ix-build with installed Kani"]
+    fn invariant_enum_mutation_preserves_the_selected_operation_and_replays_members() {
+        use filament_contract_codegen::{
+            kani::run::user_source::prepare_kani_invariant_playback_with_typed_values,
+            TypedValueKind, TypedValueSlot,
+        };
+        let (fixture, views, anchors) =
+            enum_preservation_fixture("self.audit = Bank::audit_range::Clear");
+        let generated = fixture.generate_with_views(&fixture.links.each_ref(), &views);
+        let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
+        else {
+            panic!("the enum invariant lowers: {:?}", generated.records());
+        };
+        assert_eq!(harnesses.len(), 2);
+        let evidence = fixture.run(&generated);
+        assert_eq!(
+            evidence.operations[0].proof.execution.outcome,
+            KaniRunOutcome::Verified
+        );
+        assert!(
+            matches!(evidence.outcome, KaniRunOutcome::Falsified { .. }),
+            "{evidence:?}"
+        );
+        assert_eq!(evidence.operation.as_ref().unwrap().name, "transfer");
+        let selected = views
+            .iter()
+            .filter_map(|view| {
+                let operation = match &view.selection.slot {
+                    TypedValueSlot::InvariantField { operation, .. }
+                    | TypedValueSlot::Parameter { operation, .. } => operation,
+                    _ => return None,
+                };
+                let TypedValueKind::Enum(domain) = &view.kind else {
+                    return None;
+                };
+                (operation == &anchors[1]).then(|| {
+                    filament_codegen_core::core::typed_value::admit_typed_value(
+                        &views,
+                        &fixture.package,
+                        &fixture.claim.record.occurrence,
+                        &view.selection.slot,
+                        &CheckedMemberType::Variant(domain.declaration.clone()),
+                    )
+                    .unwrap()
+                    .identity()
+                })
+            })
+            .collect::<Vec<_>>();
+        let limits = WitnessDecodeLimits {
+            bytes: 8192,
+            values: 16,
+        };
+        let prepare = |selection| {
+            prepare_kani_invariant_playback_with_typed_values(
+                &generated,
+                0,
+                &fixture.claim.obligation,
+                &evidence,
+                limits,
+                selection,
+            )
+        };
+        assert!(matches!(
+            prepare(&[]),
+            Err(KaniInvariantReplayError::TypedValueIdentityMismatch)
+        ));
+        let prepared =
+            prepare(&selected).expect("the falsifying enum operation can be replayed natively");
+        assert_eq!(prepared.operation.name, "transfer");
+        let [_, audit, amount] = prepared.inputs.as_slice() else {
+            panic!("draw order: {:?}", prepared.inputs)
+        };
+        assert_eq!(audit.name, "audit");
+        assert!(audit.receiver);
+        assert!(
+            matches!(&audit.value, KaniPreservationInputValue::Enum { member, rust_variant, .. }
+            if member == "Clear" && rust_variant == "Empty")
+        );
+        assert_eq!(amount.name, "amount");
+        assert!(!amount.receiver);
+        assert!(
+            matches!(&amount.value, KaniPreservationInputValue::Enum { member, rust_variant, .. }
+            if member == "Flagged" && rust_variant == "Tripped")
+        );
     }
 
     #[trace("FR-015-AC-176")]
