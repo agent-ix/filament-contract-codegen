@@ -46,13 +46,22 @@ pub(super) trait MemoryScopeControl: Debug + Send + Sync {
         &self,
         scope: &MemoryScope,
         sample_during_teardown: &mut dyn FnMut(),
-    ) -> io::Result<bool>;
+    ) -> MemoryScopeSettlement;
     fn cleanup_scope(&self, scope: &MemoryScope) -> io::Result<()>;
     fn cleanup_unconfirmed(&self, unit: &str) -> io::Result<()>;
 }
 
 #[derive(Debug)]
 pub(super) struct SystemMemoryScopeControl;
+
+/// Independent OOM evidence and terminal-scope cleanup status for a signaled launch.
+#[derive(Debug)]
+pub(super) struct MemoryScopeSettlement {
+    /// Whether host evidence establishes memory exhaustion.
+    pub memory_exceeded: io::Result<bool>,
+    /// Cleanup uncertainty retained alongside the evidence result.
+    pub cleanup_error: Option<io::Error>,
+}
 
 impl MemoryScopeControl for SystemMemoryScopeControl {
     fn require_support(
@@ -81,7 +90,7 @@ impl MemoryScopeControl for SystemMemoryScopeControl {
         &self,
         scope: &MemoryScope,
         sample_during_teardown: &mut dyn FnMut(),
-    ) -> io::Result<bool> {
+    ) -> MemoryScopeSettlement {
         memory_scope_oom_killed(scope, sample_during_teardown)
     }
 
@@ -484,7 +493,7 @@ fn cgroup_counter(path: &Path, counter: &str) -> io::Result<u64> {
 pub(super) fn memory_scope_oom_killed(
     scope: &MemoryScope,
     mut sample_during_teardown: impl FnMut(),
-) -> io::Result<bool> {
+) -> MemoryScopeSettlement {
     memory_scope_oom_killed_with(
         scope,
         &mut sample_during_teardown,
@@ -498,24 +507,33 @@ fn memory_scope_oom_killed_with(
     sample_during_teardown: &mut dyn FnMut(),
     mut teardown: impl FnMut(&mut dyn FnMut()) -> io::Result<()>,
     terminal_result: impl FnOnce() -> io::Result<String>,
-) -> io::Result<bool> {
-    teardown(sample_during_teardown)?;
+) -> MemoryScopeSettlement {
+    let cleanup_error = teardown(sample_during_teardown).err();
     // The cgroup may disappear at teardown; only evidence sampled while it existed is retained.
     let current_oom_kills = scope.observed_oom_kills.load(Ordering::Relaxed);
     let result = terminal_result();
-    if result.as_ref().is_ok_and(|result| result == "oom-kill") || current_oom_kills > 0 {
-        return Ok(true);
-    }
-    match result {
-        Ok(result) if result == "success" || result == "signal" => Err(io::Error::other(format!(
-            "signal termination lacked authoritative memory exhaustion evidence (Result={result})"
-        ))),
-        Ok(result) => Err(io::Error::other(format!(
-            "host returned unsupported terminal memory-scope result {result:?}"
-        ))),
-        Err(error) => Err(io::Error::other(format!(
-            "terminal memory-scope result was unavailable and no OOM counter was observed: {error}"
-        ))),
+    let memory_exceeded = if result.as_ref().is_ok_and(|result| result == "oom-kill")
+        || current_oom_kills > 0
+    {
+        Ok(true)
+    } else {
+        match result {
+            Ok(result) if result == "success" || result == "signal" => {
+                Err(io::Error::other(format!(
+                    "signal termination lacked authoritative memory exhaustion evidence (Result={result})"
+                )))
+            }
+            Ok(result) => Err(io::Error::other(format!(
+                "host returned unsupported terminal memory-scope result {result:?}"
+            ))),
+            Err(error) => Err(io::Error::other(format!(
+                "terminal memory-scope result was unavailable and no OOM counter was observed: {error}"
+            ))),
+        }
+    };
+    MemoryScopeSettlement {
+        memory_exceeded,
+        cleanup_error,
     }
 }
 
@@ -904,13 +922,14 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(0)),
         };
-        assert!(memory_scope_oom_killed_with(
+        let settlement = memory_scope_oom_killed_with(
             &scope,
             &mut || {},
             |_| Ok(()),
             || Ok("oom-kill".to_owned()),
-        )
-        .unwrap());
+        );
+        assert!(settlement.memory_exceeded.unwrap());
+        assert!(settlement.cleanup_error.is_none());
     }
 
     #[test]
@@ -920,13 +939,18 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(1)),
         };
-        assert!(memory_scope_oom_killed_with(
+        let settlement = memory_scope_oom_killed_with(
             &scope,
             &mut || {},
-            |_| Ok(()),
+            |_| Err(io::Error::other("scope teardown unavailable")),
             || Err(io::Error::other("systemd Result unavailable")),
-        )
-        .unwrap());
+        );
+        assert!(settlement.memory_exceeded.unwrap());
+        assert!(settlement
+            .cleanup_error
+            .unwrap()
+            .to_string()
+            .contains("scope teardown unavailable"));
     }
 
     #[test]
@@ -936,14 +960,15 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(0)),
         };
-        let error = memory_scope_oom_killed_with(
+        let settlement = memory_scope_oom_killed_with(
             &scope,
             &mut || {},
             |_| Ok(()),
             || Err(io::Error::other("systemd Result unavailable")),
-        )
-        .unwrap_err();
+        );
+        let error = settlement.memory_exceeded.unwrap_err();
         assert!(error.to_string().contains("systemd Result unavailable"));
+        assert!(settlement.cleanup_error.is_none());
     }
 
     #[test]

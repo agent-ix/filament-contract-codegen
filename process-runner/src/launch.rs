@@ -678,6 +678,7 @@ fn run_monitored_with(
     let WaitResult {
         conclusion: exited,
         memory_peak_bytes,
+        memory_cleanup_error,
     } = exited;
     let mut memory_stop = match &exited {
         WaitConclusion::MemoryLimitExceeded { resident_bytes } => Some(MemoryStop::Exceeded {
@@ -691,6 +692,14 @@ fn run_monitored_with(
         }
     };
     let mut memory_enforcement_error = None;
+    let scope_teardown_error = match (memory_cleanup_error, scope_teardown_error) {
+        (Some(memory_error), Some(final_error)) => Some(format!(
+            "{memory_error}; final scope cleanup also failed: {final_error}"
+        )),
+        (Some(error), None) => Some(error),
+        (None, Some(error)) => Some(error.to_string()),
+        (None, None) => None,
+    };
     if let Some(error) = scope_teardown_error {
         memory_stop = match memory_stop {
             Some(MemoryStop::Exceeded { resident_bytes }) => {
@@ -857,6 +866,7 @@ enum WaitConclusion {
 struct WaitResult {
     conclusion: WaitConclusion,
     memory_peak_bytes: Option<u64>,
+    memory_cleanup_error: Option<String>,
 }
 
 /// Polls the unreaped launcher until it exits, the deadline passes, a capture fails or the
@@ -893,6 +903,7 @@ fn wait_until(
             return Ok(WaitResult {
                 conclusion: WaitConclusion::TimedOut,
                 memory_peak_bytes,
+                memory_cleanup_error: None,
             });
         }
         if let Some(source) = observed_cancellation(cancel) {
@@ -905,6 +916,7 @@ fn wait_until(
             return Ok(WaitResult {
                 conclusion: WaitConclusion::Cancelled { source },
                 memory_peak_bytes,
+                memory_cleanup_error: None,
             });
         }
         match waitid(
@@ -918,6 +930,7 @@ fn wait_until(
                     memory_source,
                     &mut memory_peak_bytes,
                 );
+                let mut memory_cleanup_error = None;
                 if let Some(scope) = memory_scope.filter(|_| !status.exited()) {
                     scope.observe_oom_kill_count();
                     let mut sample = || {
@@ -929,13 +942,16 @@ fn wait_until(
                             &mut memory_peak_bytes,
                         );
                     };
-                    match memory_control.settle(scope, &mut sample) {
+                    let settlement = memory_control.settle(scope, &mut sample);
+                    memory_cleanup_error = settlement.cleanup_error.map(|error| error.to_string());
+                    match settlement.memory_exceeded {
                         Ok(true) => {
                             return Ok(WaitResult {
                                 conclusion: WaitConclusion::MemoryLimitExceeded {
                                     resident_bytes: memory_peak_bytes.unwrap_or_default(),
                                 },
                                 memory_peak_bytes,
+                                memory_cleanup_error,
                             });
                         }
                         Ok(false) => {}
@@ -945,6 +961,7 @@ fn wait_until(
                                     detail: error.to_string(),
                                 },
                                 memory_peak_bytes,
+                                memory_cleanup_error,
                             });
                         }
                     }
@@ -956,12 +973,14 @@ fn wait_until(
                                 detail: "signal termination lacked authoritative memory exhaustion evidence".to_owned(),
                             },
                             memory_peak_bytes,
+                            memory_cleanup_error,
                         });
                     }
                 }
                 return Ok(WaitResult {
                     conclusion: WaitConclusion::Completed,
                     memory_peak_bytes,
+                    memory_cleanup_error: None,
                 });
             }
             Ok(None) => {
@@ -2191,6 +2210,7 @@ mod tests {
     #[derive(Debug)]
     struct DeterministicMemoryScope {
         result: Result<bool, &'static str>,
+        cleanup_error: Option<&'static str>,
         applied_limit: std::sync::atomic::AtomicU64,
         launch_arguments: Mutex<Vec<String>>,
     }
@@ -2254,9 +2274,12 @@ mod tests {
             &self,
             _scope: &crate::memory::MemoryScope,
             sample_during_teardown: &mut dyn FnMut(),
-        ) -> io::Result<bool> {
+        ) -> crate::memory::MemoryScopeSettlement {
             sample_during_teardown();
-            self.result.map_err(io::Error::other)
+            crate::memory::MemoryScopeSettlement {
+                memory_exceeded: self.result.map_err(io::Error::other),
+                cleanup_error: self.cleanup_error.map(io::Error::other),
+            }
         }
 
         fn cleanup_scope(&self, _scope: &crate::memory::MemoryScope) -> io::Result<()> {
@@ -2271,9 +2294,17 @@ mod tests {
     fn owners_with_deterministic_memory_scope(
         result: Result<bool, &'static str>,
     ) -> (Arc<LaunchOwners>, Arc<DeterministicMemoryScope>) {
+        owners_with_deterministic_memory_scope_and_cleanup(result, None)
+    }
+
+    fn owners_with_deterministic_memory_scope_and_cleanup(
+        result: Result<bool, &'static str>,
+        cleanup_error: Option<&'static str>,
+    ) -> (Arc<LaunchOwners>, Arc<DeterministicMemoryScope>) {
         let real = LaunchOwners::real();
         let control = Arc::new(DeterministicMemoryScope {
             result,
+            cleanup_error,
             applied_limit: std::sync::atomic::AtomicU64::new(0),
             launch_arguments: Mutex::new(Vec::new()),
         });
@@ -2448,6 +2479,38 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn public_launch_retains_oom_evidence_when_scope_cleanup_fails() {
+        let detail = "terminal scope cleanup could not be confirmed";
+        let (owners, _) =
+            owners_with_deterministic_memory_scope_and_cleanup(Ok(true), Some(detail));
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -KILL $$"]);
+        let launch = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(5),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(16 * 1024 * 1024 * 1024),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            launch.outcome,
+            LaunchOutcome::MemoryObservationFailed { ref detail }
+                if detail.contains("memory limit was exceeded")
+                    && detail.contains("terminal scope cleanup could not be confirmed")
+        ));
+        assert!(matches!(
+            launch.memory_stop,
+            Some(MemoryStop::ExceededTeardownUnconfirmed { ref detail, .. })
+                if detail.contains("terminal scope cleanup could not be confirmed")
+        ));
     }
 
     /// On a timeout, and on a launcher that exits on its own, the group is signalled before the
