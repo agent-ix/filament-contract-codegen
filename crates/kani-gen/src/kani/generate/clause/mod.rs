@@ -63,9 +63,8 @@ use crate::{
         },
     },
     oracle::clause::{
-        clause_operation_features, generate_v2_clause_native_oracle,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
+        clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view, V2ClauseOracle,
     },
 };
 
@@ -667,7 +666,28 @@ fn refuse_if_not_tractable(
     let Ok(widths) = clause_operation_features(clause, view) else {
         return Ok(());
     };
-    refuse_clause_features(clause, oracle, widths, route, decider)
+    refuse_clause_features(
+        clause,
+        oracle,
+        widths
+            .into_iter()
+            .map(
+                |(operation_id, bits, divisor_constant, profile)| OperationWidth {
+                    operation_id,
+                    bits,
+                    divisor_constant,
+                    division_profile: profile.map(|profile| match profile {
+                        "truncating" => IntegerDivisionProfile::Truncating,
+                        "floor" => IntegerDivisionProfile::Floor,
+                        "euclidean" => IntegerDivisionProfile::Euclidean,
+                        _ => unreachable!("division profile feature is a known exact profile"),
+                    }),
+                },
+            )
+            .collect(),
+        route,
+        decider,
+    )
 }
 
 fn refuse_clause_features(
