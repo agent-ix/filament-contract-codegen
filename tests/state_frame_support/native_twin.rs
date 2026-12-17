@@ -436,6 +436,39 @@ impl Twin {
         Self::build(&model::GRANTED, &CLAUSES, 0)
     }
 
+    /// Append unused fields to `Account` for tests of funded full-field-table lookup.
+    pub fn with_auxiliary_fields(mut self, count: usize) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let account = domain["types"]
+            .as_array_mut()
+            .expect("types")
+            .iter_mut()
+            .find(|ty| {
+                ty["identity"]
+                    .as_str()
+                    .is_some_and(|id| id.ends_with("/Account"))
+            })
+            .expect("Account declaration");
+        let fields = account["fields"].as_array_mut().expect("Account fields");
+        let balance = fields
+            .iter()
+            .find(|field| field["name"] == "balance")
+            .expect("balance field")
+            .clone();
+        for index in 0..count {
+            let name = format!("aux_{index:02}");
+            let identity = format!("ix://{PACKAGE}/Account/{name}");
+            let mut field = balance.clone();
+            field["identity"] = identity.clone().into();
+            field["name"] = name.into();
+            field["origin"]["generated"]["generatorIdentity"] = identity.clone().into();
+            field["origin"]["generated"]["inputIdentities"] = json!([identity]);
+            fields.push(field);
+        }
+        self.domain = domain.to_string().into_bytes();
+        self
+    }
+
     /// The same frame with a subtype that inherits `Account::deposit`.
     pub fn with_inherited_account() -> Self {
         let mut twin = Self::new();
@@ -2486,6 +2519,16 @@ impl Twin {
             replay_unit: None,
             replay_clocks: Default::default(),
         }
+    }
+
+    /// Add a same-anchor precondition that reads the enum field used by a sibling postcondition.
+    pub fn with_variant_audit_precondition(mut self) -> Self {
+        let source = String::from_utf8(self.unit).expect("native unit");
+        self.unit = format!(
+            "{source}pre AuditGuard using v on Bank::Account::deposit {{ self.audit = Bank::audit_range::Clear }}\n"
+        )
+        .into_bytes();
+        self
     }
 
     fn emitted_package_with_model(

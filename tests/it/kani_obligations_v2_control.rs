@@ -720,7 +720,7 @@ abstraction Bindings using links {
                 link: Some(link.as_link()),
                 dependencies: None,
             }],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the checked call clause negotiates");
@@ -730,10 +730,13 @@ abstraction Bindings using links {
             records,
             ..
         } => {
-            assert!(matches!(
-                records[0].disposition,
-                ObligationDisposition::Supported { .. }
-            ), "checked function-call clause disposition: {records:#?}");
+            assert!(
+                matches!(
+                    records[0].disposition,
+                    ObligationDisposition::Supported { .. }
+                ),
+                "checked function-call clause disposition: {records:#?}"
+            );
             v2_clause_harnesses
                 .into_iter()
                 .next()

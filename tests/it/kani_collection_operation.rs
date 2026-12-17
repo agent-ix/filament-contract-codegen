@@ -473,7 +473,7 @@ abstraction Bindings using v {{
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &[item],
-                unwind: 8,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
             },
         )
         .unwrap()
@@ -550,7 +550,7 @@ fn collection_operation_refuses_enum_elements_by_name() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &[item],
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap();

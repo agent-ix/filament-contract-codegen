@@ -1628,7 +1628,7 @@ fn ordinary_rule_refuses_crossed_typed_views_and_lowers_an_unrelated_sibling() {
                 &KaniObligationRequest {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
                     items: &[selected_item(0, &views), selected_item(1, &[])],
-                    unwind: 4,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
                 },
             )
             .expect("crossed typed authority is a per-item refusal");
@@ -4138,6 +4138,30 @@ abstraction Bindings using links {
 "#,
         directory,
     )
+}
+
+fn out_of_line_link_with_auxiliary_fields(
+    twin: &Twin,
+    directory: &std::path::Path,
+    count: usize,
+) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let mappings = (0..count)
+        .map(|index| {
+            let name = format!("aux_{index:02}");
+            format!(r#"{name} to "{name}";"#)
+        })
+        .collect::<String>();
+    let source = format!(
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {{
+    type Bank::Account to "account::Account" {{ balance to "balance"; audit to "audit"; {mappings} }};
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "account::Account::deposit" receiver "self" ();
+}}
+"#
+    );
+    capture_recipe::bound_link::link_for(twin, "BalanceNeverDrops", &source, directory)
 }
 
 #[trace("FR-015-AC-174", "FR-017-AC-74")]
@@ -6849,7 +6873,7 @@ fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &[item],
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             },
         )
         .expect("frame settlement")
@@ -6903,48 +6927,28 @@ fn linked_record_compares_pre_and_observed_enum_field() {
         SelectedCheckedRule, TypedValueSlot, V2ClauseRead,
     };
 
-    let mut twin =
-        Twin::with_balance_condition("self.audit = pre(self.audit)").with_variant_audit();
-    let mut domain: serde_json::Value = serde_json::from_slice(&twin.domain).unwrap();
-    let account = domain["types"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|ty| {
-            ty["identity"]
-                .as_str()
-                .is_some_and(|id| id.ends_with("/Account"))
-        })
-        .expect("selected Account declaration");
-    let fields = account["fields"].as_array_mut().unwrap();
-    let balance = fields
-        .iter()
-        .find(|field| field["name"] == "balance")
-        .unwrap()
-        .clone();
-    for index in 0..48 {
-        let name = format!("aux_{index:02}");
-        let identity = format!("ix://test/bank/Account/{name}");
-        let mut field = balance.clone();
-        field["identity"] = identity.clone().into();
-        field["name"] = name.into();
-        field["origin"]["generated"]["generatorIdentity"] = identity.clone().into();
-        field["origin"]["generated"]["inputIdentities"] = serde_json::json!([identity]);
-        fields.push(field);
-    }
-    twin.domain = domain.to_string().into_bytes();
+    let twin = Twin::with_balance_condition("self.audit = pre(self.audit)")
+        .with_variant_audit()
+        .with_auxiliary_fields(48);
     let user = out_of_line_user_crate();
     fs::write(
         user.path.join("src/lib.rs"),
         "pub mod account; pub enum Audit { Tripped = 22, Empty = 3 }",
     )
     .unwrap();
-    fs::write(user.path.join("src/account.rs"),
-        "pub struct Account { pub balance: i64, pub audit: super::Audit }\nimpl Account { pub fn deposit(&mut self) { self.balance += 1; } }",
-    ).unwrap();
+    let auxiliary_fields = (0..48)
+        .map(|index| format!(", pub aux_{index:02}: i64"))
+        .collect::<String>();
+    fs::write(
+        user.path.join("src/account.rs"),
+        format!(
+            "pub struct Account {{ pub balance: i64, pub audit: super::Audit{auxiliary_fields} }}\nimpl Account {{ pub fn deposit(&mut self) {{ self.balance += 1; }} }}"
+        ),
+    )
+    .unwrap();
     let name = "BalanceNeverDrops";
     let (package, clause) = twin.emitted_package(name);
-    let link = out_of_line_link(&twin, &user.path);
+    let link = out_of_line_link_with_auxiliary_fields(&twin, &user.path, 48);
     let mut claim = crate::common::v2_claim::claim_for(&package, &clause);
     let object = package
         .resolved_graph()
@@ -6990,7 +6994,7 @@ fn linked_record_compares_pre_and_observed_enum_field() {
     let request = KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: &[item],
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
     let outcome = negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
@@ -7002,7 +7006,7 @@ fn linked_record_compares_pre_and_observed_enum_field() {
     };
     assert_eq!(harness.identity.typed_values.len(), 1);
     let source = &harness.rust.contents;
-    assert_eq!(source.matches("kani::any()").count(), 2, "{source}");
+    assert_eq!(source.matches("kani::any()").count(), 50, "{source}");
     assert_eq!(source.matches("Account::deposit").count(), 1, "{source}");
     assert!(source.contains("compare_native_enum"), "{source}");
     assert!(source.contains("Audit :: Empty => 0"), "{source}");
@@ -7052,7 +7056,7 @@ fn linked_record_compares_pre_and_observed_enum_field() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &[missing],
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
     )
     .expect("missing receiver enum view settles as a typed refusal");
@@ -7068,6 +7072,166 @@ fn linked_record_compares_pre_and_observed_enum_field() {
         ),
         "missing required receiver enum view: {:?}",
         missing.records()
+    );
+}
+
+#[trace("FR-025-AC-20", "FR-049-AC-12")]
+#[test]
+fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
+        SelectedCheckedRule, TypedValueSlot, V2ClauseRead,
+    };
+
+    let twin = Twin::with_balance_condition("self.balance = pre(self.balance)")
+        .with_variant_audit()
+        .with_variant_audit_precondition();
+    let user = out_of_line_user_crate();
+    fs::write(
+        user.path.join("src/lib.rs"),
+        "pub mod account; pub enum Audit { Tripped = 22, Empty = 3 }",
+    )
+    .unwrap();
+    fs::write(
+        user.path.join("src/account.rs"),
+        "pub struct Account { pub balance: i64, pub audit: super::Audit }\nimpl Account { pub fn deposit(&mut self) { self.balance += 1; } }",
+    )
+    .unwrap();
+    let (package, post) = twin.emitted_package("BalanceNeverDrops");
+    let pre = package
+        .source_map()
+        .iter()
+        .find(|entry| {
+            matches!(
+                package.term(&entry.node_id),
+                Some(filament_contract_model::CheckedTerm::Application { operation, .. })
+                    if operation.state_clause_kind().ok().flatten()
+                        == Some(filament_contract_model::StateClauseKind::Precondition)
+            )
+        })
+        .expect("same-anchor enum-reading precondition")
+        .node_id
+        .clone();
+    let link = out_of_line_link(&twin, &user.path);
+    let mut post_claim = crate::common::v2_claim::claim_for(&package, &post);
+    let mut pre_claim = crate::common::v2_claim::claim_for(&package, &pre);
+    let post_view = [variant_audit_view(&package, &post_claim.record.occurrence)];
+    let pre_view = [variant_audit_view(&package, &pre_claim.record.occurrence)];
+    let TypedValueSlot::Field { declaration, name } = &pre_view[0].selection.slot else {
+        panic!("the precondition selects the enum receiver field");
+    };
+    pre_claim.record.state_reads = vec![V2ClauseRead {
+        declaring_node_id: declaration.clone(),
+        field_name: name.clone(),
+        minimum: 0,
+        maximum: 1,
+        element: None,
+    }];
+    let TypedValueSlot::Field { declaration, .. } = &post_view[0].selection.slot else {
+        panic!("the postcondition carries the sibling enum view");
+    };
+    post_claim.record.state_reads = vec![
+        V2ClauseRead {
+            declaring_node_id: declaration.clone(),
+            field_name: "audit".to_owned(),
+            minimum: 0,
+            maximum: 1,
+            element: None,
+        },
+        V2ClauseRead {
+            declaring_node_id: declaration.clone(),
+            field_name: "balance".to_owned(),
+            minimum: 0,
+            maximum: 1000,
+            element: None,
+        },
+    ];
+    let pre_item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &pre_claim.record.occurrence,
+        name: "AuditGuard",
+        kind: CheckedRuleKind::Condition,
+        typed_values: &pre_view,
+    }
+    .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+        claim: &pre_claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let post_item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &post_claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: CheckedRuleKind::Record,
+        typed_values: &post_view,
+    }
+    .with_inputs(CheckedRuleInputs::Record(CheckedClauseInputs {
+        claim: &post_claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let request = KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings(),
+        items: &[post_item, pre_item],
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+    };
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &request,
+    )
+    .expect("same-anchor enum views are admitted");
+    assert!(
+        matches!(
+            outcome.checked_rule_harness(0),
+            Some(CheckedRuleHarness::Record(_))
+        ),
+        "postcondition is lowered with the enum view admitted from its sibling: {:?}",
+        outcome.records()
+    );
+    assert!(
+        matches!(
+            outcome.checked_rule_harness(1),
+            Some(CheckedRuleHarness::Condition(_))
+        ),
+        "enum-reading precondition is lowered too: {:?}",
+        outcome.records()
+    );
+
+    let mut wrong_post_view = post_view.clone();
+    wrong_post_view[0].selection.slot = TypedValueSlot::Field {
+        declaration: declaration.clone(),
+        name: "balance".to_owned(),
+    };
+    let wrong_post = SelectedCheckedRule {
+        package: &package,
+        occurrence: &post_claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: CheckedRuleKind::Record,
+        typed_values: &wrong_post_view,
+    }
+    .with_inputs(CheckedRuleInputs::Record(CheckedClauseInputs {
+        claim: &post_claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let wrong = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[wrong_post, pre_item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+        },
+    )
+    .expect("wrong selected sibling view is a typed refusal");
+    assert!(
+        matches!(
+            &wrong.records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::TypedValueView { .. }
+            }
+        ),
+        "wrong selected enum receiver view: {:?}",
+        wrong.records()
     );
 }
 
@@ -7213,7 +7377,7 @@ impl Account {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &[item],
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
     )
     .expect("frame settlement");
@@ -7404,7 +7568,7 @@ impl Account {
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &[item],
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             },
         )
         .expect("checked linked condition")
@@ -9961,7 +10125,7 @@ abstraction Bindings using links {{
                         KANI_TIMEOUT,
                     ),
                     items: &items,
-                    unwind: 4,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
                 },
             )
             .expect("multiple selected preservation constraints negotiate")

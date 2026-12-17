@@ -3,6 +3,7 @@
 mod division;
 mod enum_invariant;
 mod enum_postcondition;
+mod enum_precondition;
 pub(super) mod invariant;
 mod link;
 pub(super) mod preservation;
@@ -397,6 +398,9 @@ pub(super) fn lower(
             }
             ObligationKind::Invariant => {
                 return enum_invariant::lower(view, clause, claim, typed_values, decider)
+            }
+            ObligationKind::Precondition => {
+                return enum_precondition::lower(view, clause, claim, typed_values, decider)
             }
             _ => {}
         }
