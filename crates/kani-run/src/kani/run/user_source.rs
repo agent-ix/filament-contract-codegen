@@ -30,8 +30,8 @@ pub use filament_codegen_kani_gen::kani::abi::USER_CRATE_ALIAS;
 mod invariant_replay;
 use invariant_replay::RetainedPreservationFailure;
 pub use invariant_replay::{
-    prepare_kani_invariant_playback, KaniInvariantReplayError, KaniPreservationInputValue,
-    KaniPreservationNamedInput, PreparedInvariantPlayback,
+    prepare_kani_invariant_playback, KaniInvariantReplayError, KaniPreservationFailure,
+    KaniPreservationInputValue, KaniPreservationNamedInput, PreparedInvariantPlayback,
 };
 
 /// Inputs to a proof of a user library using an already generated harness.

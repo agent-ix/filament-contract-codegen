@@ -462,6 +462,15 @@ pub enum UnsupportedObligation {
         /// The checked invariant, precondition, postcondition, or frame that could not be read.
         node_id: CheckedNodeId,
     },
+    /// A selected state constraint is not a current, unpointed constraint of this invariant context.
+    InvariantConstraintSelection {
+        /// The selected invariant's checked name.
+        invariant: String,
+        /// The refused constraint node.
+        node_id: CheckedNodeId,
+        /// Why the selected node cannot constrain this preservation proof.
+        reason: InvariantConstraintSelectionReason,
+    },
     /// An operation clause cannot call the selected Rust implementation.
     RuleFunction {
         /// The failing linkage step and the name of its element.
@@ -822,6 +831,22 @@ pub enum UnsupportedObligation {
         /// The engine's refusal.
         refusal: StateFrameRefusal,
     },
+}
+
+/// Stable reason that a state-constraint selector is outside the supported proof form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvariantConstraintSelectionReason {
+    /// The selected node is not an admitted state-clause node.
+    MissingNode,
+    /// The selected node is not a `constraint` clause.
+    WrongKind,
+    /// The constraint is anchored to another model context.
+    WrongContext,
+    /// The constraint names an execution point other than the current state.
+    WrongExecutionPoint,
+    /// The exact selected source occurrence is absent from the package source map.
+    MissingOccurrence,
 }
 
 /// Why one invariant operation link collection cannot cover its checked context.

@@ -627,6 +627,22 @@ impl Twin {
         twin
     }
 
+    /// Add one current, unpointed state constraint for Kani invariant preservation fixtures.
+    pub fn with_preservation_constraint(mut self, condition: &str) -> Self {
+        self = self.with_named_preservation_constraint("PreservationDomain", condition);
+        self
+    }
+
+    /// Add a named current, unpointed state constraint for occurrence identity controls.
+    pub fn with_named_preservation_constraint(mut self, name: &str, condition: &str) -> Self {
+        let mut source = String::from_utf8(self.unit).expect("checked fixture source");
+        source.push_str(&format!(
+            "constraint {name} using v on Bank::Account at current {{ {condition} }}\n"
+        ));
+        self.unit = source.into_bytes();
+        self
+    }
+
     /// The `test/bank` domain package of the V2 pre/post/invariant profile: `Account` declares
     /// `balance: Int[balance]`, its operation `withdraw` takes `amount: Int[0, 100]` and its
     /// frame modifies `balance`. The unit authors a precondition, a postcondition and an

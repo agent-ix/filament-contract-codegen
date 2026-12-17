@@ -4174,6 +4174,7 @@ exit 0
             package,
             clause: id("clause"),
             preservation_operation: None,
+            preservation_constraint: None,
             value_clause: None,
             collection_operation: Some(crate::kani::identity::CollectionOperationIdentity {
                 quantifier_id: collection.quantifier_id.clone(),

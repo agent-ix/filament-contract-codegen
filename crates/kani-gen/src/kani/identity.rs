@@ -241,6 +241,9 @@ pub struct V2ClauseObligationIdentity {
     /// Bound operation checked by this invariant preservation harness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preservation_operation: Option<InvariantPreservationOperation>,
+    /// Exact selected pre-state constraint for invariant preservation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preservation_constraint: Option<InvariantPreservationConstraint>,
     /// Selected expression and parameter population for a value-clause proof.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_clause: Option<ValueClauseScope>,
@@ -333,6 +336,18 @@ pub struct InvariantPreservationOperation {
     pub anchor: fsl_foundation::node_wire::WireNodeId,
     /// The literal assertion that identifies the selected invariant's counterexample.
     pub assertion: String,
+}
+
+/// Exact state-constraint occurrence included in a preservation obligation's identity.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvariantPreservationConstraint {
+    /// Checked clause node.
+    pub node: CheckedNodeId,
+    /// Exact source occurrence of the selected constraint.
+    pub occurrence: CheckedOccurrence,
+    /// Exact assertion message emitted when evaluating this constraint is undefined pre-call.
+    pub undefined_assertion: String,
 }
 
 /// The scope of an exhaustive checked value-clause proof.

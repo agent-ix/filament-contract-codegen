@@ -5,11 +5,13 @@ use filament_codegen_kani_gen::kani::{
     abi::KaniPrimitiveType,
     generate::{checked_rule::CheckedRuleHarness, outcome::KaniObligationOutcome},
     identity::{
-        InvariantPreservationLink, InvariantPreservationOperation, KaniV2ClauseObligationHarness,
+        InvariantPreservationConstraint, InvariantPreservationLink, InvariantPreservationOperation,
+        KaniV2ClauseObligationHarness,
     },
 };
 use filament_codegen_user_source::UserSourceSnapshot;
 use fsl_package::ObligationIdentity;
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::KaniInvariantProofEvidence;
@@ -54,12 +56,24 @@ pub struct PreparedInvariantPlayback<'a> {
     pub obligation: &'a ObligationIdentity,
     /// Exact selected operation, including its structural anchor.
     pub operation: &'a InvariantPreservationOperation,
+    /// Whether the retained failure is an operation refutation or an undefined pre-call constraint.
+    pub failure: KaniPreservationFailure,
     /// Resolved call and its per-draw layout.
     pub link: &'a InvariantPreservationLink,
     /// The same sealed user-source snapshot the proof used.
     pub user_source: &'a UserSourceSnapshot,
     /// Named concrete values, in the generated harness's draw order.
     pub inputs: Vec<KaniPreservationNamedInput>,
+}
+
+/// A retained preservation failure and whether package replay should invoke the operation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[implements("FR-196-AC-8")]
+pub enum KaniPreservationFailure {
+    /// The operation ran and failed to preserve the invariant.
+    OperationRefutation,
+    /// The selected constraint was undefined before invocation; replay must not call the operation.
+    UndefinedConstraint(InvariantPreservationConstraint),
 }
 
 /// Why a preservation failure cannot provide inputs for owner replay.
@@ -79,10 +93,11 @@ pub enum KaniInvariantReplayError {
     InputLayout,
 }
 
-/// Prepare the failed checked operation from the original item and obligation.
+/// Prepare the failed preservation witness from the original item and obligation.
 ///
 /// The caller uses the shared user-function runner for the actual execution and submits its
 /// result and post-state to FSL for settlement.
+#[implements("FR-196-AC-8")]
 pub fn prepare_kani_invariant_playback<'a>(
     generated: &KaniObligationOutcome,
     item_index: usize,
@@ -90,7 +105,7 @@ pub fn prepare_kani_invariant_playback<'a>(
     proof: &'a KaniInvariantProofEvidence,
     limits: WitnessDecodeLimits,
 ) -> Result<PreparedInvariantPlayback<'a>, KaniInvariantReplayError> {
-    let failure = proof
+    let retained = proof
         .retained_failure
         .as_ref()
         .ok_or(KaniInvariantReplayError::NotPreservationFailure)?;
@@ -98,25 +113,25 @@ pub fn prepare_kani_invariant_playback<'a>(
     else {
         return Err(KaniInvariantReplayError::ItemMismatch);
     };
-    if failure.item_index != item_index
-        || &failure.harness.obligation != obligation
+    if retained.item_index != item_index
+        || &retained.harness.obligation != obligation
         || !harnesses
             .iter()
-            .any(|harness| harness == &failure.harness && harness.has_valid_provenance())
+            .any(|harness| harness == &retained.harness && harness.has_valid_provenance())
     {
         return Err(KaniInvariantReplayError::ItemMismatch);
     }
-    let identity = &failure.harness.identity;
+    let identity = &retained.harness.identity;
     let operation = identity
         .preservation_operation
         .as_ref()
         .ok_or(KaniInvariantReplayError::ItemMismatch)?;
-    let link = failure
+    let link = retained
         .harness
         .preservation_link()
         .ok_or(KaniInvariantReplayError::ItemMismatch)?;
     let playback = parse_assertion_playback(
-        &failure.playback,
+        &retained.playback,
         identity.harness_symbol.as_str(),
         identity.module_symbol.as_str(),
         limits.bytes,
@@ -126,16 +141,35 @@ pub fn prepare_kani_invariant_playback<'a>(
     if playback.harness != format!("{}::{}", identity.module_symbol, identity.harness_symbol) {
         return Err(KaniInvariantReplayError::ItemMismatch);
     }
-    if !playback.matches_generated_assertion_message(&operation.assertion)
-        && !playback.matches_generated_postcondition(&operation.assertion)
+    let failure = if playback.matches_generated_assertion_message(&operation.assertion)
+        || playback.matches_generated_postcondition(&operation.assertion)
     {
+        KaniPreservationFailure::OperationRefutation
+    } else if let Some(constraint) =
+        identity
+            .preservation_constraint
+            .as_ref()
+            .filter(|constraint| {
+                playback.matches_generated_assertion_message(&constraint.undefined_assertion)
+            })
+    {
+        KaniPreservationFailure::UndefinedConstraint(constraint.clone())
+    } else {
         return Err(KaniInvariantReplayError::NotPreservationFailure);
-    }
-    let Some(((marker, bytes), entries)) = playback.entries.split_last() else {
-        return Err(KaniInvariantReplayError::InputLayout);
     };
-    if marker.boolean != Some(true) || bytes.as_slice() != [1] || entries.len() != link.inputs.len()
-    {
+    let entries = match &failure {
+        KaniPreservationFailure::OperationRefutation => {
+            let Some(((marker, bytes), entries)) = playback.entries.split_last() else {
+                return Err(KaniInvariantReplayError::InputLayout);
+            };
+            if marker.boolean != Some(true) || bytes.as_slice() != [1] {
+                return Err(KaniInvariantReplayError::InputLayout);
+            }
+            entries
+        }
+        KaniPreservationFailure::UndefinedConstraint(_) => playback.entries.as_slice(),
+    };
+    if entries.len() != link.inputs.len() {
         return Err(KaniInvariantReplayError::InputLayout);
     }
     let inputs = entries
@@ -177,8 +211,9 @@ pub fn prepare_kani_invariant_playback<'a>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PreparedInvariantPlayback {
-        obligation: &failure.harness.obligation,
+        obligation: &retained.harness.obligation,
         operation,
+        failure,
         link,
         user_source: &proof.user_source,
         inputs,

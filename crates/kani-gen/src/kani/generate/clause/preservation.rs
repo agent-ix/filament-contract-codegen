@@ -1,6 +1,8 @@
 //! Bound operation preservation of one checked context invariant.
 
-use filament_contract_model::{CheckedModelOperation, CheckedTraversalFootprint};
+use filament_contract_model::{
+    CheckedModelOperation, CheckedOccurrence, CheckedTraversalFootprint,
+};
 use ix_trace_rs::implements;
 
 use super::{
@@ -27,6 +29,7 @@ use filament_contract_model::CheckedNodeId;
 pub(in crate::kani::generate) struct PreservationClauses<'a> {
     pub(in crate::kani::generate) invariants: Vec<&'a CheckedNodeId>,
     pub(in crate::kani::generate) preconditions: Vec<&'a CheckedNodeId>,
+    pub(in crate::kani::generate) constraint: Option<(&'a CheckedNodeId, &'a CheckedOccurrence)>,
 }
 
 pub(super) struct Preservation {
@@ -36,11 +39,12 @@ pub(super) struct Preservation {
     arguments: Vec<ScalarObligationArgument>,
     fields: Vec<super::V2ClauseStateField>,
     requires: Vec<CheckedNodeId>,
+    constraint: Option<crate::kani::identity::InvariantPreservationConstraint>,
     playback_inputs: Vec<InvariantPreservationInput>,
 }
 
 impl LoweredV2Clause {
-    #[implements("FR-015-AC-178", "FR-015-AC-179")]
+    #[implements("FR-015-AC-178", "FR-015-AC-179", "FR-196-AC-8")]
     pub(in crate::kani::generate) fn preserve_operation(
         &self,
         view: &ClauseGraphView<'_>,
@@ -212,8 +216,7 @@ fn lower(
         // Completion is part of the predicate. It short-circuits before reading an undefined
         // intermediate in either the premises or the assertions.
         let completed = append_arithmetic_probes(&mut Vec::new(), &arithmetic)?;
-        let expression = format!("({completed}) && ({expectation})");
-        Ok::<_, UnsupportedObligation>(expression)
+        Ok::<_, UnsupportedObligation>((completed, expectation))
     };
     linked.init_receiver(&mut body, &fields)?;
     linked.assume_type_invariants(&mut body, &mut arguments)?;
@@ -222,12 +225,37 @@ fn lower(
         (!clauses.invariants.contains(&&lowered.node_id)).then_some(&lowered.node_id);
     for node in clauses.invariants.iter().copied().chain(missing_selected) {
         body.push(Statement::Assume {
-            condition: expression(predicate(node, false)?)?,
+            condition: expression({
+                let (completed, expectation) = predicate(node, false)?;
+                format!("({completed}) && ({expectation})")
+            })?,
         });
     }
     for node in &clauses.preconditions {
         body.push(Statement::Assume {
-            condition: expression(predicate(node, true)?)?,
+            condition: expression({
+                let (completed, expectation) = predicate(node, true)?;
+                format!("({completed}) && ({expectation})")
+            })?,
+        });
+    }
+    if let Some((node, _occurrence)) = clauses.constraint {
+        let (completed, expectation) = predicate(node, false)?;
+        let undefined_assertion = format!(
+            "selected state constraint {} is undefined before operation {}",
+            super::message_safe_node_label(node),
+            super::escape_message_label(operation.name())
+        );
+        let completion_guard = expression(completed)?;
+        body.push(Statement::Assert {
+            condition: completion_guard.clone(),
+            message: undefined_assertion.clone(),
+        });
+        body.push(Statement::Assume {
+            condition: completion_guard,
+        });
+        body.push(Statement::Assume {
+            condition: expression(expectation)?,
         });
     }
     // Kani deduplicates playback by its concrete draws. Give the reached cover and the
@@ -248,10 +276,10 @@ fn lower(
     let operation_label = super::escape_message_label(operation.name());
     let assertion = format!("{V2_INVARIANT_ASSERTION_MESSAGE} for operation {operation_label}");
     body.push(Statement::Assert {
-        condition: expression(format!(
-            "!check_preservation || ({})",
-            predicate(&lowered.node_id, false)?
-        ))?,
+        condition: expression(format!("!check_preservation || ({})", {
+            let (completed, expectation) = predicate(&lowered.node_id, false)?;
+            format!("({completed}) && ({expectation})")
+        }))?,
         message: assertion.clone(),
     });
     linked.post_fields(&mut body, &[])?;
@@ -304,6 +332,17 @@ fn lower(
             arguments,
             fields,
             requires: clauses.preconditions.into_iter().cloned().collect(),
+            constraint: clauses.constraint.map(|(node, occurrence)| {
+                crate::kani::identity::InvariantPreservationConstraint {
+                    node: node.clone(),
+                    occurrence: occurrence.clone(),
+                    undefined_assertion: format!(
+                        "selected state constraint {} is undefined before operation {}",
+                        super::message_safe_node_label(node),
+                        super::escape_message_label(operation.name())
+                    ),
+                }
+            }),
             playback_inputs,
         }),
         module_symbol: lowered.module_symbol.clone(),
@@ -344,6 +383,7 @@ pub(super) fn render(
         collection_precondition: None,
         collection_operation: None,
         preservation_operation: Some(preservation.operation.clone()),
+        preservation_constraint: preservation.constraint.clone(),
         value_clause: None,
         kind: ObligationKind::Invariant,
         requires: preservation.requires.clone(),

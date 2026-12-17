@@ -58,7 +58,8 @@ use filament_contract_codegen::{
 };
 use filament_contract_codegen::{HarnessSymbol, StateFrameRecordError};
 use filament_contract_model::{
-    CheckedMemberType, CheckedNodeId, CheckedPackageReadLimits, CheckedPackageV2, CheckedTerm,
+    CheckedMemberType, CheckedNodeId, CheckedOccurrence, CheckedPackageReadLimits,
+    CheckedPackageV2, CheckedTerm,
 };
 use filament_semantic_value::catalog::Category;
 use fsl_package::ObligationIdentity;
@@ -8362,7 +8363,32 @@ mod invariant_preservation {
 
     impl Fixture {
         fn new(transfer_precondition: &str, transfer_body: &str) -> Self {
-            let user = super::super::scratch_crate::TemporaryDirectory::new("ir1673-preservation");
+            Self::from_twin(
+                Twin::with_preservation_contract(transfer_precondition),
+                transfer_body,
+            )
+        }
+
+        fn with_constraint(
+            transfer_precondition: &str,
+            transfer_body: &str,
+            constraint: &str,
+        ) -> Self {
+            Self::from_twin(
+                Twin::with_preservation_contract(transfer_precondition)
+                    .with_preservation_constraint(constraint),
+                transfer_body,
+            )
+        }
+
+        fn from_twin(twin: Twin, transfer_body: &str) -> Self {
+            static NEXT_FIXTURE: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let prefix = format!(
+                "ir1676-preservation-{}",
+                NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            let user = super::super::scratch_crate::TemporaryDirectory::new(&prefix);
             fs::write(
                 user.path.join("Cargo.toml"),
                 "[package]\nname = 'bank'\nversion = '0.0.0'\nedition = '2021'\n",
@@ -8379,7 +8405,6 @@ mod invariant_preservation {
                 ),
             )
             .unwrap();
-            let twin = Twin::with_preservation_contract(transfer_precondition);
             let (package, invariant) = twin.emitted_package("NonNegative");
             let claim = crate::common::v2_claim::claim_for(&package, &invariant);
             let links = ["DepositContract", "TransferContract"].map(|clause| {
@@ -8441,6 +8466,47 @@ abstraction Bindings using links {
             &self,
             links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
         ) -> KaniObligationOutcome {
+            self.generate_selected(links, None)
+        }
+
+        fn generate_with_constraint(
+            &self,
+            links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
+        ) -> KaniObligationOutcome {
+            let node = self
+                .package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .find_map(|entry| {
+                    let CheckedTerm::Application { operation, .. } =
+                        self.package.term(&entry.node_id)?
+                    else {
+                        return None;
+                    };
+                    (operation.state_clause_kind().ok().flatten()
+                        == Some(filament_contract_model::StateClauseKind::Constraint))
+                    .then(|| entry.node_id.clone())
+                })
+                .expect("fixture has a state constraint");
+            let occurrence = self
+                .package
+                .source_map()
+                .iter()
+                .find(|source| source.node_id == node)
+                .map(|source| CheckedOccurrence {
+                    role: source.role.clone(),
+                    ordinal: source.ordinal,
+                })
+                .expect("constraint occurrence has a source map");
+            self.generate_selected(links, Some((node, occurrence)))
+        }
+
+        fn generate_selected(
+            &self,
+            links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
+            constraint: Option<(CheckedNodeId, CheckedOccurrence)>,
+        ) -> KaniObligationOutcome {
             let operations = links
                 .iter()
                 .map(|(frame, link)| CheckedInvariantOperationLink {
@@ -8454,6 +8520,12 @@ abstraction Bindings using links {
                 name: "NonNegative",
                 kind: CheckedRuleKind::Invariant,
             };
+            let constraint = constraint.as_ref().map(|(node, occurrence)| {
+                filament_contract_codegen::kani::generate::checked_rule::CheckedStateConstraint {
+                    node,
+                    occurrence,
+                }
+            });
             negotiate_kani_obligations(
                 crate::generation_context::generation_context!(),
                 &KaniObligationRequest {
@@ -8464,6 +8536,7 @@ abstraction Bindings using links {
                         CheckedInvariantInputs {
                             claim: &self.claim,
                             operations: &operations,
+                            constraint,
                             dependencies: None,
                         },
                     ))],
@@ -8614,6 +8687,204 @@ abstraction Bindings using links {
             ),
             Err(KaniInvariantReplayError::ItemMismatch),
         ));
+    }
+
+    #[trace("FR-196-AC-8")]
+    #[test]
+    fn selected_constraint_is_in_preservation_identity_and_precedes_cover_and_call() {
+        let fixture = Fixture::with_constraint(
+            "self.balance >= 0 and amount > 0",
+            "if amount > 0 { self.balance -= 1; Ok(amount) } else { Ok(amount) }",
+            "self.balance + 1 >= 1",
+        );
+        let generated = fixture.generate_with_constraint(&[&fixture.links[0], &fixture.links[1]]);
+        let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
+        else {
+            panic!(
+                "selected constraint should preserve the invariant: {:?}",
+                generated.records()[0].disposition
+            );
+        };
+        let transfer = harnesses
+            .iter()
+            .find(|harness| {
+                harness
+                    .identity
+                    .preservation_operation
+                    .as_ref()
+                    .is_some_and(|op| op.name == "transfer")
+            })
+            .expect("transfer harness");
+        let constraint = transfer
+            .identity
+            .preservation_constraint
+            .as_ref()
+            .expect("selected constraint is part of preservation identity");
+        assert_ne!(constraint.node, fixture.claim.record.occurrence.node_id);
+        assert!(transfer
+            .rust
+            .contents
+            .contains(&constraint.undefined_assertion));
+        assert!(matches!(
+            &generated.records()[0].subject,
+            filament_contract_codegen::kani::generate::outcome::ObligationSubject::CheckedNode { source_map, .. }
+                if source_map.iter().any(|source| source.node_id == constraint.node
+                    && source.role == constraint.occurrence.role
+                    && source.ordinal == constraint.occurrence.ordinal)
+        ));
+        let undefined = transfer
+            .rust
+            .contents
+            .find(&constraint.undefined_assertion)
+            .expect("undefined check occurs");
+        let completion_assume = transfer.rust.contents[undefined..]
+            .find("kani::assume(")
+            .map(|position| position + undefined)
+            .expect("undefined candidates are pruned before the operation");
+        let completion_end = transfer.rust.contents[completion_assume..]
+            .find(");")
+            .map(|position| completion_assume + position + 2)
+            .expect("completion assumption is terminated");
+        let completion_statement = &transfer.rust.contents[completion_assume..completion_end];
+        let cover = transfer
+            .rust
+            .contents
+            .find("kani::cover!")
+            .expect("reachability cover remains");
+        let call = transfer
+            .rust
+            .contents
+            .find("transfer(")
+            .expect("operation call remains");
+        assert!(completion_statement.contains("&&") && completion_statement.contains("||"));
+        assert!(undefined < completion_assume && completion_assume < cover && cover < call);
+    }
+
+    #[trace("FR-196-AC-8")]
+    #[test]
+    fn repeated_constraint_node_keeps_the_selected_occurrence_identity() {
+        let twin = Twin::with_preservation_contract("self.balance >= 0")
+            .with_preservation_constraint("self.balance >= 1")
+            .with_named_preservation_constraint("PreservationDomainAgain", "self.balance >= 1");
+        let fixture = Fixture::from_twin(
+            twin,
+            "if amount > 0 { self.balance -= 1; Ok(amount) } else { Ok(amount) }",
+        );
+        let constraint_node = fixture
+            .package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find_map(|entry| {
+                let CheckedTerm::Application { operation, .. } =
+                    fixture.package.term(&entry.node_id)?
+                else {
+                    return None;
+                };
+                (operation.state_clause_kind().ok().flatten()
+                    == Some(filament_contract_model::StateClauseKind::Constraint))
+                .then(|| entry.node_id.clone())
+            })
+            .expect("the repeated state constraint is admitted");
+        let occurrences = fixture
+            .package
+            .source_map()
+            .iter()
+            .filter(|entry| entry.node_id == constraint_node)
+            .map(|entry| CheckedOccurrence {
+                role: entry.role.clone(),
+                ordinal: entry.ordinal,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            occurrences.len() >= 2,
+            "the clause node has two source occurrences"
+        );
+        assert_ne!(occurrences[0], occurrences[1]);
+
+        let links = [&fixture.links[0], &fixture.links[1]];
+        let unselected = fixture.generate(&links);
+        let Some(CheckedRuleHarness::Invariant(unselected_harnesses)) =
+            unselected.checked_rule_harness(0)
+        else {
+            panic!("an unselected package constraint does not change generation");
+        };
+        assert!(unselected_harnesses
+            .iter()
+            .all(|harness| harness.identity.preservation_constraint.is_none()));
+
+        let first = fixture.generate_selected(
+            &links,
+            Some((constraint_node.clone(), occurrences[0].clone())),
+        );
+        let second = fixture.generate_selected(
+            &links,
+            Some((constraint_node.clone(), occurrences[1].clone())),
+        );
+        let preservation_identity = |generated: &KaniObligationOutcome| {
+            let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
+            else {
+                panic!("selected constraint should produce preservation harnesses");
+            };
+            harnesses
+                .iter()
+                .find(|harness| {
+                    harness
+                        .identity
+                        .preservation_operation
+                        .as_ref()
+                        .is_some_and(|operation| operation.name == "transfer")
+                })
+                .and_then(|harness| harness.identity.preservation_constraint.as_ref())
+                .expect("selected constraint participates in the item identity")
+                .occurrence
+                .clone()
+        };
+        assert_eq!(preservation_identity(&first), occurrences[0]);
+        assert_eq!(preservation_identity(&second), occurrences[1]);
+
+        let mut missing = occurrences[0].clone();
+        missing.ordinal = missing.ordinal.saturating_add(100);
+        let refused = fixture.generate_selected(&links, Some((constraint_node, missing)));
+        assert!(matches!(
+            &refused.records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::InvariantConstraintSelection {
+                    reason: filament_contract_codegen::kani::generate::outcome::InvariantConstraintSelectionReason::MissingOccurrence,
+                    ..
+                }
+            }
+        ));
+    }
+
+    #[trace("FR-196-AC-8")]
+    #[test]
+    #[ignore = "kani lane: run through ix-build with installed Kani"]
+    fn constraint_controls_preservation_and_vacuity() {
+        let body = "if amount > 0 { self.balance -= 1; Ok(amount) } else { Ok(amount) }";
+
+        let constrained = Fixture::with_constraint("amount > 0", body, "self.balance >= 1");
+        let constrained_links = [&constrained.links[0], &constrained.links[1]];
+        let selected = constrained.generate_with_constraint(&constrained_links);
+        assert_eq!(constrained.run(&selected).outcome, KaniRunOutcome::Verified);
+
+        let unconstrained = Fixture::new("amount > 0", body);
+        let unconstrained_links = [&unconstrained.links[0], &unconstrained.links[1]];
+        let unselected = unconstrained.generate(&unconstrained_links);
+        assert!(matches!(
+            unconstrained.run(&unselected).outcome,
+            KaniRunOutcome::Falsified { .. }
+        ));
+
+        let empty = Fixture::with_constraint("amount > 0", "Ok(amount)", "self.balance > 10");
+        let empty_links = [&empty.links[0], &empty.links[1]];
+        let empty_generated = empty.generate_with_constraint(&empty_links);
+        assert_eq!(
+            empty.run(&empty_generated).outcome,
+            KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::VacuousProof
+            }
+        );
     }
 
     #[trace("FR-015-AC-179")]

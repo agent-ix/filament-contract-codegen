@@ -695,6 +695,7 @@ pub(super) fn render_collection_operation(
         }),
         collection_operation: Some(context.clone()),
         preservation_operation: None,
+        preservation_constraint: None,
         value_clause: None,
         kind: if operation.spec.postcondition {
             ObligationKind::Postcondition
