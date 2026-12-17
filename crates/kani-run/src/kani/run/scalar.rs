@@ -399,7 +399,8 @@ fn proof_failure_class(
         KaniRunOutcome::Inconclusive { reason } => match reason {
             KaniInconclusiveReason::MissingCoverSummary
             | KaniInconclusiveReason::VacuousProof
-            | KaniInconclusiveReason::UnwindBoundExhausted => CompletionRefusal,
+            | KaniInconclusiveReason::UnwindBoundExhausted
+            | KaniInconclusiveReason::PremiseStopped { .. } => CompletionRefusal,
             KaniInconclusiveReason::TimedOut
             | KaniInconclusiveReason::MemoryExhausted
             | KaniInconclusiveReason::NoVerdict
@@ -2111,6 +2112,7 @@ mod tests {
             },
             exit_code: None,
             outcome,
+            undefined_evaluation: None,
             success_checks: 0,
             checks: Vec::new(),
             batch: None,
@@ -2171,6 +2173,7 @@ mod tests {
             KaniInconclusiveReason::TimedOut => F,
             KaniInconclusiveReason::MemoryExhausted => F,
             KaniInconclusiveReason::WitnessDisagreed => F,
+            KaniInconclusiveReason::PremiseStopped { .. } => R,
         }
     }
 

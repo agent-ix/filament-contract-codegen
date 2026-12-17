@@ -11,7 +11,7 @@ use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, ClauseRef, ContractSourceV1, DependencyIdentity, SourceSpan,
 };
 use ix_trace_rs::implements;
-use serde::{ser::SerializeStruct, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
 use fsl_package::ObligationIdentity;
 
@@ -353,6 +353,69 @@ pub struct InvariantPreservationConstraint {
     pub undefined_assertion: String,
 }
 
+/// One user-program fact assumed by a bounded-code proof, keyed to checked provenance.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KaniAssumption {
+    /// FR-331 effective range for one checked operation input slot.
+    EffectiveRange {
+        /// Canonical checked operation identity.
+        operation_identity: String,
+        /// Zero-based position in the checked operation signature, absent for a receiver field.
+        parameter_ordinal: Option<u32>,
+        /// Checked declaring object for receiver-field entries; absent for parameters.
+        declaring_node_id: Option<CheckedNodeId>,
+        /// Checked structural member path; empty for a scalar parameter or whole receiver field.
+        member_path: Vec<String>,
+        /// Inclusive lower bound.
+        lower: i64,
+        /// Inclusive upper bound.
+        upper: i64,
+    },
+    /// FR-331 authored precondition at its original checked occurrence.
+    AuthoredPrecondition {
+        /// Canonical checked operation identity.
+        operation_identity: String,
+        /// Original checked expression occurrence.
+        occurrence: CheckedOccurrence,
+    },
+    /// FR-331 selected state-constraint scope entry.
+    StateConstraint {
+        /// Exact selector occurrence chosen by the checked claim.
+        selector: CheckedOccurrence,
+    },
+    /// FR-196 receiver or argument type invariant, a rule-defined premise.
+    TypeInvariant {
+        /// Canonical checked operation identity.
+        operation_identity: String,
+        /// Checked occurrence of the type invariant.
+        occurrence: CheckedOccurrence,
+        /// Parameter ordinal when this is an argument type invariant.
+        parameter_ordinal: Option<u32>,
+        /// Member path when the invariant covers one structural input member.
+        member_path: Vec<String>,
+    },
+    /// FR-485 premise 3 / FR-196-AC-7 context invariant in the pre-state.
+    ContextInvariant {
+        /// Canonical checked operation identity.
+        operation_identity: String,
+        /// Checked occurrence of the admitted invariant.
+        occurrence: CheckedOccurrence,
+        /// Which symbolic context object this premise constrains.
+        object: InvariantPreservationObject,
+    },
+}
+
+/// Assumptions available to a linked proof consumer.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "availability", content = "entries", rename_all = "snake_case")]
+pub enum KaniAssumptionList {
+    /// Every rendered assumption has exactly one typed entry in emitter order.
+    Entries(Vec<KaniAssumption>),
+    /// The harness family is outside the bounded-code slice.
+    NoAssumptionList,
+}
+
 /// The scope of an exhaustive checked value-clause proof.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -643,6 +706,12 @@ pub struct KaniV2ClauseObligationHarness {
     generated_obligation: ObligationIdentity,
     generated_rust: Artifact,
     generated_record: Artifact,
+    stop_assertion_markers: Vec<KaniPremiseStopMarker>,
+    generated_stop_assertion_markers: Vec<KaniPremiseStopMarker>,
+    undefined_evaluation_markers: Vec<KaniUndefinedEvaluationMarker>,
+    generated_undefined_evaluation_markers: Vec<KaniUndefinedEvaluationMarker>,
+    assumption_list: KaniAssumptionList,
+    generated_assumption_list: KaniAssumptionList,
     preservation_link: Option<InvariantPreservationLink>,
 }
 
@@ -659,6 +728,12 @@ impl KaniV2ClauseObligationHarness {
             generated_obligation: obligation.clone(),
             generated_rust: rust.clone(),
             generated_record: record.clone(),
+            stop_assertion_markers: premise_stop_markers(&rust.contents),
+            generated_stop_assertion_markers: premise_stop_markers(&rust.contents),
+            undefined_evaluation_markers: Vec::new(),
+            generated_undefined_evaluation_markers: Vec::new(),
+            assumption_list: KaniAssumptionList::NoAssumptionList,
+            generated_assumption_list: KaniAssumptionList::NoAssumptionList,
             preservation_link: None,
             identity,
             obligation,
@@ -677,13 +752,127 @@ impl KaniV2ClauseObligationHarness {
         self.preservation_link.as_ref()
     }
 
+    /// Exact generated source lines whose failed checks mean a premise stopped.
+    pub fn stop_assertion_markers(&self) -> &[KaniPremiseStopMarker] {
+        &self.stop_assertion_markers
+    }
+
+    /// Checked expression loci for generated own-item undefined-evaluation assertions.
+    pub fn undefined_evaluation_markers(&self) -> &[KaniUndefinedEvaluationMarker] {
+        &self.undefined_evaluation_markers
+    }
+
+    /// Bind the checked locus to the exact generated undefined-evaluation assertion line.
+    pub(crate) fn with_undefined_evaluation_locus(mut self, locus: CheckedNodeId) -> Self {
+        let markers = self
+            .rust
+            .contents
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains("undefined-evaluation:"))
+            .filter_map(|(index, _)| {
+                u32::try_from(index + 1)
+                    .ok()
+                    .map(|line| KaniUndefinedEvaluationMarker {
+                        line,
+                        locus: locus.clone(),
+                        cause: KaniUndefinedEvaluationCause::ClauseUndefined,
+                    })
+            })
+            .collect::<Vec<_>>();
+        self.generated_undefined_evaluation_markers = markers.clone();
+        self.undefined_evaluation_markers = markers;
+        self
+    }
+
+    /// The typed assumption census emitted alongside this harness.
+    pub fn assumption_list(&self) -> &KaniAssumptionList {
+        &self.assumption_list
+    }
+
+    /// Attach the typed list produced by the same code that emitted the assumptions.
+    pub(crate) fn with_assumption_list(mut self, assumption_list: KaniAssumptionList) -> Self {
+        self.generated_assumption_list = assumption_list.clone();
+        self.assumption_list = assumption_list;
+        self
+    }
+
     /// Whether public fields retain their generator-owned values.
     pub fn has_valid_provenance(&self) -> bool {
         self.identity == self.generated_identity
             && self.obligation == self.generated_obligation
             && self.rust == self.generated_rust
             && self.record == self.generated_record
+            && self.stop_assertion_markers == self.generated_stop_assertion_markers
+            && self.undefined_evaluation_markers == self.generated_undefined_evaluation_markers
+            && self.assumption_list == self.generated_assumption_list
     }
+}
+
+/// Why one generated premise check is inconclusive when it fails.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KaniPremiseStopCause {
+    /// The evaluator exhausted its operation or storage meter.
+    MeterOrStorage,
+    /// A generated operation exceeded its selected capacity or domain.
+    Capacity,
+    /// The evaluator refused an operation or value.
+    Refusal,
+    /// Oracle construction or an internal checked operation failed.
+    InternalFault,
+}
+
+/// One sealed source line that maps a failed generated check to its stop cause.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KaniPremiseStopMarker {
+    /// One-based source line within the generated artifact.
+    pub line: u32,
+    /// Typed cause retained by the classifier.
+    pub cause: KaniPremiseStopCause,
+}
+
+/// A generated undefined-evaluation assertion bound to its original checked expression node.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KaniUndefinedEvaluationMarker {
+    /// Exact generated Rust source line containing the assertion.
+    pub line: u32,
+    /// Innermost checked expression that produced the undefined evaluation.
+    pub locus: CheckedNodeId,
+    /// Typed result category asserted by the generated own-item check.
+    pub cause: KaniUndefinedEvaluationCause,
+}
+
+/// Why the generated own-item definedness assertion failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KaniUndefinedEvaluationCause {
+    /// The checked clause evaluator returned its typed Undefined outcome.
+    ClauseUndefined,
+}
+
+fn premise_stop_markers(source: &str) -> Vec<KaniPremiseStopMarker> {
+    source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let cause = if line.contains("kani-inconclusive-stop:meter_or_storage:") {
+                KaniPremiseStopCause::MeterOrStorage
+            } else if line.contains("kani-inconclusive-stop:capacity:") {
+                KaniPremiseStopCause::Capacity
+            } else if line.contains("kani-inconclusive-stop:refusal:") {
+                KaniPremiseStopCause::Refusal
+            } else if line.contains("kani-inconclusive-stop:internal_fault:") {
+                KaniPremiseStopCause::InternalFault
+            } else {
+                return None;
+            };
+            u32::try_from(index + 1)
+                .ok()
+                .map(|line| KaniPremiseStopMarker { line, cause })
+        })
+        .collect()
 }
 
 /// Exact operation implementation and concrete-input layout retained for owner replay.

@@ -38,8 +38,8 @@ use crate::{
         clause::{
             CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
             ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_payload_in,
-            option_shape, read_clause, union_members,
+            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_payload_in, option_shape,
+            read_clause, union_members,
         },
     },
     kani::{
@@ -64,8 +64,8 @@ use crate::{
         },
     },
     oracle::clause::{
-        V2ClauseOracle, admitted_literal_narrow, clause_operation_features,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
+        V2ClauseOracle, clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view,
     },
 };
 
@@ -73,6 +73,7 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     dependencies: Vec<ProofDependencyEdge>,
     pub(super) package: ContractSourceV1,
     pub(super) node_id: CheckedNodeId,
+    pub(super) undefined_locus: Option<CheckedNodeId>,
     kind: ObligationKind,
     oracle: V2ClauseOracle,
     native_integer: bool,
@@ -409,6 +410,7 @@ fn lower_with_census<'a>(
         None => {}
     }
     let condition = read_clause(clause, view).ok_or_else(refusal)?;
+    let undefined_locus = integer_division_locus(&condition.term);
     if let Some(operation_identity) = unsupported_clause_operator(&condition.term) {
         return Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
             node_id: clause.clone(),
@@ -670,6 +672,7 @@ fn lower_with_census<'a>(
         dependencies: Vec::new(),
         package: package_identity,
         node_id: clause.clone(),
+        undefined_locus,
         kind,
         oracle,
         native_integer: false,
@@ -1785,10 +1788,12 @@ fn unsupported_condition_operator<'a>(
                                     ..
                                 })
                             ),
-                            [CheckedTerm::Literal {
-                                value_kind: LiteralKind::Integer,
-                                ..
-                            }] => true,
+                            [
+                                CheckedTerm::Literal {
+                                    value_kind: LiteralKind::Integer,
+                                    ..
+                                },
+                            ] => true,
                             _ => false,
                         };
                     if !view.integer_conversion_in(current.package, arguments, result_type)
@@ -2433,12 +2438,18 @@ impl LoweredV2Clause {
         &mut self,
         view: &ClauseGraphView<'_>,
     ) -> Result<(), UnsupportedObligation> {
+        let condition = read_clause(&self.node_id, view).ok_or_else(|| {
+            UnsupportedObligation::V2ClauseConditionNotRendered {
+                node_id: self.node_id.clone(),
+            }
+        })?;
+        if integer_division_locus(&condition.term).is_some() {
+            // The exact clause oracle retains division's checked-law semantics, including the
+            // Undefined result for a zero divisor. Keep this expression on that route instead of
+            // refusing it because the independent native expression lowering lacks division.
+            return Ok(());
+        }
         if self.native_expectation.is_none() {
-            let condition = read_clause(&self.node_id, view).ok_or_else(|| {
-                UnsupportedObligation::V2ClauseConditionNotRendered {
-                    node_id: self.node_id.clone(),
-                }
-            })?;
             let bindings = condition
                 .inputs
                 .iter()
@@ -2515,6 +2526,53 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
             "Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain { .. }))"
         }
     }
+}
+
+fn premise_stop_conditions(outcome: &str, native: bool) -> Vec<(&'static str, String)> {
+    if native {
+        return [
+            (
+                "meter_or_storage",
+                format!("matches!(&{outcome}, Err(ClauseStop::Incomplete))"),
+            ),
+            (
+                "capacity",
+                format!("matches!(&{outcome}, Err(ClauseStop::IntegerOutOfDomain))"),
+            ),
+            (
+                "refusal",
+                format!("matches!(&{outcome}, Err(ClauseStop::Refused))"),
+            ),
+            (
+                "internal_fault",
+                format!(
+                    "matches!(&{outcome}, Err(ClauseStop::Oracle | ClauseStop::InvalidConstant))"
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect();
+    }
+    [
+        (
+            "meter_or_storage",
+            format!("matches!(&{outcome}, Ok(rt::Outcome::Incomplete(_)) | Err(ClauseStop::Runtime(rt::Outcome::Incomplete(_))))"),
+        ),
+        (
+            "capacity",
+            format!("matches!(&{outcome}, Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ .. }})))"),
+        ),
+        (
+            "refusal",
+            format!("matches!(&{outcome}, Ok(rt::Outcome::Refused(reason)) if !matches!(reason, rt::Refusal::IntegerOutOfDomain {{ .. }}))"),
+        ),
+        (
+            "internal_fault",
+            format!("matches!(&{outcome}, Err(ClauseStop::Oracle(_) | ClauseStop::InvalidConstant))"),
+        ),
+    ]
+    .into_iter()
+    .collect()
 }
 
 #[implements("FR-038-AC-4")]
@@ -2657,15 +2715,36 @@ pub(in crate::kani::generate) fn render_clause(
         if invariant {
             append_checked_expectation(&mut body, &lowered.arithmetic, &expected)?;
         } else {
-            // A precondition is a cover-only harness. Use the operation completion predicate to
-            // gate evaluation of the expectation itself. Keeping it in the right-hand side of
-            // the short-circuiting conjunction prevents a later i128 operation from being
-            // evaluated at an input where an earlier operation did not complete.
-            let mut discarded_assertions = Vec::new();
+            // Keep the cover's short-circuiting completion guard, and make each evaluable probe
+            // decisive for the precondition's own totality check. Undefined option reads refute
+            // definedness; generated intermediate-domain failures are stop markers.
+            let mut precondition_checks = Vec::new();
             native_completion_prefix = Some(append_arithmetic_probes(
-                &mut discarded_assertions,
+                &mut precondition_checks,
                 &lowered.arithmetic,
             )?);
+            for probe in &lowered.arithmetic {
+                if probe.operation != DEFINED_PROBE {
+                    continue;
+                }
+                let condition = format!("!({}) || ({})", probe.guard, probe.expected);
+                let (marker, detail) = if probe.operation_identity == OPTION_VALUE {
+                    (
+                        "undefined-evaluation",
+                        "the V2 precondition reads an absent option",
+                    )
+                } else {
+                    (
+                        "kani-inconclusive-stop:refusal",
+                        "a V2 precondition range check stopped",
+                    )
+                };
+                precondition_checks.push(Statement::Assert {
+                    condition: expression(condition)?,
+                    message: format!("{marker}: {detail} ({})", probe.operation_identity),
+                });
+            }
+            body.extend(precondition_checks);
             native_precondition_expression = Some(expected);
         }
         if invariant {
@@ -2693,6 +2772,32 @@ pub(in crate::kani::generate) fn render_clause(
             callee: "oracle_clause".to_owned(),
             args: oracle_arguments,
         });
+        if !direct_boolean && lowered.kind == ObligationKind::Precondition {
+            let undefined = if lowered.native_integer {
+                "matches!(&outcome, Err(ClauseStop::Undefined))"
+            } else {
+                "matches!(&outcome, Ok(rt::Outcome::Undefined(_)))"
+            };
+            for (cause, stopped) in premise_stop_conditions("outcome", lowered.native_integer) {
+                body.push(Statement::Assert {
+                    condition: ExprText::new(format!("!({stopped})"))?,
+                    message: format!(
+                        "kani-inconclusive-stop:{cause}: V2 precondition evaluation stopped"
+                    ),
+                });
+            }
+            let where_clause = lowered
+                .undefined_locus
+                .as_ref()
+                .map(|node| format!(" at checked division {:?}", node))
+                .unwrap_or_default();
+            body.push(Statement::Assert {
+                condition: ExprText::new(format!("!({undefined})"))?,
+                message: format!(
+                    "undefined-evaluation: the V2 precondition is undefined{where_clause}"
+                ),
+            });
+        }
         if invariant {
             body.push(Statement::Assert {
                 condition: ExprText::new(if direct_boolean {
@@ -2753,6 +2858,7 @@ pub(in crate::kani::generate) fn render_clause(
     }
     let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_id));
     let covers = vec![cover];
+    let assumption_list = super::spec::assumption_list(&body);
     let spec = if lowered.native_integer {
         HarnessSpec::new_without_oracle(
             label,
@@ -2815,12 +2921,19 @@ pub(in crate::kani::generate) fn render_clause(
         witness_options: spec.witness_options().to_vec(),
     };
     let record = record(&lowered.module_symbol, &identity, &rust)?;
-    Ok(KaniV2ClauseObligationHarness::generated(
+    let harness = KaniV2ClauseObligationHarness::generated(
         identity,
         lowered.obligation.clone(),
         rust,
         record,
-    ))
+    );
+    let harness = match (lowered.kind, lowered.undefined_locus.clone()) {
+        (ObligationKind::Precondition, Some(locus)) => {
+            harness.with_undefined_evaluation_locus(locus)
+        }
+        _ => harness,
+    };
+    Ok(harness.with_assumption_list(assumption_list))
 }
 
 fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation> {
@@ -3418,6 +3531,17 @@ fn render_state_postcondition(
                     ))?),
                     false,
                 ));
+                if !direct {
+                    let native = oracle.native_integer_selection.is_some();
+                    for (cause, stopped) in premise_stop_conditions(&outcome, native) {
+                        body.push(Statement::Assert {
+                            condition: expression(format!("!({stopped})"))?,
+                            message: format!(
+                                "kani-inconclusive-stop:{cause}: precondition premise {index} stopped"
+                            ),
+                        });
+                    }
+                }
                 body.push(Statement::Assume {
                     condition: expression(if direct {
                         outcome
@@ -3639,7 +3763,7 @@ fn append_arithmetic_probes(
                 body: vec![Statement::Assert {
                     condition: expression(in_domain.clone())?,
                     message: format!(
-                        "the generated {} intermediate lies in its declared domain",
+                        "kani-inconclusive-stop:capacity: generated {} intermediate lies in its declared domain",
                         probe.operation_identity
                     ),
                 }],
@@ -4068,6 +4192,43 @@ fn native_term_with_view_and_helpers(
         term, bindings, scope, arithmetic, overflow, view, clause, helpers,
     )
 }
+
+fn integer_division_locus(term: &ClauseTerm) -> Option<CheckedNodeId> {
+    match term {
+        ClauseTerm::IntegerDivision {
+            node_id,
+            dividend,
+            divisor,
+            ..
+        } => node_id
+            .clone()
+            .or_else(|| integer_division_locus(dividend))
+            .or_else(|| integer_division_locus(divisor)),
+        ClauseTerm::Operation { arguments, .. } => {
+            arguments.iter().find_map(integer_division_locus)
+        }
+        ClauseTerm::FunctionCall {
+            body, arguments, ..
+        } => integer_division_locus(body)
+            .or_else(|| arguments.iter().find_map(integer_division_locus)),
+        ClauseTerm::Let { value, body, .. } => {
+            integer_division_locus(value).or_else(|| integer_division_locus(body))
+        }
+        ClauseTerm::If {
+            condition,
+            then,
+            other,
+        } => integer_division_locus(condition)
+            .or_else(|| integer_division_locus(then))
+            .or_else(|| integer_division_locus(other)),
+        ClauseTerm::Case { arms, .. } => arms.iter().find_map(integer_division_locus),
+        ClauseTerm::Boolean(_)
+        | ClauseTerm::Integer(_)
+        | ClauseTerm::Input(_)
+        | ClauseTerm::OptionValue { .. }
+        | ClauseTerm::Binder { .. } => None,
+    }
+}
 #[cfg(test)]
 mod machine_integer_exact_agreement_tests {
     use super::*;
@@ -4261,13 +4422,44 @@ mod machine_integer_exact_agreement_tests {
         condition: &str,
         adjust: impl FnOnce(&mut LoweredV2Clause),
     ) -> String {
+        rendered_native_precondition_harness(condition, adjust)
+            .rust
+            .contents
+    }
+
+    fn rendered_native_precondition_harness(
+        condition: &str,
+        adjust: impl FnOnce(&mut LoweredV2Clause),
+    ) -> crate::kani::identity::KaniV2ClauseObligationHarness {
+        rendered_native_precondition_harness_with_bounds(condition, 0, 100, adjust)
+    }
+
+    fn rendered_native_precondition_harness_with_bounds(
+        condition: &str,
+        minimum: i64,
+        maximum: i64,
+        adjust: impl FnOnce(&mut LoweredV2Clause),
+    ) -> crate::kani::identity::KaniV2ClauseObligationHarness {
         use crate::core::requirement::RequirementOccurrence;
         use crate::kani::identity::V2ClauseObligationRecord;
         use std::num::NonZeroU64;
 
-        let twin =
-            native_twin::Twin::with_bounded_amount_condition(condition).with_amount_maximum(100);
-        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let twin = native_twin::Twin::with_bounded_amount_condition(condition)
+            .with_amount_minimum(minimum)
+            .with_amount_maximum(maximum);
+        let (package, clause) = if condition.contains(" div ") {
+            let point = filament_contract_model::ExecutionPoint::Post {
+                operation: filament_contract_model::ExecutionPointName::new("deposit")
+                    .expect("operation name"),
+            };
+            let (package, clauses) =
+                twin.emitted_package_with_integer_division(&[("BalanceNeverDrops", point)]);
+            let [clause] =
+                <[CheckedNodeId; 1]>::try_from(clauses).expect("one selected precondition");
+            (package, clause)
+        } else {
+            twin.emitted_package("BalanceNeverDrops")
+        };
         let view = ClauseGraphView::new(&package);
         let claim = V2ClauseObligationClaim {
             obligation: crate::kani::test_support::fixture_obligation(),
@@ -4307,10 +4499,49 @@ mod machine_integer_exact_agreement_tests {
             items: &[],
             unwind: crate::kani::abi::KaniUnwind::Explicit(3),
         };
-        render_clause(&request, &lowered)
-            .expect("the clause renders")
-            .rust
-            .contents
+        render_clause(&request, &lowered).expect("the clause renders")
+    }
+
+    #[trace("FR-485-AC-1", "TC-025")]
+    #[test]
+    #[should_panic(expected = "Unproved(Nonzero)")]
+    fn zero_division_precondition_is_refused_before_codegen() {
+        let _ = rendered_native_precondition_harness_with_bounds(
+            "amount div amount >= 1",
+            0,
+            5,
+            |_| {},
+        );
+    }
+
+    #[test]
+    fn completed_false_precondition_emits_only_an_unsatisfied_cover() {
+        let false_completed =
+            rendered_native_precondition_harness_with_bounds("false", 1, 5, |_| {});
+        assert!(false_completed.undefined_evaluation_markers().is_empty());
+        assert!(
+            !false_completed
+                .rust
+                .contents
+                .contains("undefined-evaluation:")
+        );
+        assert!(!false_completed.rust.contents.contains("assert!("));
+        assert!(false_completed.rust.contents.contains("kani::cover!("));
+        assert!(false_completed.has_valid_provenance());
+    }
+
+    #[test]
+    fn direct_boolean_precondition_has_no_undefined_path_or_marker() {
+        let harness = rendered_native_precondition_harness("true", |_| {});
+        assert!(harness.undefined_evaluation_markers().is_empty());
+        assert!(!harness.rust.contents.contains("undefined-evaluation:"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("the V2 precondition is satisfiable within admitted input bounds")
+        );
+        assert!(harness.has_valid_provenance());
     }
 
     #[trace("FR-038-AC-4", "TC-025")]

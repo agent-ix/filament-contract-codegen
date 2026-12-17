@@ -84,6 +84,8 @@ pub enum ClauseTerm {
     },
     /// Integer quotient with the exact law selected by the checker.
     IntegerDivision {
+        /// Checked node for the division operator, when it has an indexed graph occurrence.
+        node_id: Option<CheckedNodeId>,
         profile: filament_exact::DivisionProfile,
         dividend: Box<ClauseTerm>,
         divisor: Box<ClauseTerm>,
@@ -1361,6 +1363,7 @@ impl Reader<'_, '_> {
                             return None;
                         }
                         Some(ClauseTerm::IntegerDivision {
+                            node_id: self.current_node_id.clone(),
                             profile,
                             dividend: Box::new(self.term(dividend, side)?),
                             divisor: Box::new(self.term(divisor, side)?),

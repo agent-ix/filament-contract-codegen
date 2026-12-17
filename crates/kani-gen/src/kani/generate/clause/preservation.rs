@@ -8,22 +8,23 @@ use filament_contract_model::{
 use ix_trace_rs::implements;
 
 use super::{
-    append_arithmetic_probes, binding, expression, harness_path, machine_scalar, native_term,
-    read_clause, render as rust, ClauseGraphView, ClauseInputSide, ClauseLeaf, Cover, HarnessSpec,
-    Init, KaniObligationRequest, KaniPrimitiveType, KaniSolver, KaniV2ClauseObligationHarness,
-    LoweredV2Clause, MachineScalar, NativeBinding, NativeTerm, ProofKind, ResultParameter,
-    ResultPostcondition, ScalarObligationArgument, Statement, UnsupportedObligation,
-    V2ClauseObligationIdentity, V2_INVARIANT_ASSERTION_MESSAGE,
+    ClauseGraphView, ClauseInputSide, ClauseLeaf, Cover, HarnessSpec, Init, KaniObligationRequest,
+    KaniPrimitiveType, KaniSolver, KaniV2ClauseObligationHarness, LoweredV2Clause, MachineScalar,
+    NativeBinding, NativeTerm, ProofKind, ResultParameter, ResultPostcondition,
+    ScalarObligationArgument, Statement, UnsupportedObligation, V2_INVARIANT_ASSERTION_MESSAGE,
+    V2ClauseObligationIdentity, append_arithmetic_probes, binding, expression, harness_path,
+    machine_scalar, native_term, read_clause, render as rust,
 };
 use crate::kani::{
-    census::{dependency_readiness, ProofExecutionState},
+    census::{ProofExecutionState, dependency_readiness},
     generate::{
         checked_rule::CheckedInvariantOperationLink, context::GenerationContext,
         outcome::KaniObligationError,
     },
     identity::{
         InvariantPreservationInput, InvariantPreservationLink, InvariantPreservationObject,
-        InvariantPreservationOperation, ObligationKind, ScalarIntegerRepresentation,
+        InvariantPreservationOperation, KaniAssumption, ObligationKind,
+        ScalarIntegerRepresentation,
     },
 };
 
@@ -241,8 +242,9 @@ fn lower(
             .ok_or_else(|| refuse(node))?;
         // Completion is part of the predicate. It short-circuits before reading an undefined
         // intermediate in either the premises or the assertions.
-        let completed = append_arithmetic_probes(&mut Vec::new(), &arithmetic)?;
-        Ok::<_, UnsupportedObligation>((completed, expectation))
+        let mut stop_checks = Vec::new();
+        let completed = append_arithmetic_probes(&mut stop_checks, &arithmetic)?;
+        Ok::<_, UnsupportedObligation>((completed, expectation, stop_checks))
     };
     if let Some((constraint, _)) = clauses.constraint {
         // Admit only self-local constraints before lowering the predicate into the harness. In
@@ -266,32 +268,30 @@ fn lower(
     let missing_selected =
         (!clauses.invariants.contains(&&lowered.node_id)).then_some(&lowered.node_id);
     for node in clauses.invariants.iter().copied().chain(missing_selected) {
+        let (completed, expectation, stop_checks) = predicate(node, false, "linked_state")?;
+        body.extend(stop_checks);
         body.push(Statement::Assume {
-            condition: expression({
-                let (completed, expectation) = predicate(node, false, "linked_state")?;
-                format!("({completed}) && ({expectation})")
-            })?,
+            condition: expression(format!("({completed}) && ({expectation})"))?,
         });
         if other_fields.is_some() {
+            let (completed, expectation, stop_checks) =
+                predicate(node, false, "preservation_other_state")?;
+            body.extend(stop_checks);
             body.push(Statement::Assume {
-                condition: expression({
-                    let (completed, expectation) =
-                        predicate(node, false, "preservation_other_state")?;
-                    format!("({completed}) && ({expectation})")
-                })?,
+                condition: expression(format!("({completed}) && ({expectation})"))?,
             });
         }
     }
     for node in &clauses.preconditions {
+        let (completed, expectation, stop_checks) = predicate(node, true, "linked_state")?;
+        body.extend(stop_checks);
         body.push(Statement::Assume {
-            condition: expression({
-                let (completed, expectation) = predicate(node, true, "linked_state")?;
-                format!("({completed}) && ({expectation})")
-            })?,
+            condition: expression(format!("({completed}) && ({expectation})"))?,
         });
     }
-    if let Some((node, _occurrence)) = clauses.constraint {
-        let (completed, expectation) = predicate(node, false, "linked_state")?;
+    if let Some((node, occurrence)) = clauses.constraint {
+        let (completed, expectation, stop_checks) = predicate(node, false, "linked_state")?;
+        body.extend(stop_checks);
         let undefined_assertion = format!(
             "selected state constraint {} is undefined before operation {}",
             super::message_safe_node_label(node),
@@ -306,9 +306,12 @@ fn lower(
             .as_ref()
             .map(|_| predicate(node, false, "preservation_other_state"))
             .transpose()?;
+        if let Some((_, _, stop_checks)) = other_predicate.as_ref() {
+            body.extend(stop_checks.clone());
+        }
         let other_completion_guard = other_predicate
             .as_ref()
-            .map(|(completed, _)| expression(completed.clone()))
+            .map(|(completed, _, _)| expression(completed.clone()))
             .transpose()?;
         if let Some(guard) = &other_completion_guard {
             body.push(Statement::Assert {
@@ -316,18 +319,32 @@ fn lower(
                 message: undefined_assertion.clone(),
             });
         }
-        body.push(Statement::Assume {
+        body.push(Statement::BoundAssume {
             condition: completion_guard,
+            assumption: KaniAssumption::StateConstraint {
+                selector: occurrence.clone(),
+            },
         });
         if let Some(guard) = other_completion_guard {
-            body.push(Statement::Assume { condition: guard });
+            body.push(Statement::BoundAssume {
+                condition: guard,
+                assumption: KaniAssumption::StateConstraint {
+                    selector: occurrence.clone(),
+                },
+            });
         }
-        body.push(Statement::Assume {
+        body.push(Statement::BoundAssume {
             condition: expression(expectation)?,
+            assumption: KaniAssumption::StateConstraint {
+                selector: occurrence.clone(),
+            },
         });
-        if let Some((_, other_expectation)) = other_predicate {
-            body.push(Statement::Assume {
+        if let Some((_, other_expectation, _)) = other_predicate {
+            body.push(Statement::BoundAssume {
                 condition: expression(other_expectation)?,
+                assumption: KaniAssumption::StateConstraint {
+                    selector: occurrence.clone(),
+                },
             });
         }
     }
@@ -348,11 +365,12 @@ fn lower(
     ));
     let operation_label = super::escape_message_label(operation.name());
     let assertion = format!("{V2_INVARIANT_ASSERTION_MESSAGE} for operation {operation_label}");
+    let (completed, expectation, stop_checks) = predicate(&lowered.node_id, false, "linked_state")?;
+    body.extend(stop_checks);
     body.push(Statement::Assert {
-        condition: expression(format!("!check_preservation || ({})", {
-            let (completed, expectation) = predicate(&lowered.node_id, false, "linked_state")?;
-            format!("({completed}) && ({expectation})")
-        }))?,
+        condition: expression(format!(
+            "!check_preservation || (({completed}) && ({expectation}))"
+        ))?,
         message: assertion.clone(),
     });
     linked.post_fields(&mut body, &[])?;
@@ -375,6 +393,7 @@ fn lower(
         dependencies: lowered.dependencies.clone(),
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
+        undefined_locus: None,
         kind: ObligationKind::Invariant,
         oracle: lowered.oracle.clone(),
         native_integer: true,
@@ -665,6 +684,7 @@ pub(super) fn render(
             rust,
             record,
         )
+        .with_assumption_list(super::super::spec::assumption_list(&preservation.body))
         .with_preservation_link(InvariantPreservationLink {
             resolved: std::sync::Arc::clone(&linked.resolved),
             inputs: preservation.playback_inputs.clone(),

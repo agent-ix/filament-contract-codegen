@@ -282,6 +282,7 @@ pub fn run_terminal_value(
             },
             None,
         ) => TerminalValue::Failed,
+        (Inconclusive { reason: Reason::PremiseStopped { .. } }, None) => TerminalValue::Failed,
         (
             Inconclusive {
                 reason: Reason::FailedWithoutCounterexample,

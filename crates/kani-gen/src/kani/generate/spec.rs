@@ -7,6 +7,7 @@ use crate::{
     kani::abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver, KaniUnwind},
     kani::identity::{CollectionIfBranch, CollectionKindIdentity, CollectionPredicateIdentity},
 };
+use crate::kani::identity::{KaniAssumption, KaniAssumptionList};
 use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 use syn::{
@@ -201,6 +202,11 @@ pub(super) enum Statement {
     Assume {
         condition: ExprText,
     },
+    /// Assumption whose typed manifest entry is emitted atomically beside it.
+    BoundAssume {
+        condition: ExprText,
+        assumption: KaniAssumption,
+    },
     Let(LetBinding),
     Call {
         result: String,
@@ -230,6 +236,21 @@ pub(super) enum Statement {
         condition: ExprText,
         body: Vec<Statement>,
     },
+}
+
+pub(super) fn assumption_list(body: &[Statement]) -> KaniAssumptionList {
+    fn collect(body: &[Statement], entries: &mut Vec<KaniAssumption>) {
+        for statement in body {
+            match statement {
+                Statement::BoundAssume { assumption, .. } => entries.push(assumption.clone()),
+                Statement::ConditionalProbe { body, .. } => collect(body, entries),
+                _ => {}
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    collect(body, &mut entries);
+    KaniAssumptionList::Entries(entries)
 }
 #[derive(Clone, Debug)]
 pub(super) struct Cover {
@@ -629,6 +650,10 @@ impl HarnessSpec {
                     return Err(HarnessSpecError::AssumeAfterCall)
                 }
                 Statement::Assume { .. } => {}
+                Statement::BoundAssume { .. } if called => {
+                    return Err(HarnessSpecError::AssumeAfterCall)
+                }
+                Statement::BoundAssume { .. } => {}
                 Statement::CoverHere => {
                     if covered || called {
                         return Err(HarnessSpecError::InvalidExpression);

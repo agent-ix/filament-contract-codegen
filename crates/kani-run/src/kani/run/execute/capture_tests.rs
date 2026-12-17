@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 use ix_trace_rs::trace;
 
 use super::{
-    batch_tests::{block, cancel_running, entry, member, StandIn, CANCELLATION_BARRIER, FAILED, T},
+    batch_tests::{CANCELLATION_BARRIER, FAILED, StandIn, T, block, cancel_running, entry, member},
     *,
 };
 use crate::kani::{
     run::capture::KaniLaunchObserver,
-    test_support::{batch_report, PASSED},
+    test_support::{PASSED, batch_report},
 };
 
 #[derive(Debug)]
@@ -71,15 +71,17 @@ fn observed(mut stand_in: StandIn, fail: Option<Phase>) -> (StandIn, Arc<Observe
 }
 
 fn no_report_file(stand_in: &StandIn) {
-    assert!(fs::read_dir(&stand_in.target_directory)
-        .unwrap()
-        .all(|entry| {
-            !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("filament-kani-report-")
-        }));
+    assert!(
+        fs::read_dir(&stand_in.target_directory)
+            .unwrap()
+            .all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("filament-kani-report-")
+            })
+    );
 }
 
 #[test]
@@ -264,8 +266,13 @@ fn launch_observer_has_zero_events_for_pre_spawn_stops_and_spawn_error() {
             }
             let request = stand_in.request(&harness, harness.identity.ceilings.wall_clock);
             if grouped {
-                let result =
-                    run_group(&[(0, &request), (1, &request)], Phase::Proof, &[None, None]);
+                let result = run_group(
+                    &[(0, &request), (1, &request)],
+                    Phase::Proof,
+                    &[None, None],
+                    &[Vec::new(), Vec::new()],
+                    &[Vec::new(), Vec::new()],
+                );
                 assert!(matches!(
                     (cancelled, result),
                     (
@@ -280,7 +287,8 @@ fn launch_observer_has_zero_events_for_pre_spawn_stops_and_spawn_error() {
                     )
                 ));
             } else {
-                let result = run_phase_single(&request, Phase::Proof, false, None).unwrap();
+                let result =
+                    run_phase_single(&request, Phase::Proof, false, None, &[], &[]).unwrap();
                 assert!(matches!(
                     (cancelled, result.outcome),
                     (
@@ -303,7 +311,14 @@ fn launch_observer_has_zero_events_for_pre_spawn_stops_and_spawn_error() {
     let harness = member("a", "check", 4);
     let (stand_in, observer) =
         observed(StandIn::scaffold("capture-spawn-error"), Some(Phase::Proof));
-    let result = run_phase_single(&stand_in.request(&harness, T), Phase::Proof, false, None);
+    let result = run_phase_single(
+        &stand_in.request(&harness, T),
+        Phase::Proof,
+        false,
+        None,
+        &[],
+        &[],
+    );
     assert!(matches!(
         result,
         Err(KaniExecutionRefusal::ToolUnavailableBeforeAdmission(_))
@@ -324,10 +339,16 @@ fn launch_observer_started_stops_keep_original_single_and_group_failure() {
             let run = || {
                 let request = stand_in.request(&harness, harness.identity.ceilings.wall_clock);
                 if grouped {
-                    run_group(&[(0, &request), (1, &request)], Phase::Proof, &[None, None])
-                        .map(|_| ())
+                    run_group(
+                        &[(0, &request), (1, &request)],
+                        Phase::Proof,
+                        &[None, None],
+                        &[Vec::new(), Vec::new()],
+                        &[Vec::new(), Vec::new()],
+                    )
+                    .map(|_| ())
                 } else {
-                    run_phase_single(&request, Phase::Proof, false, None).map(|_| ())
+                    run_phase_single(&request, Phase::Proof, false, None, &[], &[]).map(|_| ())
                 }
             };
             let result = if cancelled {
@@ -345,10 +366,16 @@ fn launch_observer_started_stops_keep_original_single_and_group_failure() {
                 harness.identity.ceilings.wall_clock = Duration::from_millis(100);
                 let request = stand_in.request(&harness, harness.identity.ceilings.wall_clock);
                 if grouped {
-                    run_group(&[(0, &request), (1, &request)], Phase::Proof, &[None, None])
-                        .map(|_| ())
+                    run_group(
+                        &[(0, &request), (1, &request)],
+                        Phase::Proof,
+                        &[None, None],
+                        &[Vec::new(), Vec::new()],
+                        &[Vec::new(), Vec::new()],
+                    )
+                    .map(|_| ())
                 } else {
-                    run_phase_single(&request, Phase::Proof, false, None).map(|_| ())
+                    run_phase_single(&request, Phase::Proof, false, None, &[], &[]).map(|_| ())
                 }
             };
             match (grouped, cancelled, result.unwrap_err()) {
@@ -433,8 +460,15 @@ fn launch_observer_failure_retains_stream_and_report_refusals_without_prefixes()
                 KaniInstallation::with_owners(stand_in.installation.launcher.clone(), owners)
                     .with_launch_observer(observer.clone());
         }
-        let refusal = run_phase_single(&stand_in.request(&harness, T), Phase::Proof, false, None)
-            .unwrap_err();
+        let refusal = run_phase_single(
+            &stand_in.request(&harness, T),
+            Phase::Proof,
+            false,
+            None,
+            &[],
+            &[],
+        )
+        .unwrap_err();
         let expected_code = match case {
             "over-limit" => Some(OUTPUT_OVER_LIMIT_CODE),
             "unread" => Some(OUTPUT_UNREAD_CODE),

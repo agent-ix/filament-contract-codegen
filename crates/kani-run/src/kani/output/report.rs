@@ -17,11 +17,14 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use crate::kani::identity::{
+    KaniPremiseStopCause, KaniPremiseStopMarker, KaniUndefinedEvaluationMarker,
+};
 
 #[cfg(test)]
 use crate::implements_deserialize;
 
-use super::diagnostics::{redact_text, KnownDirectories};
+use super::diagnostics::{KnownDirectories, redact_text};
 
 /// The report schema version this module reads (`metadata.version`).
 const SUPPORTED_REPORT_VERSION: &str = "1.0";
@@ -637,6 +640,47 @@ impl KaniHarnessReport {
             matches!(check.class, KaniCheckClass::Other(_))
                 && check.status == KaniCheckStatus::Failure
         }) > 0
+    }
+
+    /// Whether a failed property is located at a generator-owned premise-stop assertion.
+    pub fn failed_stop_assertion(
+        &self,
+        markers: &[KaniPremiseStopMarker],
+    ) -> Option<KaniPremiseStopCause> {
+        self.checks.iter().find_map(|check| {
+            if matches!(check.class, KaniCheckClass::Other(_))
+                && check.status == KaniCheckStatus::Failure
+                && check.location.file != UNKNOWN_LOCATION
+            {
+                check.location.line.and_then(|line| {
+                    markers
+                        .iter()
+                        .find(|marker| marker.line == line)
+                        .map(|marker| marker.cause)
+                })
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The generated checked expression locus named by a failed undefined-evaluation assertion.
+    pub fn failed_undefined_evaluation<'a>(
+        &self,
+        markers: &'a [KaniUndefinedEvaluationMarker],
+    ) -> Option<&'a KaniUndefinedEvaluationMarker> {
+        self.checks.iter().find_map(|check| {
+            if matches!(check.class, KaniCheckClass::Other(_))
+                && check.status == KaniCheckStatus::Failure
+                && check.location.file != UNKNOWN_LOCATION
+            {
+                check.location.line.and_then(|line| {
+                    markers.iter().find(|marker| marker.line == line)
+                })
+            } else {
+                None
+            }
+        })
     }
 
     fn count(&self, matching: impl Fn(&KaniCheckResult) -> bool) -> u32 {

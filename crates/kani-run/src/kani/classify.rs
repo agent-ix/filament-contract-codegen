@@ -6,7 +6,8 @@ use serde::Serialize;
 
 use crate::kani::{
     identity::{
-        ObligationKind,
+        KaniPremiseStopCause, KaniPremiseStopMarker, KaniUndefinedEvaluationCause,
+        KaniUndefinedEvaluationMarker, ObligationKind,
         refinement::{ProofSubject, RefinementClass, RefinementSummary},
     },
     output::{
@@ -57,6 +58,11 @@ pub enum KaniInconclusiveReason {
     /// reported (FR-017-AC-63): the tool, not the property, is at fault, so neither phase's
     /// result is taken.
     WitnessDisagreed,
+    /// A generated V2 premise stopped instead of completing or being undefined.
+    PremiseStopped {
+        /// Typed cause retained at the failed generated check's source line.
+        cause: KaniPremiseStopCause,
+    },
 }
 
 /// The backend-reported outcome of one run.
@@ -141,6 +147,18 @@ pub struct ClassifiedRun {
     /// [`KaniExecutionEvidence::checks`](crate::kani::run::execute::KaniExecutionEvidence::checks)
     /// documents.
     pub checks: Vec<KaniCheckResult>,
+    /// Typed checked locus when the own-item undefined-evaluation assertion failed.
+    pub undefined_evaluation: Option<KaniUndefinedEvaluationEvidence>,
+}
+
+/// The checked result of a generated own-item definedness assertion.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KaniUndefinedEvaluationEvidence {
+    /// Innermost checked expression that returned Undefined.
+    pub locus: filament_contract_model::CheckedNodeId,
+    /// Typed result category asserted by the generated check.
+    pub cause: KaniUndefinedEvaluationCause,
 }
 
 /// Classifies one run from the report Kani exported for it. Every generated harness, of every
@@ -176,6 +194,36 @@ pub fn classify_kani_run(
     playback: Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
 ) -> Result<ClassifiedRun, KaniReportRefusal> {
+    classify_kani_run_with_stop_lines(exited_successfully, report, playback, kind, &[])
+}
+
+/// Classifies one run using the exact source lines reserved for generated premise-stop checks.
+pub fn classify_kani_run_with_stop_lines(
+    exited_successfully: bool,
+    report: Option<&[u8]>,
+    playback: Option<CounterexamplePlayback>,
+    kind: Option<ObligationKind>,
+    stop_assertion_markers: &[KaniPremiseStopMarker],
+) -> Result<ClassifiedRun, KaniReportRefusal> {
+    classify_kani_run_with_assertion_markers(
+        exited_successfully,
+        report,
+        playback,
+        kind,
+        stop_assertion_markers,
+        &[],
+    )
+}
+
+/// Classifies one run using generator-sealed stop and undefined-evaluation check locations.
+pub fn classify_kani_run_with_assertion_markers(
+    exited_successfully: bool,
+    report: Option<&[u8]>,
+    playback: Option<CounterexamplePlayback>,
+    kind: Option<ObligationKind>,
+    stop_assertion_markers: &[KaniPremiseStopMarker],
+    undefined_evaluation_markers: &[KaniUndefinedEvaluationMarker],
+) -> Result<ClassifiedRun, KaniReportRefusal> {
     let Some(report) = report else {
         return if exited_successfully {
             Err(KaniReportRefusal::Missing)
@@ -184,12 +232,24 @@ pub fn classify_kani_run(
                 outcome: inconclusive(KaniInconclusiveReason::NoVerdict),
                 success_checks: 0,
                 checks: Vec::new(),
+                undefined_evaluation: None,
             })
         };
     };
     let report = KaniHarnessReport::parse(report)?;
-    let outcome = classify_report(exited_successfully, &report, || playback, kind);
-    Ok(classified(outcome, report, kind))
+    let outcome = classify_report(
+        exited_successfully,
+        &report,
+        || playback,
+        kind,
+        stop_assertion_markers,
+    );
+    Ok(classified(
+        outcome,
+        report,
+        kind,
+        undefined_evaluation_markers,
+    ))
 }
 
 /// Classifies one member of a batch from its own entry of the report Kani exported for the
@@ -209,6 +269,36 @@ pub fn classify_member(
     playback: impl FnOnce() -> Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
 ) -> ClassifiedRun {
+    classify_member_with_stop_lines(process_succeeded, member, playback, kind, &[])
+}
+
+/// Classifies a batch member using its exact generated premise-stop check lines.
+pub fn classify_member_with_stop_lines(
+    process_succeeded: bool,
+    member: &KaniMemberReport,
+    playback: impl FnOnce() -> Option<CounterexamplePlayback>,
+    kind: Option<ObligationKind>,
+    stop_assertion_markers: &[KaniPremiseStopMarker],
+) -> ClassifiedRun {
+    classify_member_with_assertion_markers(
+        process_succeeded,
+        member,
+        playback,
+        kind,
+        stop_assertion_markers,
+        &[],
+    )
+}
+
+/// Classifies a batch member using its exact generated stop and undefined check lines.
+pub fn classify_member_with_assertion_markers(
+    process_succeeded: bool,
+    member: &KaniMemberReport,
+    playback: impl FnOnce() -> Option<CounterexamplePlayback>,
+    kind: Option<ObligationKind>,
+    stop_assertion_markers: &[KaniPremiseStopMarker],
+    undefined_evaluation_markers: &[KaniUndefinedEvaluationMarker],
+) -> ClassifiedRun {
     let report = member.report.clone();
     let outcome = if member.timed_out
         && report.status == KaniHarnessStatus::Failure
@@ -216,9 +306,15 @@ pub fn classify_member(
     {
         inconclusive(KaniInconclusiveReason::TimedOut)
     } else {
-        classify_report(process_succeeded, &report, playback, kind)
+        classify_report(
+            process_succeeded,
+            &report,
+            playback,
+            kind,
+            stop_assertion_markers,
+        )
     };
-    classified(outcome, report, kind)
+    classified(outcome, report, kind, undefined_evaluation_markers)
 }
 
 /// The run `outcome` was reached for, with the check count and the checks of its `report`.
@@ -226,6 +322,7 @@ fn classified(
     outcome: KaniRunOutcome,
     report: KaniHarnessReport,
     kind: Option<ObligationKind>,
+    undefined_evaluation_markers: &[KaniUndefinedEvaluationMarker],
 ) -> ClassifiedRun {
     let success_checks =
         report
@@ -235,10 +332,18 @@ fn classified(
             } else {
                 0
             });
+    let undefined_evaluation = matches!(outcome, KaniRunOutcome::Falsified { .. })
+        .then(|| report.failed_undefined_evaluation(undefined_evaluation_markers))
+        .flatten()
+        .map(|marker| KaniUndefinedEvaluationEvidence {
+            locus: marker.locus.clone(),
+            cause: marker.cause,
+        });
     ClassifiedRun {
         outcome,
         success_checks,
         checks: report.checks,
+        undefined_evaluation,
     }
 }
 
@@ -249,12 +354,18 @@ fn classify_report(
     report: &KaniHarnessReport,
     playback: impl FnOnce() -> Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
+    stop_assertion_markers: &[KaniPremiseStopMarker],
 ) -> KaniRunOutcome {
     match report.status {
         KaniHarnessStatus::Success if exited_successfully => classify_success(report, kind),
         KaniHarnessStatus::Success => inconclusive(KaniInconclusiveReason::NoVerdict),
         KaniHarnessStatus::Failure if report.failed_unwinding() => {
             inconclusive(KaniInconclusiveReason::UnwindBoundExhausted)
+        }
+        KaniHarnessStatus::Failure
+            if let Some(cause) = report.failed_stop_assertion(stop_assertion_markers) =>
+        {
+            inconclusive(KaniInconclusiveReason::PremiseStopped { cause })
         }
         KaniHarnessStatus::Failure => match report.failed_property().then(playback).flatten() {
             Some(counterexample) => KaniRunOutcome::Falsified {
@@ -351,6 +462,112 @@ mod synthetic {
 
     const COVER_PLAYBACK: &str = "Concrete playback unit test for `m::h`:\n```\n/// Test generated for harness `m::h` that checks contract for `c`\n///\n/// Check for `cover`: \"contract assumptions are jointly satisfiable\"\n\n#[test]\nfn kani_concrete_playback_h_1() {\n    let concrete_vals: Vec<Vec<u8>> = vec![vec![0, 0, 0, 0, 0, 0, 0, 0]];\n    kani::concrete_playback_run(concrete_vals, h);\n}\n```\n";
     const ASSERTION_PLAYBACK: &str = "Concrete playback unit test for `m::h`:\n```\n/// Test generated for harness `m::h` that checks contract for `c`\n///\n/// Check for `assertion`: \"|post_state: &i64| *post_state <= 5\"\n\n#[test]\nfn kani_concrete_playback_h_2() {\n    let concrete_vals: Vec<Vec<u8>> = vec![vec![8, 0, 0, 0, 0, 0, 0, 0]];\n    kani::concrete_playback_run(concrete_vals, h);\n}\n```\n";
+
+    #[trace("FR-017-AC-4", "TC-027")]
+    #[test]
+    fn a_failed_generated_stop_check_is_inconclusive_only_at_its_sealed_line() {
+        let failed = report("Failure", &[("Failure", "assertion")]);
+        let playback = select_counterexample(ASSERTION_PLAYBACK, None);
+        for cause in [
+            KaniPremiseStopCause::MeterOrStorage,
+            KaniPremiseStopCause::Capacity,
+            KaniPremiseStopCause::Refusal,
+            KaniPremiseStopCause::InternalFault,
+        ] {
+            let stopped = super::classify_kani_run_with_stop_lines(
+                false,
+                Some(&failed),
+                playback.clone(),
+                Some(ObligationKind::Precondition),
+                &[KaniPremiseStopMarker { line: 10, cause }],
+            )
+            .expect("the stop report is readable");
+            assert_eq!(
+                stopped.outcome,
+                KaniRunOutcome::Inconclusive {
+                    reason: KaniInconclusiveReason::PremiseStopped { cause }
+                }
+            );
+        }
+
+        for marker in [
+            &[][..],
+            &[KaniPremiseStopMarker {
+                line: 11,
+                cause: KaniPremiseStopCause::Refusal,
+            }][..],
+        ] {
+            let ordinary = super::classify_kani_run_with_stop_lines(
+                false,
+                Some(&failed),
+                playback.clone(),
+                Some(ObligationKind::Precondition),
+                marker,
+            )
+            .expect("the ordinary assertion report is readable");
+            assert!(matches!(ordinary.outcome, KaniRunOutcome::Falsified { .. }));
+        }
+    }
+
+    #[trace("FR-485-AC-1", "TC-025")]
+    #[test]
+    fn a_failed_undefined_check_retains_only_its_sealed_checked_locus() {
+        let failed = report("Failure", &[("Failure", "assertion")]);
+        let playback = select_counterexample(ASSERTION_PLAYBACK, None);
+        let locus: filament_contract_model::CheckedNodeId =
+            serde_json::from_value(serde_json::json!({
+                "package": "checked-division-control",
+                "path": ["operation", "divide"],
+                "ordinal": 7,
+            }))
+            .expect("checked operation node");
+        let marker = KaniUndefinedEvaluationMarker {
+            line: 10,
+            locus: locus.clone(),
+            cause: KaniUndefinedEvaluationCause::ClauseUndefined,
+        };
+        let undefined = super::classify_kani_run_with_assertion_markers(
+            false,
+            Some(&failed),
+            playback.clone(),
+            Some(ObligationKind::Precondition),
+            &[],
+            &[marker],
+        )
+        .expect("the undefined report is readable");
+        assert!(matches!(
+            undefined.outcome,
+            KaniRunOutcome::Falsified { .. }
+        ));
+        assert_eq!(
+            undefined.undefined_evaluation,
+            Some(KaniUndefinedEvaluationEvidence {
+                locus,
+                cause: KaniUndefinedEvaluationCause::ClauseUndefined,
+            })
+        );
+
+        let ordinary = super::classify_kani_run_with_assertion_markers(
+            false,
+            Some(&failed),
+            playback,
+            Some(ObligationKind::Precondition),
+            &[],
+            &[KaniUndefinedEvaluationMarker {
+                line: 11,
+                locus: serde_json::from_value(serde_json::json!({
+                    "package": "checked-division-control",
+                    "path": ["operation", "divide"],
+                    "ordinal": 7,
+                }))
+                .expect("checked node"),
+                cause: KaniUndefinedEvaluationCause::ClauseUndefined,
+            }],
+        )
+        .expect("the ordinary assertion report is readable");
+        assert!(matches!(ordinary.outcome, KaniRunOutcome::Falsified { .. }));
+        assert_eq!(ordinary.undefined_evaluation, None);
+    }
 
     fn classify_kani_run(
         exited_successfully: bool,

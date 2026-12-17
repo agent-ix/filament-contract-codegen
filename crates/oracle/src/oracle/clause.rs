@@ -1102,6 +1102,7 @@ fn lower_in(
             dividend,
             divisor,
             result_bound,
+            ..
         } => {
             let arguments = [dividend, divisor]
                 .into_iter()
@@ -1262,11 +1263,13 @@ fn substitute_function_parameters(
             result_bound: *result_bound,
         },
         ClauseTerm::IntegerDivision {
+            node_id,
             profile,
             dividend,
             divisor,
             result_bound,
         } => ClauseTerm::IntegerDivision {
+            node_id: node_id.clone(),
             profile: *profile,
             dividend: Box::new(substitute_function_parameters(dividend, substitutions)),
             divisor: Box::new(substitute_function_parameters(divisor, substitutions)),
