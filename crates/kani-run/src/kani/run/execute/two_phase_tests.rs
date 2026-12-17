@@ -536,7 +536,10 @@ fn a_refused_witness_report_or_launch_refuses_the_run_with_the_proof_evidence() 
         panic!("expected WitnessPhaseRefused: {refusal:?}");
     };
     assert!(
-        matches!(*refusal, KaniExecutionRefusal::Tool(_)),
+        matches!(
+            *refusal,
+            KaniExecutionRefusal::ToolUnavailableBeforeAdmission(_)
+        ),
         "{refusal:?}"
     );
     assert_eq!(proof_evidence.len(), 1);

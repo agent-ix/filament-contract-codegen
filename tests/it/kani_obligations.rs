@@ -1841,7 +1841,7 @@ fn tc_027_a_missing_launcher_is_refused_before_anything_runs() {
     .unwrap_err();
     assert!(matches!(
         refusal,
-        KaniExecutionRefusal::Tool(KaniToolError::Io {
+        KaniExecutionRefusal::ToolUnavailableBeforeAdmission(KaniToolError::Io {
             tool: KaniTool::Launcher,
             ..
         })
@@ -1879,7 +1879,7 @@ fn tc_027_non_executable_launchers_are_refused_before_anything_runs() {
         })
         .unwrap_err();
         match refusal {
-            KaniExecutionRefusal::Tool(KaniToolError::Io {
+            KaniExecutionRefusal::ToolUnavailableBeforeAdmission(KaniToolError::Io {
                 tool: KaniTool::Launcher,
                 path,
                 error,

@@ -194,7 +194,8 @@ fn probe_version(
             },
         }));
     }
-    let remaining = deadline.map(|until| until.saturating_duration_since(Instant::now()));
+    let sampled_now = Instant::now();
+    let remaining = deadline.map(|until| until.saturating_duration_since(sampled_now));
     if remaining.is_some_and(|duration| duration.is_zero()) {
         return Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
             started: false,
@@ -207,13 +208,8 @@ fn probe_version(
             },
         }));
     }
-    let caller_deadline_limited = remaining.is_some_and(|duration| duration <= probe_budget);
-    let budget = remaining.map_or(probe_budget, |duration| duration.min(probe_budget));
-    let probe_deadline = Instant::now().checked_add(budget);
-    let stop_deadline = match (deadline, probe_deadline) {
-        (Some(caller), Some(probe)) => Some(caller.min(probe)),
-        (caller, probe) => caller.or(probe),
-    };
+    let (budget, stop_deadline, caller_deadline_limited) =
+        select_probe_deadline(sampled_now, deadline, probe_budget);
     let mut command = Command::new(&installation.launcher);
     command.arg("--version");
     command.current_dir(
@@ -273,6 +269,61 @@ fn probe_version(
             "version probe stopped before admission: {:?}",
             launch.outcome
         ))),
+    }
+}
+
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+fn select_probe_deadline(
+    sampled_now: Instant,
+    caller_deadline: Option<Instant>,
+    probe_budget: Duration,
+) -> (Duration, Option<Instant>, bool) {
+    let caller_remaining =
+        caller_deadline.map(|until| until.saturating_duration_since(sampled_now));
+    let budget = caller_remaining.map_or(probe_budget, |remaining| remaining.min(probe_budget));
+    let probe_deadline = sampled_now.checked_add(probe_budget);
+    let (deadline, caller_limited) = match (caller_deadline, probe_deadline) {
+        (Some(caller), Some(probe)) if caller <= probe => (Some(caller), true),
+        (Some(_), Some(probe)) => (Some(probe), false),
+        (caller, probe) => (caller.or(probe), caller.is_some()),
+    };
+    (budget, deadline, caller_limited)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::select_probe_deadline;
+    use ix_trace_rs::trace;
+    use std::time::{Duration, Instant};
+
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn near_boundary_deadline_owner_matches_selected_absolute_deadline() {
+        let now = Instant::now();
+        let budget = Duration::from_secs(10);
+        let caller_deadline = now + budget + Duration::from_nanos(1);
+        let (selected_budget, selected_deadline, caller_limited) =
+            select_probe_deadline(now, Some(caller_deadline), budget);
+
+        assert_eq!(selected_budget, budget);
+        assert_eq!(selected_deadline, Some(now + budget));
+        assert!(
+            !caller_limited,
+            "the selected probe deadline owns the timeout"
+        );
+    }
+
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn equal_absolute_deadlines_are_caller_owned() {
+        let now = Instant::now();
+        let budget = Duration::from_secs(10);
+        let (selected_budget, selected_deadline, caller_limited) =
+            select_probe_deadline(now, Some(now + budget), budget);
+
+        assert_eq!(selected_budget, budget);
+        assert_eq!(selected_deadline, Some(now + budget));
+        assert!(caller_limited, "ties are assigned to the caller deadline");
     }
 }
 

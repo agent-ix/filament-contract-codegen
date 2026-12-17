@@ -304,7 +304,10 @@ fn launch_observer_has_zero_events_for_pre_spawn_stops_and_spawn_error() {
     let (stand_in, observer) =
         observed(StandIn::scaffold("capture-spawn-error"), Some(Phase::Proof));
     let result = run_phase_single(&stand_in.request(&harness, T), Phase::Proof, false, None);
-    assert!(matches!(result, Err(KaniExecutionRefusal::Tool(_))));
+    assert!(matches!(
+        result,
+        Err(KaniExecutionRefusal::ToolUnavailableBeforeAdmission(_))
+    ));
     assert!(observer.events.lock().unwrap().is_empty());
 }
 
