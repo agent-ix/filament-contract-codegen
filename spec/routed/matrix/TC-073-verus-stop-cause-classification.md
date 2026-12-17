@@ -25,6 +25,9 @@ promoting malformed output to evidence.
    `postcondition not satisfied` block with an adjacent warning or note
    containing rlimit text. Confirm it remains `ObligationFailed`, not
    `Incomplete`; only the error headline/message can carry the rlimit marker.
+   Then give an unlocated rlimit error followed by a standalone warning whose
+   source span points into the selected function. Confirm the warning cannot
+   lend its location to the earlier error and the result is `Refused`.
    Missing selected target data, malformed note arrays, or an error block
    without a matching generated
    source location must return `Refused`.

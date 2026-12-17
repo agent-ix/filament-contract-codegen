@@ -1971,6 +1971,12 @@ abstraction A using v {
                 if obligation == "error: postcondition not satisfied"
         ));
 
+        let borrowed_span = "error: resource limit (rlimit) exceeded\nwarning: separate diagnostic\n --> $STAGED:$LINE:20\n";
+        assert!(matches!(
+            run_completion_at_runner_seam(obligation_json.clone(), borrowed_span).outcome,
+            VerusRunOutcome::Refused { .. }
+        ));
+
         let missing_target = completion_json(1, true, false);
         assert!(matches!(
             run_completion_at_runner_seam(missing_target, solver_diagnostic).outcome,
@@ -2616,13 +2622,18 @@ fn selected_error_diagnostics(
     for line in stderr.lines() {
         let trimmed = line.trim();
         let is_error = trimmed.starts_with("error:") || trimmed.starts_with("error[");
-        if is_error {
+        let is_peer_diagnostic = trimmed.starts_with("warning:")
+            || trimmed.starts_with("note:")
+            || trimmed.starts_with("help:");
+        if is_error || is_peer_diagnostic {
             if let Some((text, selected)) = current.take() {
                 if selected {
                     blocks.push(text);
                 }
             }
-            current = Some((trimmed.to_owned(), false));
+            if is_error {
+                current = Some((trimmed.to_owned(), false));
+            }
         } else if let Some((text, selected)) = current.as_mut() {
             text.push('\n');
             text.push_str(line);
