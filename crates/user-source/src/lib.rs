@@ -10,14 +10,16 @@ use std::{
     env, fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
 
 #[cfg(target_os = "linux")]
-use std::os::unix::fs::PermissionsExt;
+use std::{
+    os::unix::fs::PermissionsExt,
+    process::{Command, Stdio},
+};
 
 pub use tree::{verify_files, PrivateTree};
 pub use ConfinedLauncherCode as UserProofBoundaryCode;
