@@ -37,6 +37,8 @@ pub enum ClauseLeaf {
     Presence,
     /// A payload leaf of an option operand, by its path (empty for a scalar payload).
     Payload(String),
+    /// One finite scalar payload slot of a union parameter, in checked member/component order.
+    UnionPayload { member: String, component: usize },
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -109,12 +111,21 @@ pub enum ClauseTerm {
         then: Box<ClauseTerm>,
         other: Box<ClauseTerm>,
     },
-    /// `filament.op.control.case` over an arity-0 union operation parameter drawn as a member index:
-    /// one arm body per member in declaration order, only the selected arm is evaluated.
+    /// `filament.op.control.case` over a union parameter: one member-index draw, payload draws for
+    /// each member, and one body per member in declaration order. Only the selected arm is evaluated.
     Case {
         scrutinee: ClauseInput,
-        arms: Vec<ClauseTerm>,
+        payloads: Vec<Vec<ClauseInput>>,
+        arms: Vec<ClauseCaseArm>,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct ClauseCaseArm {
+    /// Binder slots in the order they appear in the checked member pattern.
+    pub binders: Vec<usize>,
+    /// The selected member's body.
+    pub body: ClauseTerm,
 }
 
 /// Option identities the clause readers lower (FR-054).
@@ -1400,7 +1411,7 @@ impl Reader<'_, '_> {
             return None;
         }
         let members = union_members(self.package, self.nodes, &node.semantic_type)?;
-        if members.iter().any(|(_, arity)| *arity != 0) || members.len() != arms.len() {
+        if members.len() != arms.len() {
             return None;
         }
         let declaration = self.package.parameter_declaration(&id).ok()?;
@@ -1414,6 +1425,7 @@ impl Reader<'_, '_> {
             upper: i128::try_from(members.len()).ok()?.checked_sub(1)?,
         };
         let mut ordered = vec![None; members.len()];
+        let mut payloads = vec![Vec::new(); members.len()];
         for arm in arms {
             let CheckedTerm::Binding { name, value, .. } = arm else {
                 return None;
@@ -1430,14 +1442,74 @@ impl Reader<'_, '_> {
             else {
                 return None;
             };
-            if !binders.is_empty() || ordered[position].is_some() {
+            if ordered[position].is_some() {
                 return None;
             }
-            ordered[position] = Some(self.term(body, side)?);
+            let payload = self.package.model_variant_payload_member_type(
+                &node.semantic_type,
+                &members[position].0,
+            );
+            let payload_input = match (members[position].1, payload) {
+                (0, None) => None,
+                (1, Some(CheckedMemberType::Boolean)) => Some((true, 0, 1)),
+                (1, Some(CheckedMemberType::IntRange { lower, upper })) => {
+                    Some((false, lower, upper))
+                }
+                // An unbounded integer or a non-scalar payload has no admitted finite draw.
+                _ => return None,
+            };
+            let expected_binders = usize::from(payload_input.is_some());
+            if binders.len() != expected_binders {
+                return None;
+            }
+            let mut arm_binders = Vec::with_capacity(binders.len());
+            for binder_term in binders {
+                let binder_id = match binder_term {
+                    CheckedTerm::Reference { target } => target,
+                    CheckedTerm::Binding { binder: Some(target), .. } => target,
+                    _ => return None,
+                };
+                let binder_name = self
+                    .package
+                    .parameter_declaration(binder_id)
+                    .ok()?
+                    .name
+                    .to_string();
+                let binder = self.next_binder;
+                self.next_binder = self.next_binder.checked_add(1)?;
+                arm_binders.push(binder);
+                self.scopes.push((binder_name, binder));
+            }
+            let body = self.term(body, side);
+            for _ in 0..arm_binders.len() {
+                self.scopes.pop();
+            }
+            let body = body?;
+            if let Some((boolean, lower, upper)) = payload_input {
+                let input = ClauseInput {
+                    name: declaration.name.to_string(),
+                    leaf: ClauseLeaf::UnionPayload {
+                        member: members[position].0.clone(),
+                        component: 0,
+                    },
+                    side: ClauseInputSide::Parameter,
+                    declaring_node_id: Some(id.clone()),
+                    boolean,
+                    lower,
+                    upper,
+                };
+                self.inputs.insert(input.clone());
+                payloads[position].push(input);
+            }
+            ordered[position] = Some(ClauseCaseArm {
+                binders: arm_binders,
+                body,
+            });
         }
         self.inputs.insert(input.clone());
         Some(ClauseTerm::Case {
             scrutinee: input,
+            payloads,
             arms: ordered.into_iter().collect::<Option<Vec<_>>>()?,
         })
     }

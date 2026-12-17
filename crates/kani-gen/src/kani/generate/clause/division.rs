@@ -199,7 +199,11 @@ fn visit(
                 [("true".to_owned(), then), ("false".to_owned(), other)],
             )
         }
-        ClauseTerm::Case { scrutinee, arms } => {
+        ClauseTerm::Case {
+            scrutinee,
+            payloads,
+            arms,
+        } => {
             let selector = bindings
                 .iter()
                 .find(|binding| {
@@ -208,9 +212,30 @@ fn visit(
                 .symbolic;
             let mut selected = Vec::with_capacity(arms.len());
             for (member, arm) in arms.iter().enumerate() {
+                let mut arm_scope = scope.to_vec();
+                for (binder, input) in arm.binders.iter().zip(&payloads[member]) {
+                    let value = visit(
+                        &ClauseTerm::Input(input.clone()),
+                        bindings,
+                        scope,
+                        arithmetic,
+                        overflow,
+                        view,
+                        clause,
+                        helpers,
+                    )?;
+                    arm_scope.push((*binder, value));
+                }
                 let first = arithmetic.len();
                 let value = visit(
-                    arm, bindings, scope, arithmetic, overflow, view, clause, helpers,
+                    &arm.body,
+                    bindings,
+                    &arm_scope,
+                    arithmetic,
+                    overflow,
+                    view,
+                    clause,
+                    helpers,
                 )?;
                 for probe in &mut arithmetic[first..] {
                     probe.guard = format!("({selector} == {member}_i64) && ({})", probe.guard);

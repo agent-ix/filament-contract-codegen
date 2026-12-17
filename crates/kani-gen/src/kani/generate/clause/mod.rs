@@ -1461,7 +1461,7 @@ fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
             }
             ClauseTerm::Case { scrutinee, arms } => {
                 names.insert(scrutinee.name.as_str());
-                pending.extend(arms);
+                pending.extend(arms.iter().map(|arm| &arm.body));
             }
             _ => {}
         }
@@ -1565,8 +1565,27 @@ fn control_operands<'a>(
             let Some(members) = declared else {
                 return Err(V2ClauseControlReason::CaseScrutineeNotParameter);
             };
-            if members.iter().any(|(_, arity)| *arity != 0) {
-                return Err(V2ClauseControlReason::CaseUnionPayloadNotSupported);
+            for (member, arity) in &members {
+                if *arity == 0 {
+                    continue;
+                }
+                if *arity != 1
+                    || !matches!(
+                        view.package().model_variant_payload_member_type(
+                            &view
+                                .node(match scrutinee {
+                                    CheckedTerm::Reference { target } => target,
+                                    _ => return Err(V2ClauseControlReason::CaseScrutineeNotParameter),
+                                })
+                                .ok_or(V2ClauseControlReason::CaseScrutineeNotParameter)?
+                                .semantic_type,
+                            member,
+                        ),
+                        Some(CheckedMemberType::Boolean | CheckedMemberType::IntRange { .. })
+                    )
+                {
+                    return Err(V2ClauseControlReason::CaseUnionPayloadNotSupported);
+                }
             }
             let mut bodies = Vec::with_capacity(arms.len());
             for arm in arms {
@@ -2040,7 +2059,9 @@ fn unsupported_clause_operator(term: &ClauseTerm) -> Option<&str> {
         } => [condition, then, other]
             .into_iter()
             .find_map(|term| unsupported_clause_operator(term)),
-        ClauseTerm::Case { arms, .. } => arms.iter().find_map(unsupported_clause_operator),
+        ClauseTerm::Case { arms, .. } => arms
+            .iter()
+            .find_map(|arm| unsupported_clause_operator(&arm.body)),
         _ => None,
     }
 }
