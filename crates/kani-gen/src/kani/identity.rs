@@ -255,6 +255,12 @@ pub struct V2ClauseObligationIdentity {
     pub subject_path: String,
     /// Symbolic parameter and admitted bounds.
     pub arguments: Vec<ScalarObligationArgument>,
+    /// Parameters represented by a group of physical draws or a member index.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub argument_groups: Vec<V2ClauseArgumentGroup>,
+    /// Physical Boolean draws, retained when a clause has typed argument groups.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub boolean_draws: Vec<String>,
     /// Drawn model state fields, separate from operation parameters.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub state_fields: Vec<V2ClauseStateField>,
@@ -271,6 +277,48 @@ pub struct V2ClauseObligationIdentity {
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
     /// `--concrete-playback print` last.
     pub witness_options: Vec<String>,
+}
+
+/// How physical Kani draws reconstruct one admitted clause argument.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum V2ClauseArgumentGroup {
+    /// One presence draw and a bounded scalar or record payload.
+    Option {
+        /// Original checked parameter name.
+        parameter: String,
+        /// Physical Boolean identifier.
+        presence: String,
+        /// Original structural record identity, or no declaration for a scalar payload.
+        record: Option<CheckedNodeId>,
+        /// Payload draws in declaration order when this is a record.
+        payload: Vec<V2ClauseOptionLeaf>,
+        /// Whether every absent payload draw is fixed to integer zero or Boolean false.
+        canonical_absent: bool,
+    },
+    /// A nullary union parameter represented by an inclusive member index.
+    Union {
+        /// Original checked parameter name.
+        parameter: String,
+        /// Physical i64 identifier.
+        draw: String,
+        /// Original structural union declaration.
+        declaration: CheckedNodeId,
+        /// Case names in authored declaration order.
+        members: Vec<String>,
+    },
+}
+
+/// One payload draw of a clause Option.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V2ClauseOptionLeaf {
+    /// Empty for a scalar payload, or the exact name of a record field.
+    pub path: String,
+    /// Physical Boolean or integer identifier.
+    pub draw: String,
+    /// Active payload domain when the option is present.
+    pub domain: SymbolicBounds,
 }
 
 /// Checked operation identity within a retained invariant item.

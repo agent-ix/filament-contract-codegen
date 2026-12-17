@@ -1,18 +1,18 @@
 [
   {
-    "file": "src/oracle/scalar/native.rs",
+    "file": "crates/oracle/src/oracle/scalar/native.rs",
     "anchor": "IntegerOperator::Add => \"Add\",",
     "replacement": "IntegerOperator::Add => \"Subtract\",",
     "proof": "kani_obligations::tc_027_attested_scalar_receipt_binds_real_proof_and_native_result"
   },
   {
-    "file": "src/oracle/scalar/native.rs",
+    "file": "crates/oracle/src/oracle/scalar/native.rs",
     "anchor": "IntegerOperator::Subtract => \"Subtract\",",
     "replacement": "IntegerOperator::Subtract => \"Add\",",
     "proof": "kani_obligations::tc_027_attested_scalar_subtraction_receipts_bind_both_operand_orders"
   },
   {
-    "file": "src/kani/generate/scalar.rs",
+    "file": "crates/kani-gen/src/kani/generate/scalar.rs",
     "anchor": "Statement::Assert { condition: expr(\"sound\".to_owned())?",
     "replacement": "Statement::Assert { condition: expr(\"!sound\".to_owned())?",
     "proof": "kani_obligations::tc_027_attested_scalar_receipt_binds_real_proof_and_native_result"
@@ -25,5 +25,17 @@
     "tool": "verus",
     "expected_failure": "left: PostconditionRejected",
     "package": "filament-codegen-verus-gen"
+  },
+  {
+    "file": "crates/kani-gen/src/kani/generate/scalar/division.rs",
+    "anchor": "DivisionProfile::Truncating => \"if a >= 0 { (0, reach) } else { (-reach, 0) }\",",
+    "replacement": "DivisionProfile::Truncating => \"(0, reach)\",",
+    "proof": "integer_division_harness::native_div_truncating_generator_window_mutant_is_falsified"
+  },
+  {
+    "file": "crates/kani-gen/src/kani/generate/scalar/division.rs",
+    "anchor": "DivisionProfile::Euclidean => \"(0, reach)\",",
+    "replacement": "DivisionProfile::Euclidean => \"if a >= 0 { (0, reach) } else { (-reach, 0) }\",",
+    "proof": "integer_division_harness::native_div_euclidean_generator_window_mutant_is_falsified"
   }
 ]

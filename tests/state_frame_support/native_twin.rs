@@ -1207,6 +1207,113 @@ impl Twin {
         ])
     }
 
+    pub fn with_tuple_option_amount(self) -> Self {
+        let tuple = format!("ix://{PACKAGE}/Duo");
+        let option = format!("ix://{PACKAGE}/duo_option");
+        let mut shape = construct(
+            "tuple_value_type",
+            "filament.meaning.model.tuple-value-type/v1",
+        );
+        shape["construct"]["shape"] = json!("tuple");
+        shape["construct"]["members"] = json!({"positions": "required"});
+        let positions = [
+            range_type("balance"),
+            "ix://filament/native/Boolean".to_owned(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, type_ref)| {
+            let identity = format!("{tuple}/p{index}");
+            json!({"identity": identity, "origin": generated(&identity), "typeRef": type_ref})
+        })
+        .collect::<Vec<_>>();
+        let declarations = vec![
+            json!({
+                "identity": tuple, "displayName": tuple,
+                "kind": {"module": PACKAGE, "name": "tuple_value_type"},
+                "roles": [], "origin": generated(&tuple), "constraints": [],
+                "extensions": [], "unknownPolicy": "reject",
+                "positions": positions,
+            }),
+            option_declaration(&option, &tuple),
+        ];
+        self.with_amount_type(vec![shape], declarations, option)
+    }
+
+    /// Give `amount` a nominal union whose first case has the selected payload type.
+    pub fn with_union_amount(self, payload: &str) -> Self {
+        let identity = format!("ix://{PACKAGE}/Kind");
+        let mut shape = construct("variant_type", "filament.meaning.model.variant-type/v1");
+        shape["construct"]["shape"] = json!("enumeration");
+        shape["construct"]["members"] = json!({"variants": "required"});
+        let mut cases = ["A", "B", "C"].map(|name| {
+            json!({
+                "identity": format!("ix://{PACKAGE}/variant/Kind-{name}"),
+                "name": name,
+                "origin": {"source": {
+                    "sourceIdentity": format!("ix://{PACKAGE}/spec"),
+                    "path": "tests/state_frame_support/native_twin.rs",
+                    "startLine": line!(),
+                    "startColumn": column!(),
+                }},
+            })
+        });
+        cases[0]["payloadType"] = json!(payload);
+        let declaration = json!({
+            "identity": identity,
+            "displayName": identity,
+            "kind": {"module": PACKAGE, "name": "variant_type"},
+            "roles": [],
+            "origin": generated(&identity),
+            "constraints": [],
+            "extensions": [],
+            "unknownPolicy": "reject",
+            "supertypes": [],
+            "variants": cases,
+        });
+        self.with_amount_type(vec![shape], vec![declaration], identity)
+    }
+
+    /// Add a second operation parameter of type Option over the balance range.
+    pub fn with_additional_option_parameter(self) -> Self {
+        self.with_other_parameter(true)
+    }
+
+    /// Add a second operation parameter of the balance range.
+    pub fn with_additional_integer_parameter(self) -> Self {
+        self.with_other_parameter(false)
+    }
+
+    fn with_other_parameter(mut self, optional: bool) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let types = domain["types"].as_array_mut().expect("types");
+        let other_type = if optional {
+            let option = format!("ix://{PACKAGE}/other_option");
+            types.push(option_declaration(&option, &range_type("balance")));
+            option
+        } else {
+            range_type("balance")
+        };
+        let account = types
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let operation = account["operations"]
+            .as_array_mut()
+            .expect("operations")
+            .iter_mut()
+            .find(|operation| operation["name"] == "deposit")
+            .expect("deposit");
+        let parameters = operation["params"].as_array_mut().expect("parameters");
+        let mut other = parameters[0].clone();
+        other["name"] = json!("other");
+        other["identity"] = json!(format!("{}/deposit/other", account_type()));
+        other["typeRef"] = json!(other_type);
+        parameters.push(other);
+        self.domain = domain.to_string().into_bytes();
+        self
+    }
+
     /// The same twin with `amount` typed by a record `Pair` whose member `f` holds the `balance`
     /// range, or an option over it when `option_typed`, with optional presence (`f?`) when
     /// `optional`.

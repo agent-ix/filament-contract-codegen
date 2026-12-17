@@ -47,11 +47,26 @@ source byte for byte. The collection `if` is emitted by the FSL pinned in `Cargo
 
 ## Not run (PARTIAL)
 
-Union `case` (AC-154, 158, 162, 163, 171; FR-025-AC-19) needs a union operation parameter in the
-subject signature; shadowing
-(AC-170, 173) needs constructed packages; AC-161 and the four other reasons of AC-167 have no
-reachable FSL clause fixture (their `control_operands` shape checks and the reader's `case_term`
-are tested over FSL-compiled function packages); the `let` of `filament.op.option.value` clause of
-AC-166 is not tested because the FSL checker refuses `value(...)` over the fixture's nullable
-parameter. The AC-160 and AC-166 tests are default-lane tests in
-`tests/it/kani_obligations_v2_control.rs`, not Kani runs.
+The shadowing criteria (AC-170 and AC-173) have strict-admitted constructed packages. The renamed
+parameter and nested binder controls each run the generated native oracle at `amount = 999` and
+distinguish the inner value from the shadowed value (r20453). These packages have no source-issued
+linked subject invocation, so the installed Kani shadowing verdicts remain open.
+
+## Linked case and refusal evidence
+
+The linked nullary union is drawn as an `i64` position and retains its ordered cases. The native
+expectation selects the matching arm. The linked subject takes the same index. The nested
+generation control has a `let` around the `case` and an `if` in an arm. The generated clause
+controls reach `IfBranchNotNativeScalar`, `CaseUnionPayloadNotSupported`, `CaseArmNotNativeScalar`
+and `CaseScrutineeNotParameter`, in addition to the original `LetValueNotNativeScalar`. A
+guarded integer Option value passes the `let` control classifier. Receipts are r20457 and r20458.
+
+| Fixture | Receipt | Outcome | Process-group peak RSS |
+| --- | --- | --- | --- |
+| Linked arithmetic case, B uses `amount * 2` | ix-build r20460 | Verified, cover satisfied | 582,467,584 B |
+| Linked arithmetic case, B uses `amount * 3` at `amount = 400` | ix-build r20460 | Falsified in the witness phase, produced-result assertion, member B and `amount = 400` | 46,051,328 B |
+
+Installed Kani 0.68.0 and CBMC 6.11.0 ran serially with a 16 GB ix-build memory request.
+The case mutant isolates the specified B-arm fault at 400 to make its witness deterministic.
+Per-case wall times were not printed. The independent collapse mutant and malformed union
+playback fixture matrix remain open.

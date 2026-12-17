@@ -2,6 +2,7 @@
 
 pub(super) mod invariant;
 mod link;
+mod division;
 pub(super) mod preservation;
 pub(super) mod value;
 
@@ -27,16 +28,17 @@ use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 
 use crate::kani::tractability::{
-    ClauseFeatures, Decision, InputBound, IntegerRoute, OperationWidth, TractabilityDecider,
+    ClauseFeatures, Decision, InputBound, IntegerDivisionProfile, IntegerRoute, OperationWidth,
+    TractabilityDecider,
 };
 use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            option_shape, read_clause, union_members, ClauseCondition, ClauseGraphView,
-            ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape,
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE,
+            option_payload, option_shape, read_clause, union_members, ClauseCondition,
+            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, OptionLeaf,
+            OptionShape, CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS,
+            OPTION_PRESENT, OPTION_VALUE,
         },
     },
     kani::{
@@ -61,9 +63,8 @@ use crate::{
         },
     },
     oracle::clause::{
-        clause_operation_widths, generate_v2_clause_native_oracle,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
+        clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view, V2ClauseOracle,
     },
 };
 
@@ -97,6 +98,7 @@ enum MachineScalar {
     /// An option parameter (FR-054): a presence draw and the payload leaves in ascending path order.
     Option {
         leaves: Vec<OptionLeaf>,
+        record: Option<CheckedNodeId>,
     },
     Aggregate {
         declaration: CheckedNodeId,
@@ -107,6 +109,7 @@ enum MachineScalar {
 struct ResultParameter {
     name: String,
     scalar: MachineScalar,
+    union: Option<(CheckedNodeId, Vec<String>)>,
 }
 
 struct ResultPostcondition {
@@ -291,6 +294,7 @@ fn escape_message_label(raw: &str) -> String {
 #[derive(Debug)]
 pub(super) enum ClauseLoweringError {
     Refused(UnsupportedObligation),
+    RequiresBound(CheckedNodeId),
     Stopped(CheckedTraversalBudgetError),
 }
 
@@ -310,6 +314,12 @@ pub(super) fn lower(
     generation: &mut super::context::GenerationContext<'_>,
     index: usize,
 ) -> Result<LoweredV2Clause, ClauseLoweringError> {
+    view.prepare_option_records(
+        clause,
+        &mut generation.traversal(),
+        super::context::GenerationContext::locus(index, "read Kani option record"),
+    )
+    .map_err(ClauseLoweringError::Stopped)?;
     lower_with_census(
         view,
         clause,
@@ -321,6 +331,7 @@ pub(super) fn lower(
     )
 }
 
+#[implements("FR-054-AC-16", "FR-054-AC-17")]
 fn lower_with_census<'a>(
     view: &ClauseGraphView<'a>,
     clause: &CheckedNodeId,
@@ -374,6 +385,9 @@ fn lower_with_census<'a>(
             }
             .into());
         }
+        Some(ClauseRefusal::RequiresBound(unbounded_type)) => {
+            return Err(ClauseLoweringError::RequiresBound(unbounded_type));
+        }
         None => {}
     }
     let condition = read_clause(clause, view).ok_or_else(refusal)?;
@@ -385,7 +399,16 @@ fn lower_with_census<'a>(
         .into());
     }
     let result_postcondition = if kind == ObligationKind::Postcondition {
-        Some(read_postcondition_signature(view, clause, census)?)
+        let signature = read_postcondition_signature(view, clause, census)?;
+        let scrutinees = case_parameters(&condition.term);
+        if signature.parameters.iter().any(|parameter| {
+            parameter.union.is_some()
+                && (!scrutinees.contains(parameter.name.as_str())
+                    || !matches!(signature.result, Some(MachineScalar::Boolean)))
+        }) {
+            return Err(refusal().into());
+        }
+        Some(signature)
     } else {
         None
     };
@@ -533,7 +556,7 @@ fn lower_with_census<'a>(
             let mut arithmetic = Vec::new();
             let mut overflow = None;
             let expectation = match (&parameter.scalar, result_expectation_term(&condition.term)) {
-                (MachineScalar::Option { leaves }, Some(term)) => {
+                (MachineScalar::Option { leaves, .. }, Some(term)) => {
                     let names = option_symbolics(&parameter.name, leaves);
                     let bindings = names
                         .iter()
@@ -640,25 +663,43 @@ fn refuse_if_not_tractable(
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
 ) -> Result<(), UnsupportedObligation> {
-    let Ok(widths) = clause_operation_widths(clause, view) else {
+    let Ok(widths) = clause_operation_features(clause, view) else {
         return Ok(());
     };
-    refuse_clause_features(clause, oracle, widths, route, decider)
+    refuse_clause_features(
+        clause,
+        oracle,
+        widths
+            .into_iter()
+            .map(
+                |(operation_id, bits, divisor_constant, profile)| OperationWidth {
+                    operation_id,
+                    bits,
+                    divisor_constant,
+                    division_profile: profile.map(|profile| match profile {
+                        "truncating" => IntegerDivisionProfile::Truncating,
+                        "floor" => IntegerDivisionProfile::Floor,
+                        "euclidean" => IntegerDivisionProfile::Euclidean,
+                        _ => unreachable!("division profile feature is a known exact profile"),
+                    }),
+                },
+            )
+            .collect(),
+        route,
+        decider,
+    )
 }
 
 fn refuse_clause_features(
     clause: &CheckedNodeId,
     oracle: &V2ClauseOracle,
-    widths: Vec<(String, Option<u32>)>,
+    widths: Vec<OperationWidth>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
 ) -> Result<(), UnsupportedObligation> {
     let features = ClauseFeatures::new(
         route,
-        widths
-            .into_iter()
-            .map(|(operation_id, bits)| OperationWidth { operation_id, bits })
-            .collect(),
+        widths,
         oracle
             .descriptor
             .inputs
@@ -794,7 +835,7 @@ fn read_state_postcondition(
         .parameters
         .iter()
         .filter_map(|parameter| {
-            let MachineScalar::Option { leaves } = &parameter.scalar else {
+            let MachineScalar::Option { leaves, .. } = &parameter.scalar else {
                 return None;
             };
             Some((
@@ -1089,7 +1130,7 @@ fn binder_matches_scalar(
                 &node.semantic_type == declaration
             }
         }
-        MachineScalar::Option { leaves } => matches!(
+        MachineScalar::Option { leaves, .. } => matches!(
             option_shape(view, &node.semantic_type),
             Some(OptionShape::Leaves(actual)) if actual == *leaves
         ),
@@ -1211,6 +1252,7 @@ fn read_postcondition_signature<'a>(
     Ok(signature)
 }
 
+#[implements("FR-015-AC-154", "FR-025-AC-19")]
 fn validate_signature_binders(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,
@@ -1265,12 +1307,38 @@ fn validate_signature_binders(
             return Err(mismatch());
         }
         let member = parameter.member_type().ok_or_else(mismatch)?;
-        let scalar = if matches!(member, CheckedMemberType::Option(_)) {
+        let union = if let CheckedMemberType::Variant(declaration) = member {
+            let node = view.node(id).ok_or_else(mismatch)?;
+            let members = matched_union_members(view, declaration, &node.semantic_type)
+                .ok_or_else(mismatch)?;
+            Some((declaration.clone(), members))
+        } else {
+            None
+        };
+        let scalar = if let Some((_, members)) = &union {
+            let maximum = i64::try_from(members.len())
+                .ok()
+                .filter(|count| *count > 0)
+                .ok_or_else(mismatch)?
+                - 1;
+            MachineScalar::Integer {
+                minimum: 0,
+                maximum,
+            }
+        } else if matches!(member, CheckedMemberType::Option(_)) {
             let node = view.node(id).ok_or_else(mismatch)?;
             let Some(OptionShape::Leaves(leaves)) = option_shape(view, &node.semantic_type) else {
                 return Err(mismatch());
             };
-            MachineScalar::Option { leaves }
+            let record = option_payload(view, &node.semantic_type)
+                .filter(|payload| {
+                    view.kind(payload)
+                        == Some(CheckedNodeKind::Model(
+                            filament_contract_model::ModelForm::RecordValueType,
+                        ))
+                })
+                .cloned();
+            MachineScalar::Option { leaves, record }
         } else {
             machine_scalar(member).ok_or_else(mismatch)?
         };
@@ -1280,13 +1348,14 @@ fn validate_signature_binders(
             .name
             .as_ref()
             != parameter.name()
-            || !binder_matches_scalar(view, id, &scalar)
+            || (union.is_none() && !binder_matches_scalar(view, id, &scalar))
         {
             return Err(mismatch());
         }
         parameters.push(ResultParameter {
             name: parameter.name().to_owned(),
             scalar,
+            union,
         });
     }
     Ok(ResultPostcondition {
@@ -1298,9 +1367,60 @@ fn validate_signature_binders(
     })
 }
 
+fn matched_union_members(
+    view: &ClauseGraphView<'_>,
+    declaration: &CheckedNodeId,
+    binder_type: &CheckedNodeId,
+) -> Option<Vec<String>> {
+    let package = view.package();
+    let graph = union_members(package, view, binder_type)?;
+    if graph.iter().any(|(_, arity)| *arity != 0) {
+        return None;
+    }
+    if declaration != binder_type {
+        let retained = package.model_variant_body(declaration)?;
+        if retained.cases().len() != graph.len()
+            || retained.cases().any(|case| {
+                case.arity() != 0
+                    || graph
+                        .get(case.position())
+                        .is_none_or(|(name, _)| name != case.name())
+            })
+        {
+            return None;
+        }
+    }
+    Some(graph.into_iter().map(|(name, _)| name).collect())
+}
+
+fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
+    let mut pending = vec![term];
+    let mut names = BTreeSet::new();
+    while let Some(term) = pending.pop() {
+        match term {
+            ClauseTerm::Operation { arguments, .. } => pending.extend(arguments),
+            ClauseTerm::Let { value, body, .. } => pending.extend([value.as_ref(), body.as_ref()]),
+            ClauseTerm::If {
+                condition,
+                then,
+                other,
+            } => {
+                pending.extend([condition.as_ref(), then.as_ref(), other.as_ref()]);
+            }
+            ClauseTerm::Case { scrutinee, arms } => {
+                names.insert(scrutinee.name.as_str());
+                pending.extend(arms);
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 /// The first refusal the depth-first, left-to-right walk of a clause body meets.
 enum ClauseRefusal {
     Operator(String),
+    RequiresBound(CheckedNodeId),
     Control {
         reason: V2ClauseControlReason,
         operation_identity: String,
@@ -1495,12 +1615,8 @@ fn unsupported_condition_operator(
                     continue;
                 }
                 if identity.starts_with("filament.op.option.") {
-                    if let Some((reason, detail)) = option_refusal(view, identity, arguments) {
-                        return Some(ClauseRefusal::Option {
-                            reason,
-                            detail,
-                            node: node.cloned(),
-                        });
+                    if let Some(refusal) = option_refusal(view, identity, arguments, node) {
+                        return Some(refusal);
                     }
                 }
                 if matches!(identity, CONTROL_LET | CONTROL_IF | CONTROL_CASE) {
@@ -1558,15 +1674,21 @@ fn option_symbolics(name: &str, leaves: &[OptionLeaf]) -> Vec<(ClauseLeaf, Strin
 
 /// The refusal of one `filament.op.option.*` application, from its operation and the shape of the
 /// option it reads (FR-054-AC-10 to FR-054-AC-13). `None` when it is lowered, or when the clause is
-/// refused later by the generic `V2ClauseConditionNotRendered` (an unbounded integer payload, and
-/// an option read outside a Boolean-result postcondition over an operation parameter).
+/// refused later by the generic `V2ClauseConditionNotRendered` because of its clause context.
+#[implements("FR-054-AC-24")]
 fn option_refusal(
     view: &ClauseGraphView<'_>,
     identity: &str,
     arguments: &[CheckedTerm],
-) -> Option<(OptionNotLoweredReason, String)> {
+    node: Option<&CheckedNodeId>,
+) -> Option<ClauseRefusal> {
+    let at_option = |(reason, detail)| ClauseRefusal::Option {
+        reason,
+        detail,
+        node: node.cloned(),
+    };
     if let Some(refusal) = operation_refusal(identity) {
-        return Some(refusal);
+        return Some(at_option(refusal));
     }
     let [operand] = arguments else {
         return None;
@@ -1578,15 +1700,20 @@ fn option_refusal(
     };
     if let CheckedTerm::Application { operation, .. } = read {
         if operation.identity()? == "filament.op.record.project" {
-            return Some((
+            return Some(at_option((
                 OptionNotLoweredReason::NullablePresence,
                 "filament.op.record.project".to_owned(),
-            ));
+            )));
         }
     }
     let target = reference(operand)?;
     let node = view.node(target)?;
-    shape_refusal(option_shape(view, &node.semantic_type)?)
+    match option_shape(view, &node.semantic_type)? {
+        OptionShape::Unbounded(unbounded_type) => {
+            Some(ClauseRefusal::RequiresBound(unbounded_type))
+        }
+        shape => shape_refusal(shape).map(at_option),
+    }
 }
 
 /// The refusal of an option operation other than `present` and `value`.
@@ -1602,8 +1729,11 @@ fn operation_refusal(identity: &str) -> Option<(OptionNotLoweredReason, String)>
 /// The refusal of an option payload shape: `None` for the lowered shapes.
 fn shape_refusal(shape: OptionShape) -> Option<(OptionNotLoweredReason, String)> {
     match shape {
-        OptionShape::Leaves(_) | OptionShape::Unbounded => None,
+        OptionShape::Leaves(_) | OptionShape::Unbounded(_) => None,
         OptionShape::NotScalar(family) => Some((OptionNotLoweredReason::PayloadNotScalar, family)),
+        OptionShape::Tuple(family) => {
+            Some((OptionNotLoweredReason::TuplePayloadNotLowered, family))
+        }
         OptionShape::Nested => Some((OptionNotLoweredReason::NestedOption, "option".to_owned())),
     }
 }
@@ -1623,7 +1753,6 @@ mod option_refusal_tests {
             Some((OptionNotLoweredReason::NestedOption, "option".to_owned()))
         );
         assert_eq!(shape_refusal(OptionShape::Leaves(Vec::new())), None);
-        assert_eq!(shape_refusal(OptionShape::Unbounded), None);
         assert_eq!(
             shape_refusal(OptionShape::NotScalar("text_bounds".to_owned())),
             Some((
@@ -1808,11 +1937,10 @@ impl LoweredV2Clause {
     #[implements("FR-038-AC-4")]
     pub(in crate::kani::generate) fn select_native_integer(
         &mut self,
-        package: &CheckedPackageV2,
+        view: &ClauseGraphView<'_>,
     ) -> Result<(), UnsupportedObligation> {
         if self.native_expectation.is_none() {
-            let view = ClauseGraphView::new(package);
-            let condition = read_clause(&self.node_id, &view).ok_or_else(|| {
+            let condition = read_clause(&self.node_id, view).ok_or_else(|| {
                 UnsupportedObligation::V2ClauseConditionNotRendered {
                     node_id: self.node_id.clone(),
                 }
@@ -1834,12 +1962,14 @@ impl LoweredV2Clause {
             let mut arithmetic = Vec::new();
             let mut overflow = None;
             self.native_expectation = Some(
-                native_term(
+                native_term_with_view(
                     &condition.term,
                     &bindings,
                     &[],
                     &mut arithmetic,
                     &mut overflow,
+                    Some(&view),
+                    Some(&self.node_id),
                 )
                 .and_then(NativeTerm::boolean)
                 .ok_or_else(|| {
@@ -1858,7 +1988,7 @@ impl LoweredV2Clause {
             );
             self.arithmetic = arithmetic;
         }
-        let oracle = generate_v2_clause_native_oracle(package, &self.node_id)
+        let oracle = generate_v2_clause_native_oracle_with_view(&self.node_id, view)
             .map_err(|refusal| UnsupportedObligation::NativeV2ClauseCapability { refusal })?;
         let selection = oracle
             .native_integer_selection
@@ -2183,6 +2313,8 @@ pub(in crate::kani::generate) fn render_clause(
         },
         subject_path: String::new(),
         arguments,
+        argument_groups: Vec::new(),
+        boolean_draws: Vec::new(),
         state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
@@ -2296,7 +2428,7 @@ fn render_result_postcondition(
         if syn::parse_str::<syn::Ident>(&symbolic).is_err() {
             return Err(refusal());
         }
-        if let MachineScalar::Option { leaves } = &parameter.scalar {
+        if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
             draw_option(
                 lowered.native_integer,
                 &parameter.name,
@@ -2463,6 +2595,7 @@ fn render_result_postcondition(
     if !direct_boolean {
         body.extend(forget_fat_values(lowered.native_integer));
     }
+    let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
     let spec = HarnessSpec::new(
         format!(
             "V2 postcondition {}",
@@ -2511,6 +2644,8 @@ fn render_result_postcondition(
         oracle_symbol: "oracle_clause".to_owned(),
         subject_path: linked.function.clone(),
         arguments,
+        argument_groups,
+        boolean_draws,
         state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
@@ -2549,7 +2684,7 @@ fn render_result_postcondition_machine(
         if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
             continue;
         }
-        if let MachineScalar::Option { leaves } = &parameter.scalar {
+        if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
             draw_option(
                 true,
                 &parameter.name,
@@ -2648,6 +2783,7 @@ fn render_result_postcondition_machine(
         })?,
         message: "the produced V2 result agrees with the machine-integer clause".to_owned(),
     });
+    let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
     let spec = HarnessSpec::new_without_oracle(
         format!(
             "V2 postcondition {}",
@@ -2689,6 +2825,8 @@ fn render_result_postcondition_machine(
         oracle_symbol: "native_expectation".to_owned(),
         subject_path: linked.function.clone(),
         arguments,
+        argument_groups,
+        boolean_draws,
         state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
@@ -2730,7 +2868,7 @@ fn render_state_postcondition(
         if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
             continue;
         }
-        if let MachineScalar::Option { leaves } = &parameter.scalar {
+        if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
             draw_option(
                 true,
                 &parameter.name,
@@ -2875,6 +3013,7 @@ fn render_state_postcondition(
         })?,
         message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
     }];
+    let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
     let spec = if state
         .requires
         .iter()
@@ -2948,6 +3087,8 @@ fn render_state_postcondition(
         },
         subject_path: linked.function.clone(),
         arguments,
+        argument_groups,
+        boolean_draws,
         state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
@@ -3173,6 +3314,8 @@ fn render_postcondition(
         },
         subject_path: linked.function.clone(),
         arguments,
+        argument_groups: Vec::new(),
+        boolean_draws: Vec::new(),
         state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
@@ -3368,341 +3511,20 @@ fn native_term(
     arithmetic: &mut Vec<ArithmeticProbe>,
     overflow: &mut Option<String>,
 ) -> Option<NativeTerm> {
-    match term {
-        ClauseTerm::IntegerDivision { .. } => None,
-        ClauseTerm::Binder { binder } => scope
-            .iter()
-            .rev()
-            .find_map(|(bound, value)| (bound == binder).then(|| value.clone())),
-        ClauseTerm::Let {
-            binder,
-            value,
-            body,
-        } => {
-            let value = native_term(value, bindings, scope, arithmetic, overflow)?;
-            let mut inner = scope.to_vec();
-            inner.push((*binder, value));
-            native_term(body, bindings, &inner, arithmetic, overflow)
-        }
-        ClauseTerm::If {
-            condition,
-            then,
-            other,
-        } => {
-            let selector =
-                native_term(condition, bindings, scope, arithmetic, overflow)?.clone_boolean()?;
-            let first_then = arithmetic.len();
-            let then = native_term(then, bindings, scope, arithmetic, overflow)?;
-            let first_other = arithmetic.len();
-            let other = native_term(other, bindings, scope, arithmetic, overflow)?;
-            for probe in &mut arithmetic[first_then..first_other] {
-                probe.guard = format!("({}) && ({selector})", probe.guard);
-            }
-            for probe in &mut arithmetic[first_other..] {
-                probe.guard = format!("({}) && !({selector})", probe.guard);
-            }
-            // The expectation is an expression text that may hold no block, so the selection is a
-            // `match` over the condition.
-            select_native(
-                format!("match {selector}"),
-                [("true".to_owned(), then), ("false".to_owned(), other)],
-            )
-        }
-        ClauseTerm::Case { scrutinee, arms } => {
-            let selector = bindings
-                .iter()
-                .find(|binding| {
-                    binding.side == ClauseInputSide::Parameter && binding.name == scrutinee.name
-                })?
-                .symbolic;
-            let mut selected = Vec::with_capacity(arms.len());
-            for (member, arm) in arms.iter().enumerate() {
-                let first = arithmetic.len();
-                let value = native_term(arm, bindings, scope, arithmetic, overflow)?;
-                for probe in &mut arithmetic[first..] {
-                    probe.guard = format!("({}) && ({selector} == {member}_i64)", probe.guard);
-                }
-                selected.push((format!("{member}_i64"), value));
-            }
-            let (last, leading) = selected.split_last()?;
-            let mut arms = leading.to_vec();
-            arms.push(("_".to_owned(), last.1.clone()));
-            select_native_vec(format!("match {selector}"), arms)
-        }
-        ClauseTerm::Boolean(value) => Some(NativeTerm::Boolean(value.to_string())),
-        ClauseTerm::Integer(value) => {
-            let parsed = value.parse::<i128>().ok()?;
-            Some(NativeTerm::Integer {
-                expression: crate::core::rust_literal::i128_literal(parsed),
-                lower: parsed,
-                upper: parsed,
-                small_expression: i64::try_from(parsed)
-                    .ok()
-                    .map(|value| format!("{value}i64")),
-            })
-        }
-        ClauseTerm::Input(input) => {
-            let binding = bindings.iter().find(|binding| {
-                binding.side == input.side
-                    && binding.name == input.name
-                    && binding.leaf == input.leaf
-            })?;
-            if input.boolean {
-                return Some(NativeTerm::Boolean(binding.symbolic.to_owned()));
-            }
-            if input.lower > input.upper
-                || i64::try_from(input.lower).is_err()
-                || i64::try_from(input.upper).is_err()
-            {
-                return None;
-            }
-            Some(NativeTerm::Integer {
-                expression: format!("i128::from({})", binding.symbolic),
-                lower: input.lower,
-                upper: input.upper,
-                small_expression: Some(binding.symbolic.to_owned()),
-            })
-        }
-        ClauseTerm::OptionValue { presence, payload } => {
-            let symbolic = |input: &ClauseInput| {
-                bindings
-                    .iter()
-                    .find(|binding| {
-                        binding.side == input.side
-                            && binding.name == input.name
-                            && binding.leaf == input.leaf
-                    })
-                    .map(|binding| binding.symbolic)
-            };
-            let presence = symbolic(presence)?;
-            let payload_symbol = symbolic(payload)?;
-            // The read is defined only where the presence draw is true: a probe whose guard the
-            // enclosing short-circuit connectives narrow, as for an arithmetic probe.
-            arithmetic.push(ArithmeticProbe {
-                operation_identity: OPTION_VALUE.to_owned(),
-                operation: DEFINED_PROBE,
-                expected: presence.to_owned(),
-                operand_bounds: Vec::new(),
-                semantic_domain: None,
-                guard: "true".to_owned(),
-            });
-            if payload.boolean {
-                Some(NativeTerm::Boolean(payload_symbol.to_owned()))
-            } else {
-                Some(NativeTerm::Integer {
-                    expression: format!("i128::from({payload_symbol})"),
-                    lower: payload.lower,
-                    upper: payload.upper,
-                    small_expression: Some(payload_symbol.to_owned()),
-                })
-            }
-        }
-        ClauseTerm::Operation {
-            identity,
-            arguments,
-            result_bound,
-        } => {
-            if identity == "filament.op.numeric.narrow" {
-                let literal = crate::oracle::clause::admitted_literal_narrow(term)?;
-                return native_term(literal, bindings, scope, arithmetic, overflow);
-            }
-            if let [left, right] = arguments.as_slice() {
-                let gate = match identity.as_str() {
-                    "filament.op.boolean.and" | "filament.op.boolean.implies" => Some(false),
-                    "filament.op.boolean.or" => Some(true),
-                    _ => None,
-                };
-                if let Some(invert) = gate {
-                    let left = native_term(left, bindings, scope, arithmetic, overflow)?
-                        .clone_boolean()?;
-                    let first_right = arithmetic.len();
-                    let right = native_term(right, bindings, scope, arithmetic, overflow)?
-                        .clone_boolean()?;
-                    let condition = if invert {
-                        format!("!({left})")
-                    } else {
-                        left.clone()
-                    };
-                    for probe in &mut arithmetic[first_right..] {
-                        probe.guard = format!("({}) && ({condition})", probe.guard);
-                    }
-                    let expression = match identity.as_str() {
-                        "filament.op.boolean.and" => format!("({left} && {right})"),
-                        "filament.op.boolean.or" => format!("({left} || {right})"),
-                        "filament.op.boolean.implies" => format!("(!{left} || {right})"),
-                        _ => return None,
-                    };
-                    return Some(NativeTerm::Boolean(expression));
-                }
-            }
-            let values = arguments
-                .iter()
-                .map(|argument| native_term(argument, bindings, scope, arithmetic, overflow))
-                .collect::<Option<Vec<_>>>()?;
-            match (identity.as_str(), values.as_slice()) {
-                ("filament.op.boolean.not", [value]) => Some(NativeTerm::Boolean(format!(
-                    "(!{})",
-                    value.clone_boolean()?
-                ))),
-                ("filament.op.boolean.and", [left, right]) => Some(NativeTerm::Boolean(format!(
-                    "({} && {})",
-                    left.clone_boolean()?,
-                    right.clone_boolean()?
-                ))),
-                ("filament.op.boolean.or", [left, right]) => Some(NativeTerm::Boolean(format!(
-                    "({} || {})",
-                    left.clone_boolean()?,
-                    right.clone_boolean()?
-                ))),
-                ("filament.op.boolean.implies", [left, right]) => Some(NativeTerm::Boolean(
-                    format!("(!{} || {})", left.clone_boolean()?, right.clone_boolean()?),
-                )),
-                ("filament.op.integer.negate", [value]) => {
-                    let (expression, lower, upper, small) = value.clone_integer()?;
-                    let operand_bounds = vec![(lower, upper)];
-                    let expected = format!("(-{expression})");
-                    let Some((capacity_lower, capacity_upper)) =
-                        upper.checked_neg().zip(lower.checked_neg())
-                    else {
-                        *overflow = Some(identity.clone());
-                        return None;
-                    };
-                    let (lower, upper) = result_bound.map_or(
-                        (capacity_lower, capacity_upper),
-                        |(minimum, maximum)| {
-                            (capacity_lower.max(minimum), capacity_upper.min(maximum))
-                        },
-                    );
-                    if lower > upper {
-                        return None;
-                    }
-                    let small_expression =
-                        if i64::try_from(lower).is_ok() && i64::try_from(upper).is_ok() {
-                            small.as_ref().map(|value| format!("(-{value})"))
-                        } else {
-                            None
-                        };
-                    arithmetic.push(ArithmeticProbe {
-                        operation_identity: identity.clone(),
-                        operation: "Negate",
-                        operand_bounds,
-                        expected: expected.clone(),
-                        semantic_domain: *result_bound,
-                        guard: "true".to_owned(),
-                    });
-                    Some(NativeTerm::Integer {
-                        expression: expected,
-                        lower,
-                        upper,
-                        small_expression,
-                    })
-                }
-                (
-                    "filament.op.integer.add"
-                    | "filament.op.integer.sub"
-                    | "filament.op.integer.mul",
-                    [left, right],
-                ) => {
-                    let (a, al, ah, a_small) = left.clone_integer()?;
-                    let (b, bl, bh, b_small) = right.clone_integer()?;
-                    let (operator, operation, capacity) = match identity.as_str() {
-                        "filament.op.integer.add" => {
-                            let Some(bounds) = al.checked_add(bl).zip(ah.checked_add(bh)) else {
-                                *overflow = Some(identity.clone());
-                                return None;
-                            };
-                            ("+", "Add", bounds)
-                        }
-                        "filament.op.integer.sub" => {
-                            let Some(bounds) = al.checked_sub(bh).zip(ah.checked_sub(bl)) else {
-                                *overflow = Some(identity.clone());
-                                return None;
-                            };
-                            ("-", "Subtract", bounds)
-                        }
-                        "filament.op.integer.mul" => {
-                            let Some(corners) = al
-                                .checked_mul(bl)
-                                .zip(al.checked_mul(bh))
-                                .zip(ah.checked_mul(bl).zip(ah.checked_mul(bh)))
-                            else {
-                                *overflow = Some(identity.clone());
-                                return None;
-                            };
-                            let corners = [corners.0 .0, corners.0 .1, corners.1 .0, corners.1 .1];
-                            (
-                                "*",
-                                "Multiply",
-                                (*corners.iter().min()?, *corners.iter().max()?),
-                            )
-                        }
-                        _ => return None,
-                    };
-                    let bounds = result_bound.map_or(capacity, |(minimum, maximum)| {
-                        (capacity.0.max(minimum), capacity.1.min(maximum))
-                    });
-                    if bounds.0 > bounds.1 {
-                        return None;
-                    }
-                    let expected = format!("({a} {operator} {b})");
-                    let small_expression =
-                        if i64::try_from(bounds.0).is_ok() && i64::try_from(bounds.1).is_ok() {
-                            a_small
-                                .as_ref()
-                                .zip(b_small.as_ref())
-                                .map(|(a, b)| format!("({a} {operator} {b})"))
-                        } else {
-                            None
-                        };
-                    arithmetic.push(ArithmeticProbe {
-                        operation_identity: identity.clone(),
-                        operation,
-                        operand_bounds: vec![(al, ah), (bl, bh)],
-                        expected: expected.clone(),
-                        semantic_domain: *result_bound,
-                        guard: "true".to_owned(),
-                    });
-                    Some(NativeTerm::Integer {
-                        expression: expected,
-                        lower: bounds.0,
-                        upper: bounds.1,
-                        small_expression,
-                    })
-                }
-                (
-                    "filament.op.integer.lt"
-                    | "filament.op.integer.le"
-                    | "filament.op.integer.gt"
-                    | "filament.op.integer.ge",
-                    [left, right],
-                ) => {
-                    let (a, _, _, _) = left.clone_integer()?;
-                    let (b, _, _, _) = right.clone_integer()?;
-                    let operator = match identity.as_str() {
-                        "filament.op.integer.lt" => "<",
-                        "filament.op.integer.le" => "<=",
-                        "filament.op.integer.gt" => ">",
-                        "filament.op.integer.ge" => ">=",
-                        _ => return None,
-                    };
-                    Some(NativeTerm::Boolean(format!("({a} {operator} {b})")))
-                }
-                ("filament.op.integer.eq" | "filament.op.integer.ne", [left, right]) => {
-                    let (a, _, _, _) = left.clone_integer()?;
-                    let (b, _, _, _) = right.clone_integer()?;
-                    let operator = if identity == "filament.op.integer.eq" {
-                        "=="
-                    } else {
-                        "!="
-                    };
-                    Some(NativeTerm::Boolean(format!("({a} {operator} {b})")))
-                }
-                _ => None,
-            }
-        }
-    }
+    native_term_with_view(term, bindings, scope, arithmetic, overflow, None, None)
 }
 
+fn native_term_with_view(
+    term: &ClauseTerm,
+    bindings: &[NativeBinding<'_>],
+    scope: &[(usize, NativeTerm)],
+    arithmetic: &mut Vec<ArithmeticProbe>,
+    overflow: &mut Option<String>,
+    view: Option<&ClauseGraphView<'_>>,
+    clause: Option<&CheckedNodeId>,
+) -> Option<NativeTerm> {
+    division::native_term(term, bindings, scope, arithmetic, overflow, view, clause)
+}
 #[cfg(test)]
 mod machine_integer_exact_agreement_tests {
     use super::*;
@@ -3929,7 +3751,7 @@ mod machine_integer_exact_agreement_tests {
         )
         .expect("the native precondition lowers");
         lowered
-            .select_native_integer(&package)
+            .select_native_integer(&view)
             .expect("the checked expression has a native selection");
         adjust(&mut lowered);
 
@@ -4778,6 +4600,7 @@ mod state_postcondition_shape_tests {
             parameters: vec![ResultParameter {
                 name: "flag".to_owned(),
                 scalar: MachineScalar::Boolean,
+                union: None,
             }],
         };
         assert!(state_parameters(&boolean_parameter).is_none());

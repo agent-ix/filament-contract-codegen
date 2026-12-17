@@ -191,7 +191,9 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false,
+    "division_profile": "floor"
   },
   {
     "operation_ids": [
@@ -226,7 +228,9 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false,
+    "division_profile": "floor"
   },
   {
     "operation_ids": [
@@ -243,7 +247,9 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false,
+    "division_profile": "euclidean"
   },
   {
     "operation_ids": [
@@ -278,7 +284,9 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false,
+    "division_profile": "euclidean"
   },
   {
     "operation_ids": [
@@ -295,7 +303,9 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false,
+    "division_profile": "euclidean"
   },
   {
     "operation_ids": [
@@ -330,7 +340,9 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false,
+    "division_profile": "euclidean"
   },
   {
     "operation_ids": [
@@ -1807,6 +1819,78 @@
       "assumes": "The prover library's specifications of i128::checked_add, checked_sub and checked_mul, u64::saturating_sub, u128::is_multiple_of, Option::ok_or, Option::is_some, Result::ok, i128::try_from on a u128, the integer and pair Ord::cmp, Ord::max and Ord::min, the lossless From conversions and the fixed-width shifts, bit operations and casts; the specifications in src/verus_std_specs.rs of bool::then_some, i128::checked_neg, i128::div_euclid and i128::rem_euclid for a positive divisor, i128::signum, i128::unsigned_abs, i128::wrapping_neg, Ordering::reverse, u128::leading_zeros, u128::trailing_zeros and u64::from on a bool; that the derived equality of RoundingMode compares variants; and the 39-entry table POWERS_OF_TEN holding 10^0 through 10^38 (not checkable by Verus; FR-402-AC-15).",
       "run": "make verus on the whole crate: 630 verified, 0 errors; scripts/ir1555_verus_mutants.py: unmutated copy verified, 53 of 53 mutants killed by a failed proof obligation, none UNRELIABLE (TC-951 Verus record)."
     },
+    "generator_version": "0.1.0",
+    "kernel_version": 2
+  },
+  {
+    "operation_ids": [
+      "filament.op.integer.div"
+    ],
+    "route": "native",
+    "divisor_constant": false,
+    "division_profile": "truncating",
+    "max_operand_bits": 32,
+    "collection_bound": null,
+    "verdict": "not_tractable",
+    "wall_seconds": 1800,
+    "peak_bytes": null,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "provenance": "IR-1436 r2890; hand-written native i32 variable division, q*d+r == x, CaDiCaL; Kani 0.68.0/CBMC 6.11.0 timed out at 1800 s with no assertion disposition; ix-build 1803.4 s; last process-tree PSS sample 66,371,584 bytes (not a peak). The generated machine-integer expression is equivalent after #1045.",
+    "generator_version": "0.1.0",
+    "kernel_version": 2
+  },
+  {
+    "operation_ids": [
+      "filament.op.integer.rem"
+    ],
+    "route": "native",
+    "divisor_constant": false,
+    "division_profile": "truncating",
+    "max_operand_bits": 32,
+    "collection_bound": null,
+    "verdict": "not_tractable",
+    "wall_seconds": 1800,
+    "peak_bytes": null,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "provenance": "IR-1436 r2890; hand-written native i32 variable quotient/remainder identity q*d+r == x, CaDiCaL; Kani 0.68.0/CBMC 6.11.0 timed out at 1800 s with no assertion disposition; ix-build 1803.4 s; last process-tree PSS sample 66,371,584 bytes (not a peak). The generated machine-integer expression is equivalent after #1045.",
+    "generator_version": "0.1.0",
+    "kernel_version": 2
+  },
+  {
+    "operation_ids": [
+      "filament.op.integer.div"
+    ],
+    "route": "native",
+    "divisor_constant": false,
+    "division_profile": "truncating",
+    "max_operand_bits": 64,
+    "collection_bound": null,
+    "verdict": "not_tractable",
+    "wall_seconds": 1800,
+    "peak_bytes": null,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "provenance": "IR-1436 r2936 and r2956; hand-written native full-range i64 variable division and quotient/remainder identity; Kani 0.68.0/CBMC 6.11.0 had no verdict at 1800 s with Kissat for quotient/remainder identity, remainder bound and sign (r2936, ix-build 1806.3 s, PSS 109,023,232 bytes), and no assertion disposition for q*d+r == x with CaDiCaL (r2956, ix-build 1801.4 s, PSS 139,829,248 bytes). PSS samples are not peaks. The generated machine-integer expression is equivalent after #1045.",
+    "generator_version": "0.1.0",
+    "kernel_version": 2
+  },
+  {
+    "operation_ids": [
+      "filament.op.integer.rem"
+    ],
+    "route": "native",
+    "divisor_constant": false,
+    "division_profile": "truncating",
+    "max_operand_bits": 64,
+    "collection_bound": null,
+    "verdict": "not_tractable",
+    "wall_seconds": 1800,
+    "peak_bytes": null,
+    "kani_version": "0.68.0",
+    "cbmc_version": "6.11.0",
+    "provenance": "IR-1436 r2936 and r2956; hand-written native full-range i64 variable division and quotient/remainder identity; Kani 0.68.0/CBMC 6.11.0 had no verdict at 1800 s with Kissat for quotient/remainder identity, remainder bound and sign (r2936, ix-build 1806.3 s, PSS 109,023,232 bytes), and no assertion disposition for q*d+r == x with CaDiCaL (r2956, ix-build 1801.4 s, PSS 139,829,248 bytes). PSS samples are not peaks. The generated machine-integer expression is equivalent after #1045.",
     "generator_version": "0.1.0",
     "kernel_version": 2
   }
