@@ -442,7 +442,7 @@ fn run_monitored_with(
             source,
         }));
     }
-    let (mut command, memory_unit) = match memory_limit_bytes {
+    let (mut command, pending_scope) = match memory_limit_bytes {
         Some(limit) => {
             match owners
                 .memory_scope_control
@@ -488,8 +488,24 @@ fn run_monitored_with(
             if deadline.is_some_and(|until| Instant::now() >= until) {
                 return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
             }
-            let (command, unit) = owners.memory_scope_control.wrap(command, limit)?;
-            (command, Some(unit))
+            let scoped = match owners.memory_scope_control.wrap(command, limit) {
+                Ok(scoped) => scoped,
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                    return Err(staged_error(
+                        LaunchFailurePhase::Spawn,
+                        error,
+                        shared_process,
+                    ));
+                }
+                Err(error) => {
+                    return Ok(SharedLaunch::not_started(
+                        LaunchOutcome::MemoryEnforcementUnavailable {
+                            detail: format!("could not prepare the launch memory scope: {error}"),
+                        },
+                    ));
+                }
+            };
+            (scoped.command, Some((scoped.unit, scoped.gate, limit)))
         }
         None => (command, None),
     };
@@ -501,12 +517,19 @@ fn run_monitored_with(
     let mut child = spawn_process_group(command)
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
-    let memory_scope = match (memory_unit.as_deref(), memory_limit_bytes) {
-        (Some(unit), Some(limit)) => {
-            match owners
-                .memory_scope_control
-                .confirm(unit, limit, cancel, deadline)
-            {
+    let memory_scope = match pending_scope {
+        Some((unit, gate, limit)) => {
+            let confirmation_deadline =
+                deadline.or_else(|| Instant::now().checked_add(Duration::from_secs(5)));
+            match gate.authorize(cancel, confirmation_deadline, || {
+                owners.memory_scope_control.confirm(
+                    &unit,
+                    limit,
+                    launcher,
+                    cancel,
+                    confirmation_deadline,
+                )
+            }) {
                 Ok(scope) => Some(scope),
                 Err(error) => {
                     let (detail, interrupted) = match error {
@@ -542,9 +565,9 @@ fn run_monitored_with(
                             Some(LaunchOutcome::TimedOut),
                         ),
                     };
-                    let cleanup = owners.memory_scope_control.cleanup_unconfirmed(unit);
                     owners.teardown.signal_group(child.as_mut());
                     let _ = owners.teardown.reap(child.as_mut());
+                    let cleanup = owners.memory_scope_control.cleanup_unconfirmed(&unit);
                     if let Err(cleanup) = cleanup {
                         let detail =
                             format!("{detail}; scope teardown could not be confirmed: {cleanup}");
@@ -2239,42 +2262,32 @@ mod tests {
             Ok(())
         }
 
-        fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<(Command, String)> {
+        fn wrap(
+            &self,
+            command: Command,
+            memory_limit_bytes: u64,
+        ) -> io::Result<crate::memory::ScopedCommand> {
             self.applied_limit
                 .store(memory_limit_bytes, Ordering::Relaxed);
-            let (wrapped, unit) =
-                crate::memory::memory_limited_command(command, memory_limit_bytes)?;
-            let arguments: Vec<_> = wrapped
+            let unit = crate::memory::fresh_memory_unit();
+            let arguments = crate::memory::scope_command(&unit, memory_limit_bytes)
                 .get_args()
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
-            *self.launch_arguments.lock().unwrap() = arguments.clone();
-            let marker = arguments
-                .iter()
-                .position(|argument| argument == "--")
-                .expect("generated systemd-run command separates its payload");
-            let mut direct = Command::new(&arguments[marker + 1]);
-            direct.args(&arguments[marker + 2..]);
-            for (key, value) in wrapped.get_envs() {
-                match value {
-                    Some(value) => {
-                        direct.env(key, value);
-                    }
-                    None => {
-                        direct.env_remove(key);
-                    }
-                }
-            }
-            if let Some(directory) = wrapped.get_current_dir() {
-                direct.current_dir(directory);
-            }
-            Ok((direct, unit))
+            *self.launch_arguments.lock().unwrap() = arguments;
+            let (command, gate) = crate::scope_gate::prepare(None, &command)?;
+            Ok(crate::memory::ScopedCommand {
+                command,
+                gate,
+                unit,
+            })
         }
 
         fn confirm(
             &self,
             unit: &str,
             _limit: u64,
+            _launcher: u32,
             _cancel: &Cancel,
             _deadline: Option<Instant>,
         ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
@@ -2397,6 +2410,36 @@ mod tests {
             "successful exact-cap launch was refused: {:?}",
             completed.outcome
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]
+    #[test]
+    fn scope_gate_confirms_fifty_immediate_exits_on_the_real_host() {
+        let owners = LaunchOwners::real();
+        for attempt in 1..=50 {
+            let completed = run_bounded_launcher_with_memory_limit(
+                Command::new("/bin/true"),
+                Duration::from_secs(5),
+                NonZeroUsize::MIN,
+                None,
+                &Cancel::new(),
+                &owners,
+                NonZeroU64::new(64 * 1024 * 1024),
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    completed.outcome,
+                    LaunchOutcome::Completed {
+                        exited_successfully: true,
+                        ..
+                    }
+                ),
+                "immediate command {attempt}/50 failed: {:?}",
+                completed.outcome
+            );
+        }
     }
 
     #[trace("FR-028-AC-21", "TC-039")]

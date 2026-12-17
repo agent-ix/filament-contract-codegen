@@ -366,7 +366,7 @@ mod tests {
             &self,
             _command: std::process::Command,
             _memory_limit_bytes: u64,
-        ) -> io::Result<(std::process::Command, String)> {
+        ) -> io::Result<crate::memory::ScopedCommand> {
             unreachable!("an unavailable host must be refused before wrapping")
         }
 
@@ -374,6 +374,7 @@ mod tests {
             &self,
             _unit: &str,
             _limit: u64,
+            _launcher: u32,
             _cancel: &Cancel,
             _deadline: Option<Instant>,
         ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {

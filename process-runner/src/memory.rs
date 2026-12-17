@@ -16,6 +16,8 @@ use std::{
 use ix_trace_rs::implements;
 use serde::Serialize;
 
+use crate::scope_gate::{self, ScopeGate};
+
 /// Samples the resident bytes of one owned process group for a caller-selected ceiling.
 pub(super) trait ProcessGroupMemorySource: Debug + Send + Sync {
     /// Sum resident memory for every process in the owned cgroup scope.
@@ -34,11 +36,12 @@ pub(super) trait MemoryScopeControl: Debug + Send + Sync {
         cancel: &filament_exact::Cancel,
         deadline: Option<Instant>,
     ) -> Result<(), PreflightError>;
-    fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<(Command, String)>;
+    fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<ScopedCommand>;
     fn confirm(
         &self,
         unit: &str,
         limit: u64,
+        launcher: u32,
         cancel: &filament_exact::Cancel,
         deadline: Option<Instant>,
     ) -> Result<MemoryScope, PreflightError>;
@@ -53,6 +56,12 @@ pub(super) trait MemoryScopeControl: Debug + Send + Sync {
 
 #[derive(Debug)]
 pub(super) struct SystemMemoryScopeControl;
+
+pub(super) struct ScopedCommand {
+    pub command: Command,
+    pub unit: String,
+    pub gate: ScopeGate,
+}
 
 /// Independent OOM evidence and terminal-scope cleanup status for a signaled launch.
 #[derive(Debug)]
@@ -72,7 +81,7 @@ impl MemoryScopeControl for SystemMemoryScopeControl {
         require_memory_support_before(cancel, deadline)
     }
 
-    fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<(Command, String)> {
+    fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<ScopedCommand> {
         memory_limited_command(command, memory_limit_bytes)
     }
 
@@ -80,10 +89,11 @@ impl MemoryScopeControl for SystemMemoryScopeControl {
         &self,
         unit: &str,
         limit: u64,
+        launcher: u32,
         cancel: &filament_exact::Cancel,
         deadline: Option<Instant>,
     ) -> Result<MemoryScope, PreflightError> {
-        confirm_memory_scope(unit, limit, cancel, deadline)
+        confirm_memory_scope(unit, limit, launcher, cancel, deadline)
     }
 
     fn settle(
@@ -254,7 +264,7 @@ fn bounded_output(
     child.wait_with_output().map_err(PreflightError::Host)
 }
 
-fn check_manager_stop(
+pub(super) fn check_manager_stop(
     (cancel, deadline): (&filament_exact::Cancel, Option<Instant>),
 ) -> Result<(), PreflightError> {
     if let Some(source) = cancel.cause() {
@@ -330,37 +340,62 @@ impl MemoryScope {
 }
 
 /// Confirm that the launched run has the exact requested controller and whole-unit policy.
-pub(super) fn confirm_memory_scope(
+fn confirm_memory_scope(
     unit: &str,
     limit: u64,
+    launcher: u32,
     cancel: &filament_exact::Cancel,
     deadline: Option<Instant>,
 ) -> Result<MemoryScope, PreflightError> {
-    let confirmation_deadline =
-        deadline.or_else(|| Instant::now().checked_add(Duration::from_secs(5)));
-    loop {
-        let output = bounded_output(
+    confirm_memory_scope_with(
+        unit,
+        limit,
+        launcher,
+        (cancel, deadline),
+        Path::new("/sys/fs/cgroup"),
+        || {
+            bounded_output(
             Command::new("systemctl").args([
                 "--user",
                 "show",
                 "--property=LoadState,ControlGroup,MemoryMax,MemorySwapMax,OOMPolicy,ActiveState,Result",
                 unit,
             ]),
-            Some((cancel, confirmation_deadline)),
-        )?;
-        if !output.status.success() {
-            return Err(PreflightError::Host(io::Error::other(
-                "host could not inspect the launched memory scope",
-            )));
-        }
+            Some((cancel, deadline)),
+        )
+        },
+    )
+}
+
+#[implements("FR-028-AC-21", "FR-045-AC-3")]
+pub(super) fn confirm_memory_scope_with(
+    unit: &str,
+    limit: u64,
+    launcher: u32,
+    (cancel, confirmation_deadline): (&filament_exact::Cancel, Option<Instant>),
+    cgroup_mount: &Path,
+    mut query: impl FnMut() -> Result<std::process::Output, PreflightError>,
+) -> Result<MemoryScope, PreflightError> {
+    loop {
+        let output = query()?;
         let properties = String::from_utf8_lossy(&output.stdout);
         let property = |key: &str| {
             properties
                 .lines()
                 .find_map(|line| line.strip_prefix(&format!("{key}=")))
         };
-        let unit_terminal = property("LoadState").is_some_and(|state| state != "not-found")
-            && matches!(property("ActiveState"), Some("inactive" | "failed"));
+        if property("LoadState") == Some("not-found") {
+            return Err(PreflightError::Host(io::Error::new(
+                io::ErrorKind::NotFound,
+                "launch memory scope was removed before confirmation",
+            )));
+        }
+        if !output.status.success() {
+            return Err(PreflightError::Host(io::Error::other(
+                "host could not inspect the launched memory scope",
+            )));
+        }
+        let unit_terminal = matches!(property("ActiveState"), Some("inactive" | "failed"));
         let Some(cgroup) = property("ControlGroup").filter(|value| !value.is_empty()) else {
             if unit_terminal {
                 return Err(PreflightError::Host(io::Error::other(format!(
@@ -400,7 +435,7 @@ pub(super) fn confirm_memory_scope(
                 "launched scope does not have the requested memory and OOM policy",
             )));
         }
-        let path = Path::new("/sys/fs/cgroup").join(cgroup.trim_start_matches('/'));
+        let path = cgroup_mount.join(cgroup.trim_start_matches('/'));
         let read = |file: &Path| match fs::read_to_string(file) {
             Ok(value) => Ok(Some(value)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -461,7 +496,15 @@ pub(super) fn confirm_memory_scope(
             wait_scope_confirmation(cancel, confirmation_deadline)?;
             continue;
         };
-        if members.trim().is_empty() || !events.lines().any(|line| line.trim() == "populated 1") {
+        if !members
+            .lines()
+            .any(|line| line.trim().parse() == Ok(launcher))
+        {
+            return Err(PreflightError::Host(io::Error::other(
+                "memory scope waiter is not in the confirmed cgroup",
+            )));
+        }
+        if !events.lines().any(|line| line.trim() == "populated 1") {
             wait_scope_confirmation(cancel, confirmation_deadline)?;
             continue;
         }
@@ -473,7 +516,7 @@ pub(super) fn confirm_memory_scope(
     }
 }
 
-fn wait_scope_confirmation(
+pub(super) fn wait_scope_confirmation(
     cancel: &filament_exact::Cancel,
     deadline: Option<Instant>,
 ) -> Result<(), PreflightError> {
@@ -605,16 +648,21 @@ fn kill_memory_scope_with(
 }
 
 fn cgroup_empty(path: &Path) -> io::Result<bool> {
-    if !path.exists() {
-        return Ok(true);
+    match fs::read_to_string(path.join("cgroup.events")) {
+        Ok(events) => Ok(events.lines().any(|line| line.trim() == "populated 0")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !path.try_exists()? => Ok(true),
+        Err(error) => Err(error),
     }
-    let events = fs::read_to_string(path.join("cgroup.events"))?;
-    Ok(events.lines().any(|line| line.trim() == "populated 0"))
 }
 
 pub(super) fn confirm_terminal_memory_scope(scope: &MemoryScope) -> io::Result<()> {
     let output = bounded_output(
-        Command::new("systemctl").args(["--user", "show", "--property=ActiveState", &scope.unit]),
+        Command::new("systemctl").args([
+            "--user",
+            "show",
+            "--property=LoadState,ActiveState",
+            &scope.unit,
+        ]),
         None,
     )
     .map_err(preflight_io)?;
@@ -624,6 +672,9 @@ pub(super) fn confirm_terminal_memory_scope(scope: &MemoryScope) -> io::Result<(
             .lines()
             .find_map(|line| line.strip_prefix(&format!("{key}=")))
     };
+    if property("LoadState") == Some("not-found") && !scope.path.try_exists()? {
+        return Ok(());
+    }
     if !output.status.success() || !matches!(property("ActiveState"), Some("inactive" | "failed")) {
         return Err(io::Error::other(
             "host did not confirm terminal memory-scope state",
@@ -644,11 +695,6 @@ pub(super) fn kill_memory_scope_by_unit(unit: &str) -> io::Result<()> {
         None,
     )
     .map_err(preflight_io)?;
-    if !output.status.success() {
-        return Err(io::Error::other(
-            "could not locate unconfirmed memory scope for teardown",
-        ));
-    }
     let properties = String::from_utf8_lossy(&output.stdout);
     let property = |key: &str| {
         properties
@@ -657,6 +703,11 @@ pub(super) fn kill_memory_scope_by_unit(unit: &str) -> io::Result<()> {
     };
     if property("LoadState") == Some("not-found") {
         return Ok(());
+    }
+    if !output.status.success() {
+        return Err(io::Error::other(
+            "could not locate unconfirmed memory scope for teardown",
+        ));
     }
     let cgroup = property("ControlGroup").unwrap_or_default();
     if cgroup.is_empty()
@@ -740,7 +791,7 @@ fn stop_manager(child: &mut Child) -> io::Result<()> {
 
 static MEMORY_UNIT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-fn fresh_memory_unit() -> String {
+pub(super) fn fresh_memory_unit() -> String {
     format!(
         "cgk-{}-{}.scope",
         std::process::id(),
@@ -752,36 +803,31 @@ fn fresh_memory_unit() -> String {
 pub(super) fn memory_limited_command(
     command: Command,
     memory_limit_bytes: u64,
-) -> io::Result<(Command, String)> {
+) -> io::Result<ScopedCommand> {
     let unit = fresh_memory_unit();
+    let wrapper = scope_command(&unit, memory_limit_bytes);
+    let (command, gate) = scope_gate::prepare(Some(wrapper), &command)?;
+    Ok(ScopedCommand {
+        command,
+        unit,
+        gate,
+    })
+}
+
+pub(super) fn scope_command(unit: &str, memory_limit_bytes: u64) -> Command {
     let mut scoped = Command::new("systemd-run");
     scoped.args([
         "--user",
         "--scope",
         "--quiet",
         "--unit",
-        &unit,
+        unit,
         &format!("--property=MemoryMax={memory_limit_bytes}"),
         "--property=MemorySwapMax=0",
         "--property=OOMPolicy=kill",
         "--",
     ]);
-    scoped.arg(command.get_program());
-    scoped.args(command.get_args());
-    for (key, value) in command.get_envs() {
-        match value {
-            Some(value) => {
-                scoped.env(key, value);
-            }
-            None => {
-                scoped.env_remove(key);
-            }
-        }
-    }
-    if let Some(directory) = command.get_current_dir() {
-        scoped.current_dir(directory);
-    }
-    Ok((scoped, unit))
+    scoped
 }
 
 fn systemctl_show(unit: &str, property: &str) -> io::Result<std::process::Output> {
@@ -906,9 +952,15 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use ix_trace_rs::trace;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::process::ExitStatusExt;
+
+    #[trace("FR-028-AC-21", "TC-039")]
     #[test]
     fn launch_scope_carries_exact_limit_and_group_oom_policy() {
-        let (command, unit) = memory_limited_command(Command::new("true"), 67_108_864).unwrap();
+        let unit = fresh_memory_unit();
+        let command = scope_command(&unit, 67_108_864);
         let args: Vec<String> = command
             .get_args()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -919,6 +971,94 @@ mod tests {
             .any(|arg| arg == "--property=MemoryMax=67108864"));
         assert!(args.iter().any(|arg| arg == "--property=MemorySwapMax=0"));
         assert!(args.iter().any(|arg| arg == "--property=OOMPolicy=kill"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]
+    #[test]
+    fn scope_gate_refuses_wrong_limit_or_missing_membership_before_target_exec() {
+        let root = std::env::temp_dir().join(fresh_memory_unit());
+        fs::create_dir(&root).unwrap();
+        let marker = root.join("target-ran");
+        let limit = 64 * 1024 * 1024;
+        for (manager_limit, controller_limit, member_is_waiter, expected) in [
+            (limit + 4096, limit, true, "requested memory and OOM policy"),
+            (limit, limit + 4096, true, "exact memory and swap ceilings"),
+            (limit, limit, false, "waiter is not in the confirmed cgroup"),
+        ] {
+            let mut target = Command::new("/usr/bin/touch");
+            target.arg(&marker);
+            let (mut command, gate) = scope_gate::prepare(None, &target).unwrap();
+            let mut child = command.spawn().unwrap();
+            fs::write(root.join("memory.max"), controller_limit.to_string()).unwrap();
+            fs::write(root.join("memory.swap.max"), "0\n").unwrap();
+            fs::write(root.join("memory.oom.group"), "1\n").unwrap();
+            fs::write(root.join("cgroup.events"), "populated 1\n").unwrap();
+            let member = if member_is_waiter {
+                child.id()
+            } else {
+                child.id() + 1
+            };
+            fs::write(root.join("cgroup.procs"), member.to_string()).unwrap();
+
+            let cancel = filament_exact::Cancel::new();
+            let deadline = Some(Instant::now() + Duration::from_secs(5));
+            let result = gate.authorize(&cancel, deadline, || {
+                confirm_memory_scope_with(
+                    "wrong.scope", limit, child.id(), (&cancel, deadline), &root, || {
+                        Ok(std::process::Output {
+                            status: ExitStatus::from_raw(0),
+                            stdout: format!(
+                                "LoadState=loaded\nActiveState=active\nControlGroup=/\nMemoryMax={manager_limit}\nMemorySwapMax=0\nOOMPolicy=kill\n"
+                            ).into_bytes(),
+                            stderr: Vec::new(),
+                        })
+                    },
+                )
+            });
+            assert!(matches!(
+                result, Err(PreflightError::Host(error)) if error.to_string().contains(expected)
+            ));
+            assert!(!child.wait().unwrap().success());
+            assert!(
+                !marker.exists(),
+                "target executed despite refused scope: {expected}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]
+    #[test]
+    fn scope_gate_refuses_a_removed_unit_on_the_first_manager_read() {
+        for status in [ExitStatus::from_raw(0), ExitStatus::from_raw(1 << 8)] {
+            let cancel = filament_exact::Cancel::new();
+            let deadline = Some(Instant::now() + Duration::from_secs(5));
+            let mut reads = 0;
+            let result = confirm_memory_scope_with(
+                "removed.scope",
+                64 * 1024 * 1024,
+                std::process::id(),
+                (&cancel, deadline),
+                Path::new("/sys/fs/cgroup"),
+                || {
+                    reads += 1;
+                    assert_eq!(reads, 1, "a removed unit should never be polled again");
+                    Ok(std::process::Output {
+                        status,
+                        stdout: b"LoadState=not-found\nActiveState=inactive\nControlGroup=\n"
+                            .to_vec(),
+                        stderr: Vec::new(),
+                    })
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(PreflightError::Host(error)) if error.kind() == io::ErrorKind::NotFound
+            ));
+            assert_eq!(reads, 1);
+        }
     }
 
     #[test]
