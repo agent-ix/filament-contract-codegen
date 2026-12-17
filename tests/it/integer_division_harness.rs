@@ -29,6 +29,17 @@ pub(crate) fn role(profile: DivisionProfile) -> DefinitionRole {
     }
 }
 
+/// Prefixes every captured Kani diagnostic line so it cannot be mistaken for the mutation
+/// gate's standalone rejection marker. The original diagnostic text remains readable.
+pub(crate) fn prefix_kani_diagnostic(label: &str, text: &str) -> String {
+    let lines = text
+        .split('\n')
+        .map(|line| format!("  | {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{label}:\n{lines}")
+}
+
 /// `x div y`, `x rem y` and `x mod y` behind a `y != 0` guard: FSL refuses a source divisor it
 /// cannot prove nonzero, and the guard proves it while the operands keep their declared ranges.
 fn guarded(expression: &str) -> String {
@@ -1964,7 +1975,246 @@ fn expect_native_verified_with_wall_clock(
     assert_eq!(
         evidence.outcome,
         filament_contract_codegen::KaniRunOutcome::Verified,
-        "{name}: the healthy native harness verifies"
+        "{name}: the healthy native harness verifies; exit status {:?}\n{}\n{}",
+        evidence.exit_code,
+        prefix_kani_diagnostic(
+            "Kani stdout",
+            evidence
+                .diagnostics
+                .as_ref()
+                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                    diagnostics.stdout.text.as_str()
+                }),
+        ),
+        prefix_kani_diagnostic(
+            "Kani stderr",
+            evidence
+                .diagnostics
+                .as_ref()
+                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                    diagnostics.stderr.text.as_str()
+                }),
+        ),
+    );
+}
+
+/// Requires a broken generator output to be falsified by Kani, so the mutation gate recognizes
+/// the proof's verdict instead of mistaking a build or timeout failure for a detected defect.
+fn assert_native_generator_mutant_falsified(shape: &Shape, name: &str) {
+    let generation = shape.native_generation();
+    let (harness, manifest) = harness_of(&generation).expect("a native division harness");
+    let evidence = run_under_real_kani(name, harness, &manifest, None);
+    let filament_contract_codegen::KaniRunOutcome::Falsified { counterexample } = &evidence.outcome
+    else {
+        assert_eq!(
+            evidence.outcome,
+            filament_contract_codegen::KaniRunOutcome::Verified,
+            "{name}: Kani must verify the healthy harness and reject only a falsified mutant; exit status {:?}\n{}\n{}",
+            evidence.exit_code,
+            prefix_kani_diagnostic(
+                "Kani stdout",
+                evidence
+                    .diagnostics
+                    .as_ref()
+                    .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                        diagnostics.stdout.text.as_str()
+                    }),
+            ),
+            prefix_kani_diagnostic(
+                "Kani stderr",
+                evidence
+                    .diagnostics
+                    .as_ref()
+                    .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                        diagnostics.stderr.text.as_str()
+                    }),
+            ),
+        );
+        return;
+    };
+    let operands = playback_operands(counterexample);
+    assert_eq!(operands.len(), 2, "{name}: {counterexample}");
+    assert!(
+        (shape.left.0..=shape.left.1).contains(&operands[0])
+            && (shape.right.0..=shape.right.1).contains(&operands[1]),
+        "{name}: playback operands {operands:?} lie in the fixture's ranges"
+    );
+    let replay_generation = shape.generation();
+    let (replay_harness, _) = harness_of(&replay_generation).expect("a routed division harness");
+    replay_window_mutant_at(shape, replay_harness, operands[0], operands[1]);
+    println!();
+    println!("VERIFICATION:- FAILED");
+    panic!("{name}: the mutated division harness is falsified: {evidence:?}");
+}
+
+/// Replays the native Kani witness through the general routed oracle and the exact `Integer`
+/// division operator. Both share the same healthy oracle; only the generated expected window is
+/// different in the mutant mapping.
+fn replay_window_mutant_at(
+    shape: &Shape,
+    harness: &KaniScalarObligationHarness,
+    dividend: i64,
+    divisor: i64,
+) {
+    let source = harness.rust.contents.as_str();
+    let expected_start = source
+        .find("// Independent expected side")
+        .expect("the expected side marker");
+    let oracle_source = &source[..expected_start];
+    let wrong_window = match shape.profile {
+        DivisionProfile::Truncating => DivisionProfile::Euclidean,
+        DivisionProfile::Euclidean => DivisionProfile::Truncating,
+        DivisionProfile::Floor => panic!("only truncating and Euclidean windows are mutated"),
+    };
+    let generated_side = expected_side(harness);
+    let generated_window = function_text(generated_side, "fn expected_window");
+    let broken_window = format!(
+        "fn expected_window(a: i128, b: i128) -> (i128, i128) {{\n    let reach = (if b < 0 {{ -b }} else {{ b }}) - 1;\n    {}\n}}",
+        window_arms(wrong_window)
+    );
+    assert!(
+        generated_window.trim() == broken_window,
+        "the generated expected side contains the broken window: {generated_window}"
+    );
+    let healthy_side = mutate(
+        generated_side,
+        window_arms(wrong_window),
+        window_arms(shape.profile),
+    );
+    let healthy_mapping = function_text(source, "fn outcome_agrees<E>").to_owned();
+    let mutant_side = rename_expected_helpers(generated_side);
+    let mutant_mapping = rename_expected_helpers(&healthy_mapping)
+        .replace("fn outcome_agrees<E>", "fn mutated_outcome_agrees<E>");
+    let (lower, upper) = result_range(harness);
+    let replay = format!(
+        "{oracle_source}\n{healthy_side}\n{healthy_mapping}\n{mutant_side}\n{mutant_mapping}\n{}",
+        WINDOW_MUTANT_REPLAY
+            .replace("@LOWER@", &lower.to_string())
+            .replace("@UPPER@", &upper.to_string())
+            .replace("@PROFILE@", &format!("{:?}", shape.profile))
+            .replace("@DIVIDEND@", &dividend.to_string())
+            .replace("@DIVISOR@", &divisor.to_string())
+            .replace("@ORACLE@", &harness.identity.oracle_symbol)
+    );
+    super::integer_division_bounds::run_generated_native(
+        &replay,
+        1,
+        &format!("ir1658-replay-div-{:?}-{dividend}-{divisor}", shape.profile),
+    );
+}
+
+fn rename_expected_helpers(source: &str) -> String {
+    [
+        "expected_window",
+        "expected_zero_divisor",
+        "expected_admitted",
+        "expected_member",
+        "expected_remainder",
+    ]
+    .into_iter()
+    .fold(source.to_owned(), |mut source, helper| {
+        source = source.replace(&format!("{helper}("), &format!("mutated_{helper}("));
+        source
+    })
+}
+
+const WINDOW_MUTANT_REPLAY: &str = r#"
+#[cfg(test)]
+mod replay {
+    use super::*;
+
+    fn meter() -> rt::Meter {
+        rt::Meter::new(rt::ScalarLimits {
+            integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,
+            result_units: u64::MAX, projection_bytes: u64::MAX,
+        })
+    }
+
+    fn domain() -> rt::IntegerDomain {
+        rt::IntegerDomain::Bounded(
+            rt::IntegerInterval::new(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64))
+                .expect("a valid result interval"),
+        )
+    }
+
+    #[test]
+    fn playback_replays_against_the_healthy_and_mutated_mappings() {
+        let left = rt::Integer::from(@DIVIDEND@_i64);
+        let right = rt::Integer::from(@DIVISOR@_i64);
+        let routed = @ORACLE@(&left, &right, &mut meter()).expect("routed scalar replay");
+        let exact = rt::divide(
+            rt::DivisionProfile::@PROFILE@,
+            rt::DivisionMember::Quotient,
+            &left,
+            &right,
+            &domain(),
+            &mut meter(),
+        );
+        assert_eq!(routed, exact, "the routed scalar replay matches filament-exact");
+        let exact_outcome = Ok::<_, OracleStop>(exact.clone());
+        assert!(
+            outcome_agrees(@DIVIDEND@_i64, @DIVISOR@_i64, &exact_outcome),
+            "the healthy outcome mapping accepts the exact routed outcome"
+        );
+        assert!(
+            !mutated_outcome_agrees(@DIVIDEND@_i64, @DIVISOR@_i64, &exact_outcome),
+            "the mutated window mapping rejects the exact routed outcome"
+        );
+    }
+}
+"#;
+
+/// The playback check uses the same routed oracle and exact outcome mapping exercised by the
+/// installed-Kani proof, with a fixed witness for each opposite-window control.
+#[trace("TC-071", "FR-057-AC-8")]
+#[test]
+fn the_truncating_and_euclidean_window_mutants_replay_against_filament_exact() {
+    for profile in [DivisionProfile::Truncating, DivisionProfile::Euclidean] {
+        let shape = native_mutant_fixture(profile, "div");
+        let generation = shape.generation();
+        let (harness, _) = harness_of(&generation).expect("a routed division harness");
+        let mut mutated = harness.clone();
+        let source = mutated.rust.contents.as_str();
+        let generated_side = expected_side(&mutated);
+        let wrong_window = match profile {
+            DivisionProfile::Truncating => DivisionProfile::Euclidean,
+            DivisionProfile::Euclidean => DivisionProfile::Truncating,
+            DivisionProfile::Floor => unreachable!(),
+        };
+        let broken_side = mutate(
+            generated_side,
+            window_arms(profile),
+            window_arms(wrong_window),
+        );
+        let broken_contents = source.replacen(generated_side, &broken_side, 1);
+        mutated.rust.contents = broken_contents;
+        replay_window_mutant_at(&shape, &mutated, -3, 2);
+    }
+}
+
+/// FR-057-AC-8: the native truncating division law is rejected when its generated remainder
+/// window is changed to the Euclidean window.
+#[trace("TC-071", "FR-057-AC-8")]
+#[test]
+#[ignore = "kani lane: run serially through make kani-gate"]
+fn native_div_truncating_generator_window_mutant_is_falsified() {
+    assert_native_generator_mutant_falsified(
+        &native_mutant_fixture(DivisionProfile::Truncating, "div"),
+        "ir1658-native-mutant-div-Truncating-window",
+    );
+}
+
+/// FR-057-AC-8: the native Euclidean division law is rejected when its generated remainder
+/// window is changed to the truncating window.
+#[trace("TC-071", "FR-057-AC-8")]
+#[test]
+#[ignore = "kani lane: run serially through make kani-gate"]
+fn native_div_euclidean_generator_window_mutant_is_falsified() {
+    assert_native_generator_mutant_falsified(
+        &native_mutant_fixture(DivisionProfile::Euclidean, "div"),
+        "ir1658-native-mutant-div-Euclidean-window",
     );
 }
 
@@ -2367,7 +2617,26 @@ fn expect_native_mutants_falsified(
     assert_eq!(
         healthy.outcome,
         filament_contract_codegen::KaniRunOutcome::Verified,
-        "the healthy mutant fixture verifies before it is mutated"
+        "the healthy mutant fixture verifies before it is mutated; exit status {:?}\n{}\n{}",
+        healthy.exit_code,
+        prefix_kani_diagnostic(
+            "Kani stdout",
+            healthy
+                .diagnostics
+                .as_ref()
+                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                    diagnostics.stdout.text.as_str()
+                }),
+        ),
+        prefix_kani_diagnostic(
+            "Kani stderr",
+            healthy
+                .diagnostics
+                .as_ref()
+                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                    diagnostics.stderr.text.as_str()
+                }),
+        ),
     );
     for (name, mutated) in native_kani_mutants(harness, operation, profile) {
         if !wanted.contains(&name.as_str()) {
