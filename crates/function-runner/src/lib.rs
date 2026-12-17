@@ -278,18 +278,31 @@ pub fn run_function(
         request,
     )?;
     request.user_source.verify()?;
-    match run.outcome {
-        ProcessOutcome::Completed { success: true, .. } => {
-            parse_result(&result_path, &expected, request.proof_predicted_panic)
-        }
-        ProcessOutcome::TimedOut => Ok(FunctionRunOutcome::TimedOut),
-        ProcessOutcome::MemoryLimitExceeded => Ok(FunctionRunOutcome::MemoryLimitExceeded),
-        ProcessOutcome::OutputOverLimit { .. } => Ok(FunctionRunOutcome::OutputOverLimit),
-        ProcessOutcome::Cancelled { .. } => Ok(FunctionRunOutcome::Cancelled),
+    if let Some(outcome) = classify_process_outcome(&run.outcome) {
+        return Ok(outcome);
+    }
+    parse_result(&result_path, &expected, request.proof_predicted_panic)
+}
+
+fn classify_process_outcome(outcome: &ProcessOutcome) -> Option<FunctionRunOutcome> {
+    match outcome {
+        ProcessOutcome::Completed { success: true, .. } => None,
+        ProcessOutcome::TimedOut => Some(FunctionRunOutcome::TimedOut),
+        ProcessOutcome::MemoryLimitExceeded => Some(FunctionRunOutcome::MemoryLimitExceeded),
+        ProcessOutcome::OutputOverLimit { .. } => Some(FunctionRunOutcome::OutputOverLimit),
+        ProcessOutcome::Cancelled { .. } => Some(FunctionRunOutcome::Cancelled),
         ProcessOutcome::Completed {
             exit_code, signal, ..
-        } => Ok(FunctionRunOutcome::DidNotReturn { exit_code, signal }),
-        _ => Ok(FunctionRunOutcome::DidNotReturn {
+        } => Some(FunctionRunOutcome::DidNotReturn {
+            exit_code: *exit_code,
+            signal: *signal,
+        }),
+        ProcessOutcome::MissingTool
+        | ProcessOutcome::InputOverLimit
+        | ProcessOutcome::MemoryEnforcementUnavailable { .. }
+        | ProcessOutcome::MemoryObservationFailed { .. }
+        | ProcessOutcome::OutputUnread { .. }
+        | ProcessOutcome::InputUnread { .. } => Some(FunctionRunOutcome::DidNotReturn {
             exit_code: None,
             signal: None,
         }),
@@ -305,14 +318,18 @@ fn bounded_process(
         executable: launcher.to_owned(),
         arguments,
         stdin: Vec::new(),
-        limits: ProcessLimits {
-            input_bytes: NonZeroUsize::MIN,
-            wall_clock: request.limits.wall_clock,
-            output_bytes: request.limits.output_bytes,
-            memory_bytes: Some(request.limits.memory_bytes),
-        },
+        limits: process_limits(request.limits),
         cancel: request.cancel.clone(),
     })?)
+}
+
+fn process_limits(limits: RunLimits) -> ProcessLimits {
+    ProcessLimits {
+        input_bytes: NonZeroUsize::MIN,
+        wall_clock: limits.wall_clock,
+        output_bytes: limits.output_bytes,
+        memory_bytes: Some(limits.memory_bytes),
+    }
 }
 
 fn prepare_package(proof: &Path, user: &UserSourceSnapshot, source: &str) -> io::Result<()> {
@@ -324,7 +341,8 @@ fn prepare_package(proof: &Path, user: &UserSourceSnapshot, source: &str) -> io:
     let user_path = toml_string(&format!("../{peer}"));
     let package_name = toml_string(user.package_name());
     let manifest = format!(
-        "[package]\nname = 'filament-function-runner'\nversion = '0.0.0'\nedition = '2021'\npublish = false\n[workspace]\n[dependencies]\nreplay_user_crate = {{ package = {package_name}, path = {user_path} }}\nserde_json = '=1.0.151'\n"
+        "[package]\nname = 'filament-function-runner'\nversion = '0.0.0'\nedition = {}\npublish = false\n[workspace]\n[dependencies]\nreplay_user_crate = {{ package = {package_name}, path = {user_path} }}\nserde_json = '=1.0.151'\n",
+        toml_string(user.edition())
     );
     fs::write(proof.join("Cargo.toml"), manifest)?;
     if let Some(lockfile) = user.lockfile() {
@@ -716,6 +734,9 @@ fn process_detail(run: &ProcessRun) -> String {
 mod tests {
     use super::*;
     use filament_codegen_rule_function::{ResolvedField, ResolvedParameter};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RESULT_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
     fn function() -> ResolvedFunction {
         ResolvedFunction {
@@ -775,6 +796,62 @@ mod tests {
         ]
     }
 
+    fn expected() -> Expected {
+        Expected {
+            receiver_type: "sample::Counter".to_owned(),
+            function: "sample::Counter::step".to_owned(),
+            pre_state: vec![("count".to_owned(), "i64".to_owned())],
+            arguments: vec![("delta".to_owned(), "i64".to_owned())],
+            result: ("result".to_owned(), "bool".to_owned()),
+        }
+    }
+
+    fn observation(result: bool) -> ConcreteObservation {
+        ConcreteObservation {
+            receiver_type: "sample::Counter".to_owned(),
+            function: "sample::Counter::step".to_owned(),
+            pre_state: vec![NamedConcreteValue {
+                name: "count".to_owned(),
+                rust_type: "i64".to_owned(),
+                value: ConcreteValue::Integer("5".to_owned()),
+            }],
+            arguments: vec![NamedConcreteValue {
+                name: "delta".to_owned(),
+                rust_type: "i64".to_owned(),
+                value: ConcreteValue::Integer("2".to_owned()),
+            }],
+            result: NamedConcreteValue {
+                name: "result".to_owned(),
+                rust_type: "bool".to_owned(),
+                value: ConcreteValue::Boolean(result),
+            },
+            post_state: vec![NamedConcreteValue {
+                name: "count".to_owned(),
+                rust_type: "i64".to_owned(),
+                value: ConcreteValue::Integer("7".to_owned()),
+            }],
+        }
+    }
+
+    fn result_path(label: &str) -> std::path::PathBuf {
+        let sequence = RESULT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "filament-function-runner-{}-{sequence}-{label}.json",
+            std::process::id()
+        ))
+    }
+
+    fn write_report(path: &Path, report: serde_json::Value) {
+        fs::write(path, serde_json::to_vec(&report).unwrap()).unwrap();
+    }
+
+    fn fixture_snapshot() -> UserSourceSnapshot {
+        UserSourceSnapshot::capture(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/user-crate/Cargo.toml"),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn generated_target_calls_linked_method_and_writes_typed_result_out_of_band() {
         let (source, expected) =
@@ -797,8 +874,22 @@ mod tests {
     fn unsupported_input_refuses_by_declaration_name_before_rendering() {
         let mut linked = function();
         linked.fields[0].rust_type = "Option<i64>".to_owned();
+        let user_source = fixture_snapshot();
+        let cancel = Cancel::new();
         assert!(matches!(
-            render_target(&linked, &inputs()),
+            run_function(&FunctionRunRequest {
+                user_source: &user_source,
+                function: &linked,
+                inputs: &inputs(),
+                cargo: Path::new("/not/launched/cargo"),
+                proof_predicted_panic: false,
+                limits: RunLimits {
+                    wall_clock: Duration::from_secs(1),
+                    memory_bytes: NonZeroU64::new(1024 * 1024).unwrap(),
+                    output_bytes: NonZeroUsize::new(1024).unwrap(),
+                },
+                cancel: &cancel,
+            }),
             Err(FunctionRunError::Refused { name, .. }) if name == "count"
         ));
     }
@@ -818,18 +909,131 @@ mod tests {
 
     #[test]
     fn result_reader_ignores_stdout_and_requires_private_result_file() {
-        let path =
-            std::env::temp_dir().join(format!("function-run-{}-missing.json", std::process::id()));
-        let expected = Expected {
-            receiver_type: "sample::Counter".to_owned(),
-            function: "sample::Counter::step".to_owned(),
-            pre_state: Vec::new(),
-            arguments: Vec::new(),
-            result: ("result".to_owned(), "bool".to_owned()),
-        };
+        let path = result_path("missing");
         assert!(matches!(
-            parse_result(&path, &expected, false),
+            parse_result(&path, &expected(), false),
             Err(FunctionRunError::InvalidResult)
         ));
+    }
+
+    #[test]
+    fn completed_observation_retains_concrete_mismatch_for_driver_settlement() {
+        let path = result_path("mismatch");
+        write_report(
+            &path,
+            serde_json::json!({
+                "status": "completed",
+                "format": "filament.function-run/v1",
+                "observation": observation(false),
+            }),
+        );
+
+        let result = parse_result(&path, &expected(), false).unwrap();
+        assert_eq!(
+            result,
+            FunctionRunOutcome::Completed(observation(false)),
+            "the Codegen runner returns observed values; the later Driver join compares them"
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn proof_predicted_and_unpredicted_panics_remain_distinct() {
+        let path = result_path("panic");
+        write_report(
+            &path,
+            serde_json::json!({
+                "status": "panicked",
+                "format": "filament.function-run/v1",
+            }),
+        );
+
+        assert_eq!(
+            parse_result(&path, &expected(), true).unwrap(),
+            FunctionRunOutcome::Panicked { predicted: true }
+        );
+        assert_eq!(
+            parse_result(&path, &expected(), false).unwrap(),
+            FunctionRunOutcome::Panicked { predicted: false }
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn oversized_private_result_is_rejected() {
+        let path = result_path("oversized");
+        fs::write(&path, vec![b'x'; MAX_RESULT_BYTES as usize + 1]).unwrap();
+        assert!(matches!(
+            parse_result(&path, &expected(), false),
+            Err(FunctionRunError::InvalidResult)
+        ));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn deadline_memory_and_stream_limits_remain_noncompletion_outcomes() {
+        assert_eq!(
+            classify_process_outcome(&ProcessOutcome::TimedOut),
+            Some(FunctionRunOutcome::TimedOut)
+        );
+        assert_eq!(
+            classify_process_outcome(&ProcessOutcome::MemoryLimitExceeded),
+            Some(FunctionRunOutcome::MemoryLimitExceeded)
+        );
+        assert_eq!(
+            classify_process_outcome(&ProcessOutcome::OutputOverLimit {
+                stream: filament_process_runner::launch::CaptureStream::Stdout,
+            }),
+            Some(FunctionRunOutcome::OutputOverLimit)
+        );
+        assert_eq!(
+            classify_process_outcome(&ProcessOutcome::Completed {
+                success: false,
+                exit_code: Some(101),
+                signal: None,
+            }),
+            Some(FunctionRunOutcome::DidNotReturn {
+                exit_code: Some(101),
+                signal: None,
+            })
+        );
+    }
+
+    #[test]
+    fn process_run_receives_the_proof_time_memory_and_output_ceilings() {
+        let requested = RunLimits {
+            wall_clock: Duration::from_secs(17),
+            memory_bytes: NonZeroU64::new(128 * 1024 * 1024).unwrap(),
+            output_bytes: NonZeroUsize::new(4096).unwrap(),
+        };
+        let limits = process_limits(requested);
+        assert_eq!(limits.wall_clock, requested.wall_clock);
+        assert_eq!(limits.memory_bytes, Some(requested.memory_bytes));
+        assert_eq!(limits.output_bytes, requested.output_bytes);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn confined_runner_observes_real_linked_function_not_printed_json() {
+        let user_source = fixture_snapshot();
+        let cargo = std::env::var_os("CARGO").expect("Cargo supplies its executable path");
+        let cargo = Path::new(&cargo);
+        assert!(cargo.is_absolute(), "Cargo executable must be absolute");
+        let cancel = Cancel::new();
+        let result = run_function(&FunctionRunRequest {
+            user_source: &user_source,
+            function: &function(),
+            inputs: &inputs(),
+            cargo,
+            proof_predicted_panic: false,
+            limits: RunLimits {
+                wall_clock: Duration::from_secs(90),
+                memory_bytes: NonZeroU64::new(1024 * 1024 * 1024).unwrap(),
+                output_bytes: NonZeroUsize::new(4096).unwrap(),
+            },
+            cancel: &cancel,
+        })
+        .expect("sandboxed linked call should produce a typed result");
+        assert_eq!(result, FunctionRunOutcome::Completed(observation(false)));
     }
 }
