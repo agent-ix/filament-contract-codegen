@@ -377,7 +377,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     assert!(matches!(
         report.result(),
         OperatorParityResult::Agrees { .. }
-    ));
+    ), "unexpected operator parity result: {:?}", report.result());
     let sent = ScalarSentRequest {
         wire: wire.clone(),
         claim: claim.clone(),
