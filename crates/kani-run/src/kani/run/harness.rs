@@ -87,7 +87,7 @@ pub(super) struct HarnessView<'a> {
     /// and finds again as the `harness_id` of the report entry.
     pub(super) selection: String,
     pub(super) kind: Option<ObligationKind>,
-    pub(super) unwind: u32,
+    pub(super) unwind: crate::kani::abi::KaniUnwind,
     pub(super) solver: KaniSolver,
     /// The proof option vector.
     pub(super) options: &'a [String],
