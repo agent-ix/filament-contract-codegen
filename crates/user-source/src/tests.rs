@@ -144,6 +144,11 @@ fn confined_user_proof_writes_only_to_staging_and_cannot_reach_network() {
         String::from_utf8_lossy(&write.stderr)
     );
     assert!(
+        String::from_utf8_lossy(&write.stdout).contains("outside write denied"),
+        "build script must run and report the denied write: {}",
+        String::from_utf8_lossy(&write.stdout)
+    );
+    assert!(
         !root.path().join("outside-sentinel").exists(),
         "Cargo build script must not write beside the staged crate"
     );
