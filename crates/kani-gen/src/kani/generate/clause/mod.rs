@@ -1644,7 +1644,11 @@ impl LoweredV2Clause {
                     side: input.side,
                     name: &input.name,
                     leaf: input.leaf.clone(),
-                    symbolic: &input.name,
+                    symbolic: if input.side == ClauseInputSide::Result {
+                        "result_result"
+                    } else {
+                        &input.name
+                    },
                 })
                 .collect::<Vec<_>>();
             let mut arithmetic = Vec::new();

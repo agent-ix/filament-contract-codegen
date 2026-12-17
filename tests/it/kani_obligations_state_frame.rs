@@ -570,7 +570,10 @@ fn native_tc_036_integer_result_predicate_uses_the_returned_value() {
         .find("let expected =")
         .expect("the checked result predicate");
     assert!(call < binding && binding < domain && domain < predicate);
-    assert!(source.contains("result_result"), "{source}");
+    assert!(
+        source.contains("i128 :: from (result_result) >= 0_i128"),
+        "the predicate reads the subject's returned value:\n{source}"
+    );
     assert!(!source.contains("filament_exact"), "{source}");
     assert!(!source.contains("oracle_clause"), "{source}");
 }
