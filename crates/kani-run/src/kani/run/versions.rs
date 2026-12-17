@@ -6,20 +6,24 @@
 //! than guessed.
 
 use std::{
+    io,
     num::NonZeroUsize,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant},
 };
 
 use filament_exact::Cancel;
 use filament_process_runner::version::{
-    check_supported_versions, ToolVersion, ToolVersionSet, VersionCheckError,
+    confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
+    VersionCheckError, VersionProbePoint, VersionSelection,
 };
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::{
-    launch::{run_bounded_launcher, LaunchOutcome},
+    launch::{run_bounded_launcher, BoundedLaunch, LaunchOutcome},
+    memory::MemoryObservation,
     tool::KaniInstallation,
 };
 
@@ -43,18 +47,48 @@ pub enum KaniToolVersions {
         /// also the solver's version.
         cbmc: String,
     },
-    /// Two successful launcher probes returned different component versions.
-    Disagreed {
-        /// Complete version set reported by the first probe.
-        first: ToolVersionSet,
-        /// Complete version set reported by the second probe.
-        second: ToolVersionSet,
-    },
     /// The launcher did not report them.
     Unreported {
         /// Why no version is recorded.
         reason: KaniToolVersionsAbsence,
     },
+}
+
+/// Exact version observations used to explain a typed unavailable-tool refusal.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "status")]
+pub enum KaniToolVersionObservation {
+    /// A complete parsed Kani/CBMC version pair.
+    Reported { kani: String, cbmc: String },
+    /// The launcher exited successfully but did not produce a recognized pair.
+    Unrecognized { response: String },
+}
+
+/// Why Kani's selection/final version checks did not authorize proof launch.
+pub enum KaniVersionCheckFailure {
+    /// The version process timed out, was cancelled or stopped under a typed launch limit.
+    Stopped {
+        point: VersionProbePoint,
+        launch: BoundedLaunch,
+    },
+    /// The launcher disappeared or failed to start between selection and final confirmation.
+    Launch {
+        point: VersionProbePoint,
+        path: std::path::PathBuf,
+        error: io::Error,
+    },
+    /// The observations were malformed, unsupported or unequal.
+    Unavailable {
+        point: Option<VersionProbePoint>,
+        expected: Vec<ToolVersionSet>,
+        observed: Vec<KaniToolVersionObservation>,
+    },
+}
+
+enum KaniVersionProbeFailure {
+    Stopped(BoundedLaunch),
+    Launch(io::Error),
+    Malformed(String),
 }
 
 /// Why a run records no tool versions.
@@ -72,105 +106,11 @@ pub enum KaniToolVersionsAbsence {
 impl KaniToolVersions {
     /// Reads the output of `cargo-kani --version`.
     pub fn parse(text: &str) -> Self {
-        let release = |prefix: &str| {
-            text.lines().find_map(|line| {
-                let rest = line.trim().strip_prefix(prefix)?;
-                let token = rest.split_whitespace().next()?;
-                let valid = token.starts_with(|c: char| c.is_ascii_digit())
-                    && token
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
-                valid.then(|| token.to_owned())
-            })
-        };
-        match (release("Kani Rust Verifier "), release("CBMC ")) {
-            (Some(kani), Some(cbmc)) => Self::Reported { kani, cbmc },
+        match parse_version_set(text) {
+            Some(versions) => Self::from_version_set(versions),
             _ => Self::Unreported {
                 reason: KaniToolVersionsAbsence::Unparseable,
             },
-        }
-    }
-
-    /// Two matching successful probes of the installation's launcher are remembered for the
-    /// launcher file they came from (path, size and modification time), so a clone given another
-    /// launcher, or a launcher replaced on disk, is probed again; a failed probe is never
-    /// remembered.
-    pub fn of(installation: &KaniInstallation, cancel: &Cancel) -> Self {
-        let identity = LauncherIdentity::of(&installation.launcher);
-        let mut cache = installation
-            .version_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let (Some(identity), Some((cached, versions))) = (&identity, cache.as_ref()) {
-            if cached == identity {
-                return versions.clone();
-            }
-        }
-        if cancel.cause().is_some() {
-            return Self::Unreported {
-                reason: KaniToolVersionsAbsence::NotProbed,
-            };
-        }
-        let probed = Self::probe(installation, cancel);
-        if let (Some(identity), Self::Reported { .. }) = (identity, &probed) {
-            *cache = Some((identity, probed.clone()));
-        }
-        probed
-    }
-
-    /// The probe runs under the run's cancellation handle, so a cancelled run neither starts nor
-    /// waits on it, and only a successful probe is remembered, so a cancellation never decides what
-    /// another run records. It runs in the launcher's own directory, so a launcher that writes
-    /// to a relative path never writes into the caller's working directory.
-    fn probe(installation: &KaniInstallation, cancel: &Cancel) -> Self {
-        let supported = [ToolVersionSet::new([
-            ToolVersion::new("Kani", PINNED_KANI_VERSION),
-            ToolVersion::new("CBMC", PINNED_CBMC_VERSION),
-        ])];
-        match check_supported_versions(&supported, || {
-            let mut command = Command::new(&installation.launcher);
-            command.arg("--version");
-            command.current_dir(
-                installation
-                    .launcher
-                    .parent()
-                    .filter(|directory| !directory.as_os_str().is_empty())
-                    .map_or_else(std::env::temp_dir, Path::to_path_buf),
-            );
-            match run_bounded_launcher(
-                command,
-                PROBE_BUDGET,
-                NonZeroUsize::MIN,
-                None,
-                cancel,
-                installation.owners(),
-            ) {
-                Ok(launch) => match launch.outcome {
-                    LaunchOutcome::Completed {
-                        exited_successfully: true,
-                        streams,
-                        ..
-                    } => match Self::parse(&streams.merged_text()) {
-                        Self::Reported { kani, cbmc } => Ok(ToolVersionSet::new([
-                            ToolVersion::new("Kani", kani),
-                            ToolVersion::new("CBMC", cbmc),
-                        ])),
-                        Self::Unreported { reason } => Err(reason),
-                        Self::Disagreed { .. } => unreachable!("single probe cannot disagree"),
-                    },
-                    _ => Err(KaniToolVersionsAbsence::ProbeFailed),
-                },
-                Err(_) => Err(KaniToolVersionsAbsence::ProbeFailed),
-            }
-        }) {
-            Ok(versions)
-            | Err(VersionCheckError::Unsupported {
-                observed: versions, ..
-            }) => Self::from_version_set(versions),
-            Err(VersionCheckError::ProbesDisagree { first, second }) => {
-                Self::Disagreed { first, second }
-            }
-            Err(VersionCheckError::Probe { source, .. }) => Self::Unreported { reason: source },
         }
     }
 
@@ -193,30 +133,203 @@ impl KaniToolVersions {
     }
 }
 
-/// The launcher file a remembered probe belongs to.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LauncherIdentity {
-    path: PathBuf,
-    length: u64,
-    modified: Option<SystemTime>,
+/// The complete supported version sets for the checked Kani launcher.
+pub(super) fn supported_versions() -> Vec<ToolVersionSet> {
+    vec![ToolVersionSet::new([
+        ToolVersion::new("Kani", PINNED_KANI_VERSION),
+        ToolVersion::new("CBMC", PINNED_CBMC_VERSION),
+    ])]
 }
 
-impl LauncherIdentity {
-    fn of(launcher: &Path) -> Option<Self> {
-        let metadata = std::fs::metadata(launcher).ok()?;
-        Some(Self {
-            path: std::fs::canonicalize(launcher).ok()?,
-            length: metadata.len(),
-            modified: metadata.modified().ok(),
-        })
+/// Probe the launcher's reported Kani and CBMC versions at the selection point.
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+pub(super) fn select_version(
+    installation: &KaniInstallation,
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+) -> Result<VersionSelection, KaniVersionCheckFailure> {
+    let supported = supported_versions();
+    let observed = probe_version(installation, cancel, deadline);
+    select_supported_version(&supported, observed)
+        .map_err(|error| map_check_error(error, None, &installation.launcher))
+}
+
+/// Confirm the selected pair with an independent pre-launch probe.
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+pub(super) fn confirm_version(
+    selection: VersionSelection,
+    installation: &KaniInstallation,
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+) -> Result<KaniToolVersions, KaniVersionCheckFailure> {
+    let observed = probe_version(installation, cancel, deadline);
+    let selected = confirm_selected_version(selection, observed).map_err(|error| {
+        map_check_error(
+            error,
+            Some(VersionProbePoint::Final),
+            &installation.launcher,
+        )
+    })?;
+    Ok(KaniToolVersions::from_version_set(selected))
+}
+
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+fn probe_version(
+    installation: &KaniInstallation,
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
+    if let Some(source) = cancel.cause() {
+        return Err(KaniVersionProbeFailure::Stopped(BoundedLaunch {
+            launcher: None,
+            outcome: LaunchOutcome::Cancelled { source },
+            memory: MemoryObservation::default(),
+            memory_stop: None,
+        }));
     }
+    let remaining = deadline.map(|until| until.saturating_duration_since(Instant::now()));
+    if remaining.is_some_and(|duration| duration.is_zero()) {
+        return Err(KaniVersionProbeFailure::Stopped(BoundedLaunch {
+            launcher: None,
+            outcome: LaunchOutcome::TimedOut,
+            memory: MemoryObservation::default(),
+            memory_stop: None,
+        }));
+    }
+    let budget = remaining.map_or(PROBE_BUDGET, |duration| duration.min(PROBE_BUDGET));
+    let mut command = Command::new(&installation.launcher);
+    command.arg("--version");
+    command.current_dir(
+        installation
+            .launcher
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .map_or_else(std::env::temp_dir, Path::to_path_buf),
+    );
+    let launch = run_bounded_launcher(
+        command,
+        budget,
+        NonZeroUsize::MIN,
+        deadline,
+        cancel,
+        installation.owners(),
+    )
+    .map_err(KaniVersionProbeFailure::Launch)?;
+    match launch.outcome {
+        LaunchOutcome::Completed {
+            exited_successfully: true,
+            streams,
+            ..
+        } => parse_version_set(&streams.merged_text())
+            .ok_or_else(|| KaniVersionProbeFailure::Malformed(streams.merged_text())),
+        LaunchOutcome::Completed { streams, .. } => {
+            Err(KaniVersionProbeFailure::Malformed(streams.merged_text()))
+        }
+        _ => Err(KaniVersionProbeFailure::Stopped(launch)),
+    }
+}
+
+fn map_check_error(
+    error: VersionCheckError<KaniVersionProbeFailure>,
+    fallback_point: Option<VersionProbePoint>,
+    path: &Path,
+) -> KaniVersionCheckFailure {
+    let expected = supported_versions();
+    match error {
+        VersionCheckError::Probe { point, source } => match source {
+            KaniVersionProbeFailure::Stopped(launch) => {
+                KaniVersionCheckFailure::Stopped { point, launch }
+            }
+            KaniVersionProbeFailure::Launch(error) => KaniVersionCheckFailure::Launch {
+                point,
+                path: path.to_path_buf(),
+                error,
+            },
+            KaniVersionProbeFailure::Malformed(response) => KaniVersionCheckFailure::Unavailable {
+                point: Some(point),
+                expected,
+                observed: vec![KaniToolVersionObservation::Unrecognized { response }],
+            },
+        },
+        VersionCheckError::Unsupported {
+            supported,
+            observed,
+        } => KaniVersionCheckFailure::Unavailable {
+            point: fallback_point,
+            expected: supported,
+            observed: observed.into_iter().map(observation_of).collect(),
+        },
+        VersionCheckError::Disagree {
+            supported,
+            selected,
+            final_observation,
+        } => KaniVersionCheckFailure::Unavailable {
+            point: fallback_point,
+            expected: supported,
+            observed: vec![observation_of(selected), observation_of(final_observation)],
+        },
+    }
+}
+
+fn observation_of(versions: ToolVersionSet) -> KaniToolVersionObservation {
+    let reported = KaniToolVersions::from_version_set(versions);
+    let KaniToolVersions::Reported { kani, cbmc } = reported else {
+        unreachable!("the Kani parser always supplies Kani and CBMC components")
+    };
+    KaniToolVersionObservation::Reported { kani, cbmc }
+}
+
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+fn parse_version_set(text: &str) -> Option<ToolVersionSet> {
+    fn release<'a>(text: &'a str, prefix: &str, annotation: &str) -> Option<&'a str> {
+        let matches = text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(prefix))
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        let [value] = matches.as_slice() else {
+            return None;
+        };
+        let value = value.strip_suffix(annotation)?;
+        let valid = value.starts_with(|c: char| c.is_ascii_digit())
+            && !value.chars().any(char::is_whitespace)
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+        valid.then_some(value)
+    }
+    Some(ToolVersionSet::new([
+        ToolVersion::new(
+            "Kani",
+            release(text, "Kani Rust Verifier ", " (cargo plugin)")?,
+        ),
+        ToolVersion::new("CBMC", {
+            let value = text
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("CBMC "))
+                .map(str::trim)
+                .collect::<Vec<_>>();
+            let [value] = value.as_slice() else {
+                return None;
+            };
+            let (release, annotation) = value.split_once(" (cbmc-")?;
+            let annotation = annotation.strip_suffix(')')?;
+            (annotation == release
+                && release.starts_with(|c: char| c.is_ascii_digit())
+                && !release.chars().any(char::is_whitespace)
+                && release
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
+            .then(|| release.to_owned())?
+        }),
+    ]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[ix_trace_rs::trace("TC-039", "FR-028-AC-23")]
+    #[ix_trace_rs::trace("TC-039", "FR-028-AC-23", "FR-331-AC-93")]
     #[test]
     fn the_real_launcher_output_parses_and_noise_does_not() {
         assert_eq!(

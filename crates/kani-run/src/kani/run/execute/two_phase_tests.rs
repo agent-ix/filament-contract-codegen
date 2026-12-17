@@ -2,7 +2,9 @@
 //! answer a launch whose vector holds `concrete-playback` (the witness phase) differently from
 //! every other launch (the proof phase).
 
-use crate::kani::run::versions::KaniToolVersionsAbsence;
+use crate::kani::run::versions::{
+    select_version, KaniToolVersionsAbsence, KaniVersionCheckFailure,
+};
 use ix_trace_rs::trace;
 
 use super::{
@@ -1038,12 +1040,10 @@ fn tc_039_a_cancelled_run_does_not_probe_and_a_later_run_still_records_the_versi
     let cancelled = Cancel::new();
     cancelled.cancel(filament_exact::CancelCause::Requested);
     let started = Instant::now();
-    assert_eq!(
-        KaniToolVersions::of(&stand_in.installation, &cancelled),
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::NotProbed
-        }
-    );
+    assert!(matches!(
+        select_version(&stand_in.installation, &cancelled, None),
+        Err(KaniVersionCheckFailure::Stopped { .. })
+    ));
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(stand_in.probes(), 0);
 
@@ -1053,11 +1053,9 @@ fn tc_039_a_cancelled_run_does_not_probe_and_a_later_run_still_records_the_versi
         verifying_body(),
     );
     let cancelled_installation = healthy.installation.clone();
-    assert_eq!(
-        KaniToolVersions::of(&cancelled_installation, &cancelled),
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::NotProbed
-        }
-    );
+    assert!(matches!(
+        select_version(&cancelled_installation, &cancelled, None),
+        Err(KaniVersionCheckFailure::Stopped { .. })
+    ));
     assert_eq!(verified_run(&healthy).tool_versions, reported());
 }

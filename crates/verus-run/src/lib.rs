@@ -18,7 +18,8 @@ use filament_process_runner::process::{
     run_bounded_process_with_env_removed, ProcessLimits, ProcessOutcome, ProcessRequest,
 };
 use filament_process_runner::version::{
-    check_supported_versions, ToolVersion, ToolVersionSet, VersionCheckError,
+    confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
+    VersionCheckError,
 };
 use ix_trace_rs::implements;
 #[cfg(test)]
@@ -225,7 +226,7 @@ fn run_source_with(
     let generated_source_sha256: [u8; 32] =
         Sha256::digest(artifact.generated_source.as_bytes()).into();
     let supported = supported_verus_versions();
-    let versions = check_supported_versions(&supported, || {
+    let mut observation = || {
         let (probe_code, probe_out, probe_err) = execute(
             &executable,
             vec![OsString::from("--version")],
@@ -244,22 +245,13 @@ fn run_source_with(
                 String::from_utf8_lossy(&probe_err)
             ),
         })
-    });
-    let versions = match versions {
-        Ok(versions) => versions,
+    };
+    let selection = match select_supported_version(&supported, observation()) {
+        Ok(selection) => selection,
         Err(VersionCheckError::Probe { source, .. }) => {
             return VerusRunResult {
                 record: None,
                 outcome: source,
-            }
-        }
-        Err(VersionCheckError::ProbesDisagree { first, second }) => {
-            return VerusRunResult {
-                record: None,
-                outcome: VerusRunOutcome::ToolUnavailable {
-                    expected: supported,
-                    observed: vec![first, second],
-                },
             }
         }
         Err(VersionCheckError::Unsupported {
@@ -270,14 +262,18 @@ fn run_source_with(
                 record: None,
                 outcome: VerusRunOutcome::ToolUnavailable {
                     expected: supported,
-                    observed: vec![observed],
+                    observed,
                 },
             }
         }
+        Err(VersionCheckError::Disagree { .. }) => unreachable!("selection cannot disagree"),
     };
-    let version = version_component(&versions, "Verus").expect("supported Verus release");
-    let rust_toolchain = version_component(&versions, "Rust toolchain")
-        .expect("supported Rust toolchain release");
+    let version = version_component(selection.observed(), "Verus")
+        .expect("selected Verus release")
+        .to_owned();
+    let rust_toolchain = version_component(selection.observed(), "Rust toolchain")
+        .expect("selected Rust toolchain release")
+        .to_owned();
     let source_after_probe = match read_bounded_source(artifact.source_path) {
         Ok(source) => source,
         Err(reason) => {
@@ -309,9 +305,43 @@ fn run_source_with(
         OsString::from(target.rsplit("::").next().unwrap_or_default()),
         OsString::from("--output-json"),
     ]);
+    match confirm_selected_version(selection, observation()) {
+        Ok(_versions) => {}
+        Err(VersionCheckError::Probe { source, .. }) => {
+            return VerusRunResult {
+                record: None,
+                outcome: source,
+            }
+        }
+        Err(VersionCheckError::Unsupported {
+            supported,
+            observed,
+        }) => {
+            return VerusRunResult {
+                record: None,
+                outcome: VerusRunOutcome::ToolUnavailable {
+                    expected: supported,
+                    observed,
+                },
+            }
+        }
+        Err(VersionCheckError::Disagree {
+            supported,
+            selected,
+            final_observation,
+        }) => {
+            return VerusRunResult {
+                record: None,
+                outcome: VerusRunOutcome::ToolUnavailable {
+                    expected: supported,
+                    observed: vec![selected, final_observation],
+                },
+            }
+        }
+    }
     let record = VerusRunRecord {
-        version: version.to_owned(),
-        rust_toolchain: rust_toolchain.to_owned(),
+        version,
+        rust_toolchain,
         executable: executable.clone(),
         arguments: arguments.clone(),
         selected_function: target.clone(),
