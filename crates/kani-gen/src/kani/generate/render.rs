@@ -232,6 +232,13 @@ fn render_statements(
                 ty,
                 domain: (minimum, maximum),
                 then,
+            }
+            | Statement::BoundInput {
+                name,
+                ty,
+                domain: (minimum, maximum),
+                then,
+                ..
             } => {
                 line(
                     &mut source,
@@ -308,6 +315,10 @@ fn render_statements(
                 for item in body {
                     match item {
                         Statement::Let(binding) => self::binding(&mut source, binding),
+                        Statement::BoundAssume { condition, .. } => line(
+                            &mut source,
+                            &format!("kani::assume({});", condition.as_str()),
+                        ),
                         Statement::Assert { condition, message } => line(
                             &mut source,
                             &format!("assert!({}, \"{message}\");", condition.as_str()),

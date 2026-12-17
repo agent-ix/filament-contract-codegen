@@ -3,7 +3,7 @@
 use filament_contract_model::{
     CheckedModelOperation, CheckedModelPopulationCatalogError,
     CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits, CheckedNodeId,
-    CheckedOccurrence, CheckedTraversalFootprint,
+    CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2, CheckedTraversalFootprint,
 };
 use ix_trace_rs::implements;
 
@@ -75,6 +75,60 @@ impl LoweredV2Clause {
     }
 }
 
+fn expression_occurrence(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Option<CheckedOccurrence> {
+    let semantic = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|candidate| &candidate.node_id == node)?;
+    let mut occurrences = semantic
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.role == CheckedOccurrenceRole::Expression);
+    let occurrence = occurrences.next()?.clone();
+    occurrences.next().is_none().then_some(occurrence)
+}
+
+fn bind_field_ranges(
+    body: &mut [Statement],
+    fields: &[super::V2ClauseStateField],
+    operation_identity: &str,
+) {
+    for field in fields {
+        for statement in body.iter_mut() {
+            let replacement = match statement {
+                Statement::Input {
+                    name,
+                    ty,
+                    domain,
+                    then,
+                } if name == &field.identifier => Some(Statement::BoundInput {
+                    name: name.clone(),
+                    ty: *ty,
+                    domain: *domain,
+                    then: then.clone(),
+                    assumption: KaniAssumption::EffectiveRange {
+                        operation_identity: operation_identity.to_owned(),
+                        parameter_ordinal: None,
+                        declaring_node_id: Some(field.declaring_node_id.clone()),
+                        member_path: Vec::new(),
+                        lower: field.minimum,
+                        upper: field.maximum,
+                    },
+                }),
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                *statement = replacement;
+                break;
+            }
+        }
+    }
+}
+
 fn lower(
     lowered: &LoweredV2Clause,
     view: &ClauseGraphView<'_>,
@@ -137,6 +191,8 @@ fn lower(
     let mut body = Vec::new();
     let mut arguments = Vec::new();
     let fields = linked.draw_fields(&mut body, &[]);
+    let operation_identity = operation.identity().to_owned();
+    bind_field_ranges(&mut body, &fields, &operation_identity);
     let mut playback_inputs = linked.preservation_input_fields();
     // A pointwise constraint must hold for the receiver and for any other object of its type.
     // Draw one arbitrary peer only when the admitted population census proves one may exist.
@@ -157,6 +213,7 @@ fn lower(
     let other_fields = if other_object {
         let other_fields =
             linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field");
+        bind_field_ranges(&mut body, &other_fields, &operation_identity);
         playback_inputs
             .extend(linked.preservation_input_fields_for(InvariantPreservationObject::Other));
         Some(other_fields)
@@ -171,11 +228,21 @@ fn lower(
             MachineScalar::Option { .. } => return Err(refuse(entry.operation)),
         };
         let identifier = format!("preservation_argument_{position}");
-        body.push(Statement::Input {
+        body.push(Statement::BoundInput {
             name: identifier.clone(),
             ty: KaniPrimitiveType::I64,
             domain: (minimum.into(), maximum.into()),
             then: Vec::new(),
+            assumption: KaniAssumption::EffectiveRange {
+                operation_identity: super::super::outcome::node_label(entry.operation).to_string(),
+                parameter_ordinal: Some(
+                    u32::try_from(position).map_err(|_| refuse(entry.operation))?,
+                ),
+                declaring_node_id: None,
+                member_path: Vec::new(),
+                lower: minimum,
+                upper: maximum,
+            },
         });
         arguments.push(ScalarObligationArgument {
             identifier,
@@ -268,25 +335,41 @@ fn lower(
     let missing_selected =
         (!clauses.invariants.contains(&&lowered.node_id)).then_some(&lowered.node_id);
     for node in clauses.invariants.iter().copied().chain(missing_selected) {
+        let occurrence = expression_occurrence(package, node).ok_or_else(|| refuse(node))?;
         let (completed, expectation, stop_checks) = predicate(node, false, "linked_state")?;
         body.extend(stop_checks);
-        body.push(Statement::Assume {
+        body.push(Statement::BoundAssume {
             condition: expression(format!("({completed}) && ({expectation})"))?,
+            assumption: KaniAssumption::ContextInvariant {
+                operation_identity: operation_identity.clone(),
+                occurrence: occurrence.clone(),
+                object: InvariantPreservationObject::Receiver,
+            },
         });
         if other_fields.is_some() {
             let (completed, expectation, stop_checks) =
                 predicate(node, false, "preservation_other_state")?;
             body.extend(stop_checks);
-            body.push(Statement::Assume {
+            body.push(Statement::BoundAssume {
                 condition: expression(format!("({completed}) && ({expectation})"))?,
+                assumption: KaniAssumption::ContextInvariant {
+                    operation_identity: operation_identity.clone(),
+                    occurrence,
+                    object: InvariantPreservationObject::Other,
+                },
             });
         }
     }
     for node in &clauses.preconditions {
+        let occurrence = expression_occurrence(package, node).ok_or_else(|| refuse(node))?;
         let (completed, expectation, stop_checks) = predicate(node, true, "linked_state")?;
         body.extend(stop_checks);
-        body.push(Statement::Assume {
+        body.push(Statement::BoundAssume {
             condition: expression(format!("({completed}) && ({expectation})"))?,
+            assumption: KaniAssumption::AuthoredPrecondition {
+                operation_identity: operation_identity.clone(),
+                occurrence,
+            },
         });
     }
     if let Some((node, occurrence)) = clauses.constraint {

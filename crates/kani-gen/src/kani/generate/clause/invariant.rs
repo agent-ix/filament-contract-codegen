@@ -4,19 +4,20 @@
 use std::{cell::RefCell, mem::size_of};
 
 use filament_canonical::{
-    encode_with_reservation, Error as CanonicalError, Limits, Node, NodeRef, Reservation,
-    ReservationDenied, ReservationRequest, Sink,
+    Error as CanonicalError, Limits, Node, NodeRef, Reservation, ReservationDenied,
+    ReservationRequest, Sink, encode_with_reservation,
 };
 use filament_contract_model::{
-    compare_checked_node_ids, ApplicationOperator, BorrowedTypeInvariantForm, CheckedMemberType,
-    CheckedModelOperation, CheckedNodeComparisonError, CheckedNodeId, CheckedPackageV2,
-    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget,
+    ApplicationOperator, BorrowedTypeInvariantForm, CheckedMemberType, CheckedModelOperation,
+    CheckedNodeComparisonError, CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole,
+    CheckedPackageV2, CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget,
     CheckedTraversalBudgetError, CheckedTraversalCharge, CheckedTraversalFootprint, LiteralKind,
     NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, TypeInvariantFormRow,
+    compare_checked_node_ids,
 };
 use ix_trace_rs::implements;
 
-use super::{application, escape_message_label, reference, MAX_CONDITION_TERMS};
+use super::{MAX_CONDITION_TERMS, application, escape_message_label, reference};
 use crate::kani::generate::outcome::{
     TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot,
 };
@@ -32,6 +33,7 @@ pub(in crate::kani::generate) struct InvariantFacts<'a> {
 #[derive(Clone, Debug)]
 pub(in crate::kani::generate) struct LinkedInvariant {
     pub(in crate::kani::generate) attribution: TypeInvariantAttribution,
+    pub(in crate::kani::generate) occurrence: CheckedOccurrence,
     pub(in crate::kani::generate) condition: String,
     locus: NativeJoinLocus,
 }
@@ -216,6 +218,8 @@ impl<'a> InvariantFacts<'a> {
                 clause_source_span: clause_provenance(form.clause, "sourceSpan", budget, locus)?,
                 slot: slot.clone(),
             };
+            let occurrence = expression_occurrence(self.package, &form.row.body)
+                .ok_or(TypeInvariantRefusal::Provenance)?;
             let condition = if let Some(fields) = fields {
                 let mut read = ExpressionReader {
                     package: self.package,
@@ -244,12 +248,30 @@ impl<'a> InvariantFacts<'a> {
             }
             linked.push(LinkedInvariant {
                 attribution,
+                occurrence,
                 condition,
                 locus,
             });
         }
         Ok(linked)
     }
+}
+
+fn expression_occurrence(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Option<CheckedOccurrence> {
+    let semantic = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|candidate| &candidate.node_id == node)?;
+    let mut occurrences = semantic
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.role == CheckedOccurrenceRole::Expression);
+    let occurrence = occurrences.next()?.clone();
+    occurrences.next().is_none().then_some(occurrence)
 }
 
 struct ExpressionReader<'a, 'field, 'borrow, 'budget> {

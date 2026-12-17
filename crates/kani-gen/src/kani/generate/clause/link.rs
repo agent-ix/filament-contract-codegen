@@ -14,18 +14,18 @@ use ix_trace_rs::implements;
 
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
 use super::{
-    binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
-    MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
-    UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
+    Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause, MachineScalar,
+    ResultPostcondition, ScalarObligationArgument, StateRead, Statement, UnsupportedObligation,
+    V2ClauseObligationClaim, V2ClauseStateField, binding, expression,
 };
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
     generate::rule_function::{
-        check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
-        RuleFunctionLink,
+        RuleFunctionLink, check_declaring_object, check_receiver_object, crate_path, fits_width,
+        link_error,
     },
-    identity::{InvariantPreservationInput, ObligationKind},
+    identity::{InvariantPreservationInput, KaniAssumption, ObligationKind},
 };
 
 pub(super) struct LinkedClause {
@@ -641,7 +641,7 @@ impl LinkedClause {
             for (field_index, field) in aggregate.fields.iter().enumerate() {
                 let name = format!("{prefix}_field_{field_index}");
                 let domain = (field.range.lower.into(), field.range.upper.into());
-                body.push(Statement::Input {
+                body.push(Statement::BoundInput {
                     name: name.clone(),
                     ty: if field.width.is_some() {
                         KaniPrimitiveType::I64
@@ -650,6 +650,19 @@ impl LinkedClause {
                     },
                     domain,
                     then: Vec::new(),
+                    assumption: KaniAssumption::EffectiveRange {
+                        operation_identity: self.resolved.function.model_operation.clone(),
+                        parameter_ordinal: Some(u32::try_from(index).map_err(|_| {
+                            UnsupportedObligation::TypeInvariant {
+                                operation: self.resolved.function.model_operation.clone(),
+                                reason: TypeInvariantRefusal::Provenance,
+                            }
+                        })?),
+                        declaring_node_id: Some(field.declaring.clone()),
+                        member_path: vec![field.model.clone()],
+                        lower: field.range.lower,
+                        upper: field.range.upper,
+                    },
                 });
                 let value = field.width.map_or_else(
                     || name.clone(),
@@ -673,8 +686,46 @@ impl LinkedClause {
             ));
         }
         for invariant in self.input_invariants() {
-            body.push(Statement::Assume {
+            let parameter_ordinal = match &invariant.attribution.slot {
+                TypeInvariantSlot::Receiver => None,
+                TypeInvariantSlot::Argument(name) => Some(
+                    u32::try_from(
+                        self.parameters
+                            .iter()
+                            .position(|parameter| &parameter.model == name)
+                            .ok_or_else(|| UnsupportedObligation::TypeInvariant {
+                                operation: self.resolved.function.model_operation.clone(),
+                                reason: TypeInvariantRefusal::Unsupported(Box::new(
+                                    invariant.attribution.clone(),
+                                )),
+                            })?,
+                    )
+                    .map_err(|_| UnsupportedObligation::TypeInvariant {
+                        operation: self.resolved.function.model_operation.clone(),
+                        reason: TypeInvariantRefusal::Unsupported(Box::new(
+                            invariant.attribution.clone(),
+                        )),
+                    })?,
+                ),
+                TypeInvariantSlot::Result => {
+                    return Err(UnsupportedObligation::TypeInvariant {
+                        operation: self.resolved.function.model_operation.clone(),
+                        reason: TypeInvariantRefusal::Unsupported(Box::new(
+                            invariant.attribution.clone(),
+                        )),
+                    });
+                }
+            };
+            body.push(Statement::BoundAssume {
                 condition: expression(&invariant.condition)?,
+                assumption: KaniAssumption::TypeInvariant {
+                    operation_identity: self.resolved.function.model_operation.clone(),
+                    occurrence: invariant.occurrence.clone(),
+                    parameter_ordinal,
+                    member_path: Vec::new(),
+                    object: matches!(&invariant.attribution.slot, TypeInvariantSlot::Receiver)
+                        .then_some(crate::kani::identity::InvariantPreservationObject::Receiver),
+                },
             });
         }
         Ok(())
@@ -766,8 +817,15 @@ impl LinkedClause {
                     reason,
                 })?;
             let condition = rebind_linked_state_root(&invariant.condition, object);
-            body.push(Statement::Assume {
+            body.push(Statement::BoundAssume {
                 condition: expression(condition)?,
+                assumption: KaniAssumption::TypeInvariant {
+                    operation_identity: self.resolved.function.model_operation.clone(),
+                    occurrence: invariant.occurrence.clone(),
+                    parameter_ordinal: None,
+                    member_path: Vec::new(),
+                    object: Some(crate::kani::identity::InvariantPreservationObject::Other),
+                },
             });
         }
         Ok(())

@@ -1,20 +1,20 @@
 //! Validated, private harness descriptions (FR-015).
 
-use super::outcome::{UnsupportedObligation, MAX_OBLIGATION_UNWIND};
+use super::outcome::{MAX_OBLIGATION_UNWIND, UnsupportedObligation};
+use crate::kani::identity::{KaniAssumption, KaniAssumptionList};
 use crate::oracle::clause::V2ClauseOracle;
 use crate::{
     core::identity::HarnessPath,
-    kani::abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver, KaniUnwind},
+    kani::abi::{KaniPrimitiveType, KaniSolver, KaniUnwind, adapter_options, witness_options},
     kani::identity::{CollectionIfBranch, CollectionKindIdentity, CollectionPredicateIdentity},
 };
-use crate::kani::identity::{KaniAssumption, KaniAssumptionList};
 use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 use syn::{
+    Expr, Pat, Token,
     ext::IdentExt,
     parse::{Parse, ParseStream},
     visit::{self, Visit},
-    Expr, Pat, Token,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -199,6 +199,14 @@ pub(super) enum Statement {
         domain: (i128, i128),
         then: Vec<LetBinding>,
     },
+    /// Bounded input whose checked effective range is listed atomically with its range fact.
+    BoundInput {
+        name: String,
+        ty: KaniPrimitiveType,
+        domain: (i128, i128),
+        then: Vec<LetBinding>,
+        assumption: KaniAssumption,
+    },
     Assume {
         condition: ExprText,
     },
@@ -242,7 +250,8 @@ pub(super) fn assumption_list(body: &[Statement]) -> KaniAssumptionList {
     fn collect(body: &[Statement], entries: &mut Vec<KaniAssumption>) {
         for statement in body {
             match statement {
-                Statement::BoundAssume { assumption, .. } => entries.push(assumption.clone()),
+                Statement::BoundInput { assumption, .. }
+                | Statement::BoundAssume { assumption, .. } => entries.push(assumption.clone()),
                 Statement::ConditionalProbe { body, .. } => collect(body, entries),
                 _ => {}
             }
@@ -625,6 +634,13 @@ impl HarnessSpec {
                     ty,
                     domain: (minimum, maximum),
                     then,
+                }
+                | Statement::BoundInput {
+                    name,
+                    ty,
+                    domain: (minimum, maximum),
+                    then,
+                    ..
                 } => {
                     if called || covered {
                         return Err(HarnessSpecError::InputAfterCall);
@@ -647,11 +663,11 @@ impl HarnessSpec {
                     }
                 }
                 Statement::Assume { .. } if called => {
-                    return Err(HarnessSpecError::AssumeAfterCall)
+                    return Err(HarnessSpecError::AssumeAfterCall);
                 }
                 Statement::Assume { .. } => {}
                 Statement::BoundAssume { .. } if called => {
-                    return Err(HarnessSpecError::AssumeAfterCall)
+                    return Err(HarnessSpecError::AssumeAfterCall);
                 }
                 Statement::BoundAssume { .. } => {}
                 Statement::CoverHere => {
@@ -897,6 +913,46 @@ mod tests {
             condition: expression("answer"),
             message: "reachable".into(),
         }
+    }
+
+    #[test]
+    fn assumption_list_follows_typed_emissions_recursively() {
+        let range = KaniAssumption::EffectiveRange {
+            operation_identity: "checked-operation".into(),
+            parameter_ordinal: Some(0),
+            declaring_node_id: None,
+            member_path: Vec::new(),
+            lower: -1,
+            upper: 1,
+        };
+        let invariant = KaniAssumption::ContextInvariant {
+            operation_identity: "checked-operation".into(),
+            occurrence: filament_contract_model::CheckedOccurrence {
+                role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                ordinal: 0,
+            },
+            object: crate::kani::identity::InvariantPreservationObject::Receiver,
+        };
+        let body = vec![
+            Statement::BoundInput {
+                name: "x".into(),
+                ty: KaniPrimitiveType::I64,
+                domain: (-1, 1),
+                then: Vec::new(),
+                assumption: range.clone(),
+            },
+            Statement::ConditionalProbe {
+                condition: expression("true"),
+                body: vec![Statement::BoundAssume {
+                    condition: expression("x >= 0"),
+                    assumption: invariant.clone(),
+                }],
+            },
+        ];
+        assert_eq!(
+            assumption_list(&body),
+            KaniAssumptionList::Entries(vec![range, invariant])
+        );
     }
     fn construct_with_oracle(
         body: Vec<Statement>,
@@ -1200,12 +1256,14 @@ mod tests {
             ),
             HarnessSpecError::ForgetUnbound("x".into())
         );
-        assert!(construct(
-            vec![input("x"), call(), Statement::Forget("x".into())],
-            vec![cover()],
-            1
-        )
-        .is_ok());
+        assert!(
+            construct(
+                vec![input("x"), call(), Statement::Forget("x".into())],
+                vec![cover()],
+                1
+            )
+            .is_ok()
+        );
     }
 
     #[trace("FR-015-AC-112", "TC-025")]
@@ -1607,9 +1665,7 @@ impl HarnessSpec {
             }
             KaniUnwind::ToolchainDefault => true,
         };
-        if !unwind_valid
-            || conditions.preconditions.len() != identity.operations.len()
-        {
+        if !unwind_valid || conditions.preconditions.len() != identity.operations.len() {
             return Err(HarnessSpecError::InvalidDomain);
         }
         let path = HarnessPath {

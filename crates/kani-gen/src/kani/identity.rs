@@ -394,6 +394,9 @@ pub enum KaniAssumption {
         parameter_ordinal: Option<u32>,
         /// Member path when the invariant covers one structural input member.
         member_path: Vec<String>,
+        /// Receiver object selected by a preservation premise, when applicable.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        object: Option<InvariantPreservationObject>,
     },
     /// FR-485 premise 3 / FR-196-AC-7 context invariant in the pre-state.
     ContextInvariant {
