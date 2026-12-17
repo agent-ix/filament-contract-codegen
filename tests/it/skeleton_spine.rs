@@ -30,6 +30,7 @@ use fsl_replay::{
     DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind, FiniteBound, Integer,
     ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal, ReplayResultVerdict as Verdict,
     ReplaySource, WitnessSettlement, DEFAULT_REPLAY_INPUT_BYTES,
+    ScalarLimits,
 };
 use fsl_replay::{Witness, WitnessValue};
 use serde_json::json;
@@ -1158,7 +1159,7 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
 
 /// Function replay authenticates the generated item's complete identity, including members the
 /// earlier scalar identity did not carry.
-#[trace("FR-016-AC-5", "TC-026")]
+#[trace("FR-024-AC-79", "TC-026")]
 #[test]
 fn ir1106_function_replay_rejects_crossed_full_generated_identity() {
     let identity = spine_identity();
@@ -1171,7 +1172,7 @@ fn ir1106_function_replay_rejects_crossed_full_generated_identity() {
 
     let mut wrong_clause = identity.clone();
     wrong_clause.clause = ClauseRef::new(
-        RequirementRef::parse("test/skeleton-spine", "FR-200", 1).unwrap(),
+        RequirementRef::parse("test/skeleton-spine", "FR-201", 1).unwrap(),
         ClauseId::new("another-clause").unwrap(),
     );
     let mut wrong_span = identity.clone();
