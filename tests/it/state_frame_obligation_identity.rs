@@ -38,7 +38,7 @@ fn request(fixture: &Fixture) -> StateFrameRequest<'_> {
             "deposit_debiting_within_range",
         )
         .as_link(),
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     }
 }
 
@@ -362,7 +362,7 @@ fn negotiate(
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
     )
     .expect("a well-formed request");

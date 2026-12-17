@@ -4013,7 +4013,7 @@ mod machine_integer_exact_agreement_tests {
         let request = KaniObligationRequest {
             ceilings,
             items: &[],
-            unwind: 3,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(3),
         };
         render_clause(&request, &lowered)
             .expect("the clause renders")

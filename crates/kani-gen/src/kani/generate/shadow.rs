@@ -361,7 +361,7 @@ pub fn generate_with(item: &ShadowItem, hooks: &Hooks) -> Result<KaniShadowHarne
         unexercised: item.unexercised.clone(),
         shared_helpers: item.helpers.clone(),
         solver,
-        unwind: item.unwind,
+        unwind: crate::kani::abi::KaniUnwind::Explicit(item.unwind),
         options: adapter_options(&harness, item.unwind, solver, false),
         witness_options: witness_options(&harness, item.unwind, solver, false),
         composite: None,

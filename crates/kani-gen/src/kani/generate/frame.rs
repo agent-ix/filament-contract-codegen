@@ -103,7 +103,7 @@ pub struct StateFrameRequest<'a> {
     /// FSL binding export and directory of the user crate.
     pub link: RuleFunctionLink<'a>,
     /// Loop unwind bound, `1..=MAX_OBLIGATION_UNWIND`.
-    pub unwind: u32,
+    pub unwind: crate::kani::abi::KaniUnwind,
 }
 
 /// A ceiling value for artifact-free state-form classification, which never renders a harness.
@@ -765,9 +765,9 @@ fn frame_harness(
 }
 
 fn validate_request(request: &StateFrameRequest<'_>) -> Result<(), StateFrameRefusal> {
-    if !(1..=MAX_OBLIGATION_UNWIND).contains(&request.unwind) {
+    if !request.unwind.is_valid(MAX_OBLIGATION_UNWIND) {
         return Err(StateFrameRefusal::UnwindOutOfRange {
-            unwind: request.unwind,
+            unwind: request.unwind.explicit_bound().unwrap_or(0),
         });
     }
     Ok(())

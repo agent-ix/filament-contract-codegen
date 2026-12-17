@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Method identities sit below both generation and execution.
 use super::{ProofCeilings, SymbolicBounds};
+use crate::kani::abi::KaniUnwind;
 use crate::core::artifact::Artifact;
 use filament_contract_model::{CheckedNodeId, ContractSourceV1};
 use fsl_semantics::model::observation::SnapshotValue;
@@ -143,7 +144,7 @@ pub struct ConstrainedMethodIdentity {
     /// Backend ceilings.
     pub ceilings: ProofCeilings,
     /// Exact unwind.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Caller-owned Exact limits in `ScalarLimits` declaration order, including projection bytes.
     #[serde(serialize_with = "serialize_limits")]
     pub evaluator_limits: [u64; 11],

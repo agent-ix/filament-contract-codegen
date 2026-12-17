@@ -68,7 +68,7 @@ pub fn claims_for(
             &KaniObligationRequest {
                 ceilings: super::proof_ceilings::proof_ceilings(),
                 items: &items,
-                unwind: 8,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
             },
         );
         let selected = outcome.ok().map(|outcome| {

@@ -19,7 +19,7 @@ use crate::{
     core::artifact::Artifact,
     core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol},
     core::requirement::{RequirementGuard, RequirementOccurrence},
-    kani::abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType, KaniSolver},
+    kani::abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType, KaniSolver, KaniUnwind},
     kani::census::{ProofDependencyEdge, ProofExecutionState, ProofReadiness},
 };
 
@@ -145,7 +145,7 @@ pub struct KaniObligationIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Every flag passed after `cargo kani`.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
@@ -274,7 +274,7 @@ pub struct V2ClauseObligationIdentity {
     /// Backend solver.
     pub solver: KaniSolver,
     /// Loop unwind.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Exact backend options.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
@@ -841,7 +841,7 @@ pub struct ScalarObligationIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Every flag passed after `cargo kani`.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
@@ -1027,7 +1027,7 @@ pub struct GraphObligationIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Every Kani flag passed after `cargo kani`.
     pub options: Vec<String>,
     /// The witness vector.
@@ -1113,7 +1113,7 @@ pub struct CollectionObligationIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Every Kani flag passed after `cargo kani`.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
@@ -1545,7 +1545,7 @@ pub struct StateFrameIdentity {
     /// The solver, always `cadical`.
     pub solver: KaniSolver,
     /// The unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// The exact Kani option vector.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
