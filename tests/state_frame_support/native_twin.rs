@@ -1172,12 +1172,6 @@ impl Twin {
             .expect("deposit operation");
         deposit["params"][0]["name"] = json!("amount");
         deposit["params"][0]["identity"] = json!(format!("{}/deposit/amount", account_type()));
-        deposit["params"][0]["origin"] = json!({"source": {
-            "sourceIdentity": format!("ix://{PACKAGE}/spec"),
-            "path": "spec.fspec",
-            "startLine": 1,
-            "startColumn": 1,
-        }});
         twin.domain = domain.to_string().into_bytes();
         twin.unit = unit_source(&[CLAUSES[0]], 0)
             .replace("self.balance >= pre(self.balance)", condition)
