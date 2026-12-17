@@ -184,6 +184,16 @@ pub fn derive_v2_clause_operation_widths(
     clause_operation_widths(node_id, &ClauseGraphView::new(package))
 }
 
+/// The propagated width and divisor shape of each clause operation, in descriptor order.
+/// Division-family operations carry `Some(true)` exactly when the lowered divisor range is a
+/// singleton; non-division operations carry `None`.
+pub fn derive_v2_clause_operation_features(
+    package: &CheckedPackageV2,
+    node_id: &CheckedNodeId,
+) -> Result<Vec<(String, Option<u32>, Option<bool>)>, V2ClauseRefusal> {
+    clause_operation_features(node_id, &ClauseGraphView::new(package))
+}
+
 /// The smallest bit count `n` such that every value of `[lower, upper]` is representable in `n`
 /// bits: unsigned `bits(upper)` when `lower >= 0`, else two's complement signed.
 ///
@@ -212,6 +222,16 @@ pub fn clause_operation_widths(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
 ) -> Result<Vec<(String, Option<u32>)>, V2ClauseRefusal> {
+    Ok(clause_operation_features(node_id, nodes)?
+        .into_iter()
+        .map(|(identity, width, _)| (identity, width))
+        .collect())
+}
+
+pub fn clause_operation_features(
+    node_id: &CheckedNodeId,
+    nodes: &ClauseGraphView<'_>,
+) -> Result<Vec<(String, Option<u32>, Option<bool>)>, V2ClauseRefusal> {
     let prepared = plan_clause(node_id, nodes)?;
     let mut ranges: Vec<Option<Interval>> = Vec::with_capacity(prepared.plan.len());
     let mut widths = Vec::new();
@@ -250,14 +270,27 @@ pub fn clause_operation_widths(
                         operands: EqualityOperandKind::Integer,
                         ..
                     }
-                    | ExactScalarOperation::IntegerArithmetic { .. } => operands
+                    | ExactScalarOperation::IntegerArithmetic { .. }
+                    | ExactScalarOperation::IntegerDivision { .. }
+                    | ExactScalarOperation::IntegerRemainder { .. }
+                    | ExactScalarOperation::IntegerModulo { .. } => operands
                         .iter()
                         .map(|operand| operand.map(|(lower, upper)| interval_bits(lower, upper)))
                         .try_fold(0, |widest: u32, bits| bits.map(|bits| widest.max(bits)))
                         .filter(|_| !operands.is_empty()),
                     _ => None,
                 };
-                widths.push((identity.clone(), width));
+                let divisor_constant = match operation {
+                    ExactScalarOperation::IntegerDivision { .. }
+                    | ExactScalarOperation::IntegerRemainder { .. }
+                    | ExactScalarOperation::IntegerModulo { .. } => operands
+                        .get(1)
+                        .copied()
+                        .flatten()
+                        .map(|(lower, upper)| lower == upper),
+                    _ => None,
+                };
+                widths.push((identity.clone(), width, divisor_constant));
                 match operation {
                     ExactScalarOperation::IntegerArithmetic { operator, domain } => {
                         image(*operator, &operands).map(|capacity| clip(capacity, domain))

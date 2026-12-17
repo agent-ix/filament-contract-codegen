@@ -59,7 +59,7 @@ use crate::{
         },
     },
     oracle::clause::{
-        clause_operation_widths, generate_v2_clause_native_oracle,
+        clause_operation_features, generate_v2_clause_native_oracle,
         generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
         V2ClauseOracle,
     },
@@ -636,14 +636,18 @@ fn refuse_if_not_tractable(
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
 ) -> Result<(), UnsupportedObligation> {
-    let Ok(widths) = clause_operation_widths(clause, view) else {
+    let Ok(widths) = clause_operation_features(clause, view) else {
         return Ok(());
     };
     let features = ClauseFeatures::new(
         route,
         widths
             .into_iter()
-            .map(|(operation_id, bits)| OperationWidth { operation_id, bits })
+            .map(|(operation_id, bits, divisor_constant)| OperationWidth {
+                operation_id,
+                bits,
+                divisor_constant,
+            })
             .collect(),
         oracle
             .descriptor

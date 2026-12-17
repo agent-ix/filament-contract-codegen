@@ -8,7 +8,8 @@ use std::{
 };
 
 use filament_contract_codegen::{
-    derive_v2_clause_operation_widths, generate_v2_clause_native_oracle, interval_bits,
+    derive_v2_clause_operation_features, derive_v2_clause_operation_widths,
+    generate_v2_clause_native_oracle, interval_bits,
     negotiate_kani_obligations, negotiate_kani_obligations_with_options, ClauseFeatures, Decision,
     GenerationOptions, InputBound, IntegerRoute, KaniObligationError, KaniObligationOutcome,
     KaniObligationRequest, NotTractable, ObligationDisposition, ObligationItem, OperationWidth,
@@ -31,6 +32,7 @@ fn op_width(operation_id: &str, bits: u32) -> OperationWidth {
     OperationWidth {
         operation_id: operation_id.to_owned(),
         bits: Some(bits),
+        divisor_constant: None,
     }
 }
 
@@ -38,6 +40,15 @@ fn unknown_width(operation_id: &str) -> OperationWidth {
     OperationWidth {
         operation_id: operation_id.to_owned(),
         bits: None,
+        divisor_constant: None,
+    }
+}
+
+fn op_shape(operation_id: &str, bits: u32, divisor_constant: bool) -> OperationWidth {
+    OperationWidth {
+        operation_id: operation_id.to_owned(),
+        bits: Some(bits),
+        divisor_constant: Some(divisor_constant),
     }
 }
 
@@ -1092,6 +1103,84 @@ fn tc_070_the_embedded_general_route_table_is_the_docs_file() {
             .expect("the docs file loads");
     assert_eq!(general_scalar_table(), from_file);
     assert_eq!(from_file.rows().len(), 77);
+}
+
+/// The divisor feature comes from the lowered divisor interval, and a row with an explicit shape
+/// refuses only that shape. Missing shape information cannot be used to guess a match.
+#[trace("FR-056-AC-15", "TC-070")]
+#[test]
+fn tc_070_division_rows_match_the_lowered_divisor_shape() {
+    const DIV: &str = "filament.op.integer.div";
+    let table = TractabilityTable::from_rows(vec![serde_json::from_value(json!({
+        "operation_ids": [DIV],
+        "route": "native",
+        "divisor_constant": false,
+        "max_operand_bits": 16,
+        "collection_bound": null,
+        "verdict": "not_tractable",
+        "wall_seconds": 600,
+        "peak_bytes": 1,
+        "generator_version": GENERATOR_VERSION,
+        "kernel_version": KERNEL_VERSION
+    })).expect("the measured row")]);
+
+    for (condition, is_constant) in [
+        ("other / offset <= 100", false),
+        ("other / 8 <= 100", true),
+    ] {
+        let (package, clause) = package(32_767, 32_767, condition);
+        let derived = derive_v2_clause_operation_features(&package, &clause)
+            .expect("operation features");
+        let (_, width, divisor_constant) = derived
+            .iter()
+            .find(|(id, _, _)| id == DIV)
+            .expect("division operation");
+        assert_eq!(*width, Some(16));
+        assert_eq!(*divisor_constant, Some(is_constant));
+        let feature = op_shape(DIV, 16, is_constant);
+        let decision = table.decide(&features_on(IntegerRoute::Native, vec![feature]));
+        assert_eq!(matches!(decision, Decision::Refuse { .. }), !is_constant);
+    }
+    assert_eq!(
+        table.decide(&features_on(IntegerRoute::Native, vec![op_width(DIV, 16)])),
+        Decision::Run,
+        "unknown divisor shape does not match a shape-specific row"
+    );
+}
+
+/// Every shipped native division refusal is restricted to the measured symbolic shape. The
+/// measured kernel and generated constant-divisor successes remain runnable at their widths.
+#[trace("FR-056-AC-15", "FR-056-AC-16", "TC-070")]
+#[test]
+fn tc_070_shipped_division_rows_preserve_every_measured_verified_shape() {
+    let table = general_scalar_table();
+    for id in [
+        "filament.op.integer.div",
+        "filament.op.integer.rem",
+        "filament.op.integer.mod",
+    ] {
+        let refusal = table
+            .rows()
+            .iter()
+            .find(|row| {
+                row.route == IntegerRoute::Native
+                    && row.operation_ids == [id]
+                    && row.verdict == filament_contract_codegen::RowVerdict::NotTractable
+            })
+            .expect("one native variable-divisor timeout row");
+        assert_eq!(refusal.max_operand_bits, 16);
+        assert_eq!(refusal.divisor_constant, Some(false));
+        for (bits, constant) in [(8, false), (8, true), (64, true)] {
+            assert_eq!(
+                table.decide(&features_on(
+                    IntegerRoute::Native,
+                    vec![op_shape(id, bits, constant)],
+                )),
+                Decision::Run,
+                "{id}, {bits} bits, constant={constant} is measured verified"
+            );
+        }
+    }
 }
 
 /// FR-056-AC-15: each Kani row ships fresh kernel-2 measurement evidence, and each
@@ -2657,7 +2746,11 @@ fn probe_features(condition: &str, operand_bits: u32) -> ClauseFeatures {
         derive_v2_clause_operation_widths(&package, &clause)
             .expect("widths")
             .into_iter()
-            .map(|(operation_id, bits)| OperationWidth { operation_id, bits })
+            .map(|(operation_id, bits)| OperationWidth {
+                operation_id,
+                bits,
+                divisor_constant: None,
+            })
             .collect(),
         oracle
             .descriptor
@@ -2683,7 +2776,11 @@ fn native_probe_features(op: NativeOp, operand_bits: u32, route: IntegerRoute) -
         derive_v2_clause_operation_widths(&package, &clause)
             .expect("widths")
             .into_iter()
-            .map(|(operation_id, bits)| OperationWidth { operation_id, bits })
+            .map(|(operation_id, bits)| OperationWidth {
+                operation_id,
+                bits,
+                divisor_constant: None,
+            })
             .collect(),
         oracle
             .descriptor

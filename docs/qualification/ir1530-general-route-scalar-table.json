@@ -191,7 +191,8 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false
   },
   {
     "operation_ids": [
@@ -226,7 +227,8 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false
   },
   {
     "operation_ids": [
@@ -243,7 +245,8 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false
   },
   {
     "operation_ids": [
@@ -278,7 +281,8 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false
   },
   {
     "operation_ids": [
@@ -295,7 +299,8 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false
   },
   {
     "operation_ids": [
@@ -330,7 +335,8 @@
     "kernel_version": 2,
     "kani_version": "0.68.0",
     "cbmc_version": "6.11.0",
-    "solver_version": "cadical-3.0.0"
+    "solver_version": "cadical-3.0.0",
+    "divisor_constant": false
   },
   {
     "operation_ids": [

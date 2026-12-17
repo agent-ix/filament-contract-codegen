@@ -130,11 +130,22 @@ pub fn refuse_if_not_tractable(
         .iter()
         .map(|argument| interval_bits(i128::from(argument.minimum), i128::from(argument.maximum)))
         .max();
+    let divisor_constant = matches!(
+        identity.operation_identity.as_str(),
+        "filament.op.integer.div" | "filament.op.integer.rem" | "filament.op.integer.mod"
+    )
+    .then(|| {
+        identity
+            .arguments
+            .get(1)
+            .is_some_and(|argument| argument.minimum == argument.maximum)
+    });
     let features = ClauseFeatures::new(
         route,
         vec![OperationWidth {
             operation_id: identity.operation_identity.clone(),
             bits,
+            divisor_constant,
         }],
         identity
             .arguments
