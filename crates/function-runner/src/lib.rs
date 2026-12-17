@@ -10,6 +10,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fmt::Write as FmtWrite,
     fs,
     io::{self, Read},
@@ -309,39 +310,9 @@ pub fn run_function(
     fs::create_dir_all(&target)?;
     prepare_package(proof.path(), request.user_source, &source)?;
     let launcher = create_confined_launcher(proof.path(), &target, request.cargo)?;
-    let lock = bounded_process(
-        &launcher,
-        vec!["generate-lockfile".into(), "--offline".into()],
-        request,
-    )?;
-    if let Some(outcome) = phase_stop_outcome(&lock.outcome, FunctionRunPhase::Prepare) {
-        return Ok(outcome);
-    }
-    match lock.outcome {
-        ProcessOutcome::Completed { success: true, .. } => {}
-        _ => {
-            return Err(FunctionRunError::Build {
-                detail: process_detail(&lock),
-            });
-        }
-    }
-    let build = bounded_process(
-        &launcher,
-        vec![
-            "build".into(),
-            "--offline".into(),
-            "--locked".into(),
-            "--jobs".into(),
-            "4".into(),
-            "--manifest-path".into(),
-            proof.path().join("Cargo.toml").into_os_string(),
-            "--target-dir".into(),
-            target.clone().into_os_string(),
-            "--bin".into(),
-            "filament-function-runner".into(),
-        ],
-        request,
-    )?;
+    // Keep the user's lockfile as Cargo's resolution seed. The proof package adds only a local
+    // runner root, so offline build may add that root while preserving the pinned dependency set.
+    let build = bounded_process(&launcher, build_arguments(proof.path(), &target), request)?;
     if let Some(outcome) = phase_stop_outcome(&build.outcome, FunctionRunPhase::Build) {
         return Ok(outcome);
     }
@@ -486,6 +457,21 @@ fn prepare_package(proof: &Path, user: &UserSourceSnapshot, source: &str) -> io:
     }
     fs::create_dir(proof.join("src"))?;
     fs::write(proof.join("src/main.rs"), source)
+}
+
+fn build_arguments(proof: &Path, target: &Path) -> Vec<OsString> {
+    vec![
+        "build".into(),
+        "--offline".into(),
+        "--jobs".into(),
+        "4".into(),
+        "--manifest-path".into(),
+        proof.join("Cargo.toml").into_os_string(),
+        "--target-dir".into(),
+        target.to_path_buf().into_os_string(),
+        "--bin".into(),
+        "filament-function-runner".into(),
+    ]
 }
 
 fn toml_string(value: &str) -> String {
@@ -1161,7 +1147,7 @@ mod tests {
 
     #[trace("FR-017-AC-74", "FR-017-AC-76")]
     #[test]
-    fn isolated_runner_has_no_third_party_dependencies_and_keeps_user_lock_seed() {
+    fn isolated_runner_uses_the_copied_user_lock_for_offline_resolution() {
         let user_source = fixture_snapshot();
         let proof = std::env::temp_dir().join(format!(
             "function-runner-manifest-{}-{}",
@@ -1177,6 +1163,12 @@ mod tests {
         let staged_lock = fs::read(proof.join("Cargo.lock")).unwrap();
         assert_eq!(Some(staged_lock.as_slice()), user_source.lockfile());
         assert!(String::from_utf8(staged_lock).unwrap().contains("1.0.229"));
+        let arguments = build_arguments(&proof, &proof.join("target"));
+        assert!(arguments.iter().any(|argument| argument == "--offline"));
+        assert!(!arguments.iter().any(|argument| argument == "--locked"));
+        assert!(!arguments
+            .iter()
+            .any(|argument| argument == "generate-lockfile"));
         fs::remove_dir_all(proof).unwrap();
     }
 
