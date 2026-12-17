@@ -1696,7 +1696,14 @@ fn unsupported_checked_clause_operator_for_route(
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    unsupported_condition_operator(view, condition, None, &parameters, false)
+    unsupported_condition_operator(
+        view,
+        condition,
+        None,
+        &parameters,
+        false,
+        allow_general_division,
+    )
 }
 
 /// True only for an admitted tuple-position projection whose operand is the value of an
@@ -1751,6 +1758,7 @@ fn unsupported_condition_operator<'a>(
     node: Option<&CheckedNodeId>,
     parameters: &[CheckedNodeId],
     value_clause: bool,
+    allow_general_division: bool,
 ) -> Option<ClauseRefusal> {
     struct Pending<'a> {
         package: &'a CheckedPackageV2,
@@ -1759,6 +1767,7 @@ fn unsupported_condition_operator<'a>(
         node: Option<CheckedNodeId>,
         parameters: Vec<CheckedNodeId>,
         value_clause: bool,
+        allow_general_division: bool,
         functions: Vec<(String, CheckedNodeId)>,
     }
     let mut terms = vec![Pending {
@@ -1768,6 +1777,7 @@ fn unsupported_condition_operator<'a>(
         node: node.cloned(),
         parameters: parameters.to_vec(),
         value_clause,
+        allow_general_division,
         functions: Vec::new(),
     }];
     let mut visited = BTreeSet::new();
@@ -1791,6 +1801,7 @@ fn unsupported_condition_operator<'a>(
                 node,
                 parameters: parameters.to_vec(),
                 value_clause,
+                allow_general_division,
                 functions: functions.to_vec(),
             });
         };
@@ -2007,7 +2018,7 @@ fn unsupported_condition_operator<'a>(
                     }
                 }
                 if !supported_clause_operator(identity)
-                    && !((current.value_clause || allow_general_division)
+                    && !((current.value_clause || current.allow_general_division)
                         && matches!(identity, "filament.op.integer.div"))
                     && identity != "filament.op.numeric.narrow"
                 {
