@@ -99,7 +99,7 @@ fn collection_schema(source: &mut String, field: &CollectionObjectFieldIdentity)
     Some(())
 }
 
-fn inline_ordered_integer_draw(
+fn inline_integer_draw(
     source: &mut String,
     name: &str,
     maximum_length: i64,
@@ -118,7 +118,7 @@ fn inline_ordered_integer_draw(
             "kani::assume({name}_len <= {index} || ({item} >= {minimum} && {item} <= {maximum}));"
         )
         .ok()?;
-        if kind == CollectionKindIdentity::OrderedSet {
+        if kind.is_unique() {
             for prior in 0..index {
                 writeln!(
                     rendered,
@@ -133,20 +133,16 @@ fn inline_ordered_integer_draw(
     }
     writeln!(
         rendered,
-        "let {name}_occurrences = match {name}_len {{\n0 => Vec::new(),"
+        "let {name}_occurrences: &[i64] = match {name}_len {{\n0 => &[],"
     )
     .ok()?;
     for length in 1..=maximum_length {
-        write!(rendered, "{length} => vec![").ok()?;
-        for index in 0..length {
-            write!(rendered, "filament_exact::Value::Integer(filament_exact::Integer::from({name}_items[{index}])),").ok()?;
-        }
-        writeln!(rendered, "],").ok()?;
+        writeln!(rendered, "{length} => &{name}_items[..{length}],").ok()?;
         if rendered.len() > budget {
             return Some(false);
         }
     }
-    writeln!(rendered, "_ => unreachable!(\"the symbolic input length was admitted\"),\n}};\nlet {name} = filament_exact::from_admitted(type_{name}(), {name}_occurrences);").ok()?;
+    writeln!(rendered, "_ => unreachable!(\"the symbolic input length was admitted\"),\n}};\nlet {name} = form_small_integers(type_{name}(), {name}_occurrences).expect(\"the complete admitted prestate must construct\");").ok()?;
     if rendered.len() > budget {
         return Some(false);
     }
@@ -189,20 +185,10 @@ fn draw_field(
             };
             writeln!(source, "let {name}_len: i64 = kani::any();\nkani::assume({name}_len >= {minimum_length} && {name}_len <= {maximum_length});\nlet {name}_items: [{ty}; {maximum_length}] = kani::any();").ok()?;
             let kind = field.collection_kind?;
-            if let (
-                true,
-                CollectionKindIdentity::Sequence | CollectionKindIdentity::OrderedSet,
-                SymbolicBounds::Integer { minimum, maximum },
-            ) = (expression_route, kind, element.as_ref())
+            if let (true, SymbolicBounds::Integer { minimum, maximum }) =
+                (expression_route, element.as_ref())
             {
-                if inline_ordered_integer_draw(
-                    source,
-                    name,
-                    *maximum_length,
-                    *minimum,
-                    *maximum,
-                    kind,
-                )? {
+                if inline_integer_draw(source, name, *maximum_length, *minimum, *maximum, kind)? {
                     return Some(());
                 }
             }
