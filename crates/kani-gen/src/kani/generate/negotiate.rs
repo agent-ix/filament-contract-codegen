@@ -3257,19 +3257,39 @@ abstraction Bindings using link {
         prefix.charge(0, "lower checked Kani collection").unwrap();
         let funded_work = prefix_budget.consumed().work + 1;
         let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
-        let result = negotiate_kani_obligations(
-            &mut GenerationContext::new(&mut budget, &cancel),
-            &KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items: &items,
-                unwind: 8,
-            },
-        );
+        let request = KaniObligationRequest {
+            ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+            items: &items,
+            unwind: 8,
+        };
+        let result =
+            negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
         assert!(
             matches!(
                 result,
                 Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
                 if locus == GenerationContext::locus(0, "index Kani collection node")
+                    && paid.work == funded_work
+            ),
+            "{result:?}"
+        );
+
+        let mut complete_budget = NativeJoinBudget::new(16_000_000, 1_000_000);
+        let complete = negotiate_kani_obligations(
+            &mut GenerationContext::new(&mut complete_budget, &cancel),
+            &request,
+        )
+        .unwrap();
+        assert!(complete.checked_rule_harness(0).is_some());
+        let funded_work = complete_budget.consumed().work - 1;
+        let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
+        let result =
+            negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
+                if locus == GenerationContext::locus(0, "render Kani collection")
                     && paid.work == funded_work
             ),
             "{result:?}"
