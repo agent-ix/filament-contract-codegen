@@ -8,6 +8,7 @@ mod source;
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
+use filament_contract_model::{CheckedAbstractionFrame, CheckedAbstractionObject};
 use fsl_package::BoundItem;
 use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
 use ix_trace_rs::implements;
@@ -250,6 +251,54 @@ pub fn resolve_in_crate_for_preservation(
     )
 }
 
+/// Resolve an invariant operation from FSL's borrowed, typed preservation entry.
+///
+/// This consumes the same checked abstraction mapping as the ordinary binding resolver without
+/// constructing a second `BoundItem` or copying the producer's mappings into one.
+pub fn resolve_in_crate_for_preservation_view(
+    frame: &CheckedAbstractionFrame,
+    receiver: &CheckedAbstractionObject,
+    declaring_node: filament_exact::NodeKey,
+    receiver_node: filament_exact::NodeKey,
+    user_crate: &Path,
+    ranges: &RangeFacts,
+) -> Result<ResolvedPreservationFunction, ResolveError> {
+    let function = frame
+        .function
+        .iter()
+        .map(|part| part.as_ref())
+        .collect::<Vec<_>>()
+        .join("::");
+    let receiver_type = receiver
+        .type_path
+        .iter()
+        .map(|part| part.as_ref())
+        .collect::<Vec<_>>()
+        .join("::");
+    resolve_source_view(
+        frame.operation.as_ref(),
+        &function,
+        frame.receiver.as_ref() == "self",
+        &receiver_type,
+        &receiver
+            .fields
+            .iter()
+            .map(|field| (field.name.as_ref(), field.field_ident.as_ref()))
+            .collect::<Vec<_>>(),
+        &frame
+            .parameters
+            .iter()
+            .map(|parameter| (parameter.name.as_ref(), parameter.parameter_ident.as_ref()))
+            .collect::<Vec<_>>(),
+        declaring_node,
+        receiver_node,
+        LibrarySource::from_crate(user_crate)?,
+        ranges,
+        false,
+        true,
+    )
+}
+
 fn resolve_source(
     bound: &BoundItem,
     library: LibrarySource,
@@ -257,7 +306,6 @@ fn resolve_source(
     verus_profile: bool,
     allow_fallible: bool,
 ) -> Result<ResolvedPreservationFunction, ResolveError> {
-    let fail = |code, element: &str| source::error(code, element);
     let frames: Vec<_> = bound
         .bindings
         .iter()
@@ -277,36 +325,77 @@ fn resolve_source(
         })
         .collect();
     let [(operation, frame)] = frames.as_slice() else {
-        return Err(fail(
+        return Err(source::error(
             ResolveCode::MissingBinding,
             &format!("operation frame for {}", bound.item),
         ));
     };
     let [(object_key, object)] = objects.as_slice() else {
-        return Err(fail(
+        return Err(source::error(
             ResolveCode::MissingBinding,
             &format!("object type for {}", bound.item),
         ));
     };
-    if frame.receiver != RustReceiver::SelfValue {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+    let declaring_node = fsl_semantics::model::key::object_type_node_key(&operation.declaring)
+        .map_err(|_| source::error(ResolveCode::WrongSelection, operation.declaring.node.as_str()))?;
+    let receiver_node = fsl_semantics::model::key::object_type_node_key(object_key)
+        .map_err(|_| source::error(ResolveCode::WrongSelection, object_key.node.as_str()))?;
+    resolve_source_view(
+        operation.operation.as_str(),
+        frame.function.as_str(),
+        frame.receiver == RustReceiver::SelfValue,
+        object.rust_type.as_str(),
+        &object
+            .fields
+            .iter()
+            .map(|(model, rust)| (model.as_str(), rust.as_str()))
+            .collect::<Vec<_>>(),
+        &frame
+            .parameters
+            .iter()
+            .map(|(model, rust)| (model.as_str(), rust.as_str()))
+            .collect::<Vec<_>>(),
+        declaring_node,
+        receiver_node,
+        library,
+        ranges,
+        verus_profile,
+        allow_fallible,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_source_view(
+    operation: &str,
+    function_spelling: &str,
+    self_receiver: bool,
+    receiver_type: &str,
+    object_fields: &[(&str, &str)],
+    frame_parameters: &[(&str, &str)],
+    declaring_node: filament_exact::NodeKey,
+    receiver_node: filament_exact::NodeKey,
+    library: LibrarySource,
+    ranges: &RangeFacts,
+    verus_profile: bool,
+    allow_fallible: bool,
+) -> Result<ResolvedPreservationFunction, ResolveError> {
+    let fail = |code, element: &str| source::error(code, element);
+    if !self_receiver {
+        return Err(fail(ResolveCode::InvalidFunction, function_spelling));
     }
-    let function = path_components(frame.function.as_str())
-        .ok_or_else(|| fail(ResolveCode::InvalidPath, frame.function.as_str()))?;
+    let function = path_components(function_spelling)
+        .ok_or_else(|| fail(ResolveCode::InvalidPath, function_spelling))?;
     let (method_name, receiver) = function
         .split_last()
-        .ok_or_else(|| fail(ResolveCode::InvalidPath, frame.function.as_str()))?;
-    let receiver_path = path_components(object.rust_type.as_str())
-        .ok_or_else(|| fail(ResolveCode::InvalidPath, object.rust_type.as_str()))?;
+        .ok_or_else(|| fail(ResolveCode::InvalidPath, function_spelling))?;
+    let receiver_path = path_components(receiver_type)
+        .ok_or_else(|| fail(ResolveCode::InvalidPath, receiver_type))?;
     if receiver != receiver_path.as_slice() {
-        return Err(fail(
-            ResolveCode::InvalidReceiver,
-            object.rust_type.as_str(),
-        ));
+        return Err(fail(ResolveCode::InvalidReceiver, receiver_type));
     }
     let (type_name, modules) = receiver_path
         .split_last()
-        .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
+        .ok_or_else(|| fail(ResolveCode::InvalidReceiver, receiver_type))?;
     let selected = library.select(modules, verus_profile)?;
     let items = selected.items.as_slice();
     let mut receiver_struct = None;
@@ -314,18 +403,18 @@ fn resolve_source(
         Item::Struct(item) if item.ident == type_name => Some(item),
         _ => None,
     }) {
-        linked_attributes(&item.attrs, object.rust_type.as_str())?;
+        linked_attributes(&item.attrs, receiver_type)?;
         if receiver_struct.replace(item).is_some() {
             return Err(fail(
                 ResolveCode::InvalidReceiver,
-                object.rust_type.as_str(),
+                receiver_type,
             ));
         }
     }
     let receiver_struct = receiver_struct
-        .ok_or_else(|| source::unresolved(items, type_name, object.rust_type.as_str()))?;
+        .ok_or_else(|| source::unresolved(items, type_name, receiver_type))?;
     if !verus_profile {
-        require_public(&receiver_struct.vis, object.rust_type.as_str())?;
+        require_public(&receiver_struct.vis, receiver_type)?;
     }
     if receiver_struct.attrs.iter().any(|attr| {
         verus_profile || !(attr.path().is_ident("derive") || attr.path().is_ident("doc"))
@@ -334,17 +423,17 @@ fn resolve_source(
     {
         return Err(fail(
             ResolveCode::InvalidReceiver,
-            object.rust_type.as_str(),
+            receiver_type,
         ));
     }
     let (implementation, method) =
-        inherent_method(items, &receiver_path, method_name, frame.function.as_str())?;
+        inherent_method(items, &receiver_path, method_name, function_spelling)?;
     if !verus_profile {
-        require_public(&method.vis, frame.function.as_str())?;
+        require_public(&method.vis, function_spelling)?;
     }
     let signature = &method.sig;
     let Some(receiver_arg) = signature.receiver() else {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, function_spelling));
     };
     if receiver_arg.reference.is_none()
         || receiver_arg.mutability.is_none()
@@ -361,7 +450,7 @@ fn resolve_source(
         || signature.abi.is_some()
         || signature.variadic.is_some()
     {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, function_spelling));
     }
     let return_ty = match &signature.output {
         syn::ReturnType::Default => None,
@@ -381,20 +470,20 @@ fn resolve_source(
                 .and_then(syn::Path::get_ident)
                 .is_some_and(|name| name == "bool" && !can_shadow_type(items, name))
             {
-                return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+                return Err(fail(ResolveCode::InvalidFunction, function_spelling));
             }
             Some(ty.to_token_stream_string())
         }
         Some(ty) => {
             let (spelling, _, aggregate) = method_abi(ty, false, items, modules)
-                .ok_or_else(|| fail(ResolveCode::UnsupportedResultAbi, frame.function.as_str()))?;
+                .ok_or_else(|| fail(ResolveCode::UnsupportedResultAbi, function_spelling))?;
             if aggregate
                 .as_ref()
                 .is_some_and(|shape| shape.passing != AggregatePassing::Value)
             {
                 return Err(fail(
                     ResolveCode::UnsupportedResultAbi,
-                    frame.function.as_str(),
+                    function_spelling,
                 ));
             }
             return_aggregate = aggregate;
@@ -402,8 +491,8 @@ fn resolve_source(
         }
     };
     let mut fields = Vec::new();
-    for (model_name, rust_field) in &object.fields {
-        let rust_name = rust_field.as_str();
+    for (model_name, rust_field) in object_fields {
+        let rust_name = *rust_field;
         let field = named_field(receiver_struct, rust_name)
             .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
         linked_attributes(&field.attrs, rust_name)?;
@@ -420,17 +509,17 @@ fn resolve_source(
         let (rust_type, rust_width) = abi_type(&field.ty, verus_profile, items)
             .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
         fields.push(ResolvedField {
-            model_name: model_name.as_str().to_owned(),
+            model_name: (*model_name).to_owned(),
             rust_name: rust_name.to_owned(),
             rust_type,
             rust_width,
-            model_range: ranges.fields.get(model_name.as_str()).copied(),
+            model_range: ranges.fields.get(*model_name).copied(),
         });
     }
     let receiver_field_count = receiver_struct.fields.len();
     let single_field_receiver = receiver_field_count == 1;
-    let parameters = frame.parameters.iter().map(|(name, rust_name)| {
-        let spelling = rust_name.as_str();
+    let parameters = frame_parameters.iter().map(|(name, rust_name)| {
+        let spelling = *rust_name;
         let (rust_position, argument) = signature.inputs.iter().skip(1).enumerate().find_map(|(index, arg)| match arg {
             syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some((index, argument)),
             _ => None,
@@ -439,42 +528,35 @@ fn resolve_source(
             .ok_or_else(|| if verus_profile {
                 fail(ResolveCode::InvalidFunction, spelling)
             } else {
-                fail(ResolveCode::UnsupportedParameterAbi, name.as_str())
+                fail(ResolveCode::UnsupportedParameterAbi, name)
             })?;
         Ok(ResolvedParameter {
-            model_name: name.as_str().to_owned(),
+            model_name: (*name).to_owned(),
             rust_name: spelling.to_owned(),
             rust_type,
             rust_width,
             rust_position,
-            model_range: ranges.parameters.get(name.as_str()).copied(),
+            model_range: ranges.parameters.get(*name).copied(),
             aggregate,
         })
     }).collect::<Result<Vec<_>, ResolveError>>()?;
     let expected_args = 1 + parameters.len();
     if signature.inputs.len() != expected_args {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, function_spelling));
     }
     if signature.inputs.iter().any(|argument| match argument {
         syn::FnArg::Typed(argument) => !argument.attrs.is_empty(),
         syn::FnArg::Receiver(argument) => !argument.attrs.is_empty(),
     }) {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, function_spelling));
     }
     if verus_profile && parameters.is_empty() != return_type.is_some() {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, function_spelling));
     }
     let function = ResolvedFunction {
-        model_operation: operation.operation.as_str().to_owned(),
-        declaring_object: fsl_semantics::model::key::object_type_node_key(&operation.declaring)
-            .map_err(|_| {
-                fail(
-                    ResolveCode::WrongSelection,
-                    operation.declaring.node.as_str(),
-                )
-            })?,
-        receiver_object: fsl_semantics::model::key::object_type_node_key(object_key)
-            .map_err(|_| fail(ResolveCode::WrongSelection, object_key.node.as_str()))?,
+        model_operation: operation.to_owned(),
+        declaring_object: declaring_node,
+        receiver_object: receiver_node,
         function,
         receiver: receiver_path,
         fields,

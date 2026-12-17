@@ -78,22 +78,26 @@ use crate::kani::generate::graph::{
     render_graph_with_context,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ix_trace_rs::implements;
+use filament_checked::model::capability::Capability;
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
-    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError, CheckedTraversalFootprint,
-    ContractPackageV1, ContractSourceV1, StateClauseKind, compare_checked_node_ids,
+    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
+    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2,
+    CheckedReferenceTraversalError,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
+    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
-use fsl_package::ObligationIdentity;
+use fsl_package::{ObligationIdentity, ProofInputError, ProofJob};
 
 use super::{
     checked_rule::{
         CheckedClauseInputs, CheckedInvariantInputs, CheckedRuleHarnessIndex, CheckedRuleInputs,
-        CheckedRuleKind, CheckedRuleRecord, SelectedCheckedRule,
+        CheckedRuleGenerationError, CheckedRuleKind, CheckedRuleRecord, CheckedStateConstraint,
+        SelectedCheckedRule,
     },
     context::GenerationContext,
 };
@@ -126,12 +130,14 @@ use crate::{
         ObligationItem, ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
         UnsupportedObligation, state_frame_disposition,
     },
+    kani::abi::KaniUnwind,
     kani::generate::scalar::{
         LoweredScalarClaim, ScalarLoweringRefusal, derive_domain, lower_scalar_claim,
         render_scalar, scalar_stem, unsatisfiable,
     },
     kani::identity::{
-        ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
+        ObligationKind, ProofCeilings, ProofDependencySnapshot, StateFrameHarness,
+        V2ClauseClaimField, V2ClauseObligationClaim,
     },
     kani::tractability::{GenerationOptions, IntegerRoute, TractabilityDecider, TractabilityTable},
     oracle::checked_graph::CheckedGraph,
@@ -468,6 +474,437 @@ pub fn negotiate_kani_obligations(
     )
 }
 
+/// Select and prepare the one checked rule FSL admitted for this request.
+///
+/// The caller supplies only FSL's borrowed job, the captured implementation owner, and the
+/// original generation policy. Codegen resolves the exact occurrence in the admitted owner
+/// closure. Other capabilities and rule forms enter ordinary negotiation as a named checked-rule
+/// refusal; this initial slice lowers operation preconditions and postconditions.
+pub fn generate_checked_rule(
+    context: &mut GenerationContext<'_>,
+    job: &ProofJob<'_>,
+    user: Option<&Arc<filament_codegen_user_source::UserSourceSnapshot>>,
+    ceilings: ProofCeilings,
+    unwind: KaniUnwind,
+) -> Result<KaniObligationOutcome, CheckedRuleGenerationError> {
+    let selected = select_job_rule(context, job)?;
+    let kind = if job.kind() == Capability::OperationContract {
+        selected
+            .package
+            .term(&selected.occurrence.node_id)
+            .and_then(|term| match term {
+                CheckedTerm::Application { operation, .. } => {
+                    operation.state_clause_kind().ok().flatten()
+                }
+                _ => None,
+            })
+    } else {
+        None
+    };
+    if kind == Some(StateClauseKind::Invariant) {
+        return generate_checked_invariant(context, job, &selected, user, ceilings, unwind);
+    }
+    let Some(kind @ (StateClauseKind::Precondition | StateClauseKind::Postcondition)) = kind else {
+        return negotiate_named_checked_refusal(context, &selected, ceilings, unwind);
+    };
+
+    let entry_use = match kind {
+        StateClauseKind::Precondition => super::entry_values::EntryUseKind::Precondition,
+        StateClauseKind::Postcondition => super::entry_values::EntryUseKind::Postcondition,
+        _ => unreachable!("the selected clause kind was narrowed above"),
+    };
+    admit_rule_terms(
+        context,
+        0,
+        "admit checked proof-job clause terms",
+        selected.package,
+        &selected.occurrence.node_id,
+    )?;
+    let (codegen_entries, mut projection_mismatch) = match super::entry_values::read_codegen_entries(
+        context,
+        0,
+        job,
+        selected.package,
+        &selected.occurrence,
+        entry_use,
+    ) {
+        Ok(entries) => (entries, None),
+        Err(super::entry_values::EntryValueCheckError::Stopped(stop)) => {
+            return Err(CheckedRuleGenerationError::Stopped(stop));
+        }
+        Err(super::entry_values::EntryValueCheckError::Difference(mismatch)) => {
+            // Preserve the selected FSL claim and Codegen's typed-reader refusal as a
+            // per-item disposition rather than converting it into a request-level error.
+            (Vec::new(), Some(mismatch))
+        }
+    };
+    if projection_mismatch.is_none() {
+        projection_mismatch = match super::entry_values::compare_entry_values(
+            context,
+            0,
+            job,
+            entry_use,
+            &codegen_entries,
+        ) {
+            Ok(()) => None,
+            Err(super::entry_values::EntryValueCheckError::Stopped(stop)) => {
+                return Err(CheckedRuleGenerationError::Stopped(stop));
+            }
+            Err(super::entry_values::EntryValueCheckError::Difference(mismatch)) => Some(mismatch),
+        };
+    }
+
+    let link = if kind == StateClauseKind::Postcondition {
+        match super::rule_function::proof_job_link(job, user.map(Arc::as_ref), true) {
+            Ok(link) => link,
+            Err(super::rule_function::ProofJobLinkError::MissingBinding
+            | super::rule_function::ProofJobLinkError::MissingUserSource) => {
+                return Err(CheckedRuleGenerationError::MissingUserBinding {
+                    occurrence: selected.occurrence.clone(),
+                });
+            }
+            Err(super::rule_function::ProofJobLinkError::UnsupportedBindingForm) => {
+                return Err(CheckedRuleGenerationError::UnsupportedBindingForm {
+                    occurrence: selected.occurrence.clone(),
+                });
+            }
+        }
+    } else {
+        None
+    };
+    let rule = SelectedCheckedRule {
+        package: selected.package,
+        occurrence: &selected.occurrence,
+        name: &selected.name,
+        kind: CheckedRuleKind::Condition,
+    };
+    let claim = V2ClauseObligationClaim {
+        obligation: job.obligation(),
+        occurrence: &selected.occurrence,
+        entries: job.entries(),
+    };
+    let item = rule.with_inputs(CheckedRuleInputs::ProofJobCondition {
+        claim: &claim,
+        link,
+        mismatch: projection_mismatch,
+    });
+    let items = [item];
+    let request = KaniObligationRequest {
+        ceilings,
+        items: &items,
+        unwind,
+    };
+    negotiate_kani_obligations(context, &request).map_err(Into::into)
+}
+
+fn generate_checked_invariant(
+    context: &mut GenerationContext<'_>,
+    job: &ProofJob<'_>,
+    selected: &SelectedJobRule<'_>,
+    user: Option<&Arc<filament_codegen_user_source::UserSourceSnapshot>>,
+    ceilings: ProofCeilings,
+    unwind: KaniUnwind,
+) -> Result<KaniObligationOutcome, CheckedRuleGenerationError> {
+    use crate::core::ir::checked_term::{application, reference};
+    let request_index = 0;
+    admit_rule_terms(
+        context,
+        request_index,
+        "admit checked invariant terms",
+        selected.package,
+        &selected.occurrence.node_id,
+    )?;
+    let mismatch = |difference, fsl_projection: String, codegen_projection: String| {
+        super::EntryValueMismatch {
+            difference,
+            fsl_projection,
+            codegen_projection,
+        }
+    };
+    let context_node = selected
+        .package
+        .term(&selected.occurrence.node_id)
+        .and_then(|term| {
+            application(
+                term,
+                ApplicationOperator::StateClause,
+                "filament.op.state.clause",
+            )
+        })
+        .and_then(|arguments| arguments.get(1))
+        .and_then(reference)
+        .cloned();
+    let Some(context_node) = context_node else {
+        return negotiate_named_checked_refusal(context, selected, ceilings, unwind);
+    };
+    let operations = match context.model_operations(request_index, selected.package, &context_node) {
+        Err(stop) => return Err(stop.into()),
+        Ok(Err(_)) => {
+            let entries = job.entries().preservation();
+            let mismatch = mismatch(
+                super::EntryValueDifference::Declaration,
+                format!("{} invariant preservation operation groups", entries.len()),
+                format!("Codegen operation census refused for {context_node:?}"),
+            );
+            (None, Some(mismatch))
+        }
+        Ok(Ok(operations)) => (Some(operations), None),
+    };
+    let mut projection_mismatch = operations.1;
+    if let Some(operations) = operations.0.as_ref() {
+        match super::entry_values::compare_preservation_entries(
+            context,
+            request_index,
+            job,
+            selected.package,
+            &context_node,
+            operations,
+        ) {
+            Ok(()) => {}
+            Err(super::entry_values::EntryValueCheckError::Stopped(stop)) => {
+                return Err(stop.into());
+            }
+            Err(super::entry_values::EntryValueCheckError::Difference(difference)) => {
+                projection_mismatch = Some(difference);
+            }
+        }
+    }
+    if projection_mismatch.is_none() {
+        let codegen_entries = match super::entry_values::read_codegen_entries(
+            context,
+            request_index,
+            job,
+            selected.package,
+            &selected.occurrence,
+            super::entry_values::EntryUseKind::Invariant,
+        ) {
+            Ok(entries) => entries,
+            Err(super::entry_values::EntryValueCheckError::Stopped(stop)) => {
+                return Err(stop.into());
+            }
+            Err(super::entry_values::EntryValueCheckError::Difference(difference)) => {
+                projection_mismatch = Some(difference);
+                Vec::new()
+            }
+        };
+        if projection_mismatch.is_none() {
+            match super::entry_values::compare_entry_values(
+                context,
+                request_index,
+                job,
+                super::entry_values::EntryUseKind::Invariant,
+                &codegen_entries,
+            ) {
+                Ok(()) => {}
+                Err(super::entry_values::EntryValueCheckError::Stopped(stop)) => {
+                    return Err(stop.into());
+                }
+                Err(super::entry_values::EntryValueCheckError::Difference(difference)) => {
+                    projection_mismatch = Some(difference);
+                }
+            }
+        }
+    }
+    let user = user.ok_or_else(|| CheckedRuleGenerationError::MissingUserBinding {
+        occurrence: selected.occurrence.clone(),
+    })?;
+    let preservation = super::rule_function::proof_job_preservation_links(job)
+        .map_err(|_| CheckedRuleGenerationError::UnsupportedBindingForm {
+            occurrence: selected.occurrence.clone(),
+        })?;
+    let operation_links = operations
+        .0
+        .as_ref()
+        .map(|operations| {
+            preservation
+                .iter()
+                .zip(operations.operations())
+                .map(|(entry, _operation)| super::checked_rule::CheckedInvariantOperationLink {
+                    operation: &entry.operation_node,
+                    link: super::rule_function::RuleFunctionLink::Preservation {
+                        entry,
+                        user_crate: user.directory(),
+                    },
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let constraint = match select_job_constraint(context, job)? {
+        Some(constraint) => Some(constraint),
+        None => None,
+    };
+    let claim = V2ClauseObligationClaim {
+        obligation: job.obligation(),
+        occurrence: &selected.occurrence,
+        entries: job.entries(),
+    };
+    let rule = SelectedCheckedRule {
+        package: selected.package,
+        occurrence: &selected.occurrence,
+        name: &selected.name,
+        kind: CheckedRuleKind::Invariant,
+    };
+    let item = rule.with_inputs(CheckedRuleInputs::Invariant(CheckedInvariantInputs {
+        claim: &claim,
+        operations: &operation_links,
+        constraint,
+        dependencies: None,
+        mismatch: projection_mismatch,
+    }));
+    let items = [item];
+    let request = KaniObligationRequest {
+        ceilings,
+        items: &items,
+        unwind,
+    };
+    negotiate_kani_obligations(context, &request).map_err(Into::into)
+}
+
+struct SelectedJobRule<'a> {
+    package: &'a CheckedPackageV2,
+    occurrence: RequirementOccurrence,
+    name: String,
+}
+
+fn select_job_rule<'a>(
+    context: &mut GenerationContext<'_>,
+    job: &'a ProofJob<'a>,
+) -> Result<SelectedJobRule<'a>, CheckedRuleGenerationError> {
+    let request_index = 0;
+    let form = "resolve checked proof-job occurrence";
+    let node_key = job.claim().node();
+    let role = job.claim().origin().role().as_str();
+    let ordinal = job.claim().origin().ordinal();
+    let mut selected = None;
+    for package in std::iter::once(job.package()).chain(job.dependencies()) {
+        context.work(request_index, form, 1)?;
+        for node in &package.resolved_graph().nodes {
+            context.work(request_index, form, 1)?;
+            let key = package
+                .structural_key(&node.node_id)
+                .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
+            if key.as_ref() != Some(node_key) {
+                continue;
+            }
+            let mut matched_occurrence = None;
+            for occurrence in &node.occurrences {
+                context.work(request_index, form, 1)?;
+                if occurrence.role.as_wire() == role && occurrence.ordinal == ordinal {
+                    if matched_occurrence.replace(occurrence.clone()).is_some() {
+                        return Err(ProofInputError::ProjectionUnavailable(job.claim().clone()).into());
+                    }
+                }
+            }
+            let Some(occurrence) = matched_occurrence else {
+                continue;
+            };
+            let mut source_occurrences = 0usize;
+            for source in package.source_map() {
+                context.work(request_index, form, 1)?;
+                if source.node_id == node.node_id
+                    && source.role.as_wire() == role
+                    && source.ordinal == ordinal
+                {
+                    source_occurrences = source_occurrences.saturating_add(1);
+                }
+            }
+            if source_occurrences != 1 || selected.is_some() {
+                return Err(ProofInputError::ProjectionUnavailable(job.claim().clone()).into());
+            }
+            let name = node
+                .declaration
+                .as_ref()
+                .and_then(|declaration| declaration.qualified_name.last())
+                .map(|name| name.to_string())
+                .unwrap_or_else(|| format!("{}#{}", node.node_id.package, node.node_id.ordinal));
+            selected = Some(SelectedJobRule {
+                package,
+                occurrence: RequirementOccurrence {
+                    node_id: node.node_id.clone(),
+                    role: occurrence.role,
+                    ordinal: occurrence.ordinal,
+                },
+                name,
+            });
+        }
+    }
+    selected.ok_or_else(|| ProofInputError::ProjectionUnavailable(job.claim().clone()).into())
+}
+
+fn select_job_constraint<'a>(
+    context: &mut GenerationContext<'_>,
+    job: &'a ProofJob<'a>,
+) -> Result<Option<CheckedStateConstraint<'a>>, CheckedRuleGenerationError> {
+    let Some(key) = job.constraint() else {
+        return Ok(None);
+    };
+    let node_key = key.node();
+    let role = key.origin().role().as_str();
+    let ordinal = key.origin().ordinal();
+    let mut selected = None;
+    for package in std::iter::once(job.package()).chain(job.dependencies()) {
+        context.work(0, "resolve proof-job state constraint owner", 1)?;
+        for node in &package.resolved_graph().nodes {
+            context.work(0, "resolve proof-job state constraint node", 1)?;
+            if package
+                .structural_key(&node.node_id)
+                .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
+                .as_ref()
+                != Some(node_key)
+            {
+                continue;
+            }
+            for occurrence in &node.occurrences {
+                context.work(0, "resolve proof-job state constraint occurrence", 1)?;
+                if occurrence.role.as_wire() != role || occurrence.ordinal != ordinal {
+                    continue;
+                }
+                let mut sources = 0usize;
+                for source in package.source_map() {
+                    context.work(0, "verify proof-job constraint source occurrence", 1)?;
+                    if source.node_id == node.node_id
+                        && source.role.as_wire() == role
+                        && source.ordinal == ordinal
+                    {
+                        sources += 1;
+                    }
+                }
+                if sources != 1 || selected.is_some() || !std::ptr::eq(package, job.package()) {
+                    return Err(ProofInputError::ProjectionUnavailable(key.clone()).into());
+                }
+                selected = Some(CheckedStateConstraint {
+                    node: &node.node_id,
+                    occurrence,
+                });
+            }
+        }
+    }
+    selected
+        .map(Some)
+        .ok_or_else(|| ProofInputError::ProjectionUnavailable(key.clone()).into())
+}
+
+fn negotiate_named_checked_refusal(
+    context: &mut GenerationContext<'_>,
+    selected: &SelectedJobRule<'_>,
+    ceilings: ProofCeilings,
+    unwind: KaniUnwind,
+) -> Result<KaniObligationOutcome, CheckedRuleGenerationError> {
+    let rule = SelectedCheckedRule {
+        package: selected.package,
+        occurrence: &selected.occurrence,
+        name: &selected.name,
+        kind: CheckedRuleKind::Unsupported,
+    };
+    let items = [ObligationItem::CheckedRule(rule)];
+    let request = KaniObligationRequest {
+        ceilings,
+        items: &items,
+        unwind,
+    };
+    negotiate_kani_obligations(context, &request).map_err(Into::into)
+}
+
 /// [`negotiate_kani_obligations`] or [`negotiate_kani_native_obligations`] (per `route`) with the generation request's options: the measured table
 /// named by `tractability_table` decides which V2 clauses are refused as not tractable
 /// (FR-056). A named table that does not load fails the request and generates nothing.
@@ -596,10 +1033,10 @@ fn negotiate_integer_policy(
                 }
                 Outcome::LoweredScalar(lowered) => match render_scalar(request, &lowered) {
                     Ok(mut harness) => {
-                        if let ObligationItem::ScalarClaim { source, .. } = request.items[index] {
+                        if let ObligationItem::ScalarClaim { source, .. } = &request.items[index] {
                             let authority = scalar_source_authorities
-                                .entry(std::ptr::from_ref(source))
-                                .or_insert_with(|| std::sync::Arc::new(source.clone()));
+                                .entry(std::ptr::from_ref(*source))
+                                .or_insert_with(|| std::sync::Arc::new((*source).clone()));
                             harness.bind_scalar_replay_body(
                                 lowered.replay_body(source),
                                 std::sync::Arc::clone(authority),
@@ -783,7 +1220,7 @@ fn negotiate_integer_policy(
             request_index: index,
             kind: state.kind,
             subject: state.subject,
-            checked_rule: checked_rule_record(request.items[index], checked_harness),
+            checked_rule: checked_rule_record(&request.items[index], checked_harness),
             disposition,
         });
     }
@@ -806,7 +1243,7 @@ fn negotiate_integer_policy(
 }
 
 fn checked_rule_record(
-    item: ObligationItem<'_>,
+    item: &ObligationItem<'_>,
     harness: Option<CheckedRuleHarnessIndex>,
 ) -> Option<CheckedRuleRecord> {
     let rule = match item {
@@ -828,10 +1265,7 @@ fn checked_rule_record(
 fn clause_selection<'a>(
     item: &ObligationItem<'a>,
 ) -> Option<(&'a CheckedPackageV2, &'a CheckedNodeId)> {
-    match *item {
-        ObligationItem::V2Clause {
-            package, clause, ..
-        } => Some((package, clause)),
+    match item {
         ObligationItem::BoundCheckedRule {
             rule,
             inputs:
@@ -1023,7 +1457,7 @@ enum ItemIdentity {
         occurrence: CheckedOccurrence,
         path: Vec<usize>,
     },
-    V2Clause {
+    ProofJobClause {
         package: ContractSourceV1,
         occurrence: RequirementOccurrence,
         selected_constraint: Option<(CheckedNodeId, CheckedOccurrence)>,
@@ -1196,12 +1630,12 @@ fn classify<'a>(
     let KaniObligationRequest {
         ceilings, unwind, ..
     } = *request;
-    Ok(match *item {
-        ObligationItem::CheckedRule(rule) => return Ok(refuse_checked_rule(rule)),
+    Ok(match item {
+        ObligationItem::CheckedRule(rule) => return Ok(refuse_checked_rule(*rule)),
         ObligationItem::BoundCheckedRule { rule, inputs } => {
             return dispatch_checked_rule(
-                rule,
-                inputs,
+                *rule,
+                inputs.clone(),
                 request,
                 checked_lookups,
                 route,
@@ -1266,26 +1700,6 @@ fn classify<'a>(
                 outcome,
             }
         }
-        ObligationItem::V2Clause {
-            package,
-            clause,
-            claim,
-            link,
-            dependencies,
-        } => classify_v2_clause(
-            checked_lookup(checked_lookups, package, context, index)?,
-            clause,
-            CheckedClauseInputs {
-                claim,
-                link,
-                dependencies,
-            },
-            route,
-            decider,
-            ClauseGenerator::Existing,
-            context,
-            index,
-        )?,
         ObligationItem::ScalarClaim {
             source,
             package,
@@ -1297,17 +1711,17 @@ fn classify<'a>(
             requirement_occurrence,
         } => {
             let lookup = scalar_lookups
-                .entry((std::ptr::from_ref(source), std::ptr::from_ref(package)))
+                .entry((std::ptr::from_ref(*source), std::ptr::from_ref(*package)))
                 .or_insert_with(|| ContractLookup::new(source, package));
             classify_node(
                 package,
                 lookup,
                 claim_map,
                 node_id,
-                claim_index,
+                *claim_index,
                 result_selection,
                 path_condition,
-                requirement_occurrence,
+                *requirement_occurrence,
             )
         }
         ObligationItem::CollectionClaim {
@@ -1345,10 +1759,10 @@ fn classify<'a>(
                 ceilings,
                 package,
                 clause,
-                link,
+                link: *link,
                 unwind,
             },
-            role,
+            *role,
             obligation,
             checked_lookup(checked_lookups, package, context, index)?,
             context,
@@ -1368,7 +1782,7 @@ fn dispatch_checked_rule<'a>(
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
-    let state = match (rule.kind, inputs) {
+    let state = match (rule.kind, &inputs) {
         (
             CheckedRuleKind::ValueClause,
             CheckedRuleInputs::ValueClause {
@@ -1389,8 +1803,23 @@ fn dispatch_checked_rule<'a>(
         (CheckedRuleKind::Unsupported, _) => {
             return Ok(refuse_checked_rule(rule));
         }
+        (
+            CheckedRuleKind::Condition,
+            CheckedRuleInputs::ProofJobCondition {
+                mismatch: Some(mismatch),
+                ..
+            },
+        ) => return Ok(refuse_proof_entry_projection(rule, mismatch.clone())),
+        (
+            CheckedRuleKind::Invariant,
+            CheckedRuleInputs::Invariant(CheckedInvariantInputs {
+                mismatch: Some(mismatch),
+                ..
+            }),
+        ) => return Ok(refuse_proof_entry_projection(rule, mismatch.clone())),
         (CheckedRuleKind::Invariant, CheckedRuleInputs::Invariant(_))
         | (CheckedRuleKind::Condition, CheckedRuleInputs::Condition(_))
+        | (CheckedRuleKind::Condition, CheckedRuleInputs::ProofJobCondition { .. })
         | (CheckedRuleKind::Frame, CheckedRuleInputs::Frame { .. })
         | (CheckedRuleKind::Record, CheckedRuleInputs::Record(_))
         | (
@@ -1431,6 +1860,41 @@ fn dispatch_checked_rule<'a>(
         ) => return Ok(refuse_checked_rule(rule)),
     };
     Ok(state)
+}
+
+fn refuse_proof_entry_projection(
+    rule: SelectedCheckedRule<'_>,
+    mismatch: super::EntryValueMismatch,
+) -> ItemState {
+    let package = ContractSourceV1 {
+        name: rule.package.name().into(),
+        lock: rule.package.lock().clone(),
+    };
+    ItemState {
+        kind: rule.package.term(&rule.occurrence.node_id).and_then(|term| match term {
+            CheckedTerm::Application { operation, .. } => match operation.state_clause_kind().ok().flatten() {
+                Some(StateClauseKind::Precondition) => Some(ObligationKind::Precondition),
+                Some(StateClauseKind::Postcondition) => Some(ObligationKind::Postcondition),
+                Some(StateClauseKind::Invariant) => Some(ObligationKind::Invariant),
+                _ => None,
+            },
+            _ => None,
+        }),
+        subject: ObligationSubject::CheckedNode {
+            node_id: rule.occurrence.node_id.clone(),
+            source_map: Vec::new(),
+        },
+        identity: Some(ItemIdentity::ProofJobClause {
+            package,
+            occurrence: rule.occurrence.clone(),
+            selected_constraint: None,
+        }),
+        outcome: Outcome::Unsupported(UnsupportedObligation::ProofEntryProjectionMismatch {
+            difference: mismatch.difference,
+            fsl_projection: mismatch.fsl_projection,
+            codegen_projection: mismatch.codegen_projection,
+        }),
+    }
 }
 
 fn checked_rule_source<'a>(
@@ -1512,7 +1976,7 @@ fn classify_checked_value_clause<'a>(
         Err(value::ValueClauseRefusal::Invalid(refusal)) => Outcome::Invalid(refusal),
         Err(value::ValueClauseRefusal::Unsupported(refusal)) => Outcome::Unsupported(refusal),
     };
-    state.identity = Some(ItemIdentity::V2Clause {
+    state.identity = Some(ItemIdentity::ProofJobClause {
         package,
         occurrence: rule.occurrence.clone(),
         selected_constraint: None,
@@ -1531,9 +1995,11 @@ fn lower_checked_rule<'a>(
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let clause = &rule.occurrence.node_id;
-    let operation = match inputs {
+    let operation = match &inputs {
         CheckedRuleInputs::ValueClause { .. } => return Ok(refuse_checked_rule(rule)),
-        CheckedRuleInputs::Condition(_) => "lower checked Kani condition",
+        CheckedRuleInputs::Condition(_) | CheckedRuleInputs::ProofJobCondition { .. } => {
+            "lower checked Kani condition"
+        }
         CheckedRuleInputs::Invariant(_) => "lower checked Kani invariant",
         CheckedRuleInputs::Frame { .. } => "lower checked Kani frame",
         CheckedRuleInputs::Record(_) => "lower checked Kani record",
@@ -1547,7 +2013,7 @@ fn lower_checked_rule<'a>(
         .map_err(KaniObligationError::Stopped)?;
     let mut lower_clause =
         |lookup: &mut CheckedLookup<'a>, inputs: CheckedClauseInputs<'a>, generator| {
-            if &inputs.claim.record.occurrence != rule.occurrence {
+            if inputs.claim.occurrence != rule.occurrence {
                 return Ok(refuse_checked_rule(rule));
             }
             classify_v2_clause(
@@ -1562,6 +2028,15 @@ fn lower_checked_rule<'a>(
         CheckedRuleInputs::Condition(inputs) => {
             lower_clause(lookup, inputs, ClauseGenerator::Condition)
         }
+        CheckedRuleInputs::ProofJobCondition { claim, link, .. } => lower_clause(
+            lookup,
+            CheckedClauseInputs {
+                claim,
+                link,
+                dependencies: None,
+            },
+            ClauseGenerator::Condition,
+        ),
         CheckedRuleInputs::Record(inputs) => lower_clause(lookup, inputs, ClauseGenerator::Record),
         CheckedRuleInputs::CollectionOperation(inputs) => {
             lower_clause(lookup, inputs, ClauseGenerator::Collection)
@@ -1581,13 +2056,23 @@ fn lower_checked_rule<'a>(
             index,
         ),
         CheckedRuleInputs::Frame { obligation, link } => {
-            let origin = link.bound.item.origin();
+            let Some(bound) = link.bound_item() else {
+                let mut state = refuse_checked_rule(rule);
+                state.outcome = Outcome::Unsupported(UnsupportedObligation::RuleFunction {
+                    source: super::rule_function::link_error(
+                        filament_codegen_rule_function::ResolveCode::WrongSelection,
+                        rule.name,
+                    ),
+                });
+                return Ok(state);
+            };
+            let origin = bound.item.origin();
             let node = rule
                 .package
                 .structural_key(clause)
                 .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
             if node.as_ref() != Some(obligation.node())
-                || node.as_ref() != Some(link.bound.item.node())
+                || node.as_ref() != Some(bound.item.node())
                 || origin.role().as_str() != rule.occurrence.role.as_wire()
                 || origin.ordinal() != rule.occurrence.ordinal
             {
@@ -1632,7 +2117,7 @@ fn lower_invariant_checked_rule<'a>(
     let selected_identity = inputs
         .constraint
         .map(|selected| (selected.node.clone(), selected.occurrence.clone()));
-    if inputs.claim.record.occurrence != *rule.occurrence {
+    if inputs.claim.occurrence != rule.occurrence {
         return Ok(refuse_checked_rule(rule));
     }
     let Some(state_clause) = rule.package.term(clause) else {
@@ -1810,7 +2295,7 @@ fn lower_invariant_checked_rule<'a>(
         context,
         index,
     )?;
-    if let Some(ItemIdentity::V2Clause {
+    if let Some(ItemIdentity::ProofJobClause {
         selected_constraint,
         ..
     }) = &mut state.identity
@@ -1964,7 +2449,7 @@ fn refuse_invariant_operation_link(
             node_id: rule.occurrence.node_id.clone(),
             source_map: Vec::new(),
         },
-        identity: Some(ItemIdentity::V2Clause {
+        identity: Some(ItemIdentity::ProofJobClause {
             package,
             occurrence: rule.occurrence.clone(),
             selected_constraint,
@@ -1993,7 +2478,7 @@ fn refuse_invariant_constraint(
             node_id: rule.occurrence.node_id.clone(),
             source_map: Vec::new(),
         },
-        identity: Some(ItemIdentity::V2Clause {
+        identity: Some(ItemIdentity::ProofJobClause {
             package,
             occurrence: rule.occurrence.clone(),
             selected_constraint: selected
@@ -2103,7 +2588,6 @@ fn refuse_checked_rule(rule: SelectedCheckedRule<'_>) -> ItemState {
 
 #[derive(Clone, Copy)]
 enum ClauseGenerator {
-    Existing,
     Condition,
     Record,
     Collection,
@@ -2120,7 +2604,6 @@ fn classify_v2_clause<'a>(
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
-    let native = route == IntegerRoute::Native;
     let package = lookup.package;
     let CheckedClauseInputs {
         claim,
@@ -2186,16 +2669,7 @@ fn classify_v2_clause<'a>(
                         Err(refusal) => collection_domain_refusal(clause, refusal, None),
                     }
                 }
-                ClauseGenerator::Record if claim.record.state_reads.is_empty() => {
-                    Outcome::Unsupported(UnsupportedObligation::V2ClauseClaimMismatch {
-                        node_id: clause.clone(),
-                        field: V2ClauseClaimField::StateReads,
-                        selected: None,
-                    })
-                }
-                ClauseGenerator::Existing
-                | ClauseGenerator::Condition
-                | ClauseGenerator::Record => {
+                ClauseGenerator::Condition | ClauseGenerator::Record => {
                     let lowered =
                         lower_v2_clause(view, clause, kind, claim, route, decider, context, index);
                     let lowered = match lowered {
@@ -2211,22 +2685,6 @@ fn classify_v2_clause<'a>(
                         Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
                         Err(ClauseLoweringError::RequiresBound(unbounded_type)) => {
                             Outcome::RequiresBound(unbounded_type)
-                        }
-                        Err(ClauseLoweringError::Refused(reason))
-                            if matches!(generator, ClauseGenerator::Existing) && !native =>
-                        {
-                            match lower_collection_operation(
-                                lookup.collection(context, index)?,
-                                clause,
-                                claim,
-                            ) {
-                                Ok(lowered) => {
-                                    Outcome::LoweredCollectionOperation(Box::new(lowered))
-                                }
-                                Err(refusal) => {
-                                    collection_domain_refusal(clause, refusal, Some(reason))
-                                }
-                            }
                         }
                         Err(ClauseLoweringError::Refused(reason)) => Outcome::Unsupported(reason),
                         Err(ClauseLoweringError::Stopped(stop)) => {
@@ -2255,18 +2713,45 @@ fn classify_v2_clause<'a>(
         outcome = match selection {
             Err(reason) => Outcome::Unsupported(reason),
             Ok(selection) => {
-                let occurrence_selected = lookup.occurrences(clause).iter().any(|entry| {
-                    entry.node_id == claim.record.occurrence.node_id
-                        && entry.role == claim.record.occurrence.role
-                        && entry.ordinal == claim.record.occurrence.ordinal
-                });
+                let mut occurrence_selected = false;
+                for entry in lookup.occurrences(clause).iter() {
+                    context
+                        .work(index, "verify selected proof-job occurrence", 1)
+                        .map_err(KaniObligationError::Stopped)?;
+                    occurrence_selected |=
+                        entry.node_id == claim.occurrence.node_id
+                            && entry.role == claim.occurrence.role
+                            && entry.ordinal == claim.occurrence.ordinal;
+                }
                 let mismatch = if !occurrence_selected {
                     Some(V2ClauseClaimField::Occurrence)
                 } else {
-                    kind.and_then(|kind| claim.mismatch(kind, &selection))
-                        .or_else(|| {
-                            (kind != Some(claim.record.kind)).then_some(V2ClauseClaimField::Kind)
-                        })
+                    match kind {
+                        None => None,
+                        Some(kind) => match super::entry_values::compare_local_selection(
+                            context,
+                            index,
+                            claim.entries,
+                            kind,
+                            &selection,
+                        ) {
+                            Ok(mismatch) => mismatch,
+                            Err(super::entry_values::EntryValueCheckError::Stopped(stop)) => {
+                                return Err(KaniObligationError::Stopped(stop));
+                            }
+                            Err(super::entry_values::EntryValueCheckError::Difference(mismatch)) => {
+                                Some(match mismatch.difference {
+                                    super::EntryValueDifference::ParameterPosition
+                                    | super::EntryValueDifference::Domain
+                                    | super::EntryValueDifference::Read
+                                    | super::EntryValueDifference::Draw => {
+                                        V2ClauseClaimField::Parameters
+                                    }
+                                    _ => V2ClauseClaimField::StateReads,
+                                })
+                            }
+                        },
+                    }
                 };
                 match mismatch {
                     None => outcome,
@@ -2320,12 +2805,12 @@ fn classify_v2_clause<'a>(
             node_id: clause.clone(),
             source_map: lookup.occurrences(clause),
         },
-        identity: Some(ItemIdentity::V2Clause {
+        identity: Some(ItemIdentity::ProofJobClause {
             package: ContractSourceV1 {
                 name: package.name().into(),
                 lock: package.lock().clone(),
             },
-            occurrence: claim.record.occurrence.clone(),
+            occurrence: claim.occurrence.clone(),
             selected_constraint: None,
         }),
         outcome,

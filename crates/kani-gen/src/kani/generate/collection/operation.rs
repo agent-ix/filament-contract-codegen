@@ -160,7 +160,7 @@ pub(super) fn lower(
     graph: &CollectionGraph<'_>,
     clause: &CheckedNodeId,
     selected: Option<&CollectionFieldDomain>,
-    claim: &crate::kani::identity::V2ClauseObligationClaim,
+    claim: &crate::kani::identity::V2ClauseObligationClaim<'_>,
 ) -> Result<LoweredOperation, CollectionDomainRefusal> {
     let failure = || refused(CollectionUnsupportedReason::UnsupportedClaimShape);
     if selected.is_some_and(|field| {

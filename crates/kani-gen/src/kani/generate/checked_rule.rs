@@ -1,20 +1,71 @@
 //! Checked rule-family selection at the Kani generation boundary.
 
-use filament_contract_model::{CheckedNodeId, CheckedPackageV2, ContractSourceV1};
-use fsl_package::ObligationIdentity;
+use std::sync::Arc;
+
+use filament_contract_model::{
+    CheckedNodeId, CheckedPackageV2, CheckedTraversalBudgetError, ContractSourceV1,
+};
+use fsl_package::{ObligationIdentity, ProofInputError, ProofJob};
 use serde::Serialize;
 
 use crate::{
     core::requirement::RequirementOccurrence,
     kani::{
         census::ProofDependencyRequest,
-        generate::{outcome::ObligationItem, rule_function::RuleFunctionLink},
+        generate::{
+            context::GenerationContext,
+            outcome::{KaniObligationError, KaniObligationOutcome, ObligationItem},
+            rule_function::RuleFunctionLink,
+        },
+        abi::KaniUnwind,
         identity::{
             KaniCollectionObligationHarness, KaniGraphObligationHarness,
-            KaniV2ClauseObligationHarness, StateFrameHarness, V2ClauseObligationClaim,
+            KaniV2ClauseObligationHarness, ProofCeilings, StateFrameHarness,
+            V2ClauseObligationClaim,
         },
     },
 };
+
+/// Failure while selecting or preparing one FSL-owned checked rule.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckedRuleGenerationError {
+    /// FSL could not prepare or identify the selected proof inputs.
+    #[error("FSL proof input preparation failed: {0}")]
+    Input(#[from] ProofInputError),
+    /// The original Codegen work allowance or cancellation stopped preparation.
+    #[error("checked rule preparation stopped: {0}")]
+    Stopped(#[from] CheckedTraversalBudgetError),
+    /// Negotiation refused the complete request before item accounting.
+    #[error("checked rule negotiation failed: {error:?}")]
+    Negotiation { error: KaniObligationError },
+    /// An operation postcondition requires both an admitted binding and its captured owner.
+    #[error("postcondition {occurrence:?} requires a bound user implementation")]
+    MissingUserBinding { occurrence: RequirementOccurrence },
+    /// The operation's bound item is not the ordinary clause binding this first slice supports.
+    #[error("operation clause {occurrence:?} has an unsupported bound-item form")]
+    UnsupportedBindingForm { occurrence: RequirementOccurrence },
+}
+
+impl From<KaniObligationError> for CheckedRuleGenerationError {
+    fn from(error: KaniObligationError) -> Self {
+        Self::Negotiation { error }
+    }
+}
+
+/// Generate the one checked rule selected by FSL's borrowed proof job.
+///
+/// The claim is borrowed from the producer-issued job; no caller-created record is accepted.
+/// Pre/postconditions are the initial supported clause forms.
+/// Other rule families retain a named checked-rule refusal through ordinary negotiation.
+pub fn generate_checked_rule(
+    context: &mut GenerationContext<'_>,
+    job: &ProofJob<'_>,
+    user: Option<&Arc<filament_codegen_user_source::UserSourceSnapshot>>,
+    ceilings: ProofCeilings,
+    unwind: KaniUnwind,
+) -> Result<KaniObligationOutcome, CheckedRuleGenerationError> {
+    super::negotiate::generate_checked_rule(context, job, user, ceilings, unwind)
+}
 
 /// The checked rule family selected by the driver from the admitted occurrence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -62,7 +113,7 @@ impl<'a> SelectedCheckedRule<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct CheckedClauseInputs<'a> {
     /// The producer's full obligation identity and selected clause record.
-    pub claim: &'a V2ClauseObligationClaim,
+    pub claim: &'a V2ClauseObligationClaim<'a>,
     /// The FSL-resolved Rust implementation when the proof calls an operation.
     pub link: Option<RuleFunctionLink<'a>>,
     /// Optional proof-dependency census for this obligation.
@@ -79,16 +130,18 @@ pub struct CheckedInvariantOperationLink<'a> {
 }
 
 /// The invariant clause and its complete ordered set of bound operation links.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct CheckedInvariantInputs<'a> {
     /// The producer-issued invariant identity and selected clause record.
-    pub claim: &'a V2ClauseObligationClaim,
+    pub claim: &'a V2ClauseObligationClaim<'a>,
     /// One link for every bound operation, in checked model operation order.
     pub operations: &'a [CheckedInvariantOperationLink<'a>],
     /// Optional exact state-constraint clause selected for the preservation proof.
     pub constraint: Option<CheckedStateConstraint<'a>>,
     /// Declared proof dependencies for the invariant item.
     pub dependencies: Option<&'a [ProofDependencyRequest<'a>]>,
+    /// Independent FSL/Codegen entry comparison, retained as a typed item refusal on mismatch.
+    pub mismatch: Option<super::EntryValueMismatch>,
 }
 
 /// The exact checked occurrence of a state constraint selected for invariant preservation.
@@ -101,10 +154,20 @@ pub struct CheckedStateConstraint<'a> {
 }
 
 /// The bindable inputs for each supported checked-rule family.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum CheckedRuleInputs<'a> {
     /// A state or operation-contract clause.
     Condition(CheckedClauseInputs<'a>),
+    /// One clause selected from FSL's checked proof job, with an internal compatibility claim.
+    ProofJobCondition {
+        /// Borrowed view of the producer identity, selected occurrence and typed entries.
+        claim: &'a V2ClauseObligationClaim<'a>,
+        /// The FSL-resolved Rust implementation when the postcondition invokes user code.
+        link: Option<RuleFunctionLink<'a>>,
+        /// Independent FSL/Codegen entry comparison, retained as the selected rule's refusal
+        /// when the projections differ.
+        mismatch: Option<super::EntryValueMismatch>,
+    },
     /// A context invariant and all of its bound operation implementations.
     Invariant(CheckedInvariantInputs<'a>),
     /// The declared source callable and producer identity of a Boolean value clause.

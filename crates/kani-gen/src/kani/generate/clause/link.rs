@@ -80,7 +80,7 @@ impl LoweredV2Clause {
     pub(in crate::kani::generate) fn bind_link_with_budget(
         &mut self,
         package: &CheckedPackageV2,
-        claim: &V2ClauseObligationClaim,
+        claim: &V2ClauseObligationClaim<'_>,
         link: Option<RuleFunctionLink<'_>>,
         budget: &mut NativeJoinBudget,
         cancel: &Cancel,
@@ -97,7 +97,7 @@ impl LoweredV2Clause {
         })?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, &signature.operation))?;
         self.linked = Some(LinkedClause::bind(package, signature, budget, |facts| {
-            link.resolve_for_occurrence(package, &claim.record.occurrence, facts)
+            link.resolve_for_occurrence(package, claim.occurrence, facts)
                 .map(|function| ResolvedPreservationFunction {
                     function,
                     error_type: None,

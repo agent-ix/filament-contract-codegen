@@ -263,7 +263,7 @@ pub(super) fn lower(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,
     kind: ObligationKind,
-    claim: &V2ClauseObligationClaim,
+    claim: &V2ClauseObligationClaim<'_>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
     generation: &mut super::context::GenerationContext<'_>,
@@ -291,7 +291,7 @@ fn lower_with_census<'a>(
     view: &ClauseGraphView<'a>,
     clause: &CheckedNodeId,
     kind: ObligationKind,
-    claim: &V2ClauseObligationClaim,
+    claim: &V2ClauseObligationClaim<'_>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
     mut census: impl FnMut(
@@ -612,7 +612,7 @@ fn lower_with_census<'a>(
         lock: package.lock().clone(),
     };
     let node_key = node_label(clause).to_string();
-    let occurrence = &claim.record.occurrence;
+    let occurrence = claim.occurrence;
     let preimage = crate::core::canonical::preimage_value(&(
         &package_identity,
         &node_key,

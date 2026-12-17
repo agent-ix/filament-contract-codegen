@@ -27,7 +27,7 @@ use crate::{
     kani::identity::{
         KaniCollectionObligationHarness, KaniScalarObligationHarness,
         KaniV2ClauseObligationHarness, ObligationKind, StateFrameHarness, V2ClauseClaimField,
-        V2ClauseObligationClaim, V2ClauseSelection,
+        V2ClauseSelection,
     },
     oracle::claim::{ClaimMap, UpstreamBlocker},
     oracle::scalar::{ClaimDerivationRefusal, ExactScalarClaim, ExactScalarRefusal},
@@ -130,7 +130,7 @@ impl StateFrameRole {
 }
 
 /// One item to negotiate.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum ObligationItem<'a> {
     /// A checked selection without bound inputs for a generator.
     CheckedRule(SelectedCheckedRule<'a>),
@@ -145,20 +145,6 @@ pub enum ObligationItem<'a> {
     ConstrainedMethod {
         /// Exact admitted selections, complete state/census and implementation bindings.
         request: &'a constrained::ConstrainedMethodRequest<'a>,
-    },
-    /// One admitted V2 state clause, selected by its checked node identity.
-    V2Clause {
-        /// The admitted package.
-        package: &'a CheckedPackageV2,
-        /// The selected state clause.
-        clause: &'a CheckedNodeId,
-        /// FSL's producer-issued identity and the separately selected obligation record
-        /// (FR-015-AC-48).
-        claim: &'a V2ClauseObligationClaim,
-        /// Link required when the clause harness calls its operation.
-        link: Option<RuleFunctionLink<'a>>,
-        /// Optional caller-declared proof-dependency census for this clause.
-        dependencies: Option<&'a [crate::kani::census::ProofDependencyRequest<'a>]>,
     },
     /// One role of one `postcondition` `state_clause` of an admitted package. The inputs are
     /// those of [`StateFrameRequest`](crate::kani::generate::frame::StateFrameRequest), and the
@@ -449,6 +435,15 @@ pub fn serialize_traversal_budget<S: Serializer>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum UnsupportedObligation {
+    /// FSL's typed proof-entry projection differs from Codegen's independent checked read.
+    ProofEntryProjectionMismatch {
+        /// The selected projection dimension.
+        difference: super::EntryValueDifference,
+        /// FSL's original typed projection.
+        fsl_projection: String,
+        /// Codegen's original independently read projection.
+        codegen_projection: String,
+    },
     /// The selected rule family has no generator for this request.
     CheckedRule {
         /// The checked rule family.
