@@ -28,8 +28,9 @@ pub(super) fn lower<'a>(
     let condition =
         crate::core::ir::clause::read_clause_with_enums(clause, view, &signature.enum_shapes())
             .ok_or_else(refusal)?;
+    let mut helpers = FunctionHelpers::default();
     let (state_postcondition, expectation, arithmetic) =
-        read_state_postcondition(view, clause, &condition, &signature)?;
+        read_state_postcondition(view, clause, &condition, &signature, &mut helpers)?;
     let inputs = condition
         .inputs
         .iter()
@@ -97,6 +98,7 @@ pub(super) fn lower<'a>(
         },
         native_integer: true,
         native_expectation: Some(expectation),
+        function_helpers: helpers.rendered_source(),
         arithmetic,
         symbolic_name: None,
         result_postcondition: Some(signature),

@@ -31,8 +31,8 @@ mod invariant_replay;
 use invariant_replay::RetainedPreservationFailure;
 pub use invariant_replay::{
     prepare_kani_invariant_playback, prepare_kani_invariant_playback_with_typed_values,
-    KaniInvariantReplayError, KaniPreservationFailure, KaniPreservationInputValue, KaniPreservationNamedInput,
-    PreparedInvariantPlayback,
+    KaniInvariantReplayError, KaniPreservationFailure, KaniPreservationInputValue,
+    KaniPreservationNamedInput, PreparedInvariantPlayback,
 };
 
 /// Inputs to a proof of a user library using an already generated harness.

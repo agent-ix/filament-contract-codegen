@@ -194,10 +194,15 @@ fn lower(
     };
     let enum_shapes = signature.enum_shapes();
     let enum_reads = state_reads(
-        signature.enum_fields.iter().map(|((declaration, name), domain)| {
-            ((name.clone(), declaration.clone()), domain.rank_bounds())
-        }).collect(),
-    ).ok_or_else(|| refuse(entry.operation))?;
+        signature
+            .enum_fields
+            .iter()
+            .map(|((declaration, name), domain)| {
+                ((name.clone(), declaration.clone()), domain.rank_bounds())
+            })
+            .collect(),
+    )
+    .ok_or_else(|| refuse(entry.operation))?;
     let linked = {
         let mut budget = context.traversal();
         super::link::LinkedClause::bind(package, &signature, &mut budget, |facts, enums| {
@@ -214,7 +219,8 @@ fn lower(
     let mut body = Vec::new();
     let mut arguments = Vec::new();
     let fields = linked.draw_fields(&mut body, &enum_reads);
-    let mut playback_inputs = linked.preservation_input_fields_for(InvariantPreservationObject::Receiver, typed_operation);
+    let mut playback_inputs = linked
+        .preservation_input_fields_for(InvariantPreservationObject::Receiver, typed_operation);
     // A pointwise constraint must hold for the receiver and for any other object of its type.
     // Draw one arbitrary peer only when the admitted population census proves one may exist.
     let other_object = clauses
@@ -234,8 +240,10 @@ fn lower(
     let other_fields = if other_object {
         let other_fields =
             linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field");
-        playback_inputs
-            .extend(linked.preservation_input_fields_for(InvariantPreservationObject::Other, typed_operation));
+        playback_inputs.extend(
+            linked
+                .preservation_input_fields_for(InvariantPreservationObject::Other, typed_operation),
+        );
         Some(other_fields)
     } else {
         None
@@ -291,7 +299,10 @@ fn lower(
             MachineScalar::Aggregate { .. } | MachineScalar::Option { .. } => None,
         }
     };
-    let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str, side: InvariantSide| {
+    let predicate = |node: &CheckedNodeId,
+                     allow_parameters: bool,
+                     object: &str,
+                     side: InvariantSide| {
         let condition = crate::core::ir::clause::read_clause_with_enums(node, view, &enum_shapes)
             .ok_or_else(|| refuse(node))?;
         let mut slots = Vec::new();
@@ -316,9 +327,15 @@ fn lower(
                             InvariantSide::Pre => read.pre.clone(),
                             InvariantSide::Post => read.post.clone(),
                         }),
-                        (Some(_), _) => other_fields.as_ref().and_then(|fields| fields.iter()
-                            .find(|field| &field.declaring_node_id == owner && field.field_name == input.name)
-                            .map(|field| field.identifier.clone())),
+                        (Some(_), _) => other_fields.as_ref().and_then(|fields| {
+                            fields
+                                .iter()
+                                .find(|field| {
+                                    &field.declaring_node_id == owner
+                                        && field.field_name == input.name
+                                })
+                                .map(|field| field.identifier.clone())
+                        }),
                         (None, _) => linked.field_access(object, owner, &input.name, input.boolean),
                     };
                     (value, signature.enum_field(owner, &input.name))
@@ -375,7 +392,8 @@ fn lower(
     for node in clauses.invariants.iter().copied().chain(missing_selected) {
         body.push(Statement::Assume {
             condition: expression({
-                let (completed, expectation) = predicate(node, false, "linked_state", InvariantSide::Pre)?;
+                let (completed, expectation) =
+                    predicate(node, false, "linked_state", InvariantSide::Pre)?;
                 format!("({completed}) && ({expectation})")
             })?,
         });
@@ -392,7 +410,8 @@ fn lower(
     for node in &clauses.preconditions {
         body.push(Statement::Assume {
             condition: expression({
-                let (completed, expectation) = predicate(node, true, "linked_state", InvariantSide::Pre)?;
+                let (completed, expectation) =
+                    predicate(node, true, "linked_state", InvariantSide::Pre)?;
                 format!("({completed}) && ({expectation})")
             })?,
         });
@@ -458,7 +477,8 @@ fn lower(
     let assertion = format!("{V2_INVARIANT_ASSERTION_MESSAGE} for operation {operation_label}");
     body.push(Statement::Assert {
         condition: expression(format!("!check_preservation || ({})", {
-            let (completed, expectation) = predicate(&lowered.node_id, false, "linked_state", InvariantSide::Post)?;
+            let (completed, expectation) =
+                predicate(&lowered.node_id, false, "linked_state", InvariantSide::Post)?;
             format!("({completed}) && ({expectation})")
         }))?,
         message: assertion.clone(),

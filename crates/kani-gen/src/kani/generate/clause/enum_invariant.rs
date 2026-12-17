@@ -76,6 +76,7 @@ pub(super) fn lower(
         },
         native_integer: true,
         native_expectation: None,
+        function_helpers: String::new(),
         arithmetic: Vec::new(),
         symbolic_name: None,
         result_postcondition: None,

@@ -9779,6 +9779,7 @@ abstraction Bindings using links {{
                 occurrence: &self.claim.record.occurrence,
                 name: "NonNegative",
                 kind: CheckedRuleKind::Invariant,
+                typed_values: &[],
             };
             let items = constraints
                 .iter()

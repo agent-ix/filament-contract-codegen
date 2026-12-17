@@ -1252,7 +1252,10 @@ fn substitute_function_parameters(
                 .map(|argument| substitute_function_parameters(argument, substitutions))
                 .collect(),
         },
-        ClauseTerm::Boolean(_) | ClauseTerm::Integer(_) | ClauseTerm::Input(_) => term.clone(),
+        ClauseTerm::Boolean(_)
+        | ClauseTerm::Integer(_)
+        | ClauseTerm::Input(_)
+        | ClauseTerm::Enum { .. } => term.clone(),
         ClauseTerm::Binder { .. } | ClauseTerm::OptionValue { .. } | ClauseTerm::Case { .. } => {
             term.clone()
         }

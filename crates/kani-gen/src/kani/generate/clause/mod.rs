@@ -678,7 +678,7 @@ fn lower_with_census<'a>(
                         Some(clause),
                         &mut function_helpers,
                     )
-                        .and_then(NativeTerm::boolean)
+                    .and_then(NativeTerm::boolean)
                 }
                 (MachineScalar::Integer { .. }, Some(term)) => native_term_with_view_and_helpers(
                     term,
@@ -4163,6 +4163,7 @@ mod machine_integer_exact_agreement_tests {
             &clause,
             ObligationKind::Precondition,
             &claim,
+            &[],
             IntegerRoute::Native,
             &crate::kani::tractability::TractabilityTable::empty(),
             crate::generation_context::generation_context!(),
@@ -4684,6 +4685,7 @@ mod postcondition_signature_tests {
                 &clause,
                 ObligationKind::Postcondition,
                 &claim,
+                &[],
                 IntegerRoute::General,
                 &crate::kani::tractability::TractabilityTable::empty(),
                 generation,

@@ -580,8 +580,10 @@ impl HarnessSpec {
         unwind: u32,
         solver: KaniSolver,
     ) -> Result<Self, HarnessSpecError> {
-        Ok(Self::new_without_oracle(label, path, proof, body, covers, unwind, solver)?
-            .with_harness_helpers(super::enum_value::enum_comparison_helper()))
+        Ok(
+            Self::new_without_oracle(label, path, proof, body, covers, unwind, solver)?
+                .with_harness_helpers(super::enum_value::enum_comparison_helper()),
+        )
     }
 
     fn new_with_call_count(
