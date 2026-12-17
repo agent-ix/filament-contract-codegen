@@ -13,7 +13,7 @@ use filament_contract_model::{
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
-use fsl_package::ObligationIdentity;
+use fsl_package::{EntryValues, ObligationIdentity};
 
 use crate::{
     core::artifact::Artifact,
@@ -621,76 +621,42 @@ pub struct V2ClauseSelection {
     pub state_reads: Vec<V2ClauseRead>,
 }
 
-impl V2ClauseSelection {
-    fn sorted(mut self) -> Self {
-        self.parameters.sort();
-        self.state_reads.sort();
-        self
+/// Borrowed FSL proof-job claim consumed by the V2 clause lowerer (FR-015-AC-48).
+///
+/// The producer's identity and typed EntryValues stay owned by FSL. Codegen borrows them while
+/// independently deriving the local [`V2ClauseSelection`]; it does not make a second record.
+#[derive(Clone, Copy)]
+pub struct V2ClauseObligationClaim<'a> {
+    /// The producer-issued identity, borrowed unchanged from FSL.
+    pub obligation: &'a ObligationIdentity,
+    /// The selected checked occurrence resolved from this proof job's claim key.
+    pub occurrence: &'a RequirementOccurrence,
+    /// The typed EntryValues group, borrowed from the original FSL proof job.
+    pub entries: &'a EntryValues,
+}
+
+impl std::fmt::Debug for V2ClauseObligationClaim<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("V2ClauseObligationClaim")
+            .field("obligation", self.obligation)
+            .field("occurrence", self.occurrence)
+            .field("entry_values", &self.entries.values().len())
+            .field("preservation_groups", &self.entries.preservation().len())
+            .finish()
     }
 }
 
-/// The source-side record of one V2 clause claim, compared field by field against the
-/// independently selected clause before any harness is generated (FR-015-AC-48). None of these
-/// members is part of FSL's structural [`ObligationIdentity`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct V2ClauseObligationRecord {
-    /// The clause's source occurrence: node id, occurrence role and ordinal. The source span is
-    /// not compared.
-    pub occurrence: RequirementOccurrence,
-    /// The contract role of the clause.
-    pub kind: ObligationKind,
-    /// Operation parameters and declared domains.
-    pub parameters: Vec<V2ClauseParameter>,
-    /// State-field reads. A whole-object collection clause names every object field it draws.
-    pub state_reads: Vec<V2ClauseRead>,
-}
-
-/// One V2 state-clause claim: FSL's producer-issued structural identity, carried unchanged,
-/// and the separate obligation record it is cross-checked against (FR-015-AC-48).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct V2ClauseObligationClaim {
-    /// The producer-issued identity. CG forms no preimage, hash or replacement ordinal.
-    pub obligation: ObligationIdentity,
-    /// The record compared with the selected clause.
-    pub record: V2ClauseObligationRecord,
-}
-
-/// The record member of a [`V2ClauseObligationClaim`] that disagrees with the selected clause.
+/// The local projection member that disagrees with the borrowed FSL EntryValues (FR-015-AC-48).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V2ClauseClaimField {
     /// The source occurrence.
     Occurrence,
-    /// The obligation kind.
-    Kind,
-    /// A parameter name or declared domain.
+    /// A parameter declaration, name, position or domain.
     Parameters,
-    /// A state-field read declaring node, field name or domain.
+    /// A state-field owner, name, member path or domain.
     StateReads,
-}
-
-impl V2ClauseObligationClaim {
-    /// The first record member that differs from the selected clause's `selection`.
-    pub fn mismatch(
-        &self,
-        kind: ObligationKind,
-        selection: &V2ClauseSelection,
-    ) -> Option<V2ClauseClaimField> {
-        let record = &self.record;
-        if record.kind != kind {
-            return Some(V2ClauseClaimField::Kind);
-        }
-        let claimed = V2ClauseSelection {
-            parameters: record.parameters.clone(),
-            state_reads: record.state_reads.clone(),
-        }
-        .sorted();
-        let selected = selection.clone().sorted();
-        if claimed.parameters != selected.parameters {
-            return Some(V2ClauseClaimField::Parameters);
-        }
-        (claimed.state_reads != selected.state_reads).then_some(V2ClauseClaimField::StateReads)
-    }
 }
 
 /// Generated V2 clause harness, sealed against caller edits before execution.

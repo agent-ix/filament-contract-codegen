@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 filament-codegen-core.workspace = true
+filament-contract-model.workspace = true
 filament-exact.workspace = true
 fsl-package.workspace = true
 fsl-semantics.workspace = true

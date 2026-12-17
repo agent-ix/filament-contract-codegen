@@ -329,7 +329,8 @@ pub(super) fn lower_with_budget(
         let link_refused = |source| R::RuleFunction { source };
         let directory = binding
             .link
-            .user_crate
+            .user_crate()
+            .ok_or_else(|| link_refused(link_error(ResolveCode::WrongSelection, operation.name())))?
             .canonicalize()
             .map_err(|_| link_refused(link_error(ResolveCode::SourceRead, operation.name())))?;
         match &user_crate {

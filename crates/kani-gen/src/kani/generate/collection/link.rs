@@ -35,7 +35,7 @@ impl LoweredCollectionClaim {
     pub(in crate::kani::generate) fn bind_link(
         &mut self,
         package: &CheckedPackageV2,
-        claim: &V2ClauseObligationClaim,
+        claim: &V2ClauseObligationClaim<'_>,
         link: Option<RuleFunctionLink<'_>>,
         budget: &mut NativeJoinBudget,
         cancel: &Cancel,
@@ -114,7 +114,7 @@ impl LoweredCollectionClaim {
         };
         let wrap = |source| UnsupportedObligation::RuleFunction { source };
         let resolved = link
-            .resolve_for_occurrence(package, &claim.record.occurrence, &facts)
+            .resolve_for_occurrence(package, claim.occurrence, &facts)
             .map_err(wrap)?;
         check_declaring_object(package, checked_operation.declaring_node_id(), &resolved)
             .map_err(wrap)?;

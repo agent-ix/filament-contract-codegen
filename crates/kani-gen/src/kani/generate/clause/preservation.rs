@@ -508,7 +508,7 @@ fn lower(
                 anchor: fsl_foundation::node_wire::WireNodeId(
                     entry
                         .link
-                        .operation_anchor()
+                        .operation_anchor(package)
                         .ok_or_else(|| refuse(entry.operation))?,
                 ),
                 assertion,

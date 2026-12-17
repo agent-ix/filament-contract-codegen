@@ -6,6 +6,9 @@ mod agreement;
 pub mod census_validation;
 pub mod checked_rule;
 pub mod context;
+// Compare the selected checked clause against FSL's typed entry projection.
+mod entry_values;
+pub use entry_values::{EntryValueDifference, EntryValueMismatch};
 // Admitted V2 clause lowering.
 pub mod clause;
 // Bounded collection claims over admitted V2 model fields.
