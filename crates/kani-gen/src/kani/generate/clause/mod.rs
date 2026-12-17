@@ -241,6 +241,7 @@ struct StatePostcondition {
     parameters: Vec<StateParameter>,
     requires: Vec<StateRequire>,
     compare_boolean_result: bool,
+    function_helpers: String,
 }
 
 struct StateRead {
@@ -648,7 +649,10 @@ fn lower_with_census<'a>(
         oracle,
         native_integer: false,
         native_expectation,
-        function_helpers: String::new(),
+        function_helpers: state_postcondition
+            .as_ref()
+            .map(|state| state.function_helpers.clone())
+            .unwrap_or_default(),
         arithmetic,
         symbolic_name,
         result_postcondition,
@@ -956,12 +960,16 @@ fn read_state_postcondition(
     }
     let mut arithmetic = Vec::new();
     let mut overflow = None;
-    let expectation = native_term(
+    let mut helpers = FunctionHelpers::default();
+    let expectation = native_term_with_view_and_helpers(
         independent_result.unwrap_or(&condition.term),
         &bindings,
         &[],
         &mut arithmetic,
         &mut overflow,
+        Some(view),
+        Some(clause),
+        &mut helpers,
     )
     .and_then(NativeTerm::boolean)
     .ok_or_else(|| {
@@ -1101,6 +1109,7 @@ fn read_state_postcondition(
             parameters,
             requires,
             compare_boolean_result: independent_result.is_some(),
+            function_helpers: helpers.source.into_values().collect::<Vec<_>>().join("\n"),
         },
         expectation,
         arithmetic,
@@ -3162,6 +3171,7 @@ fn render_state_postcondition(
             request.unwind,
             KaniSolver::Cadical,
         )?
+        .with_harness_helpers(lowered.function_helpers.clone())
     } else {
         HarnessSpec::new_without_oracle(
             format!(

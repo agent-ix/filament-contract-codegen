@@ -244,6 +244,28 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
     assert!(!source.contains("mod requires_0 {"));
 }
 
+#[test]
+fn a_state_postcondition_keeps_helpers_for_a_same_package_predicate_call() {
+    const UNDER_ONE_PREDICATE: &str =
+        "predicate UnderOne using v (x: Int[0, 100]): Boolean { x < 1 }\n";
+    let twin = Twin::with_withdraw_profile(
+        (0, 1000),
+        "amount >= 0",
+        "self.balance >= pre(self.balance) and UnderOne(amount)",
+        INVARIANT,
+    )
+    .with_model_profile_declaration(UNDER_ONE_PREDICATE);
+    let harness = postcondition_harness(&twin);
+    let source = &harness.rust.contents;
+
+    assert_eq!(harness.identity.requires.len(), 1);
+    assert!(source.contains("fn __fsl_function_UnderOne_"), "{source}");
+    assert!(
+        source.contains("__fsl_function_UnderOne_0"),
+        "the postcondition invokes its checked helper: {source}"
+    );
+}
+
 #[trace("FR-038-AC-4", "TC-025")]
 #[test]
 fn an_intermediate_that_may_overflow_i128_is_typed_before_harness_emission() {
