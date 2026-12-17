@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use filament_contract_codegen::proof_coverage::{
-    CoverageKind, ProofTool, ToolCondition, FSL_PROOF_COVERAGE,
+    CoverageKind, FSL_PROOF_COVERAGE, ProofTool, ToolCondition,
 };
 use filament_verification_contracts::operation_catalog::CHECKED_OPERATION_CATALOG_V1;
 use serde_json::Value;
@@ -41,12 +41,16 @@ fn proof_coverage_inventory_matches_the_pinned_operation_catalog() {
         inventory_operations, catalog_operations,
         "the proof inventory must enumerate every operation in the pinned catalog exactly once"
     );
-    assert!(FSL_PROOF_COVERAGE
-        .iter()
-        .any(|row| row.kind == CoverageKind::ClauseKind));
-    assert!(FSL_PROOF_COVERAGE
-        .iter()
-        .any(|row| row.kind == CoverageKind::ValueType));
+    assert!(
+        FSL_PROOF_COVERAGE
+            .iter()
+            .any(|row| row.kind == CoverageKind::ClauseKind)
+    );
+    assert!(
+        FSL_PROOF_COVERAGE
+            .iter()
+            .any(|row| row.kind == CoverageKind::ValueType)
+    );
 }
 
 #[test]
