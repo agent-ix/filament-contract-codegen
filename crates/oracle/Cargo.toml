@@ -12,6 +12,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+fsl-replay.workspace = true
 fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "0f0e3e38815069fa83a42a96320d7ee5b8c02c4e" }
 fsl-replay-engine = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "0f0e3e38815069fa83a42a96320d7ee5b8c02c4e" }
 fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "0f0e3e38815069fa83a42a96320d7ee5b8c02c4e" }
@@ -37,6 +38,5 @@ filament-codegen-core = { path = "../core" }
 [dev-dependencies]
 filament-verification-contracts.workspace = true
 fsl-cst.workspace = true
-fsl-replay.workspace = true
 filament-codegen-core = { workspace = true, features = ["test-support"] }
 filament-contract-model = { workspace = true, features = ["test-support"] }

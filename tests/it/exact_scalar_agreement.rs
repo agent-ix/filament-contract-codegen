@@ -25,7 +25,7 @@ use std::{
 /// resolution before the locked native test.
 pub(super) fn agreement_dev_dependencies() -> String {
     format!(
-        "fsl-model-intake = {{ {} }}\nfsl-replay = {{ version = \"=0.3.0\", {} }}\nserde_json = \"=1.0.151\"\nsha2 = \"=0.10.9\"\nix-trace-rs = {{ version = \"0.1.2\", {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n",
+        "fsl-model-intake = {{ {} }}\nfsl-replay = {{ version = \"0.3.0\", {} }}\nserde_json = \"=1.0.151\"\nsha2 = \"=0.10.9\"\nix-trace-rs = {{ version = \"0.1.2\", {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n",
         filament_codegen_core::core::profile::FSL_MODEL_INTAKE_DEPENDENCY_SOURCE,
         filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE,
         filament_contract_codegen::TRACE_DEPENDENCY_SOURCE,
@@ -261,7 +261,15 @@ fn run_agreement_cases_with_expectation<'a>(
     )
     .expect("write to String");
     fs::write(&manifest_path, manifest).expect("extend generated manifest");
-    super::scratch_crate::resolve_seeded_lock(&root);
+    let metadata = super::scratch_crate::resolve_seeded_lock(&root);
+    assert!(
+        metadata["packages"]
+            .as_array()
+            .expect("Cargo metadata packages")
+            .iter()
+            .all(|package| package["name"] != "filament-contract-codegen"),
+        "generated oracle metadata must not resolve the Codegen package"
+    );
 
     // Cargo locks compilation, but releases its lock before executing the test. Keep
     // the complete command serialized so a sibling cannot replace its executable.
