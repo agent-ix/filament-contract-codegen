@@ -427,12 +427,19 @@ fn prepare_collection(
     let maximum_length = collection_i64(i128::from(field.maximum_length), &field.quantifier)?;
     let array_len = collection_array_length(field.maximum_length, &field.quantifier)?;
     let required_unwind = field.maximum_length.checked_add(1);
-    if required_unwind.is_none_or(|required| u64::from(request.unwind) < required) {
+    if required_unwind.is_none()
+        || required_unwind.is_some_and(|required| {
+            request
+                .unwind
+                .explicit_bound()
+                .is_some_and(|bound| u64::from(bound) < required)
+        })
+    {
         return Err(UnsupportedObligation::CollectionClaimNotRendered {
             node_id: field.quantifier.clone(),
             reason: crate::kani::generate::outcome::CollectionUnsupportedReason::UnwindBelowCollectionBound {
                 required: required_unwind.unwrap_or(u64::MAX),
-                supplied: request.unwind,
+                supplied: request.unwind.explicit_bound().unwrap_or(0),
             },
         });
     }
@@ -1595,13 +1602,13 @@ pub mod tests {
             minimum: 0,
             maximum: 1,
         };
-        let request = |unwind, memory_bytes| KaniObligationRequest {
+        let request = |unwind: u32, memory_bytes| KaniObligationRequest {
             ceilings: crate::kani::identity::ProofCeilings {
                 memory_bytes: std::num::NonZeroU64::new(memory_bytes).unwrap(),
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            unwind,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
         };
         assert!(matches!(
             render_collection(&request(2, 1 << 20), &claim),
@@ -1841,7 +1848,7 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            unwind,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
         };
         render_collection(&request, claim)
             .expect("the base collection renders")
@@ -1995,7 +2002,7 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            unwind: 8,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
         assert!(matches!(
             render_collection(&request, &claim),
@@ -2017,7 +2024,7 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            unwind: 8,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
         let harness =
             render_collection(&request, &base_claim()).expect("the base collection renders");

@@ -969,7 +969,7 @@ fn identity_fixture(kind: ObligationKind, clause: &str, line: u32) -> KaniObliga
         arguments: vec![argument("amount_current"), argument("balance_pre")],
         results: Vec::new(),
         solver: KaniSolver::Cadical,
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         options: Vec::new(),
         witness_options: Vec::new(),
     }

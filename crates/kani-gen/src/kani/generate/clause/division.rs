@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::kani::generate::agreement;
+use ix_trace_rs::implements;
 
+#[implements("FR-015-AC-182")]
 pub(super) fn native_term(
     term: &ClauseTerm,
     bindings: &[NativeBinding<'_>],
@@ -366,9 +368,7 @@ fn visit(
                     arithmetic.push(ArithmeticProbe {
                         operation_identity: identity.clone(),
                         operation: DEFINED_PROBE,
-                        expected: format!(
-                            "(({expression}) >= {minimum} && ({expression}) <= {maximum})"
-                        ),
+                        expected: agreement::inclusive_membership(&expression, &minimum, &maximum),
                         operand_bounds: Vec::new(),
                         semantic_domain: None,
                         guard: "true".to_owned(),

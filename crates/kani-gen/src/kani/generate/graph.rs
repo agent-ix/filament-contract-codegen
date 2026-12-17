@@ -850,10 +850,14 @@ pub(super) fn render_graph(
         })
     };
     let required = n.max(upper).checked_add(1).ok_or_else(not_representable)?;
-    if u64::from(request.unwind) < required {
+    if request
+        .unwind
+        .explicit_bound()
+        .is_some_and(|bound| u64::from(bound) < required)
+    {
         return Err(refuse(Reason::UnwindBelowDomain {
             required,
-            supplied: request.unwind,
+            supplied: request.unwind.explicit_bound().unwrap_or(0),
         }));
     }
     let slots = n

@@ -22,3 +22,8 @@ pub fn expression(op: &str, a: &str, b: &str) -> Option<String> {
     };
     Some(format!("({a} {symbol} {b})"))
 }
+
+/// Render the inclusive target membership check used by native narrowing and its proof.
+pub fn inclusive_membership(value: &str, minimum: &str, maximum: &str) -> String {
+    format!("(({value}) >= ({minimum}) && ({value}) <= ({maximum}))")
+}

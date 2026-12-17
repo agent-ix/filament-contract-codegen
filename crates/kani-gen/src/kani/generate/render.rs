@@ -675,6 +675,35 @@ pub(super) mod tests {
         );
     }
 
+    #[trace("FR-833-AC-29")]
+    #[test]
+    fn explicit_and_toolchain_default_render_without_an_unwind_attribute() {
+        for unwind in [
+            crate::kani::abi::KaniUnwind::Explicit(2),
+            crate::kani::abi::KaniUnwind::ToolchainDefault,
+        ] {
+            let spec = HarnessSpec::new(
+                "unwind policy control".into(),
+                HarnessPath {
+                    module: ModuleSymbol::try_from("unwind_control").unwrap(),
+                    harness: HarnessSymbol::try_from("check").unwrap(),
+                },
+                oracle(),
+                ProofKind::Proof,
+                vec![input("x"), call()],
+                vec![Cover {
+                    condition: expression("answer"),
+                    message: "the selected condition is reachable".into(),
+                }],
+                unwind,
+                KaniSolver::Cadical,
+            )
+            .unwrap();
+            let source = render(&spec).unwrap();
+            assert!(!source.contents.contains("kani::unwind"));
+        }
+    }
+
     pub fn unsatisfiable_harness() -> crate::kani::identity::KaniScalarObligationHarness {
         use crate::kani::identity::{
             KaniScalarObligationHarness, ScalarObligationArgument, ScalarObligationIdentity,

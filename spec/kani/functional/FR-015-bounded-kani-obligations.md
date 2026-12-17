@@ -273,7 +273,9 @@ installed-backend or independent native-replay proof credit.
   that anchor as an item of the same request. An invariant is anchored at its
   object type and has no operation precondition to include. The caller does not
   choose a solver.
-- The loop unwind bound, which is a request-level value in `1..=1024`.
+- The request-level unwind policy: an explicit integer from `1..=1024`, or
+  `toolchain_default`. Explicit bounds retain their numeric identity encoding;
+  `toolchain_default` is encoded as the stable string `toolchain_default`.
 - A V2 clause claim: one `state`/`state_clause` node id of an admitted
   `CheckedPackageV2` whose `operation.member.clause` is `precondition`, `postcondition`
   or `invariant` (the node shape Contract IR FR-040 admits), with the package it
@@ -327,7 +329,7 @@ installed-backend or independent native-replay proof credit.
 ## Outputs
 
 - One Kani harness per obligation kind and claim, with its bounds, solver,
-  proof and witness option vectors and unwind bound recorded in its identity.
+  proof and witness option vectors and unwind policy recorded in its identity.
 - Exactly one non-vacuity cover per harness, which is what distinguishes a
   proof from a harness whose assumptions are jointly unsatisfiable.
 - For a postcondition or invariant, the assumed preconditions recorded in the
@@ -368,21 +370,24 @@ installed-backend or independent native-replay proof credit.
   obligation under fewer assumptions than the contract states.
 - The generator shall lower every obligation against the `cadical` solver and
   without stubbing, and shall record the solver and both complete ordered option
-  vectors, proof and witness (FR-015-AC-9), in the harness identity. No option enabling stubbing is emitted,
-  because a stub is an assumption this requirement does not admit.
+  vectors, proof and witness (FR-015-AC-9), in the harness identity. For an
+  explicit unwind value, each vector carries the existing `--unwind N` option;
+  for `toolchain_default`, neither vector carries an unwind option. No option
+  enabling stubbing is emitted, because a stub is an assumption this
+  requirement does not admit.
 - The generator shall bound every symbolic argument by an inclusive assumption
   taken from its IR `bounded_domain`, and shall require a bounded-integer
   post-state result to remain inside the same domain before the clause can
   hold.
-- The generated source shall carry no `#[kani::unwind]`; the unwind bound
-  reaches the backend only as an explicit option in the recorded vector, so the
-  bound a harness was proved under is read from its identity rather than from
-  its text.
-- Regeneration from equal inputs shall be byte-identical, and the unwind bound
-  and the customer subject shall each change the harness identity.
-- If the request names no items, more than 256 items, or an unwind bound
-  outside `1..=1024`, then the generator shall refuse the whole request and
-  account no item.
+- The generated source shall carry no `#[kani::unwind]`. An explicit unwind
+  value reaches the backend only as `--unwind N` in the recorded vectors; the
+  `toolchain_default` policy reaches neither vector as an unwind option. The
+  harness identity records which policy was selected.
+- Regeneration from equal inputs shall be byte-identical, and changing the
+  unwind policy or the customer subject shall change the harness identity.
+- If the request names no items, more than 256 items, or an explicit unwind
+  value outside `1..=1024`, then the generator shall refuse the whole request
+  and account no item. `toolchain_default` is an allowed request policy.
 - If an otherwise-supported obligation's generated harness source would exceed
   the crate's bounded-resource ceiling, then the generator shall refuse it with
   a distinct resource-limit ground naming the generated size and emit no
@@ -857,7 +862,7 @@ Generated artifacts and canonical identity inputs SHALL bind the actual selected
 | FR-015-AC-6 | An obligation over an oracle whose operation identity is `caller_declared` is refused with a typed reason and no harness. | Test (TC-025) |
 | FR-015-AC-7 | OPEN for surviving harness families; the V1 bundle portion is retired by the 2026-10-27 owner ruling on IR-348. Original criterion retained: Every generated harness contains exactly one non-vacuity cover; a precondition harness covers that the precondition holds within the IR bounds, and a contract harness's cover stands after the contract call, so a run that satisfies every check without satisfying the cover is not a proof. The cover is the last statement of the harness, after every assertion the harness carries: the state-clause and frame-effect harnesses and the scalar harness place it after their assertions, and a contract harness's checks are inside the contract call its cover follows. A cover that preceded an assertion would be satisfied by the very valuation that falsifies the assertion, and Kani prints one concrete playback per distinct valuation, so it would print the cover's and the run would classify as a failure with no counterexample (IR-451). Tested for the state-clause and frame-effect harnesses (source order) and for the scalar harness (source order); the contract harness is tested for the cover following the contract call; a precondition harness asserts no universal truth of the clause, while a collection precondition harness asserts that evaluation completes a Boolean on every drawn input as FR-015-AC-99 requires. The V1 bundle and corpus harnesses are under the same rule (FR-015-AC-53), and the guard of FR-015-AC-58 inspects every kind. | Test (TC-025) |
 | FR-015-AC-8 | OPEN after the 2026-10-27 IR-348 V1 retirement: the only tagged `BoundClause` test retires; surviving V2 behavior and replacement evidence remain required. Original criterion retained: A postcondition or invariant harness emits every package precondition sharing its anchor operation as a `requires` on its generated contract and records each in its identity's embedded oracles; it embeds no other obligation's oracle; and an obligation whose sibling precondition is not a supported item of the same request is refused with a typed reason naming that precondition and no harness. | Test (TC-025) |
-| FR-015-AC-9 | OPEN after the 2026-10-27 IR-348 V1 retirement: the only tagged `BoundClause` test retires; surviving V2 behavior and replacement evidence remain required. Original criterion retained: Every harness identity records solver `cadical` and two complete ordered option vectors (IR-1022, FR-017-AC-63): the proof vector — function contracts, the exact fully qualified harness, `--exact`, the explicit unwind, the explicit solver and `--output-format regular`, with no concrete-playback option — and the witness vector, which is the proof vector with `-Z concrete-playback` inserted immediately before `--harness` and `--concrete-playback print` appended last (byte-equal to the single vector recorded before IR-1022) — and no option enabling stubbing is emitted in either. Both vectors are computed once by the harness-spec constructor from the harness path, unwind and solver and are read from there by the identity record (AD-004). A recorded vector that differs from the one the constructor produced is refused before launch: the constructed-identity check of `HarnessSpec::new_constrained` (`src/kani/generate/spec.rs`, `InvalidExpression`) recomputes both vectors, and the runtime seal check `has_valid_provenance` of the V2 clause and collection harnesses compares the identity against the generator-origin snapshot, which holds both vectors. This criterion does not extend a provenance check to the Contract, Scalar, StateFrame and Constrained harness kinds, whose run-time check returns true unconditionally today (`src/kani/run/harness.rs`). Both vectors and both checks are implemented (IR-1022, #776). The runtime seal check is covered for the witness vector on the V2 clause harness and on the collection harness (`a_tampered_witness_vector_of_a_clause_harness_is_a_provenance_mismatch`, `a_collection_harness_seal_covers_the_witness_vector`); the constructed-identity recompute of `HarnessSpec::new_constrained` is exercised only through generation, and a witness-vector mismatch there is not separately tested. | Test (TC-025) |
+| FR-015-AC-9 | OPEN after the 2026-10-27 IR-348 V1 retirement: the only tagged `BoundClause` test retires; surviving V2 behavior and replacement evidence remain required. Original criterion retained: Every harness identity records solver `cadical` and two complete ordered option vectors (IR-1022, FR-017-AC-63): the proof vector carries function contracts, the exact fully qualified harness, `--exact`, the explicit solver and `--output-format regular`, plus `--unwind N` only for an explicit numeric unwind `N` in `1..=1024`, and has no concrete-playback option; the witness vector is the proof vector with `-Z concrete-playback` inserted immediately before `--harness` and `--concrete-playback print` appended last. For `toolchain_default`, the identity records the stable string `toolchain_default` and neither vector carries an unwind option. Explicit unwind remains serialized as its numeric JSON value. No option enabling stubbing is emitted in either vector. Both vectors are computed once by the harness-spec constructor from the harness path, unwind policy and solver and are read from there by the identity record (AD-004). A recorded vector that differs from the one the constructor produced is refused before launch: the constructed-identity check of `HarnessSpec::new_constrained` (`src/kani/generate/spec.rs`, `InvalidExpression`) recomputes both vectors, and the runtime seal check `has_valid_provenance` of the V2 clause and collection harnesses compares the identity against the generator-origin snapshot, which holds both vectors. This criterion does not extend a provenance check to the Contract, Scalar, StateFrame and Constrained harness kinds, whose run-time check returns true unconditionally today (`src/kani/run/harness.rs`). Both vectors and both checks are implemented (IR-1022, #776). The runtime seal check is covered for the witness vector on the V2 clause harness and on the collection harness (`a_tampered_witness_vector_of_a_clause_harness_is_a_provenance_mismatch`, `a_collection_harness_seal_covers_the_witness_vector`); the constructed-identity recompute of `HarnessSpec::new_constrained` is exercised only through generation, and a witness-vector mismatch there is not separately tested. | Test (TC-025) |
 | FR-015-AC-10 | OPEN after the 2026-10-27 IR-348 V1 retirement: the only tagged `BoundClause` test retires; surviving V2 behavior and replacement evidence remain required. Original criterion retained: Regeneration from equal inputs is byte-identical, and changing the unwind bound or the customer subject changes the harness identity. | Test (TC-025) |
 | FR-015-AC-11 | OPEN after the 2026-10-27 IR-348 V1 retirement: the only tagged `BoundClause` test retires; surviving V2 behavior and replacement evidence remain required. Original criterion retained: Every symbolic argument carries an inclusive assumption equal to its IR `bounded_domain` or a literal operand's own value (FR-015-AC-16); for a V2 scalar claim, an operand with the FR-014 inferred application interval uses that interval (FR-015-AC-103). A bounded-integer post-state result is required to lie in the same domain; no generated source carries a `#[kani::unwind]`. | Test (TC-025) |
 | FR-015-AC-12 | OPEN after the 2026-10-27 IR-348 V1 retirement: the only tagged `BoundClause` test retires; surviving V2 behavior and replacement evidence remain required. Original criterion retained: A request naming no items, more than 256 items, an unparsable subject path, or an unwind bound outside `1..=1024` is refused whole, with no item accounted and no harness exposed. | Test (TC-025) |

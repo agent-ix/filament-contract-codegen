@@ -95,14 +95,15 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
             let exact = std::mem::ManuallyDrop::new(interval.admit(Integer::from(a)));
             let plain:i128 = {expr};
             let rendered = std::mem::ManuallyDrop::new(Integer::from(plain));
-            let in_plain_interval = lo <= plain && plain <= hi;
+            let in_plain_interval = {};
             let agrees = match &*exact {{
                 Ok(bounded) => in_plain_interval && bounded.value() == &*rendered,
                 Err(_) => !in_plain_interval,
             }};
             assert!(agrees, "machine agrees with Exact");
             kani::cover!(in_plain_interval);
-            kani::cover!(!in_plain_interval);"#
+            kani::cover!(!in_plain_interval);"#,
+            machine::inclusive_membership("plain", "lo", "hi")
         ),
         (_, Domain::I128) => {
             let exact = match op {

@@ -143,7 +143,7 @@ pub struct KaniGenerationContext<'a> {
     /// Resource ceilings recorded by every generated harness.
     pub ceilings: crate::kani::identity::ProofCeilings,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind,
     /// The checked package's requirement records, keyed by occurrence. An empty map states that
     /// no record exists.
     pub requirement_records: &'a RequirementRecords,
@@ -229,7 +229,7 @@ pub struct RoutedGeneration {
     origin_digest: Option<[u8; 32]>,
     /// Kani options supplied for this generation, retained to reject cache records from a
     /// different subject or execution bound even when a particular output does not embed them.
-    kani_unwind: Option<u32>,
+    kani_unwind: Option<filament_codegen_kani_gen::kani::abi::KaniUnwind>,
     kani_ceilings: Option<crate::kani::identity::ProofCeilings>,
 }
 
@@ -1694,7 +1694,7 @@ mod tests {
                 float_scalar: None,
                 division_scalar: None,
                 solver: KaniSolver::Cadical,
-                unwind: 1,
+                unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(1),
                 options: Vec::new(),
                 witness_options: Vec::new(),
             },

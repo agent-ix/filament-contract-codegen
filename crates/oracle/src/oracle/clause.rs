@@ -1412,6 +1412,7 @@ fn child_call(
     Ok(format!("value_{child}({arguments}{binders}meter)"))
 }
 
+#[implements("FR-015-AC-182")]
 fn render_step(
     source: &mut String,
     plan: &[Step],
@@ -1489,7 +1490,7 @@ fn render_step(
                 let upper = crate::core::rust_literal::i128_literal(*upper);
                 if policy.is_native() {
                     source.push_str(&format!(
-                        "    if !({lower}..={upper}).contains(&value.value()) {{\n        return Err(ClauseStop::IntegerOutOfDomain);\n    }}\n"
+                        "    let target = rt::IntegerInterval::new(rt::Integer::from({lower}), rt::Integer::from({upper})).map_err(|_| ClauseStop::InvalidConstant)?;\n    if !target.contains(&rt::Integer::from(value.value())) {{\n        return Err(ClauseStop::IntegerOutOfDomain);\n    }}\n"
                     ));
                 } else {
                     source.push_str(&format!(
@@ -1766,7 +1767,7 @@ mod tests {
 
     #[trace("FR-015-AC-182", "TC-025")]
     #[test]
-    fn a_nonliteral_narrow_keeps_the_operand_and_inclusive_target() {
+    fn a_nonliteral_narrow_keeps_the_operand_and_uses_exact_target_membership() {
         let input = ClauseInput {
             leaf: ClauseLeaf::Whole,
             name: "n".to_owned(),
@@ -1809,8 +1810,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rust.matches("value_0(n, meter)?").count(), 1);
+        assert!(rust.contains("rt::IntegerInterval::new"), "{rust}");
         assert!(
-            rust.contains("(0_i128..=9_i128).contains(&value.value())"),
+            rust.contains("target.contains(&rt::Integer::from(value.value()))"),
             "{rust}"
         );
         assert!(rust.contains("return Err(ClauseStop::IntegerOutOfDomain)"));

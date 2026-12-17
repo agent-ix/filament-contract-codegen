@@ -580,7 +580,7 @@ pub(crate) fn kani_context(_subject_path: &str, unwind: u32) -> GenerationContex
     GenerationContexts {
         kani: Some(KaniGenerationContext {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             requirement_records: &requirements::NO_RECORDS,
         }),
     }
@@ -771,7 +771,7 @@ fn fr015(
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            unwind: 1,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
         },
     )
     .expect("FR-015 accepts the request");
@@ -3332,7 +3332,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     let changed_limits = GenerationContexts {
         kani: Some(KaniGenerationContext {
             ceilings: changed_ceilings,
-            unwind: 1,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
             requirement_records: &requirements::NO_RECORDS,
         }),
     };

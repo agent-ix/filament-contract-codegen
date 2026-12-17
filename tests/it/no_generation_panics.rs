@@ -539,7 +539,7 @@ fn tc_042_ac2_a_claim_map_this_generator_did_not_produce_is_operation_not_render
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &items,
-                unwind: 1,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
             },
         )
         .expect("FR-015 accepts the request");

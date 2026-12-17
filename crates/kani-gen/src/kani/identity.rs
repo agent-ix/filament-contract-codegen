@@ -19,7 +19,7 @@ use crate::{
     core::artifact::Artifact,
     core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol},
     core::requirement::{RequirementGuard, RequirementOccurrence},
-    kani::abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType, KaniSolver},
+    kani::abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType, KaniSolver, KaniUnwind},
     kani::census::{ProofDependencyEdge, ProofExecutionState, ProofReadiness},
 };
 
@@ -145,7 +145,7 @@ pub struct KaniObligationIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Every flag passed after `cargo kani`.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
@@ -274,7 +274,7 @@ pub struct V2ClauseObligationIdentity {
     /// Backend solver.
     pub solver: KaniSolver,
     /// Loop unwind.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Exact backend options.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
@@ -286,7 +286,7 @@ pub struct V2ClauseObligationIdentity {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum V2ClauseArgumentGroup {
-    /// One presence draw and a bounded scalar or record payload.
+    /// One presence draw and a bounded scalar, record or tuple payload.
     Option {
         /// Original checked parameter name.
         parameter: String,
@@ -294,6 +294,9 @@ pub enum V2ClauseArgumentGroup {
         presence: String,
         /// Original structural record identity, or no declaration for a scalar payload.
         record: Option<CheckedNodeId>,
+        /// Original structural tuple identity, or no declaration for a scalar or record payload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tuple: Option<CheckedNodeId>,
         /// Payload draws in declaration order when this is a record.
         payload: Vec<V2ClauseOptionLeaf>,
         /// Whether every absent payload draw is fixed to integer zero or Boolean false.
@@ -316,7 +319,7 @@ pub enum V2ClauseArgumentGroup {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct V2ClauseOptionLeaf {
-    /// Empty for a scalar payload, or the exact name of a record field.
+    /// Empty for a scalar payload, the field name for a record, or the decimal position for a tuple.
     pub path: String,
     /// Physical Boolean or integer identifier.
     pub draw: String,
@@ -838,7 +841,7 @@ pub struct ScalarObligationIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Every flag passed after `cargo kani`.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
@@ -1024,7 +1027,7 @@ pub struct GraphObligationIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Every Kani flag passed after `cargo kani`.
     pub options: Vec<String>,
     /// The witness vector.
@@ -1110,7 +1113,7 @@ pub struct CollectionObligationIdentity {
     /// Solver.
     pub solver: KaniSolver,
     /// Loop unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// Every Kani flag passed after `cargo kani`.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and
@@ -1542,7 +1545,7 @@ pub struct StateFrameIdentity {
     /// The solver, always `cadical`.
     pub solver: KaniSolver,
     /// The unwind bound.
-    pub unwind: u32,
+    pub unwind: KaniUnwind,
     /// The exact Kani option vector.
     pub options: Vec<String>,
     /// The witness vector: the proof vector with `-Z concrete-playback` before `--harness` and

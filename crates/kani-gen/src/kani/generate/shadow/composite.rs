@@ -1255,7 +1255,7 @@ pub fn generate_composite_with(
             .collect(),
         shared_helpers,
         solver,
-        unwind: item.unwind,
+        unwind: crate::kani::abi::KaniUnwind::Explicit(item.unwind),
         options: adapter_options(&harness_path, item.unwind, solver, false),
         witness_options: witness_options(&harness_path, item.unwind, solver, false),
         composite: Some(CompositeIdentity {

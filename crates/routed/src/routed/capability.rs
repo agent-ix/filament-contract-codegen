@@ -716,7 +716,7 @@ impl KaniForm {
                     package,
                     clause,
                     link: link.as_link(),
-                    unwind: 4,
+                    unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(4),
                 };
                 match crate::kani::generate::frame::classify_state_frame_role(&request, role) {
                     Ok(()) => Ok(KaniFormPreflightOutcome::Ready),

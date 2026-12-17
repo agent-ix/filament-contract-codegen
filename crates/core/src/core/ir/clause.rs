@@ -3,15 +3,18 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    mem::size_of,
+    sync::Arc,
 };
 
 use super::checked_term::{application, reference};
 use filament_contract_model::{
     ApplicationOperator, BoundedDomainForm, CheckedMemberType, CheckedMemberTypeView,
-    CheckedModelFieldReadError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
-    CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm, FunctionForm,
-    LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
+    CheckedModelFieldReadError, CheckedModelTupleReadError, CheckedNodeComparisonError,
+    CheckedNodeId, CheckedNodeKind, CheckedOperationMember, CheckedPackageV2,
+    CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget, CheckedTraversalCharge,
+    CheckedTraversalFootprint, CompositeTypeForm, FunctionForm, LiteralKind, ModelForm,
+    NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
 };
 use ix_trace_rs::implements;
 
@@ -118,16 +121,31 @@ pub enum ClauseTerm {
 pub const OPTION_PRESENT: &str = "filament.op.option.present";
 pub const OPTION_VALUE: &str = "filament.op.option.value";
 
-/// The draws of one option operand: its presence and its payload leaves in ascending path order.
+/// The draws of one option operand: its presence and its payload leaves in checked-layout order.
 struct OptionOperand {
     presence: ClauseInput,
-    payload: Vec<ClauseInput>,
+    name: String,
+    leaves: Arc<[OptionLeaf]>,
+}
+
+impl OptionOperand {
+    fn payload_input(&self, leaf: &OptionLeaf) -> ClauseInput {
+        ClauseInput {
+            name: self.name.clone(),
+            leaf: ClauseLeaf::Payload(leaf.path.clone()),
+            side: ClauseInputSide::Parameter,
+            declaring_node_id: None,
+            boolean: leaf.boolean,
+            lower: leaf.lower,
+            upper: leaf.upper,
+        }
+    }
 }
 
 /// One scalar leaf of an option payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OptionLeaf {
-    /// The leaf's path in the payload: empty for a scalar payload, a field name for a record leaf.
+    /// Empty for a scalar payload, a field name for a record leaf, or a decimal tuple position.
     pub path: String,
     pub boolean: bool,
     pub lower: i128,
@@ -137,32 +155,39 @@ pub struct OptionLeaf {
 /// What an option type's payload is.
 #[derive(Clone)]
 pub enum OptionShape {
-    /// Boolean and bounded-integer leaves, in ascending path order.
-    Leaves(Vec<OptionLeaf>),
+    /// Boolean and bounded-integer leaves in the order supplied by their checked layout.
+    Leaves(Arc<[OptionLeaf]>),
     /// A leaf of a family other than Boolean or a bounded integer, by its semantic form.
     NotScalar(String),
     /// An option of an option, or a payload leaf that is an option.
     Nested,
-    /// A tuple payload, by its semantic form.
-    Tuple(String),
     /// An integer leaf with no declared bound.
     Unbounded(CheckedNodeId),
 }
 
 /// The payload shape of the option type `type_node`, or `None` when it is not an option type.
+#[implements("FR-054-AC-24")]
 pub fn option_shape(nodes: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> Option<OptionShape> {
     let payload = option_payload(nodes, type_node)?;
     let payload_kind = nodes.kind(payload);
-    if matches!(
-        payload_kind,
-        Some(
-            CheckedNodeKind::CompositeType(CompositeTypeForm::Tuple)
-                | CheckedNodeKind::Model(ModelForm::TupleValueType)
-        )
-    ) {
-        return Some(OptionShape::Tuple(
-            nodes.node(payload)?.semantic_form.to_string(),
-        ));
+    if payload_kind == Some(CheckedNodeKind::Model(ModelForm::TupleValueType)) {
+        if let Some(shape) = nodes.option_tuples.borrow().get(payload) {
+            return Some(shape.clone());
+        }
+        if nodes.direct {
+            return match nodes.read_option_tuple(
+                payload,
+                &mut DirectRead,
+                NativeJoinLocus {
+                    source: NativeJoinLocusSource::Package,
+                    form: "clause_option_tuple",
+                },
+            ) {
+                Ok(shape) => Some(shape),
+                Err(never) => match never {},
+            };
+        }
+        return Some(OptionShape::NotScalar("tuple_value_type".to_owned()));
     }
     if payload_kind == Some(CheckedNodeKind::Model(ModelForm::RecordValueType)) {
         if let Some(shape) = nodes.option_records.borrow().get(payload) {
@@ -221,7 +246,7 @@ fn finish_option_shape(
         return OptionShape::Unbounded(node);
     }
     leaves.sort_by(|left, right| left.path.cmp(&right.path));
-    OptionShape::Leaves(leaves)
+    OptionShape::Leaves(leaves.into())
 }
 
 fn option_member_family(member: &CheckedMemberTypeView<'_>) -> &'static str {
@@ -367,6 +392,7 @@ pub struct ClauseGraphView<'a> {
     index: ClauseNodeIndex<'a>,
     kinds: BTreeMap<&'a CheckedNodeId, CheckedNodeKind>,
     option_records: RefCell<BTreeMap<CheckedNodeId, OptionShape>>,
+    option_tuples: RefCell<BTreeMap<CheckedNodeId, OptionShape>>,
     integer: Option<&'a CheckedNodeId>,
     direct: bool,
 }
@@ -444,6 +470,7 @@ impl<'a> ClauseGraphView<'a> {
             index,
             kinds,
             option_records: RefCell::default(),
+            option_tuples: RefCell::default(),
             integer,
             direct: false,
         })
@@ -457,7 +484,7 @@ impl<'a> ClauseGraphView<'a> {
         budget: &mut B,
         locus: NativeJoinLocus,
     ) -> Result<(), B::Error> {
-        let Some([CheckedTerm::Aggregate { members, .. }, _, _]) =
+        let Some([CheckedTerm::Aggregate { members, .. }, _, condition]) =
             self.package.term(clause).and_then(|term| {
                 application(
                     term,
@@ -470,12 +497,47 @@ impl<'a> ClauseGraphView<'a> {
         };
         for term in members {
             budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
-            let Some(payload) = reference(term)
-                .and_then(|id| self.node(id))
+            let Some(parameter_id) = reference(term) else {
+                continue;
+            };
+            let Some(payload) = self
+                .node(parameter_id)
                 .and_then(|node| option_payload(self, &node.semantic_type))
             else {
                 continue;
             };
+            if self.kind(payload) == Some(CheckedNodeKind::Model(ModelForm::TupleValueType)) {
+                if !self.option_tuples.borrow().contains_key(payload) {
+                    let shape = self.read_option_tuple(payload, budget, locus)?;
+                    budget.charge(CheckedTraversalCharge::Storage {
+                        footprint: CheckedTraversalFootprint {
+                            logical_units: 1,
+                            owned_bytes: 0,
+                        },
+                        locus,
+                    })?;
+                    self.option_tuples
+                        .borrow_mut()
+                        .insert(payload.clone(), shape);
+                }
+                let name_bytes = self
+                    .package
+                    .parameter_declaration(parameter_id)
+                    .ok()
+                    .map_or(0, |parameter| parameter.name.len());
+                let mut copies = TupleProjectionCopies::default();
+                count_tuple_option_projection_copies(
+                    self.package,
+                    condition,
+                    parameter_id,
+                    0,
+                    &mut copies,
+                    budget,
+                    locus,
+                )?;
+                copies.charge(name_bytes, budget, locus)?;
+                continue;
+            }
             if self.kind(payload) != Some(CheckedNodeKind::Model(ModelForm::RecordValueType))
                 || self.option_records.borrow().contains_key(payload)
             {
@@ -560,6 +622,95 @@ impl<'a> ClauseGraphView<'a> {
         Ok(finish_option_shape(Ok(()), leaves, unbounded))
     }
 
+    #[implements("FR-054-AC-24")]
+    fn read_option_tuple<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        declaration: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<OptionShape, B::Error> {
+        let unavailable = || OptionShape::NotScalar("tuple_value_type".to_owned());
+        let positions = match self.package.model_tuple_positions_with_budget(
+            declaration,
+            budget,
+            locus,
+        ) {
+            Ok(positions) if !positions.positions().is_empty() => positions,
+            Err(
+                CheckedModelTupleReadError::Budget(error)
+                | CheckedModelTupleReadError::Compare(CheckedNodeComparisonError::Budget(error)),
+            ) => return Err(error),
+            _ => return Ok(unavailable()),
+        };
+        let mut leaves = Vec::new();
+        if !positions.positions().is_empty() {
+            let Some(bytes) = positions
+                .positions()
+                .len()
+                .checked_mul(size_of::<OptionLeaf>())
+            else {
+                return Ok(unavailable());
+            };
+            budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })?;
+            if leaves
+                .try_reserve_exact(positions.positions().len())
+                .is_err()
+            {
+                return Ok(unavailable());
+            }
+        }
+        let mut unbounded = None;
+        for position in positions.positions() {
+            let Some(member) = position.member_type() else {
+                return Ok(OptionShape::NotScalar("tuple_position_unmapped".to_owned()));
+            };
+            let (boolean, lower, upper) = match member {
+                CheckedMemberType::Boolean => (true, 0, 1),
+                CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper),
+                CheckedMemberType::Integer => {
+                    unbounded = self.integer.cloned();
+                    if unbounded.is_none() {
+                        return Ok(unavailable());
+                    }
+                    continue;
+                }
+                CheckedMemberType::Option(_) => return Ok(OptionShape::Nested),
+                unsupported => {
+                    return Ok(OptionShape::NotScalar(checked_option_member_family(
+                        unsupported,
+                    )))
+                }
+            };
+            let path_bytes = decimal_digits(position.position());
+            budget.charge(CheckedTraversalCharge::Storage {
+                footprint: CheckedTraversalFootprint {
+                    logical_units: 1,
+                    owned_bytes: path_bytes as u128,
+                },
+                locus,
+            })?;
+            let path = position.position().to_string();
+            leaves.push(OptionLeaf {
+                path,
+                boolean,
+                lower,
+                upper,
+            });
+        }
+        // The accessor returns positions in declaration order. A `Leaves` shape is only returned
+        // when every position is scalar; unsupported, optional, or unbounded members return a
+        // refusal shape instead of skipping a position. Therefore leaf index equals checked
+        // tuple position, including positions 2 through 9 before position 10.
+        if let Some(node) = unbounded {
+            return Ok(OptionShape::Unbounded(node));
+        }
+        budget.charge(CheckedTraversalCharge::AllocationReservation {
+            bytes: size_of::<usize>() * 2,
+            locus,
+        })?;
+        Ok(OptionShape::Leaves(leaves.into()))
+    }
+
     pub fn package(&self) -> &'a CheckedPackageV2 {
         self.package
     }
@@ -571,6 +722,205 @@ impl<'a> ClauseGraphView<'a> {
     pub fn kind(&self, id: &CheckedNodeId) -> Option<CheckedNodeKind> {
         self.kinds.get(id).copied()
     }
+}
+
+#[derive(Default)]
+struct TupleProjectionCopies {
+    count: u128,
+    path_bytes: u128,
+}
+
+impl TupleProjectionCopies {
+    fn charge<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        parameter_name_bytes: usize,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<(), B::Error> {
+        if self.count == 0 {
+            return Ok(());
+        }
+        budget.charge(CheckedTraversalCharge::Work {
+            units: self.count,
+            locus,
+        })?;
+        // Before reading the clause body, reserve the two retained ClauseInputs and their
+        // temporary copies for each selected tuple projection. The bound covers the parameter
+        // name and selected decimal path in those inputs; the shared Arc layout itself is not
+        // copied per read.
+        let per_read_bytes =
+            (size_of::<ClauseInput>() as u128) * 8 + (parameter_name_bytes as u128) * 8;
+        let owned_bytes = self
+            .count
+            .checked_mul(per_read_bytes)
+            .and_then(|bytes| {
+                self.path_bytes
+                    .checked_mul(4)
+                    .and_then(|paths| bytes.checked_add(paths))
+            })
+            .unwrap_or(u128::MAX);
+        budget.charge(CheckedTraversalCharge::Storage {
+            footprint: CheckedTraversalFootprint {
+                logical_units: self.count.saturating_mul(8),
+                owned_bytes,
+            },
+            locus,
+        })
+    }
+}
+
+fn count_tuple_option_projection_copies<B: CheckedTraversalBudget + ?Sized>(
+    package: &CheckedPackageV2,
+    term: &CheckedTerm,
+    parameter: &CheckedNodeId,
+    depth: usize,
+    copies: &mut TupleProjectionCopies,
+    budget: &mut B,
+    locus: NativeJoinLocus,
+) -> Result<(), B::Error> {
+    if depth > MAX_CONDITION_TERMS {
+        return Ok(());
+    }
+    budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
+    match term {
+        CheckedTerm::Reference { target } => {
+            if let Some(body) = package.term(target) {
+                count_tuple_option_projection_copies(
+                    package,
+                    body,
+                    parameter,
+                    depth + 1,
+                    copies,
+                    budget,
+                    locus,
+                )?;
+            }
+        }
+        CheckedTerm::Application {
+            operation,
+            arguments,
+            ..
+        } => {
+            if let Some((read_parameter, position)) =
+                tuple_option_projection_parameter(package, operation, arguments)
+            {
+                if read_parameter == parameter {
+                    copies.count = copies.count.saturating_add(1);
+                    copies.path_bytes = copies
+                        .path_bytes
+                        .saturating_add(decimal_digits(position) as u128);
+                }
+            }
+            for argument in arguments {
+                count_tuple_option_projection_copies(
+                    package,
+                    argument,
+                    parameter,
+                    depth + 1,
+                    copies,
+                    budget,
+                    locus,
+                )?;
+            }
+        }
+        CheckedTerm::Aggregate { members, .. } => {
+            for member in members {
+                count_tuple_option_projection_copies(
+                    package,
+                    member,
+                    parameter,
+                    depth + 1,
+                    copies,
+                    budget,
+                    locus,
+                )?;
+            }
+        }
+        CheckedTerm::Binding { value, .. } => {
+            count_tuple_option_projection_copies(
+                package,
+                value,
+                parameter,
+                depth + 1,
+                copies,
+                budget,
+                locus,
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn tuple_option_projection_parameter<'a>(
+    package: &'a CheckedPackageV2,
+    operation: &filament_contract_model::CheckedApplicationOperation,
+    arguments: &'a [CheckedTerm],
+) -> Option<(&'a CheckedNodeId, usize)> {
+    if operation.identity()? != "filament.op.tuple.project" {
+        return None;
+    }
+    let CheckedOperationMember::Position { position, .. } = operation.read().ok()?.member? else {
+        return None;
+    };
+    let position = usize::try_from(position.to_u64()?).ok()?;
+    let [deref] = arguments else {
+        return None;
+    };
+    let read = match deref {
+        CheckedTerm::Reference { target } => package.term(target)?,
+        other => other,
+    };
+    let CheckedTerm::Application {
+        operation,
+        arguments,
+        ..
+    } = read
+    else {
+        return None;
+    };
+    if operation.identity()? != OPTION_VALUE {
+        return None;
+    }
+    let [CheckedTerm::Reference { target }] = arguments.as_slice() else {
+        return None;
+    };
+    Some((target, position))
+}
+
+fn decimal_digits(mut value: usize) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn checked_option_member_family(member: &CheckedMemberType) -> String {
+    match member {
+        CheckedMemberType::Boolean => "boolean",
+        CheckedMemberType::Integer | CheckedMemberType::IntRange { .. } => "integer",
+        CheckedMemberType::Option(_) => "option",
+        CheckedMemberType::Float32 | CheckedMemberType::Float64 => "float",
+        CheckedMemberType::String => "string",
+        CheckedMemberType::Uuid => "uuid",
+        CheckedMemberType::Timestamp => "timestamp",
+        CheckedMemberType::Bytes => "bytes",
+        CheckedMemberType::JsonObject => "json_object",
+        CheckedMemberType::Clock => "clock",
+        CheckedMemberType::ClockReference => "clock_reference",
+        CheckedMemberType::RationalRange { .. } => "rational_range",
+        CheckedMemberType::DecimalRange { .. } => "decimal_range",
+        CheckedMemberType::CarriedRational { .. } | CheckedMemberType::Quantity(_) => "quantity",
+        CheckedMemberType::TextBounds { .. } => "text_bounds",
+        CheckedMemberType::Reference(_) => "reference",
+        CheckedMemberType::Record(_) => "record_value_type",
+        CheckedMemberType::Tuple(_) => "tuple_value_type",
+        CheckedMemberType::Variant(_) => "variant_type",
+        CheckedMemberType::Collection { .. } => "collection",
+    }
+    .to_owned()
 }
 
 struct Reader<'a, 'view> {
@@ -718,18 +1068,23 @@ impl Reader<'_, '_> {
                         }
                         self.field(value, &args[0], side)
                     }
+                    "filament.op.tuple.project" if args.len() == 1 => {
+                        self.option_tuple_leaf_read(value, &args[0], side)?
+                    }
                     OPTION_PRESENT if args.len() == 1 => {
                         let option = self.option_operand(&args[0], side)?;
                         Some(ClauseTerm::Input(option.presence))
                     }
                     OPTION_VALUE if args.len() == 1 => {
                         let option = self.option_operand(&args[0], side)?;
-                        let [payload] = option.payload.as_slice() else {
+                        let [leaf] = option.leaves.as_ref() else {
                             return None;
                         };
+                        let payload = option.payload_input(leaf);
+                        self.inputs.insert(payload.clone());
                         Some(ClauseTerm::OptionValue {
                             presence: option.presence,
-                            payload: payload.clone(),
+                            payload,
                         })
                     }
                     CONTROL_LET => self.let_term(args, side),
@@ -893,30 +1248,22 @@ impl Reader<'_, '_> {
             return None;
         };
         let declaration = self.package.parameter_declaration(&id).ok()?;
-        let input = |leaf: ClauseLeaf, boolean: bool, lower: i128, upper: i128| ClauseInput {
-            name: declaration.name.to_string(),
-            leaf,
+        let name = declaration.name.to_string();
+        let presence = ClauseInput {
+            name: name.clone(),
+            leaf: ClauseLeaf::Presence,
             side: ClauseInputSide::Parameter,
             declaring_node_id: None,
-            boolean,
-            lower,
-            upper,
+            boolean: true,
+            lower: 0,
+            upper: 1,
         };
-        let presence = input(ClauseLeaf::Presence, true, 0, 1);
-        let payload = leaves
-            .iter()
-            .map(|leaf| {
-                input(
-                    ClauseLeaf::Payload(leaf.path.clone()),
-                    leaf.boolean,
-                    leaf.lower,
-                    leaf.upper,
-                )
-            })
-            .collect::<Vec<_>>();
         self.inputs.insert(presence.clone());
-        self.inputs.extend(payload.iter().cloned());
-        Some(OptionOperand { presence, payload })
+        Some(OptionOperand {
+            presence,
+            name,
+            leaves,
+        })
     }
 
     /// `filament.op.record.project` of `filament.op.option.value` of an option parameter: the payload
@@ -952,13 +1299,74 @@ impl Reader<'_, '_> {
         let Some(option) = self.option_operand(argument, side) else {
             return Some(None);
         };
-        let payload = option
-            .payload
-            .iter()
-            .find(|leaf| matches!(&leaf.leaf, ClauseLeaf::Payload(path) if path == name));
-        Some(payload.map(|payload| ClauseTerm::OptionValue {
+        let payload = option.leaves.iter().find(|leaf| leaf.path == name);
+        Some(payload.map(|leaf| {
+            let payload = option.payload_input(leaf);
+            self.inputs.insert(payload.clone());
+            ClauseTerm::OptionValue {
+                presence: option.presence.clone(),
+                payload,
+            }
+        }))
+    }
+
+    /// `filament.op.tuple.project` of `filament.op.option.value` of an option parameter: the
+    /// payload leaf at the admitted tuple position. Other tuple projections remain unsupported.
+    #[implements("FR-054-AC-24")]
+    fn option_tuple_leaf_read(
+        &mut self,
+        project: &CheckedTerm,
+        deref: &CheckedTerm,
+        side: ClauseInputSide,
+    ) -> Option<Option<ClauseTerm>> {
+        let read = self.term_body(deref)?;
+        let CheckedTerm::Application {
+            operation,
+            arguments,
+            ..
+        } = &read
+        else {
+            return None;
+        };
+        if operation.identity()? != OPTION_VALUE {
+            return None;
+        }
+        let CheckedTerm::Application {
+            operation: projection,
+            ..
+        } = project
+        else {
+            return Some(None);
+        };
+        let Some(CheckedOperationMember::Position {
+            declaration,
+            position,
+        }) = projection.read().ok()?.member
+        else {
+            return Some(None);
+        };
+        let [argument] = arguments.as_slice() else {
+            return Some(None);
+        };
+        let option_id = reference(argument)?;
+        let option_type = &self.node(option_id)?.semantic_type;
+        if option_payload(self.nodes, option_type)? != declaration {
+            return Some(None);
+        }
+        let position = usize::try_from(position.to_u64()?).ok()?;
+        let Some(option) = self.option_operand(argument, side) else {
+            return Some(None);
+        };
+        // `read_option_tuple` retains all scalar leaves in the admitted declaration order, so
+        // this checked position is also the direct index. Do not scan or parse paths per read.
+        let Some(leaf) = option.leaves.get(position) else {
+            return Some(None);
+        };
+        let payload = option.payload_input(leaf);
+        self.inputs.insert(payload.clone());
+        Some(Some(ClauseTerm::OptionValue {
             presence: option.presence.clone(),
-            payload: payload.clone(),
+            payload,
         }))
     }
 

@@ -58,6 +58,11 @@ pub(super) fn expression(op: &str, operands: &[Interval], a: &str, b: &str) -> O
     renderer::expression(key, a, b)
 }
 
+#[implements("FR-015-AC-182")]
+pub(super) fn inclusive_membership(value: &str, minimum: &str, maximum: &str) -> String {
+    renderer::inclusive_membership(value, minimum, maximum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

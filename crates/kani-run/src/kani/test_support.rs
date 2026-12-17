@@ -87,7 +87,7 @@ pub fn named_state_frame_harness(
             module_symbol: ModuleSymbol::try_from(module).unwrap(),
             harness_symbol: HarnessSymbol::try_from(harness).unwrap(),
             solver: KaniSolver::Cadical,
-            unwind: 4,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(4),
             witness_options: witness_of(&options),
             options,
         },
@@ -278,7 +278,7 @@ pub fn scalar_source_fixture(
         float_scalar: None,
         division_scalar: None,
         solver: KaniSolver::Cadical,
-        unwind: 3,
+        unwind: crate::kani::abi::KaniUnwind::Explicit(3),
         options: vec![
             "--harness".into(),
             "host_scalar::check".into(),

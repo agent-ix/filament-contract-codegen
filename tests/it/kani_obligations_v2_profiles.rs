@@ -69,7 +69,7 @@ fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
                 link: None,
                 dependencies: None,
             }],
-            unwind: UNWIND,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
         },
     )
     .expect("the clause negotiates");
@@ -163,7 +163,7 @@ fn negotiate_postcondition(twin: &Twin) -> (KaniObligationOutcome, CheckedNodeId
         &KaniObligationRequest {
             ceilings: CEILINGS,
             items: &items,
-            unwind: UNWIND,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
         },
     )
     .expect("the clauses negotiate");
@@ -334,7 +334,7 @@ fn an_intermediate_that_may_overflow_i128_is_typed_before_harness_emission() {
                 link: None,
                 dependencies: None,
             }],
-            unwind: UNWIND,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
         },
     )
     .expect("the request is structurally valid");
@@ -532,7 +532,7 @@ fn the_postcondition_renders_and_fsl_admits_the_specified_equality_text() {
         &KaniObligationRequest {
             ceilings: CEILINGS,
             items: &items,
-            unwind: UNWIND,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
         },
     )
     .expect("the request negotiates");

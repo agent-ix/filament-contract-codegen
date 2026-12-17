@@ -31,6 +31,7 @@ use crate::{
     oracle::claim::{ClaimMap, UpstreamBlocker},
     oracle::scalar::{ClaimDerivationRefusal, ExactScalarClaim, ExactScalarRefusal},
 };
+use crate::kani::abi::KaniUnwind;
 
 /// Largest number of items one request may negotiate.
 pub const MAX_OBLIGATION_ITEMS: usize = 256;
@@ -228,8 +229,8 @@ pub struct KaniObligationRequest<'a> {
     pub ceilings: crate::kani::identity::ProofCeilings,
     /// Items, in the order records are reported.
     pub items: &'a [ObligationItem<'a>],
-    /// Loop unwind bound, `1..=MAX_OBLIGATION_UNWIND`.
-    pub unwind: u32,
+    /// Loop unwind policy: an explicit bounded value or the Kani toolchain default.
+    pub unwind: KaniUnwind,
 }
 
 /// A request that cannot be negotiated at all; no item is accounted.
@@ -327,8 +328,6 @@ pub enum V2ClauseFunctionRefusalReason {
 pub enum OptionNotLoweredReason {
     /// A payload leaf is of a family other than Boolean or a bounded integer.
     PayloadNotScalar,
-    /// A tuple payload whose layout the linked option generator does not yet read.
-    TuplePayloadNotLowered,
     /// An option of an option, or a record or tuple payload holding an option leaf.
     NestedOption,
     /// A record field read as an option: the checked package types a `field?` slot and a required

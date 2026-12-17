@@ -17,9 +17,9 @@ mod native_twin;
 
 use filament_contract_model::{
     ApplicationOperator, CheckedMemberType, CheckedModelOperations, CheckedNodeId, CheckedNodeKind,
-    CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2, CheckedTerm,
-    CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm, LiteralKind,
-    ScalarTypeForm,
+    CheckedOperationMember, CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2,
+    CheckedTerm, CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm,
+    LiteralKind, ScalarTypeForm,
 };
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,8 +99,9 @@ enum MachineScalar {
     },
     /// An option parameter (FR-054): a presence draw and the payload leaves in ascending path order.
     Option {
-        leaves: Vec<OptionLeaf>,
+        leaves: std::sync::Arc<[OptionLeaf]>,
         record: Option<CheckedNodeId>,
+        tuple: Option<CheckedNodeId>,
     },
     Aggregate {
         declaration: CheckedNodeId,
@@ -1171,7 +1172,7 @@ fn binder_matches_scalar(
         }
         MachineScalar::Option { leaves, .. } => matches!(
             option_shape(view, &node.semantic_type),
-            Some(OptionShape::Leaves(actual)) if actual == *leaves
+            Some(OptionShape::Leaves(actual)) if actual.as_ref() == leaves.as_ref()
         ),
         MachineScalar::Boolean => {
             view.kind(&node.semantic_type)
@@ -1377,7 +1378,19 @@ fn validate_signature_binders(
                         ))
                 })
                 .cloned();
-            MachineScalar::Option { leaves, record }
+            let tuple = option_payload(view, &node.semantic_type)
+                .filter(|payload| {
+                    view.kind(payload)
+                        == Some(CheckedNodeKind::Model(
+                            filament_contract_model::ModelForm::TupleValueType,
+                        ))
+                })
+                .cloned();
+            MachineScalar::Option {
+                leaves,
+                record,
+                tuple,
+            }
         } else {
             machine_scalar(member).ok_or_else(mismatch)?
         };
@@ -1607,6 +1620,50 @@ fn unsupported_checked_clause_operator(
     unsupported_condition_operator(view, condition, None, &parameters, false)
 }
 
+/// True only for an admitted tuple-position projection whose operand is the value of an
+/// Option parameter with this same tuple declaration as its payload. Other tuple projections
+/// remain on the generic unsupported-operator path.
+#[implements("FR-054-AC-24")]
+fn option_tuple_projection(
+    view: &ClauseGraphView<'_>,
+    operation: &filament_contract_model::CheckedApplicationOperation,
+    arguments: &[CheckedTerm],
+) -> bool {
+    let Some(CheckedOperationMember::Position { declaration, .. }) =
+        operation.read().ok().and_then(|read| read.member)
+    else {
+        return false;
+    };
+    let [tuple_value] = arguments else {
+        return false;
+    };
+    let read = match tuple_value {
+        CheckedTerm::Reference { target } => view.package().term(target),
+        other => Some(other),
+    };
+    let Some(CheckedTerm::Application {
+        operation: option_operation,
+        arguments,
+        ..
+    }) = read
+    else {
+        return false;
+    };
+    if option_operation.identity() != Some(OPTION_VALUE) {
+        return false;
+    }
+    let [option_value] = arguments.as_slice() else {
+        return false;
+    };
+    let Some(option_id) = reference(option_value) else {
+        return false;
+    };
+    let Some(option_node) = view.node(option_id) else {
+        return false;
+    };
+    option_payload(view, &option_node.semantic_type) == Some(declaration)
+}
+
 #[implements("FR-015-AC-181", "FR-015-AC-183")]
 fn unsupported_condition_operator(
     view: &ClauseGraphView<'_>,
@@ -1685,6 +1742,12 @@ fn unsupported_condition_operator(
                             terms.push((argument, None));
                         }
                     }
+                    continue;
+                }
+                if identity == "filament.op.tuple.project"
+                    && option_tuple_projection(view, operation, arguments)
+                {
+                    terms.extend(arguments.iter().rev().map(|term| (term, None)));
                     continue;
                 }
                 if identity == "filament.op.state.pre" {
@@ -1776,7 +1839,6 @@ fn option_symbolics(name: &str, leaves: &[OptionLeaf]) -> Vec<(ClauseLeaf, Strin
 /// The refusal of one `filament.op.option.*` application, from its operation and the shape of the
 /// option it reads (FR-054-AC-10 to FR-054-AC-13). `None` when it is lowered, or when the clause is
 /// refused later by the generic `V2ClauseConditionNotRendered` because of its clause context.
-#[implements("FR-054-AC-24")]
 fn option_refusal(
     view: &ClauseGraphView<'_>,
     identity: &str,
@@ -1910,9 +1972,6 @@ fn shape_refusal(shape: OptionShape) -> Option<(OptionNotLoweredReason, String)>
     match shape {
         OptionShape::Leaves(_) | OptionShape::Unbounded(_) => None,
         OptionShape::NotScalar(family) => Some((OptionNotLoweredReason::PayloadNotScalar, family)),
-        OptionShape::Tuple(family) => {
-            Some((OptionNotLoweredReason::TuplePayloadNotLowered, family))
-        }
         OptionShape::Nested => Some((OptionNotLoweredReason::NestedOption, "option".to_owned())),
     }
 }
@@ -1931,7 +1990,10 @@ mod option_refusal_tests {
             shape_refusal(OptionShape::Nested),
             Some((OptionNotLoweredReason::NestedOption, "option".to_owned()))
         );
-        assert_eq!(shape_refusal(OptionShape::Leaves(Vec::new())), None);
+        assert_eq!(
+            shape_refusal(OptionShape::Leaves(std::sync::Arc::from([]))),
+            None
+        );
         assert_eq!(
             shape_refusal(OptionShape::NotScalar("text_bounds".to_owned())),
             Some((
@@ -3988,7 +4050,7 @@ mod machine_integer_exact_agreement_tests {
         let request = KaniObligationRequest {
             ceilings,
             items: &[],
-            unwind: 3,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(3),
         };
         render_clause(&request, &lowered)
             .expect("the clause renders")
@@ -4486,7 +4548,10 @@ mod unsupported_operator_tests {
             })
             .collect();
         let table: BTreeSet<_> = cases.into_iter().collect();
-        assert_eq!(table, catalogued, "conversion refusal table drifted from catalog");
+        assert_eq!(
+            table, catalogued,
+            "conversion refusal table drifted from catalog"
+        );
 
         for identity in cases {
             let term = ClauseTerm::Operation {
@@ -5177,5 +5242,138 @@ mod control_shape_tests {
             shape(CONTROL_CASE, "pick", false),
             Err(V2ClauseControlReason::CaseScrutineeNotParameter)
         );
+    }
+}
+
+#[cfg(test)]
+mod tuple_option_budget_tests {
+    use super::*;
+    use crate::kani::generate::context::GenerationContext;
+    use filament_contract_model::{
+        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinChargeKind,
+    };
+    use filament_exact::Cancel;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-015-AC-177", "FR-054-AC-24", "TC-068")]
+    #[test]
+    fn repeated_tuple_option_reads_use_the_exact_caller_allowance() {
+        let twin = native_twin::Twin::with_bounded_amount_implication_condition(
+            "result = (present(amount) implies ((value(amount)[0] <= 1000 and value(amount)[0] <= 1000) and value(amount)[1]))",
+        )
+        .with_tuple_option_amount();
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let locus = GenerationContext::locus(1, "read Kani option record");
+        let cancel = Cancel::new();
+
+        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
+        {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut funded, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect("the caller-funded tuple resolver admits the repeated reads");
+        }
+        let exact = funded.consumed();
+        assert!(exact.work > 0 && exact.storage > 0);
+
+        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
+        {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut exact_budget, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect("an exact caller allowance admits tuple alias/type work and copies");
+        }
+        assert_eq!(exact_budget.consumed(), exact);
+
+        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let denied = {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut one_short, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect_err("one fewer work unit refuses the funded repeated tuple read")
+        };
+        assert!(matches!(
+            denied,
+            CheckedTraversalBudgetError::Exhausted {
+                denied,
+                locus: denied_at,
+                ..
+            } if denied_at == locus && denied.kind == NativeJoinChargeKind::Storage
+        ));
+        assert_eq!(one_short.consumed().work, exact.work);
+        assert!(one_short.consumed().storage < exact.storage);
+    }
+
+    #[trace("FR-054-AC-24", "TC-068")]
+    #[test]
+    fn production_lowerer_funds_repeated_late_reads_in_a_wide_tuple() {
+        let width = 32;
+        let position = width - 1;
+        let condition = format!(
+            "result = (present(amount) implies ((value(amount)[{position}] <= 1000 and value(amount)[{position}] <= 1000) and value(amount)[{position}] <= 1000))"
+        );
+        let twin = native_twin::Twin::with_bounded_amount_implication_condition(&condition)
+            .with_wide_tuple_option_amount(width);
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let locus = GenerationContext::locus(1, "read Kani option record");
+        let cancel = Cancel::new();
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: crate::kani::identity::V2ClauseObligationRecord {
+                occurrence: crate::core::requirement::RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Postcondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let read_view = ClauseGraphView::new(&package);
+        let read = read_clause(&clause, &read_view).expect("the late tuple reads are lowered");
+        let late_path = position.to_string();
+        assert!(read.inputs.iter().any(|input| matches!(
+            &input.leaf,
+            ClauseLeaf::Payload(path) if path == &late_path
+        )));
+        let run = |generation: &mut GenerationContext<'_>| {
+            let view = ClauseGraphView::new(&package);
+            lower(
+                &view,
+                &clause,
+                ObligationKind::Postcondition,
+                &claim,
+                IntegerRoute::General,
+                &crate::kani::tractability::TractabilityTable::empty(),
+                generation,
+                1,
+            )
+        };
+
+        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
+        run(&mut GenerationContext::new(&mut funded, &cancel))
+            .expect("the production lowerer consumes the repeated position-31 reads");
+        let exact = funded.consumed();
+        assert!(exact.work > 0 && exact.storage > 0);
+
+        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
+        run(&mut GenerationContext::new(&mut exact_budget, &cancel))
+            .expect("the exact caller allowance admits the full lower");
+        assert_eq!(exact_budget.consumed(), exact);
+
+        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let stopped = match run(&mut GenerationContext::new(&mut one_short, &cancel)) {
+            Err(error) => error,
+            Ok(_) => panic!("one fewer storage unit stops production lowering"),
+        };
+        assert!(matches!(
+            stopped,
+            ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Exhausted {
+                denied,
+                locus: denied_at,
+                ..
+            }) if denied.kind == NativeJoinChargeKind::Storage && denied_at == locus
+        ));
     }
 }
