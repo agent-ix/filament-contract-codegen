@@ -515,7 +515,7 @@ struct SourceAudit {
 impl SourceAudit {
     #[implements("FR-059-AC-9")]
     fn callable_is_local(&self, path: &syn::Path) -> bool {
-        if path.segments.is_empty() {
+        if path.segments.is_empty() || path.leading_colon.is_some() {
             return false;
         }
         let mut parts = path
@@ -619,6 +619,46 @@ impl<'ast> Visit<'ast> for FunctionBindings {
         self.names.insert(item.sig.ident.to_string());
         syn::visit::visit_item_fn(self, item);
     }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        self.names.insert(item.ident.to_string());
+        syn::visit::visit_item_mod(self, item);
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.names.insert(item.ident.to_string());
+        syn::visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.names.insert(item.ident.to_string());
+        syn::visit::visit_item_static(self, item);
+    }
+
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        self.names.insert(item.ident.to_string());
+        syn::visit::visit_item_type(self, item);
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.names.insert(item.ident.to_string());
+        syn::visit::visit_item_struct(self, item);
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        self.names.insert(item.ident.to_string());
+        syn::visit::visit_item_enum(self, item);
+    }
+
+    fn visit_item_union(&mut self, item: &'ast syn::ItemUnion) {
+        self.names.insert(item.ident.to_string());
+        syn::visit::visit_item_union(self, item);
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.names.insert(item.ident.to_string());
+        syn::visit::visit_item_trait(self, item);
+    }
 }
 
 impl<'ast> Visit<'ast> for SourceAudit {
@@ -643,6 +683,14 @@ impl<'ast> Visit<'ast> for SourceAudit {
             _ => None,
         };
         if let Some(path) = target {
+            if path.leading_colon.is_some() {
+                if self.refusal.is_none() {
+                    self.refusal =
+                        Some("unsupported user source: absolute callable paths are unresolved");
+                }
+                syn::visit::visit_expr_call(self, call);
+                return;
+            }
             if self.shadowed_first_path_segment(path) {
                 if self.refusal.is_none() {
                     self.refusal = Some(
@@ -1347,6 +1395,50 @@ abstraction A using v {
                 if reason.contains("shadowed by a lexical binding")
         ));
         assert!(result.record.is_none());
+    }
+
+    #[test]
+    #[trace("FR-059-AC-9", "TC-072")]
+    fn public_runner_refuses_block_items_and_absolute_call_paths() {
+        for (body, expected) in [
+            (
+                "mod helper { fn run() {} } helper::run(); if self.number < 1000 { self.number += 1; true } else { false }",
+                "shadowed by a lexical binding",
+            ),
+            (
+                "const helper: fn() = crate::outside_helper; helper(); if self.number < 1000 { self.number += 1; true } else { false }",
+                "shadowed by a lexical binding",
+            ),
+            (
+                "static helper: fn() = crate::outside_helper; helper(); if self.number < 1000 { self.number += 1; true } else { false }",
+                "shadowed by a lexical binding",
+            ),
+            (
+                "::store::helper(); if self.number < 1000 { self.number += 1; true } else { false }",
+                "absolute callable paths are unresolved",
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let library = directory.path().join("lib.rs");
+            let source = format!(
+                "pub mod store {{ pub struct Version {{ pub number: i64 }} pub static history: [Version; 0] = []; fn helper() {{}} impl Version {{ pub fn attempt_update(&mut self) -> bool {{ {body} }} }} }} fn outside_helper() {{}}"
+            );
+            let artifact = generate_artifact(&library, &source);
+            let result = run_verus(VerusRunRequest {
+                executable: directory.path().join("missing-verus"),
+                artifact: &artifact,
+                limits: limits(Duration::from_secs(1)),
+                cancel: Cancel::new(),
+            });
+            assert!(
+                matches!(
+                    result.outcome,
+                    VerusRunOutcome::Refused { ref reason } if reason.contains(expected)
+                ),
+                "{body}: {result:?}"
+            );
+            assert!(result.record.is_none(), "{body}: {result:?}");
+        }
     }
 
     #[test]
