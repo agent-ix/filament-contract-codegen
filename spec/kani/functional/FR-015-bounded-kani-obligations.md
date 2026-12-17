@@ -1043,7 +1043,7 @@ Generated artifacts and canonical identity inputs SHALL bind the actual selected
 |----|-------------------------|
 | FR-015-AC-77 | Read a model field from an empty object body or a read's `result_type`, omit unread `audit`, narrow an `i128` endpoint, or let generation and replay use different domains. |
 | FR-015-AC-78 | Fall back after an accessor error; treat an absent accessor field as an unranged present field; use an `Integer`, `Option` or out-of-`i64` range as a range; or trust a grouped derived-shape body bound. |
-| FR-015-AC-79 | Reorder request fields to the accessor's name order, insert an unrequested inherited field, or emit the hand-built fixture's scope ids. |
+| FR-015-AC-79 | Derive the proof field set from caller names only (omitting an inherited model field), let an extra caller name disappear instead of refusing it, or emit the hand-built fixture's scope ids. |
 | FR-015-AC-80 | Generate the harness from the hand-built fixture rather than the emitted package. |
 | FR-015-AC-81 | Mark an unread `IntRange` as `NoRead`, give an untyped member a range, omit its reason, or accept a duplicate unranged name. |
 | FR-015-AC-129 | Assert the invariant over a domain narrowed to the clause's truth, take the invariant's domain from the clause text instead of the accessor range, count the unmutated `Verified` run as the mutant control, credit the widened mutant's precondition or postcondition verdict, accept a generation-time Boolean or an oracle-only run as a verdict, share one harness identity across kinds, refuse the impossible precondition at generation, classify it `Verified` because the cover was dropped, or treat a `MemoryExhausted` or `WitnessDisagreed` run as meeting a control. |
