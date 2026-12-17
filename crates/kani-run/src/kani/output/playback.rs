@@ -124,7 +124,8 @@ const HARNESS_MARKER: &str = "/// Test generated for harness `";
 const CHECK_MARKER: &str = "/// Check for `";
 
 /// Stable reasons the Kani playback reader rejects a transcript.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlaybackRefusalCode {
     /// The caller's byte ceiling was exceeded.
     BytesLimit,
@@ -253,7 +254,8 @@ impl Playback<'_> {
 /// A value rendered in Kani's decoded-value comment. The numeric spellings `0` and `1`
 /// can denote either a Boolean or an integer; both interpretations are retained until the
 /// persisted binding supplies the primitive type.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RenderedValue {
     pub boolean: Option<bool>,
     pub integer: Option<i64>,

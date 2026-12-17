@@ -761,9 +761,14 @@ impl KaniV2ClauseObligationHarness {
     }
 
     /// Attach the checked clause locus to each premise stop emitted by this V2 clause harness.
-    pub(crate) fn with_premise_stop_locus(mut self, locus: CheckedNodeId) -> Self {
+    pub(crate) fn with_premise_stop_context(
+        mut self,
+        locus: CheckedNodeId,
+        harness_path: String,
+    ) -> Self {
         for marker in &mut self.stop_assertion_markers {
             marker.locus = Some(locus.clone());
+            marker.harness_path = Some(harness_path.clone());
         }
         self.generated_stop_assertion_markers = self.stop_assertion_markers.clone();
         self
@@ -804,6 +809,10 @@ impl KaniV2ClauseObligationHarness {
 
     /// Attach the typed list produced by the same code that emitted the assumptions.
     pub(crate) fn with_assumption_list(mut self, assumption_list: KaniAssumptionList) -> Self {
+        for marker in &mut self.stop_assertion_markers {
+            marker.generation_facts = Some(assumption_list.clone());
+        }
+        self.generated_stop_assertion_markers = self.stop_assertion_markers.clone();
         self.generated_assumption_list = assumption_list.clone();
         self.assumption_list = assumption_list;
         self
@@ -818,6 +827,11 @@ impl KaniV2ClauseObligationHarness {
             && self.stop_assertion_markers == self.generated_stop_assertion_markers
             && self.undefined_evaluation_markers == self.generated_undefined_evaluation_markers
             && self.assumption_list == self.generated_assumption_list
+            && self.stop_assertion_markers.iter().all(|marker| {
+                marker.locus.is_some()
+                    && marker.harness_path.is_some()
+                    && marker.generation_facts.is_some()
+            })
     }
 }
 
@@ -862,6 +876,12 @@ pub struct KaniPremiseStopMarker {
     /// Checked clause whose premise evaluation emitted this stop assertion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locus: Option<CheckedNodeId>,
+    /// Generated `module::harness` path used to decode the failed check's playback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness_path: Option<String>,
+    /// Complete typed assumptions emitted by the same harness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_facts: Option<KaniAssumptionList>,
 }
 
 /// A generated undefined-evaluation assertion bound to its original checked expression node.
@@ -916,6 +936,8 @@ fn premise_stop_markers(source: &str) -> Vec<KaniPremiseStopMarker> {
                 cause,
                 payload_kind,
                 locus: None,
+                harness_path: None,
+                generation_facts: None,
             })
         })
         .collect()

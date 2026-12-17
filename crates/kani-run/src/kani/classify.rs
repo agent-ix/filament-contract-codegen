@@ -61,9 +61,48 @@ pub enum KaniInconclusiveReason {
     WitnessDisagreed,
     /// A generated V2 premise stopped instead of completing or being undefined.
     PremiseStopped {
-        /// Typed generated marker with its checked locus and original outcome family.
-        marker: KaniPremiseStopMarker,
+        /// Checked premise, generator facts, and bounded concrete inputs for FSL evaluation.
+        evidence: KaniPremiseStopEvidence,
     },
+}
+
+/// Codegen's retained inputs for the later FSL evaluation of a stopped premise.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KaniPremiseStopEvidence {
+    /// Sealed generator line, typed stop kind, checked locus, and emitted assumptions.
+    pub marker: KaniPremiseStopMarker,
+    /// Decoded concrete input values, or the exact bounded-reader refusal.
+    pub playback: KaniPremiseStopPlayback,
+}
+
+/// Decoded inputs from the failed generated stop assertion's concrete playback.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "availability", content = "inputs", rename_all = "snake_case")]
+pub enum KaniPremiseStopPlayback {
+    /// The bounded parser decoded every generated input.
+    Decoded(Vec<KaniPremiseStopInput>),
+    /// Playback was absent or malformed; a terminal stop cannot be evaluated without inputs.
+    Refused {
+        /// Bounded reader's typed refusal.
+        code: crate::kani::output::playback::PlaybackRefusalCode,
+        /// Generated harness identity supplied to the reader.
+        source_id: String,
+        /// Reader context, including any configured bound.
+        context: String,
+    },
+}
+
+/// One decoded generated input with both its typed reading and original bytes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KaniPremiseStopInput {
+    /// Draw ordinal in the generated harness.
+    pub ordinal: usize,
+    /// The reader's Boolean/integer interpretation, retained until binding type is joined.
+    pub value: crate::kani::output::playback::RenderedValue,
+    /// Original little-endian bytes from the playback.
+    pub bytes: Vec<u8>,
 }
 
 /// The backend-reported outcome of one run.
@@ -366,13 +405,71 @@ fn classify_report(
         KaniHarnessStatus::Failure
             if let Some(marker) = report.failed_stop_assertion(stop_assertion_markers) =>
         {
-            inconclusive(KaniInconclusiveReason::PremiseStopped { marker })
+            let playback = decode_premise_stop_playback(marker, playback());
+            inconclusive(KaniInconclusiveReason::PremiseStopped {
+                evidence: KaniPremiseStopEvidence { marker, playback },
+            })
         }
         KaniHarnessStatus::Failure => match report.failed_property().then(playback).flatten() {
             Some(counterexample) => KaniRunOutcome::Falsified {
                 counterexample: counterexample.test().to_owned(),
             },
             None => inconclusive(KaniInconclusiveReason::FailedWithoutCounterexample),
+        },
+    }
+}
+
+fn decode_premise_stop_playback(
+    marker: KaniPremiseStopMarker,
+    playback: Option<CounterexamplePlayback>,
+) -> KaniPremiseStopPlayback {
+    const MAX_STOP_PLAYBACK_BYTES: usize = 1_048_576;
+    const MAX_STOP_PLAYBACK_VALUES: usize = 256;
+    let Some(harness_path) = marker.harness_path.as_deref() else {
+        return KaniPremiseStopPlayback::Refused {
+            code: crate::kani::output::playback::PlaybackRefusalCode::HarnessMissing,
+            source_id: String::new(),
+            context: "stop marker has no harness identity".to_owned(),
+        };
+    };
+    let Some((module, harness)) = harness_path.rsplit_once("::") else {
+        return KaniPremiseStopPlayback::Refused {
+            code: crate::kani::output::playback::PlaybackRefusalCode::HarnessMissing,
+            source_id: harness_path.to_owned(),
+            context: "stop marker harness identity is malformed".to_owned(),
+        };
+    };
+    let Some(playback) = playback else {
+        return KaniPremiseStopPlayback::Refused {
+            code: crate::kani::output::playback::PlaybackRefusalCode::ConcreteValuesMissing,
+            source_id: harness_path.to_owned(),
+            context: "failed premise stop has no decoded Kani playback".to_owned(),
+        };
+    };
+    let test = playback.test();
+    match parse_assertion_playback(
+        test,
+        harness,
+        module,
+        MAX_STOP_PLAYBACK_BYTES,
+        MAX_STOP_PLAYBACK_VALUES,
+    ) {
+        Ok(decoded) => KaniPremiseStopPlayback::Decoded(
+            decoded
+                .entries
+                .into_iter()
+                .enumerate()
+                .map(|(ordinal, (value, bytes))| KaniPremiseStopInput {
+                    ordinal,
+                    value,
+                    bytes,
+                })
+                .collect(),
+        ),
+        Err(refusal) => KaniPremiseStopPlayback::Refused {
+            code: refusal.code,
+            source_id: refusal.source_id,
+            context: refusal.context,
         },
     }
 }
@@ -480,6 +577,8 @@ mod synthetic {
                 cause,
                 payload_kind: KaniPremiseStopPayloadKind::Unspecified,
                 locus: None,
+                harness_path: Some("m::h".to_owned()),
+                generation_facts: None,
             };
             let stopped = super::classify_kani_run_with_stop_lines(
                 false,
@@ -489,12 +588,20 @@ mod synthetic {
                 &[marker.clone()],
             )
             .expect("the stop report is readable");
-            assert_eq!(
-                stopped.outcome,
-                KaniRunOutcome::Inconclusive {
-                    reason: KaniInconclusiveReason::PremiseStopped { marker }
-                }
-            );
+            let KaniRunOutcome::Inconclusive {
+                reason:
+                    KaniInconclusiveReason::PremiseStopped {
+                        evidence,
+                    },
+            } = stopped.outcome
+            else {
+                panic!("a failed generated stop is inconclusive")
+            };
+            assert_eq!(evidence.marker, marker);
+            assert!(matches!(
+                evidence.playback,
+                KaniPremiseStopPlayback::Decoded(ref inputs) if inputs.len() == 1
+            ));
         }
 
         for marker in [
@@ -504,6 +611,8 @@ mod synthetic {
                 cause: KaniPremiseStopCause::Refusal,
                 payload_kind: KaniPremiseStopPayloadKind::Unspecified,
                 locus: None,
+                harness_path: Some("m::h".to_owned()),
+                generation_facts: None,
             }][..],
         ] {
             let ordinary = super::classify_kani_run_with_stop_lines(

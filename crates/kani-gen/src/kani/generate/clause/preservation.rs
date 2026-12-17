@@ -778,6 +778,10 @@ pub(super) fn render(
             rust,
             record,
         )
+        .with_premise_stop_context(
+            lowered.node_id.clone(),
+            format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
+        )
         .with_assumption_list(super::super::spec::assumption_list(&preservation.body)?)
         .with_preservation_link(InvariantPreservationLink {
             resolved: std::sync::Arc::clone(&linked.resolved),

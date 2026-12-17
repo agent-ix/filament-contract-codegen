@@ -29,7 +29,10 @@ use fsl_replay_base::{
 };
 use ix_trace_rs::implements;
 
-use crate::kani::classify::{KaniInconclusiveReason, KaniRunOutcome, ProofStrength};
+use crate::kani::classify::{
+    KaniInconclusiveReason, KaniPremiseStopEvidence, KaniPremiseStopPlayback, KaniRunOutcome,
+    ProofStrength,
+};
 use crate::kani::output::report::KaniFailureCause;
 use crate::kani::run::execute::KaniExecutionEvidence;
 
@@ -196,6 +199,10 @@ pub enum TerminalPairError {
     },
     /// The owning IR constructor refused cancellation execution evidence.
     InvalidCancellation(KaniOutcomeError),
+    /// A stopped premise must be consumed through the Codegen-local typed terminal case.
+    PremiseStopRequiresTypedTerminal,
+    /// A stop marker lacks its checked locus, generated facts or decoded concrete inputs.
+    IncompletePremiseStopEvidence,
 }
 
 impl std::fmt::Display for TerminalPairError {
@@ -205,6 +212,12 @@ impl std::fmt::Display for TerminalPairError {
                 f.write_str("a falsified run needs the settlement of its counterexample's replay")
             }
             Self::InvalidCancellation(error) => std::fmt::Display::fmt(error, f),
+            Self::PremiseStopRequiresTypedTerminal => {
+                f.write_str("a stopped premise has a Codegen-local terminal value")
+            }
+            Self::IncompletePremiseStopEvidence => {
+                f.write_str("a stopped premise lacks checked inputs required for FSL evaluation")
+            }
             Self::UnexpectedSettlement => {
                 f.write_str("only a falsified run carries a replay settlement")
             }
@@ -217,6 +230,50 @@ impl std::fmt::Display for TerminalPairError {
             }
         }
     }
+}
+
+/// Codegen's terminal result, preserving a stopped premise for the FSL A8 evaluator.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KaniTerminalValue {
+    /// The ordinary FR-331 terminal map for every non-premise-stop outcome.
+    Contract(TerminalValue),
+    /// A generated premise stopped and must be evaluated by FSL using these exact facts/inputs.
+    PremiseStopped {
+        /// Typed stop kind, checked locus, assumptions and bounded decoded playback.
+        evidence: KaniPremiseStopEvidence,
+        /// Symbolic argument bounds recorded for this harness generation.
+        generation_bounds: Vec<crate::kani::identity::SymbolicArgumentBounds>,
+    },
+}
+
+/// The terminal map used by A8 to consume every Kani outcome.
+///
+/// A stopped premise is a distinct Codegen-local value. FSL A8 evaluates its rule using the
+/// sealed assumption facts and decoded concrete inputs in the evidence; it is never collapsed
+/// into `Failed` or a generic incomplete result.
+pub fn kani_run_terminal_value(
+    evidence: &KaniExecutionEvidence,
+    settlement: Option<ReplaySettlement<'_>>,
+) -> Result<KaniTerminalValue, TerminalPairError> {
+    if let KaniRunOutcome::Inconclusive {
+        reason: KaniInconclusiveReason::PremiseStopped { evidence: stop },
+    } = &evidence.outcome
+    {
+        if stop.marker.locus.is_none()
+            || stop.marker.generation_facts.is_none()
+            || !matches!(stop.playback, KaniPremiseStopPlayback::Decoded(_))
+        {
+            return Err(TerminalPairError::IncompletePremiseStopEvidence);
+        }
+        if settlement.is_some() {
+            return Err(TerminalPairError::UnexpectedSettlement);
+        }
+        return Ok(KaniTerminalValue::PremiseStopped {
+            evidence: stop.clone(),
+            generation_bounds: evidence.symbolic_arguments.clone(),
+        });
+    }
+    run_terminal_value(evidence, settlement).map(KaniTerminalValue::Contract)
 }
 
 impl std::error::Error for TerminalPairError {}
@@ -239,6 +296,14 @@ pub fn run_terminal_value(
 ) -> Result<TerminalValue, TerminalPairError> {
     use KaniInconclusiveReason as Reason;
     use KaniRunOutcome::{Cancelled, CoverUnsatisfied, Falsified, Inconclusive, Verified};
+    if matches!(
+        evidence.outcome,
+        Inconclusive {
+            reason: Reason::PremiseStopped { .. }
+        }
+    ) {
+        return Err(TerminalPairError::PremiseStopRequiresTypedTerminal);
+    }
     Ok(match (&evidence.outcome, settlement) {
         (Verified, None) if evidence.success_checks == 0 => {
             TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof)
@@ -282,7 +347,6 @@ pub fn run_terminal_value(
             },
             None,
         ) => TerminalValue::Failed,
-        (Inconclusive { reason: Reason::PremiseStopped { .. } }, None) => TerminalValue::Failed,
         (
             Inconclusive {
                 reason: Reason::FailedWithoutCounterexample,

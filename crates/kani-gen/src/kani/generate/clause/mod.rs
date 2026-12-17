@@ -3023,7 +3023,10 @@ pub(in crate::kani::generate) fn render_clause(
         _ => harness,
     };
     Ok(harness
-        .with_premise_stop_locus(lowered.node_id.clone())
+        .with_premise_stop_context(
+            lowered.node_id.clone(),
+            format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
+        )
         .with_assumption_list(assumption_list))
 }
 
@@ -3352,6 +3355,10 @@ fn render_result_postcondition(
             rust,
             record,
         )
+        .with_premise_stop_context(
+            lowered.node_id.clone(),
+            format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
+        )
         .with_assumption_list(assumption_list),
     )
 }
@@ -3532,6 +3539,10 @@ fn render_result_postcondition_machine(
             lowered.obligation.clone(),
             rust,
             record,
+        )
+        .with_premise_stop_context(
+            lowered.node_id.clone(),
+            format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
         )
         .with_assumption_list(assumption_list),
     )
@@ -3812,6 +3823,10 @@ fn render_state_postcondition(
             rust,
             record,
         )
+        .with_premise_stop_context(
+            lowered.node_id.clone(),
+            format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
+        )
         .with_assumption_list(assumption_list),
     )
 }
@@ -4065,6 +4080,10 @@ fn render_postcondition(
             lowered.obligation.clone(),
             rust,
             record,
+        )
+        .with_premise_stop_context(
+            lowered.node_id.clone(),
+            format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
         )
         .with_assumption_list(assumption_list),
     )
