@@ -2085,9 +2085,20 @@ fn the_native_seeded_mutants_change_the_routed_source_and_cover_both_groups() {
 }
 
 fn expect_native_verified(shape: &Shape, name: &str) {
+    expect_native_verified_with_wall_clock(shape, name, std::time::Duration::from_secs(600));
+}
+
+fn expect_native_verified_with_wall_clock(
+    shape: &Shape,
+    name: &str,
+    wall_clock: std::time::Duration,
+) {
     let generation = shape.native_generation();
     let (harness, manifest) = harness_of(&generation).expect("a native division harness");
-    let evidence = run_under_real_kani(name, harness, &manifest, None);
+    let mut harness = harness.clone();
+    harness.identity.ceilings =
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(wall_clock);
+    let evidence = run_under_real_kani(name, &harness, &manifest, None);
     assert_eq!(
         evidence.outcome,
         filament_contract_codegen::KaniRunOutcome::Verified,
@@ -2116,7 +2127,7 @@ fn native_constant_divisor_8_bit(profile: DivisionProfile, operation: &'static s
 #[test]
 #[ignore = "measurement reproducer outside the kani gate; run serially through ix-build"]
 fn native_symbolic_divisor_16_bit_div_floor_measurement() {
-    expect_native_verified(
+    expect_native_verified_with_wall_clock(
         &Shape {
             profile: DivisionProfile::Floor,
             operation: "div",
@@ -2126,6 +2137,7 @@ fn native_symbolic_divisor_16_bit_div_floor_measurement() {
             unwind: 3,
         },
         "ir1561-native-symbolic16-div-floor",
+        std::time::Duration::from_secs(1800),
     );
 }
 
