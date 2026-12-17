@@ -246,20 +246,34 @@ pub(super) enum Statement {
     },
 }
 
-pub(super) fn assumption_list(body: &[Statement]) -> KaniAssumptionList {
-    fn collect(body: &[Statement], entries: &mut Vec<KaniAssumption>) {
+pub(super) fn assumption_list(
+    body: &[Statement],
+) -> Result<KaniAssumptionList, UnsupportedObligation> {
+    fn collect(
+        body: &[Statement],
+        entries: &mut Vec<KaniAssumption>,
+    ) -> Result<(), UnsupportedObligation> {
         for statement in body {
             match statement {
                 Statement::BoundInput { assumption, .. }
                 | Statement::BoundAssume { assumption, .. } => entries.push(assumption.clone()),
-                Statement::ConditionalProbe { body, .. } => collect(body, entries),
+                Statement::ConditionalProbe { body, .. } => collect(body, entries)?,
+                Statement::Input {
+                    ty: KaniPrimitiveType::Boolean,
+                    domain: (0, 1),
+                    ..
+                } => {}
+                Statement::Input { .. } | Statement::Assume { .. } => {
+                    return Err(UnsupportedObligation::RenderFailed);
+                }
                 _ => {}
             }
         }
+        Ok(())
     }
     let mut entries = Vec::new();
-    collect(body, &mut entries);
-    KaniAssumptionList::Entries(entries)
+    collect(body, &mut entries)?;
+    Ok(KaniAssumptionList::Entries(entries))
 }
 #[derive(Clone, Debug)]
 pub(super) struct Cover {
@@ -950,8 +964,15 @@ mod tests {
             },
         ];
         assert_eq!(
-            assumption_list(&body),
+            assumption_list(&body).unwrap(),
             KaniAssumptionList::Entries(vec![range, invariant])
+        );
+        assert!(assumption_list(&[input("unattributed")]).is_err());
+        assert!(
+            assumption_list(&[Statement::Assume {
+                condition: expression("true"),
+            }])
+            .is_err()
         );
     }
     fn construct_with_oracle(

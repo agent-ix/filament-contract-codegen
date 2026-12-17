@@ -74,6 +74,8 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     pub(super) package: ContractSourceV1,
     pub(super) node_id: CheckedNodeId,
     pub(super) undefined_locus: Option<CheckedNodeId>,
+    operation_identity: String,
+    parameter_ordinals: BTreeMap<String, u32>,
     kind: ObligationKind,
     oracle: V2ClauseOracle,
     native_integer: bool,
@@ -120,6 +122,7 @@ struct ResultPostcondition {
     context: CheckedNodeId,
     declaring: CheckedNodeId,
     operation: String,
+    operation_identity: String,
     result: Option<MachineScalar>,
     parameters: Vec<ResultParameter>,
 }
@@ -343,7 +346,7 @@ fn lower_with_census<'a>(
     claim: &V2ClauseObligationClaim,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-    census: impl FnOnce(
+    census: impl FnMut(
         &'a CheckedPackageV2,
         &CheckedNodeId,
     ) -> Result<
@@ -420,7 +423,7 @@ fn lower_with_census<'a>(
         .into());
     }
     let result_postcondition = if kind == ObligationKind::Postcondition {
-        let signature = read_postcondition_signature(view, clause, census)?;
+        let signature = read_postcondition_signature(view, clause, &mut census)?;
         let scrutinees = case_parameters(&condition.term);
         if signature.parameters.iter().any(|parameter| {
             parameter.union.is_some()
@@ -432,6 +435,23 @@ fn lower_with_census<'a>(
         Some(signature)
     } else {
         None
+    };
+    let (operation_identity, parameter_ordinals) = if let Some(signature) = &result_postcondition {
+        (
+            signature.operation_identity.clone(),
+            signature
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(ordinal, parameter)| {
+                    u32::try_from(ordinal)
+                        .map(|ordinal| (parameter.name.clone(), ordinal))
+                        .map_err(|_| refusal())
+                })
+                .collect::<Result<BTreeMap<_, _>, _>>()?,
+        )
+    } else {
+        checked_operation_scope(view, clause, &mut census)?
     };
     let oracle = generate_v2_clause_oracle_with_view(clause, view).map_err(|_| refusal())?;
     // An option operand is drawn as a presence and its payload leaves only for a Boolean-result
@@ -673,6 +693,8 @@ fn lower_with_census<'a>(
         package: package_identity,
         node_id: clause.clone(),
         undefined_locus,
+        operation_identity,
+        parameter_ordinals,
         kind,
         oracle,
         native_integer: false,
@@ -1231,10 +1253,69 @@ fn self_binder_matches_context(
         )
 }
 
+fn checked_operation_scope<'a>(
+    view: &ClauseGraphView<'a>,
+    clause: &CheckedNodeId,
+    mut census_read: impl FnMut(
+        &'a CheckedPackageV2,
+        &CheckedNodeId,
+    ) -> Result<
+        Result<CheckedModelOperations<'a>, CheckedOperationReadError>,
+        CheckedTraversalBudgetError,
+    >,
+) -> Result<(String, BTreeMap<String, u32>), ClauseLoweringError> {
+    let mismatch = || UnsupportedObligation::V2ClauseSignatureMismatch {
+        node_id: clause.clone(),
+    };
+    let package = view.package();
+    let [_, anchor, _] = application(
+        package.term(clause).ok_or_else(mismatch)?,
+        ApplicationOperator::StateClause,
+        "filament.op.state.clause",
+    )
+    .ok_or_else(mismatch)?
+    else {
+        return Err(mismatch().into());
+    };
+    let anchor = reference(anchor).ok_or_else(mismatch)?;
+    let Some(CheckedTerm::OperationAnchorBody(body)) = package.term(anchor) else {
+        return Err(mismatch().into());
+    };
+    let [context, operation_name, _] =
+        bound_members(&body.members, ["context", "operation", "frame"]).ok_or_else(mismatch)?;
+    let context = reference(context).ok_or_else(mismatch)?;
+    let operation_name = literal(operation_name, LiteralKind::Text).ok_or_else(mismatch)?;
+    let census = census_read(package, context)
+        .map_err(ClauseLoweringError::Stopped)?
+        .map_err(|source| UnsupportedObligation::V2ClauseOperationRead {
+            node_id: clause.clone(),
+            source,
+        })?;
+    let mut operations = census
+        .operations()
+        .iter()
+        .filter(|operation| operation.name() == operation_name);
+    let operation = operations.next().ok_or_else(mismatch)?;
+    if operations.next().is_some() {
+        return Err(mismatch().into());
+    }
+    let parameter_ordinals = operation
+        .parameters()
+        .iter()
+        .enumerate()
+        .map(|(ordinal, parameter)| {
+            u32::try_from(ordinal)
+                .map(|ordinal| (parameter.name().to_owned(), ordinal))
+                .map_err(|_| mismatch())
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    Ok((operation.identity().to_owned(), parameter_ordinals))
+}
+
 fn read_postcondition_signature<'a>(
     view: &ClauseGraphView<'a>,
     clause: &CheckedNodeId,
-    census_read: impl FnOnce(
+    mut census_read: impl FnMut(
         &'a CheckedPackageV2,
         &CheckedNodeId,
     ) -> Result<
@@ -1297,6 +1378,7 @@ fn read_postcondition_signature<'a>(
     )?;
     signature.declaring = operation.declaring_node_id().clone();
     signature.operation = operation.name().to_owned();
+    signature.operation_identity = operation.identity().to_owned();
     Ok(signature)
 }
 
@@ -1422,6 +1504,7 @@ fn validate_signature_binders(
         context: context.clone(),
         declaring: context.clone(),
         operation: String::new(),
+        operation_identity: String::new(),
         result,
         parameters,
     })
@@ -2675,11 +2758,34 @@ pub(in crate::kani::generate) fn render_clause(
                 ))?),
             });
         }
-        body.push(Statement::Input {
+        let (parameter_ordinal, declaring_node_id, member_path) =
+            if let Some(field) = &input.state_field {
+                (None, Some(field.declaring_node_id.clone()), Vec::new())
+            } else {
+                (
+                    Some(
+                        *lowered
+                            .parameter_ordinals
+                            .get(&input.declared_name)
+                            .ok_or(UnsupportedObligation::RenderFailed)?,
+                    ),
+                    None,
+                    Vec::new(),
+                )
+            };
+        body.push(Statement::BoundInput {
             name: input.name.clone(),
             ty: KaniPrimitiveType::I64,
             domain: (input.lower, input.upper),
             then,
+            assumption: crate::kani::identity::KaniAssumption::EffectiveRange {
+                operation_identity: lowered.operation_identity.clone(),
+                parameter_ordinal,
+                declaring_node_id,
+                member_path,
+                lower: minimum,
+                upper: maximum,
+            },
         });
         if let Some(field) = &input.state_field {
             state_fields.push(V2ClauseStateField {
@@ -2858,7 +2964,7 @@ pub(in crate::kani::generate) fn render_clause(
     }
     let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_id));
     let covers = vec![cover];
-    let assumption_list = super::spec::assumption_list(&body);
+    let assumption_list = super::spec::assumption_list(&body)?;
     let spec = if lowered.native_integer {
         HarnessSpec::new_without_oracle(
             label,
@@ -5441,6 +5547,7 @@ mod state_postcondition_shape_tests {
             context: node("account"),
             declaring: node("account"),
             operation: "operate".to_owned(),
+            operation_identity: "checked-operation".to_owned(),
             result: None,
             parameters: vec![ResultParameter {
                 name: "flag".to_owned(),

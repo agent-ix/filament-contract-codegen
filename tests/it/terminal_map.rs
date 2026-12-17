@@ -7,25 +7,25 @@
 //! re-exports, so the `Declined` code arm is built through `fsl-replay` alone.
 
 use filament_contract_codegen::{
-    ir_outcome_terminal_value, run_terminal_value, DecodeFailure, DependencyLock,
-    DependencyLockError, DocumentError, EvidenceFailureCause, FrameReplayError,
-    KaniExecutionEvidence, KaniFailureCause, KaniInconclusiveReason, KaniRunOutcome, KaniSolver,
-    LockedSource, MemoryObservation, ModelError, ObligationIdentityError, OperationDeclaration,
-    PreStateFault, ProofCeilings, ReplayInputs, ReplayPackage, ReplayPackageError,
-    ReplaySettlement, ReplayVerdict, ScopeMember, SelectedTargetMember, SpineReplayError,
-    StateClauseReplay, StateClauseReplayError, StateFrameRefusal, TerminalPairError,
+    DecodeFailure, DependencyLock, DependencyLockError, DocumentError, EvidenceFailureCause,
+    FrameReplayError, KaniExecutionEvidence, KaniFailureCause, KaniInconclusiveReason,
+    KaniRunOutcome, KaniSolver, LockedSource, MemoryObservation, ModelError,
+    ObligationIdentityError, OperationDeclaration, PreStateFault, ProofCeilings, ReplayInputs,
+    ReplayPackage, ReplayPackageError, ReplaySettlement, ReplayVerdict, ScopeMember,
+    SelectedTargetMember, SpineReplayError, StateClauseReplay, StateClauseReplayError,
+    StateFrameRefusal, TerminalPairError, ir_outcome_terminal_value, run_terminal_value,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_exact::CancelCause;
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
-    std001_code, AdmissionFailure, CallSiteRefusal, Certification, ClauseName, Code, DeclineCode,
+    AdmissionFailure, CallSiteRefusal, Certification, ClauseName, Code, DeclineCode,
     DependencyInput, DependencyInputRefusal, DisagreementCause, FieldName, FrameCounterexample,
     Identifier, ImportedFunctionName, IncompleteCause, InconclusiveCause, LibraryName,
     MalformedTranscript, OperationName, ProofBasis, ProofRefusalCause, QualifiedName, ReplayLimits,
     ReplayRefusal, ReplayResultVerdict as Verdict, ReplayTargetMembers, ScalarLimits,
     SourceIdentity, StateClauseCounterexample, Std001Code, SuppliedLibrary, TerminalValue,
-    UnavailabilityCause, Witness, WitnessEnvelope, WitnessFailure, WitnessPacket,
+    UnavailabilityCause, Witness, WitnessEnvelope, WitnessFailure, WitnessPacket, std001_code,
 };
 use ix_trace_rs::trace;
 
@@ -55,6 +55,7 @@ pub(crate) fn synthetic_evidence(
         },
         exit_code: None,
         outcome,
+        undefined_evaluation: None,
         success_checks,
         checks: Vec::new(),
         batch: None,
@@ -66,7 +67,7 @@ pub(crate) fn synthetic_evidence(
 }
 
 /// Every inconclusive reason the classifier has today.
-const REASONS: [KaniInconclusiveReason; 8] = [
+const REASONS: [KaniInconclusiveReason; 9] = [
     KaniInconclusiveReason::FailedWithoutCounterexample,
     KaniInconclusiveReason::NoVerdict,
     KaniInconclusiveReason::MissingCoverSummary,
@@ -75,6 +76,9 @@ const REASONS: [KaniInconclusiveReason; 8] = [
     KaniInconclusiveReason::MemoryExhausted,
     KaniInconclusiveReason::TimedOut,
     KaniInconclusiveReason::WitnessDisagreed,
+    KaniInconclusiveReason::PremiseStopped {
+        cause: filament_contract_codegen::kani::identity::KaniPremiseStopCause::MeterOrStorage,
+    },
 ];
 
 pub(crate) fn falsified() -> KaniRunOutcome {
@@ -1303,7 +1307,7 @@ fn tc_041_no_outcome_maps_to_tested() {
 #[trace("FR-030-AC-7", "TC-041")]
 #[test]
 fn tc_041_the_map_is_one_match_over_the_pair_with_no_wildcard_arm() {
-    use syn::{visit::Visit, Expr, ExprMatch, Item, Pat};
+    use syn::{Expr, ExprMatch, Item, Pat, visit::Visit};
 
     #[derive(Default)]
     struct Matches<'a>(Vec<&'a ExprMatch>);
@@ -1616,6 +1620,16 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
             R::NoVerdict | R::MissingCoverSummary | R::WitnessDisagreed => {
                 repeated_terminal(|| Failed)
             }
+            R::PremiseStopped { cause } => match cause {
+                filament_contract_codegen::kani::identity::KaniPremiseStopCause::MeterOrStorage
+                | filament_contract_codegen::kani::identity::KaniPremiseStopCause::Capacity => {
+                    repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
+                }
+                filament_contract_codegen::kani::identity::KaniPremiseStopCause::Refusal
+                | filament_contract_codegen::kani::identity::KaniPremiseStopCause::InternalFault => {
+                    repeated_terminal(|| Failed)
+                }
+            },
             R::FailedWithoutCounterexample => [
                 Failed,
                 Failed,

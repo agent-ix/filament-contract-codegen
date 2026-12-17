@@ -173,6 +173,7 @@ fn lower(
         context: operation.context().clone(),
         declaring: operation.declaring_node_id().clone(),
         operation: operation.name().to_owned(),
+        operation_identity: operation.identity().to_owned(),
         result,
         parameters,
     };
@@ -192,6 +193,16 @@ fn lower(
     let mut arguments = Vec::new();
     let fields = linked.draw_fields(&mut body, &[]);
     let operation_identity = operation.identity().to_owned();
+    let parameter_ordinals = operation
+        .parameters()
+        .iter()
+        .enumerate()
+        .map(|(ordinal, parameter)| {
+            u32::try_from(ordinal)
+                .map(|ordinal| (parameter.name().to_owned(), ordinal))
+                .map_err(|_| refuse(entry.operation))
+        })
+        .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
     bind_field_ranges(&mut body, &fields, &operation_identity);
     let mut playback_inputs = linked.preservation_input_fields();
     // A pointwise constraint must hold for the receiver and for any other object of its type.
@@ -477,6 +488,8 @@ fn lower(
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
         undefined_locus: None,
+        operation_identity,
+        parameter_ordinals,
         kind: ObligationKind::Invariant,
         oracle: lowered.oracle.clone(),
         native_integer: true,
@@ -767,7 +780,7 @@ pub(super) fn render(
             rust,
             record,
         )
-        .with_assumption_list(super::super::spec::assumption_list(&preservation.body))
+        .with_assumption_list(super::super::spec::assumption_list(&preservation.body)?)
         .with_preservation_link(InvariantPreservationLink {
             resolved: std::sync::Arc::clone(&linked.resolved),
             inputs: preservation.playback_inputs.clone(),
