@@ -7,19 +7,20 @@ use fsl_replay_base::{
     result::{ReplayResult, StateClauseCounterexample},
     witness::{FrameCounterexample, NoPayload, WitnessEnvelope},
 };
+use ix_trace_rs::{implements, trace};
 
 use crate::kani::terminal::ReplaySettlement;
 
 /// A validated function replay request ready for Driver's E-9 replay call.
 pub struct FunctionReplayRequest {
     /// The exact request admitted and built by Codegen.
-    pub wire: ReplayRequestWire,
+    wire: ReplayRequestWire,
     /// The normalized package context used to admit the request's model documents.
-    pub model_packages: ModelPackageInput,
+    model_packages: ModelPackageInput,
     /// The replay bounds selected by the proving run.
-    pub replay_limits: ReplayLimits,
+    replay_limits: ReplayLimits,
     /// The typed witness envelope that Codegen validated against the request.
-    pub envelope: WitnessEnvelope<NoPayload>,
+    envelope: WitnessEnvelope<NoPayload>,
 }
 
 impl FunctionReplayRequest {
@@ -44,13 +45,13 @@ impl FunctionReplayRequest {
 /// A validated frame request ready for Driver's E-9 replay call.
 pub struct FrameReplayRequest {
     /// The exact request admitted and built by Codegen.
-    pub wire: ReplayRequestWire,
+    wire: ReplayRequestWire,
     /// The typed witness envelope tied to the selected frame claim.
-    pub envelope: WitnessEnvelope<FrameCounterexample>,
+    envelope: WitnessEnvelope<FrameCounterexample>,
     /// The replay bounds selected by the proving run.
-    pub replay_limits: ReplayLimits,
+    replay_limits: ReplayLimits,
     /// The frame harness fields that lacked a declared integer range.
-    pub unranged: Vec<crate::kani::identity::StateUnrangedField>,
+    unranged: Vec<crate::kani::identity::StateUnrangedField>,
 }
 
 impl FrameReplayRequest {
@@ -70,11 +71,11 @@ impl FrameReplayRequest {
 /// A validated state-clause request ready for Driver's E-9 replay call.
 pub struct StateClauseReplayRequest {
     /// The exact request admitted and built by Codegen.
-    pub wire: ReplayRequestWire,
+    wire: ReplayRequestWire,
     /// The typed witness envelope tied to the selected clause claim.
-    pub envelope: WitnessEnvelope<StateClauseCounterexample>,
+    envelope: WitnessEnvelope<StateClauseCounterexample>,
     /// The replay bounds selected by the proving run.
-    pub replay_limits: ReplayLimits,
+    replay_limits: ReplayLimits,
 }
 
 impl StateClauseReplayRequest {
@@ -105,12 +106,33 @@ pub enum ReplayE9Result {
 ///
 /// The caller retains and pairs the original claim independently. This conversion never derives
 /// claim identity from an FSL result or report.
+#[implements("FR-029-AC-16")]
 pub fn replay_settlement(result: &Result<ReplayE9Result, ReplayRefusal>) -> ReplaySettlement<'_> {
     match result {
         Ok(ReplayE9Result::Function(result)) => function_settlement(result),
         Ok(ReplayE9Result::Frame(result)) => ReplaySettlement::from(result),
         Ok(ReplayE9Result::StateClause(result)) => ReplaySettlement::from(result),
         Err(refusal) => ReplaySettlement::Refused(refusal),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FR-029's adapter preserves FSL's refusal value for the caller's C-09 pairing.
+    #[trace("FR-029-AC-16", "TC-035")]
+    #[test]
+    fn refusal_settlement_retains_the_original_typed_refusal() {
+        let refusal = ReplayRefusal::WrongModelGraphEntry;
+        let outcome = Err(refusal);
+
+        match replay_settlement(&outcome) {
+            ReplaySettlement::Refused(preserved) => {
+                assert!(std::ptr::eq(preserved, &refusal));
+            }
+            _ => panic!("the typed refusal must remain a refusal"),
+        }
     }
 }
 

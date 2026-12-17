@@ -1017,6 +1017,7 @@ impl ReplayPackage {
     ///
     /// [`SpineReplayError`] when the proving-run binding, playback, witness, request, or model
     /// package intake is not admitted.
+    #[implements("FR-024-AC-79")]
     #[allow(clippy::result_large_err)]
     pub fn prepare_counterexample(
         &self,
@@ -1905,9 +1906,45 @@ pub fn replay_counterexample(
     package: &ReplayPackage,
     output_owner: &mut OutputAdmission,
 ) -> Result<ReplayVerdict, SpineReplayError> {
-    replay_counterexample_through(identity, playback, package, |wire| {
-        replay_with_intake(wire, package.inputs.replay_limits, output_owner)
-    })
+    let request = match package.prepare_counterexample(identity, playback) {
+        Ok(request) => request,
+        Err(SpineReplayError::Decode(cause)) => {
+            return Ok(ReplayVerdict::EvidenceFailure(
+                EvidenceFailureCause::Decode(cause),
+            ))
+        }
+        Err(SpineReplayError::Domain { argument }) => {
+            return Ok(ReplayVerdict::EvidenceFailure(
+                EvidenceFailureCause::Domain { argument },
+            ))
+        }
+        Err(SpineReplayError::PackageIdentity) => {
+            return Ok(ReplayVerdict::EvidenceFailure(
+                EvidenceFailureCause::PackageIdentity,
+            ))
+        }
+        Err(cause) => return Err(cause),
+    };
+    let (wire, model_packages, replay_limits, _envelope) = request.into_parts();
+    let result = replay(fsl_replay::ReplayJob::new(
+        decode_replay_request(wire, replay_limits),
+        &model_packages,
+        replay_limits,
+        output_owner,
+    ))
+    .map_err(|refusal| SpineReplayError::Refused(Box::new(refusal)))?;
+    match result {
+        ReplayResult::Witness(arm) => Ok(verdict_of(
+            arm.settlement(),
+            arm.category(),
+            arm.into_disagreement(),
+        )),
+        ReplayResult::Input(_)
+        | ReplayResult::ObservedTemporal(_)
+        | ReplayResult::ModelGraph(_)
+        | ReplayResult::ProtocolAnalysis(_)
+        | ReplayResult::Hybrid(_) => Err(SpineReplayError::WrongArm),
+    }
 }
 
 /// Replays a corpus harness's real Kani playback against the exact FSL function source retained

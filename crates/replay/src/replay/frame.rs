@@ -904,6 +904,7 @@ impl FrameReplay {
     /// [`FrameReplayError::ClaimMismatch`] when a changed request or packet no longer carries
     /// FSL's selected frame claim, [`FrameReplayError::Envelope`] when the packet is no admitted
     /// envelope, and [`FrameReplayError::Refused`] when FSL refuses the request or envelope.
+    #[implements("FR-015-AC-33")]
     pub fn prepare_e9(self) -> Result<FrameReplayRequest, FrameReplayError> {
         let Self {
             wire,

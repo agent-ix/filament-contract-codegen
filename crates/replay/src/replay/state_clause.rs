@@ -832,6 +832,7 @@ impl StateClauseReplay {
     ///
     /// [`StateClauseReplayError::Envelope`] when its packet is not an admitted envelope or
     /// [`StateClauseReplayError::ModelIntake`] when the provided packages cannot be normalized.
+    #[implements("FR-024-AC-11")]
     pub fn prepare_e9(self) -> Result<StateClauseReplayPreparation, StateClauseReplayError> {
         let envelope = WitnessEnvelope::reconstruct(self.packet.clone(), self.replay_limits)
             .map_err(StateClauseReplayError::Envelope)?;
