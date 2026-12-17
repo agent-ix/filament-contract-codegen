@@ -60,13 +60,15 @@ fn rule_link(
         &r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit"; };
+    type Bank::Account to "Account" { balance to "balance"BALANCE_VIEW; audit to "audit"AUDIT_VIEW; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::METHOD" receiver "self" (PARAMETERS);
 }
 "#
         .replace("METHOD", method)
-        .replace("PARAMETERS", parameters),
+        .replace("PARAMETERS", parameters)
+        .replace("BALANCE_VIEW", &twin.integer_field_view("balance"))
+        .replace("AUDIT_VIEW", &twin.integer_field_view("audit")),
         std::path::Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/state_frame_support"

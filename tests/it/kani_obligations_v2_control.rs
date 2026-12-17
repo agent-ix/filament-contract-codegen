@@ -739,9 +739,25 @@ impl Account {
     let [WitnessValue::Integer(input)] = components.as_slice() else {
         unreachable!()
     };
+    let receiver_field = |name: &str| {
+        let field = harness
+            .identity
+            .state_fields
+            .iter()
+            .find(|field| field.field_name == name)
+            .unwrap();
+        let Some((_, WitnessValue::Integer(value))) =
+            values.iter().find(|(name, _)| name == &field.identifier)
+        else {
+            panic!("missing replayed receiver field {name}");
+        };
+        i64::try_from(*value).unwrap()
+    };
+    let balance = receiver_field("balance");
+    let audit = receiver_field("audit");
     let replay = ScratchCrate::new_native("payload-union-replay", &format!(
         "{mutant_subject}\n#[test] fn replay_return() {{\n\
-         let mut account = Account {{ balance: 0, audit: 1 }};\n\
+         let mut account = Account {{ balance: {balance}, audit: {audit} }};\n\
          assert!(matches!(account.map_payload_case(PayloadKind::A({input})), PayloadKind::A(8)));\n}}"
     ));
     let (passed, output) = replay.host_test("replay_return");
@@ -1132,7 +1148,7 @@ fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObli
     let relation = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit"; };
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means Int[0, 1000]);
 }
@@ -1544,7 +1560,7 @@ profile links = "filament.model.complete/v1";
 import "test/function-library" as lib;
 {body}
 abstraction Bindings using links {{
-    type Bank::Account to "Account" {{ balance to "balance" means Int[0, 1000]; audit to "audit"; }};
+    type Bank::Account to "Account" {{ balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; }};
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means Int[0, 1000]);
 }}

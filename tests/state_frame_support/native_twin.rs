@@ -1486,6 +1486,38 @@ impl Twin {
         self.with_amount_type(Vec::new(), Vec::new(), format!("ix://{PACKAGE}/Kind"))
     }
 
+    pub fn integer_field_view(&self, name: &str) -> String {
+        let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let Some(types) = document["types"].as_array() else {
+            return String::new();
+        };
+        let account = types
+            .iter()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account");
+        let field = account["fields"]
+            .as_array()
+            .and_then(|fields| fields.iter().find(|field| field["name"] == name));
+        let Some(declaration) =
+            field.and_then(|field| types.iter().find(|ty| ty["identity"] == field["typeRef"]))
+        else {
+            return String::new();
+        };
+        let bound = |keyword: &str| {
+            declaration["constraints"]
+                .as_array()?
+                .iter()
+                .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+                .as_str()?
+                .parse::<i64>()
+                .ok()
+        };
+        match (bound("min"), bound("max")) {
+            (Some(lower), Some(upper)) => format!(" means Int[{lower}, {upper}]"),
+            _ => String::new(),
+        }
+    }
+
     /// Add a second operation parameter of type Option over the balance range.
     pub fn with_additional_option_parameter(self) -> Self {
         self.with_other_parameter(true)
