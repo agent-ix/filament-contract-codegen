@@ -57,6 +57,10 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
         "deposit_touching_audit",
     );
     generate_state_frame_obligations(
+        &mut filament_contract_codegen::kani::generate::context::GenerationContext::new(
+            &mut filament_contract_model::NativeJoinBudget::new(4096, 4096),
+            &filament_exact::Cancel::new(),
+        ),
         &StateFrameRequest {
             ceilings,
             package: &package,

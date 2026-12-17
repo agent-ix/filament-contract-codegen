@@ -345,8 +345,10 @@ pub struct TypeInvariantAttribution {
     pub invariant: TypeInvariantFormRow,
     /// Original clause identity in the selected model document.
     pub clause_identity: String,
-    /// Source occurrences of the original checked expression.
-    pub source_map: Vec<CheckedSourceMapEntry>,
+    /// The original clause node's canonical origin, when supplied.
+    pub clause_origin: Option<String>,
+    /// The original clause node's canonical authored source span, when supplied.
+    pub clause_source_span: Option<String>,
     /// Slot in the linked operation.
     pub slot: TypeInvariantSlot,
 }
@@ -368,6 +370,8 @@ pub enum TypeInvariantRefusal {
         /// Requested bytes.
         bytes: usize,
     },
+    /// The original clause provenance cannot be retained within the artifact ceiling.
+    Provenance,
     /// The named invariant does not have a supported linked value or expression.
     Unsupported(Box<TypeInvariantAttribution>),
 }
@@ -1279,6 +1283,13 @@ pub enum StateFrameRefusal {
         /// The failing linkage step and the name of its element.
         source: filament_codegen_rule_function::ResolveError,
     },
+    /// The frame ABI cannot enforce the selected operation's type invariants.
+    TypeInvariant {
+        /// The selected model operation.
+        operation: String,
+        /// The original refusal, including any applicable invariant and slot.
+        reason: TypeInvariantRefusal,
+    },
     /// The unwind bound is outside `1..=MAX_OBLIGATION_UNWIND`.
     UnwindOutOfRange {
         /// The requested bound.
@@ -1446,6 +1457,9 @@ impl std::fmt::Display for StateFrameRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RuleFunction { source } => source.fmt(formatter),
+            Self::TypeInvariant { operation, reason } => {
+                write!(formatter, "type invariants for {operation}: {reason:?}")
+            }
             Self::UnwindOutOfRange { unwind } => {
                 write!(
                     formatter,
@@ -1594,6 +1608,7 @@ pub fn state_frame_disposition(refusal: StateFrameRefusal) -> ObligationDisposit
             ..
         }
         | StateFrameRefusal::RuleFunction { .. }
+        | StateFrameRefusal::TypeInvariant { .. }
         | StateFrameRefusal::NotAPostcondition { .. }
         | StateFrameRefusal::MalformedClause { .. }
         | StateFrameRefusal::ConditionNotSupported { .. }

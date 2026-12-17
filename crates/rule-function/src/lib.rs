@@ -148,6 +148,10 @@ pub enum ResolveCode {
     InvalidReceiver,
     /// The bound function did not resolve uniquely.
     InvalidFunction,
+    /// The ABI cannot carry the named model parameter.
+    UnsupportedParameterAbi,
+    /// The ABI cannot carry the operation's result.
+    UnsupportedResultAbi,
     /// A bound field did not resolve to a supported signed integer field.
     InvalidField,
     /// The link does not belong to the requested clause or operation.
@@ -339,12 +343,15 @@ fn resolve_source(
         }
         Some(ty) => {
             let (spelling, _, aggregate) = method_abi(ty, false, items, modules)
-                .ok_or_else(|| fail(ResolveCode::InvalidFunction, frame.function.as_str()))?;
+                .ok_or_else(|| fail(ResolveCode::UnsupportedResultAbi, frame.function.as_str()))?;
             if aggregate
                 .as_ref()
                 .is_some_and(|shape| shape.passing != AggregatePassing::Value)
             {
-                return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+                return Err(fail(
+                    ResolveCode::UnsupportedResultAbi,
+                    frame.function.as_str(),
+                ));
             }
             return_aggregate = aggregate;
             Some(spelling)
@@ -385,7 +392,11 @@ fn resolve_source(
             _ => None,
         }).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
         let (rust_type, rust_width, aggregate) = method_abi(&argument.ty, verus_profile, items, modules)
-            .ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
+            .ok_or_else(|| if verus_profile {
+                fail(ResolveCode::InvalidFunction, spelling)
+            } else {
+                fail(ResolveCode::UnsupportedParameterAbi, name.as_str())
+            })?;
         Ok(ResolvedParameter {
             model_name: name.as_str().to_owned(),
             rust_name: spelling.to_owned(),

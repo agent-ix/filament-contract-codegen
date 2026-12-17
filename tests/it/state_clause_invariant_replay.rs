@@ -917,6 +917,7 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
     let (frame_package, frame_clause) = frame_twin.emitted_package("BalanceNeverDrops");
     let frames: StateFrameObligations =
         filament_contract_codegen::generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &StateFrameRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 package: &frame_package,
@@ -1555,6 +1556,7 @@ fn tc_035_a_different_obligation_identity_is_refused_before_the_harness_members(
     let frame_twin = Twin::new();
     let (frame_package, frame_clause) = frame_twin.emitted_package("BalanceNeverDrops");
     let frames = filament_contract_codegen::generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             package: &frame_package,

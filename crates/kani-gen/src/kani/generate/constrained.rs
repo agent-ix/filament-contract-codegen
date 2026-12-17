@@ -148,7 +148,7 @@ fn prepare_condition(
 ///
 /// # Errors
 /// Returns a typed selection, domain, binding or provision refusal before exposing a harness.
-#[implements("FR-015-AC-174", "FR-015-AC-175")]
+#[implements("FR-015-AC-174", "FR-015-AC-178")]
 pub(super) fn lower_with_budget(
     request: &ConstrainedMethodRequest<'_>,
     ceilings: ProofCeilings,
@@ -506,15 +506,22 @@ pub(super) fn lower_with_budget(
         .zip(&prepared.type_invariants)
         .filter(|(_, invariants)| !invariants.is_empty())
         .map(|(operation, invariants)| {
-            (
+            Ok((
                 operation.name.clone(),
                 invariants
                     .iter()
-                    .map(|invariant| invariant.attribution.clone())
-                    .collect(),
-            )
+                    .map(|invariant| {
+                        invariant.fund_rendering(budget, 2, true)?;
+                        invariant.clone_attribution(budget)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|reason| R::TypeInvariant {
+                        operation: operation.name.clone(),
+                        reason,
+                    })?,
+            ))
         })
-        .collect();
+        .collect::<Result<Vec<_>, R>>()?;
     let l = request.evaluator_limits;
     let mut identity = ConstrainedMethodIdentity {
         obligation: ConstrainedObligationIdentity {

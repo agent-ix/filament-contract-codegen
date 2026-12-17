@@ -1663,7 +1663,9 @@ fn classify_v2_clause<'a>(
                 .err();
         }
         Outcome::LoweredCollectionOperation(lowered) => {
-            if let Err(refusal) = lowered.bind_link(package, claim, link) {
+            if let Err(refusal) =
+                lowered.bind_link(package, claim, link, context.budget, context.cancel)
+            {
                 lowered.retain_link_refusal(refusal);
             }
         }

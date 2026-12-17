@@ -48,6 +48,7 @@ fn generate(
     frame: ObligationIdentity,
 ) -> StateFrameObligations {
     generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &request(fixture),
         StateFrameRoleIdentities::new(contract, frame).expect("distinct identities"),
     )
@@ -190,12 +191,14 @@ fn tc_025_a_key_nested_past_the_readable_depth_is_refused_when_written() {
     // 33 node levels is one past the bound.
     assert_eq!(
         generate_state_frame_obligations(
+            crate::generation_context::generation_context!(),
             &request(&fixture),
             StateFrameRoleIdentities::new(nest(32), ids::frame()).expect("distinct"),
         ),
         Err(StateFrameRefusal::RecordSerialization)
     );
     let refused = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
         &request(&fixture),
         StateFrameRoleIdentities::new(nest(200), ids::frame()).expect("distinct"),
     );

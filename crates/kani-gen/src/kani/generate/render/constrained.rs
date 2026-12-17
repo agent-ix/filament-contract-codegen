@@ -248,7 +248,7 @@ fn tuple_type(identity: &ConstrainedMethodIdentity) -> String {
     }
 }
 
-#[implements("FR-015-AC-176", "FR-015-AC-177")]
+#[implements("FR-015-AC-179", "FR-015-AC-180")]
 pub(super) fn render(
     identity: &ConstrainedMethodIdentity,
     prepared: &ConstrainedConditionsSpec,

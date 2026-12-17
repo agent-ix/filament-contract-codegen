@@ -525,6 +525,11 @@ impl Default for PackageBuilder {
 }
 
 impl PackageBuilder {
+    /// Mark the fixture's selected model type-invariant table complete and empty.
+    pub fn set_empty_type_invariants(&mut self) {
+        self.value["type_invariant_forms"] = json!([]);
+    }
+
     /// Restrict a producer-authored builder to requested nodes and their
     /// transitive checked closure before adding a test-specific mutation.
     pub fn focused(mut self, subjects: &[CheckedNodeId]) -> Self {

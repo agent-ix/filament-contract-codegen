@@ -1,7 +1,10 @@
 //! Attach the actual Rust ABI to a lowered collection postcondition.
 
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
-use filament_contract_model::{CheckedPackageV2, CheckedTerm, LiteralKind};
+use filament_contract_model::{
+    CheckedNativeTraversalBudget, CheckedPackageV2, CheckedTerm, LiteralKind, NativeJoinBudget,
+};
+use filament_exact::Cancel;
 use ix_trace_rs::implements;
 
 use super::{
@@ -28,12 +31,14 @@ fn refuse(code: ResolveCode, name: &str) -> UnsupportedObligation {
 }
 
 impl LoweredCollectionClaim {
-    #[implements("FR-015-AC-174")]
+    #[implements("FR-015-AC-174", "FR-015-AC-178")]
     pub(in crate::kani::generate) fn bind_link(
         &mut self,
         package: &CheckedPackageV2,
         claim: &V2ClauseObligationClaim,
         link: Option<RuleFunctionLink<'_>>,
+        budget: &mut NativeJoinBudget,
+        cancel: &Cancel,
     ) -> Result<(), UnsupportedObligation> {
         let Some(operation) = &mut self.operation else {
             return Ok(());
@@ -59,13 +64,23 @@ impl LoweredCollectionClaim {
         let operations = package
             .model_operations(context, 65_536)
             .map_err(|_| invalid_anchor())?;
-        let declaring = operations
+        let checked_operation = operations
             .operations()
             .iter()
             .find(|operation| operation.name() == name)
-            .ok_or_else(invalid_anchor)?
-            .declaring_node_id();
+            .ok_or_else(invalid_anchor)?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, name))?;
+        let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
+        let invariant_refusal = |reason| UnsupportedObligation::TypeInvariant {
+            operation: name.to_owned(),
+            reason,
+        };
+        let invariants =
+            crate::kani::generate::clause::invariant::InvariantFacts::read(package, budget)
+                .map_err(invariant_refusal)?;
+        invariants
+            .refuse_unrendered_operation(context, checked_operation, budget)
+            .map_err(invariant_refusal)?;
         let facts = RangeFacts {
             fields: identity
                 .fields
@@ -101,7 +116,8 @@ impl LoweredCollectionClaim {
         let resolved = link
             .resolve_for_occurrence(package, &claim.record.occurrence, &facts)
             .map_err(wrap)?;
-        check_declaring_object(package, declaring, &resolved).map_err(wrap)?;
+        check_declaring_object(package, checked_operation.declaring_node_id(), &resolved)
+            .map_err(wrap)?;
         check_receiver_object(package, context, &resolved).map_err(wrap)?;
         if resolved.model_operation != name {
             return Err(refuse(
