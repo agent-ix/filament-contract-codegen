@@ -30,6 +30,17 @@ for either symbolic family.
 
 ## Test Procedure
 
+For FR-015-AC-181 to FR-015-AC-185, emit linked operation clauses through
+FSL and admit them through Contract IR. Run real Kani serially under the
+16 GiB ceiling with a correct and a wrong Rust implementation for each
+supported construct. Require a reached cover on a maximum-length input for
+the correct implementation and a falsifying playback on an admitted input
+for the wrong implementation. Include empty and singleton operands where
+admitted, duplicate inputs for repeating kinds,
+and distinct outer and inner bounds for nesting. Check that an insufficient
+generation request refuses, and use a deliberately undersized Kani run
+with unwinding assertions enabled to exercise `UnwindBoundExhausted`.
+
 For IR-268, author a FSL model with a bounded `Sequence<IntRange>` field
 whose cardinality and element domains both have nonzero inclusive endpoints,
 and clauses/function bodies that apply `forall` and `exists` to that selected
