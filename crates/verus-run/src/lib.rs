@@ -1902,8 +1902,6 @@ fn execute(
         reason: format!("bounded process failed: {error}"),
     })?;
     match run.outcome {
-        ProcessOutcome::MissingTool => Err(VerusRunOutcome::MissingTool),
-        ProcessOutcome::TimedOut => Err(VerusRunOutcome::TimedOut),
         ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
             (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),
             _ => Err(VerusRunOutcome::Stopped {
@@ -1912,12 +1910,21 @@ fn execute(
                 },
             }),
         },
-        other => match map_stop(other) {
-            Some(stopped) => Err(stopped),
+        other => match map_process_stop(other) {
+            Some(outcome) => Err(outcome),
             None => Err(VerusRunOutcome::Refused {
                 reason: "unrecognized bounded process outcome".into(),
             }),
         },
+    }
+}
+
+#[implements("FR-059-AC-10")]
+fn map_process_stop(outcome: ProcessOutcome) -> Option<VerusRunOutcome> {
+    match outcome {
+        ProcessOutcome::MissingTool => Some(VerusRunOutcome::MissingTool),
+        ProcessOutcome::TimedOut => Some(VerusRunOutcome::TimedOut),
+        other => map_stop(other),
     }
 }
 
@@ -1968,6 +1975,7 @@ fn recognized_success(stdout: &[u8], verify_module: &str, selected_function: &st
         && notes_clear
 }
 
+#[implements("FR-059-AC-10")]
 fn classify_verification_completion(
     exit_code: Option<i32>,
     stdout: &[u8],
