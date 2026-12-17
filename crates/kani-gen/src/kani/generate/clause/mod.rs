@@ -3481,6 +3481,7 @@ mod machine_integer_exact_agreement_tests {
                     .base10_parse::<i128>()
                     .map(Evaluated::Integer)
                     .map_err(|_| "integer literal is outside i128"),
+                syn::Lit::Bool(value) => Ok(Evaluated::Boolean(value.value)),
                 _ => Err("unexpected literal in rendered cover"),
             },
             Expr::Path(path) => match path
