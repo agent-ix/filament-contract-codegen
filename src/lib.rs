@@ -626,9 +626,10 @@ pub use kani::generate::outcome::{
 };
 pub use kani::generate::rule_function::{OwnedRuleFunctionLink, RuleFunctionLink};
 pub use kani::generate::typed_value::{
-    admit_typed_value, AdmittedTypedValue, AdmittedTypedValueKind, InvariantSide,
-    TypedValueIdentity, TypedValueKind, TypedValueKindIdentity, TypedValueSelection,
-    TypedValueSelectionIdentity, TypedValueSlot, TypedValueView, TypedValueViewRefusal,
+    admit_typed_value, AdmittedTypedValue, AdmittedTypedValueKind, DecimalRoundingMode,
+    DecimalValueViewRefusal, InvariantSide, TypedValueIdentity, TypedValueKind,
+    TypedValueKindIdentity, TypedValueSelection, TypedValueSelectionIdentity, TypedValueSlot,
+    TypedValueView, TypedValueViewRefusal,
 };
 pub use kani::identity::{
     CollectionElementIdentity, CollectionIfBranch, CollectionKindIdentity,

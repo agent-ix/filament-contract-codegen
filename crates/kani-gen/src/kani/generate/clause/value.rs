@@ -1,23 +1,24 @@
 //! Bounded Boolean clauses over source callable parameters.
 
 use super::{
-    append_arithmetic_probes, binding, expression, native_expected_expression, native_term,
-    refuse_clause_features, unsupported_condition_operator, ArithmeticProbe, ClauseRefusal,
-    NativeBinding, NativeTerm,
+    ArithmeticProbe, ClauseRefusal, NativeBinding, NativeTerm, append_arithmetic_probes, binding,
+    expression, native_expected_expression, native_term, refuse_clause_features,
+    unsupported_condition_operator,
 };
 use crate::{
     core::{
         canonical::{content_digest, preimage_value},
         ir::checked_term::reference,
         ir::clause::{
-            integer_bound, read_value_clause, read_value_clause_with_enums, union_members,
-            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
+            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, decimal_bound,
+            decimal_member_type, decimal_type, integer_bound, read_value_clause,
+            read_value_clause_with_enums, union_members,
         },
         requirement::RequirementOccurrence,
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver, SCALAR_HARNESS_LIMITS},
-        census::{dependency_readiness, ProofExecutionState},
+        census::{ProofExecutionState, dependency_readiness},
         generate::{
             checked_rule::SelectedCheckedRule,
             context::GenerationContext,
@@ -29,21 +30,22 @@ use crate::{
             render,
             spec::{Argument, Cover, HarnessSpec, Init, LetBinding, ProofKind, Statement},
             typed_value::{
-                admit_typed_value, selected_views_work, validate_selected_views,
-                AdmittedTypedValue, AdmittedTypedValueKind, TypedValueIdentity,
-                TypedValueKindIdentity, TypedValueSlot, TypedValueViewRefusal,
+                AdmittedTypedValue, AdmittedTypedValueKind, DecimalRoundingMode,
+                DecimalValueViewRefusal, TypedValueIdentity, TypedValueKindIdentity,
+                TypedValueSlot, TypedValueViewRefusal, admit_typed_value, selected_views_work,
+                validate_selected_views,
             },
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarIntegerRepresentation,
             ScalarObligationArgument, SymbolicArgumentBounds, SymbolicBounds,
-            V2ClauseObligationIdentity, ValueClauseScope, V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
+            V2_VALUE_CLAUSE_ASSERTION_MESSAGE, V2ClauseObligationIdentity, ValueClauseScope,
         },
         tractability::{IntegerDivisionProfile, IntegerRoute, OperationWidth, TractabilityDecider},
     },
     oracle::clause::{
-        generate_native_value_clause_oracle, interval_bits, ClauseOracleInput, V2ClauseOracle,
-        V2ClauseRefusal,
+        ClauseOracleInput, V2ClauseOracle, V2ClauseRefusal, generate_exact_value_clause_oracle,
+        generate_native_value_clause_oracle, interval_bits,
     },
 };
 use filament_contract_model::{
@@ -66,6 +68,7 @@ pub(in crate::kani::generate) struct ValueClausePlan {
     inputs: Vec<ClauseOracleInput>,
     typed_values: Vec<TypedValueIdentity>,
     metered: bool,
+    exact_outcome: bool,
     machine_expression: Option<String>,
     arithmetic: Vec<ArithmeticProbe>,
     union_members: BTreeMap<String, Vec<String>>,
@@ -152,6 +155,33 @@ fn can_inline(term: &ClauseTerm) -> bool {
         ClauseTerm::Boolean(_) | ClauseTerm::Integer(_) | ClauseTerm::Input(_) => true,
         ClauseTerm::Operation { arguments, .. } => arguments.iter().all(can_inline),
         _ => false,
+    }
+}
+
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+fn contains_decimal(term: &ClauseTerm) -> bool {
+    match term {
+        ClauseTerm::DecimalInput { .. } | ClauseTerm::DecimalOperation { .. } => true,
+        ClauseTerm::Operation { arguments, .. } => arguments.iter().any(contains_decimal),
+        ClauseTerm::IntegerDivision {
+            dividend, divisor, ..
+        } => contains_decimal(dividend) || contains_decimal(divisor),
+        ClauseTerm::FunctionCall {
+            body, arguments, ..
+        } => contains_decimal(body) || arguments.iter().any(contains_decimal),
+        ClauseTerm::Let { value, body, .. } => contains_decimal(value) || contains_decimal(body),
+        ClauseTerm::If {
+            condition,
+            then,
+            other,
+        } => contains_decimal(condition) || contains_decimal(then) || contains_decimal(other),
+        ClauseTerm::Case { arms, .. } => arms.iter().any(contains_decimal),
+        ClauseTerm::Boolean(_)
+        | ClauseTerm::Integer(_)
+        | ClauseTerm::Input(_)
+        | ClauseTerm::Enum { .. }
+        | ClauseTerm::OptionValue { .. }
+        | ClauseTerm::Binder { .. } => false,
     }
 }
 
@@ -433,6 +463,8 @@ fn parameter_input(
         ))
     {
         integer_bound(package, type_id).ok_or_else(refused)?
+    } else if let Some(bounds) = decimal_bound(package, type_id) {
+        bounds
     } else {
         let members = union_members(package, view, type_id)
             .filter(|members| members.iter().all(|(_, arity)| *arity == 0))
@@ -546,19 +578,24 @@ fn plan(
     }
     condition.inputs = inputs;
     let expression_term = condition.term.clone();
-    let (oracle, metered) =
-        generate_native_value_clause_oracle(root, condition).map_err(|refusal| match refusal {
-            V2ClauseRefusal::NativeCapability { .. } => {
-                UnsupportedObligation::NativeV2ClauseCapability { refusal }
+    let exact_outcome = contains_decimal(&expression_term);
+    let generated = if exact_outcome {
+        generate_exact_value_clause_oracle(root, condition)
+    } else {
+        generate_native_value_clause_oracle(root, condition)
+    };
+    let (oracle, metered) = generated.map_err(|refusal| match refusal {
+        V2ClauseRefusal::NativeCapability { .. } => {
+            UnsupportedObligation::NativeV2ClauseCapability { refusal }
+        }
+        V2ClauseRefusal::OperatorNotSupported { operation_identity } => {
+            UnsupportedObligation::V2ClauseOperatorNotSupported {
+                node_id: root.clone(),
+                operation_identity,
             }
-            V2ClauseRefusal::OperatorNotSupported { operation_identity } => {
-                UnsupportedObligation::V2ClauseOperatorNotSupported {
-                    node_id: root.clone(),
-                    operation_identity,
-                }
-            }
-            _ => not_rendered(root),
-        })?;
+        }
+        _ => not_rendered(root),
+    })?;
     let bindings = oracle
         .descriptor
         .inputs
@@ -578,6 +615,7 @@ fn plan(
         oracle: Some(oracle),
         typed_values: Vec::new(),
         metered,
+        exact_outcome,
         machine_expression,
         arithmetic,
         union_members,
@@ -648,7 +686,7 @@ pub(in crate::kani::generate) fn lower(
                     occurrence: Box::new(selected_rule.occurrence.clone()),
                     reason,
                 },
-            )))
+            )));
         }
     };
     let planned = if values
@@ -726,6 +764,7 @@ impl ValueClausePlan {
     }
 }
 
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
 fn typed_value_parameters(
     view: &ClauseGraphView<'_>,
     rule: SelectedCheckedRule<'_>,
@@ -749,12 +788,17 @@ fn typed_value_parameters(
             || package
                 .model_variant_body(parameter_type)
                 .is_some_and(|body| body.family() == "enum");
+        let decimal_parameter = view.kind(parameter_type)
+            == Some(CheckedNodeKind::BoundedDomain(
+                BoundedDomainForm::DecimalRange,
+            ));
         let slot = TypedValueSlot::Parameter {
             operation: declaration.clone(),
             position: u32::try_from(position).map_err(|_| TypedValueViewRefusal::SlotMismatch)?,
             name,
         };
         if !enum_parameter
+            && !decimal_parameter
             && !rule
                 .typed_values
                 .iter()
@@ -770,21 +814,54 @@ fn typed_value_parameters(
             CheckedMemberType::Boolean
         } else if let Some((lower, upper)) = integer_bound(package, parameter_type) {
             CheckedMemberType::IntRange { lower, upper }
+        } else if view.kind(parameter_type)
+            == Some(CheckedNodeKind::BoundedDomain(
+                BoundedDomainForm::DecimalRange,
+            ))
+        {
+            decimal_member_type(package, parameter_type)
+                .ok_or(TypedValueViewRefusal::KindNotLowered)?
         } else {
             return Err(TypedValueViewRefusal::KindNotLowered);
         };
-        selected.push(admit_typed_value(
-            rule.typed_values,
-            package,
-            rule.occurrence,
-            &slot,
-            &member,
-        )?);
+        let admitted =
+            admit_typed_value(rule.typed_values, package, rule.occurrence, &slot, &member)?;
+        if decimal_parameter {
+            let checked_rounding = decimal_type(package, parameter_type)
+                .ok_or(TypedValueViewRefusal::KindNotLowered)?
+                .rounding();
+            let checked_rounding = decimal_rounding_mode(checked_rounding);
+            match admitted.kind() {
+                AdmittedTypedValueKind::Decimal { rounding, .. }
+                    if *rounding == checked_rounding => {}
+                AdmittedTypedValueKind::Decimal { rounding, .. } => {
+                    return Err(TypedValueViewRefusal::Decimal(
+                        DecimalValueViewRefusal::RoundingModeMismatch {
+                            view: *rounding,
+                            checked: checked_rounding,
+                        },
+                    ));
+                }
+                _ => return Err(TypedValueViewRefusal::KindMismatch),
+            }
+        }
+        selected.push(admitted);
     }
     if selected.len() != rule.typed_values.len() {
         return Err(TypedValueViewRefusal::SlotMismatch);
     }
     Ok(selected)
+}
+
+fn decimal_rounding_mode(mode: filament_exact::RoundingMode) -> DecimalRoundingMode {
+    match mode {
+        filament_exact::RoundingMode::Exact => DecimalRoundingMode::Exact,
+        filament_exact::RoundingMode::TowardZero => DecimalRoundingMode::TowardZero,
+        filament_exact::RoundingMode::TowardPositive => DecimalRoundingMode::TowardPositive,
+        filament_exact::RoundingMode::TowardNegative => DecimalRoundingMode::TowardNegative,
+        filament_exact::RoundingMode::NearestEven => DecimalRoundingMode::NearestEven,
+        filament_exact::RoundingMode::NearestAway => DecimalRoundingMode::NearestAway,
+    }
 }
 
 #[implements("FR-015-AC-181")]
@@ -831,6 +908,7 @@ fn plan_enum_clause(
             declared_name: name,
             state_field: None,
             boolean,
+            decimal_type: None,
             lower,
             upper,
         });
@@ -852,6 +930,7 @@ fn plan_enum_clause(
         inputs,
         oracle: None,
         metered: false,
+        exact_outcome: false,
         machine_expression: Some(machine_expression),
         arithmetic,
         union_members: unions,
@@ -935,10 +1014,19 @@ fn render_proof(
                 name: input.name.clone(),
                 ty: None,
                 mutable: false,
-                init: Init::Expression(expression(format!(
-                    "nx::NativeInteger::new(i128::from({}))",
-                    input.name
-                ))?),
+                init: Init::Expression(expression(if let Some(decimal) = &input.decimal_type {
+                    if decimal.min_scale != decimal.max_scale {
+                        return Err(UnsupportedObligation::RenderFailed);
+                    }
+                    format!(
+                        "rt::Decimal::new(rt::Integer::from({}), {})",
+                        input.name, decimal.max_scale
+                    )
+                } else if plan.exact_outcome {
+                    format!("rt::Integer::from({})", input.name)
+                } else {
+                    format!("nx::NativeInteger::new(i128::from({}))", input.name)
+                })?),
             });
         }
         body.push(Statement::Input {
@@ -993,7 +1081,11 @@ fn render_proof(
             args: oracle_arguments,
         });
         if plan.metered {
-            "matches!(clause_outcome, Ok(true))"
+            if plan.exact_outcome {
+                "matches!(clause_outcome, Ok(rt::Outcome::Completed(true)))"
+            } else {
+                "matches!(clause_outcome, Ok(true))"
+            }
         } else {
             "clause_outcome"
         }
@@ -1079,7 +1171,11 @@ fn render_proof(
         dependencies: Vec::new(),
         readiness: dependency_readiness(&[]),
         proof_execution_state: ProofExecutionState::NotRun,
-        integer_representation: ScalarIntegerRepresentation::Native,
+        integer_representation: if plan.exact_outcome {
+            ScalarIntegerRepresentation::General
+        } else {
+            ScalarIntegerRepresentation::Native
+        },
         native_integer_selection: plan
             .oracle
             .as_ref()
@@ -1140,8 +1236,8 @@ fn render_proof(
 mod tests {
     use super::*;
     use crate::kani::tractability::{
-        ClauseFeatures, Decision, IntegerRoute, TractabilityTable, GENERATOR_VERSION,
-        KERNEL_VERSION,
+        ClauseFeatures, Decision, GENERATOR_VERSION, IntegerRoute, KERNEL_VERSION,
+        TractabilityTable,
     };
     use ix_trace_rs::trace;
 

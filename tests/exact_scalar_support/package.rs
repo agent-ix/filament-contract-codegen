@@ -2350,6 +2350,12 @@ fn corpus_operation(expr: &Expression) -> (&'static str, Value) {
                 (EqualityOperandKind::Integer, EqualityOperator::NotEqual) => {
                     "filament.op.integer.ne"
                 }
+                (EqualityOperandKind::Decimal, EqualityOperator::Equal) => {
+                    "filament.op.decimal.eq"
+                }
+                (EqualityOperandKind::Decimal, EqualityOperator::NotEqual) => {
+                    "filament.op.decimal.ne"
+                }
             }),
         ),
         Op::IntegerArithmetic { operator, .. } => {

@@ -1747,6 +1747,7 @@ impl Shape {
             ExactScalarOperation::Equality { operands, .. } => match operands {
                 EqualityOperandKind::Boolean => Self::binary(&[F::Boolean, F::Boolean], F::Boolean),
                 EqualityOperandKind::Integer => Self::binary(&[F::Integer, F::Integer], F::Boolean),
+                EqualityOperandKind::Decimal => Self::binary(&[F::Decimal, F::Decimal], F::Boolean),
             },
             ExactScalarOperation::IntegerArithmetic { operator, .. } => match operator {
                 IntegerOperator::Negate => Self::unary(&[F::Integer], F::Integer),
@@ -1963,6 +1964,8 @@ pub(super) fn catalogued_operation(
             (EqualityOperandKind::Boolean, EqualityOperator::NotEqual) => "filament.op.boolean.ne",
             (EqualityOperandKind::Integer, EqualityOperator::Equal) => "filament.op.integer.eq",
             (EqualityOperandKind::Integer, EqualityOperator::NotEqual) => "filament.op.integer.ne",
+            (EqualityOperandKind::Decimal, EqualityOperator::Equal) => "filament.op.decimal.eq",
+            (EqualityOperandKind::Decimal, EqualityOperator::NotEqual) => "filament.op.decimal.ne",
         }),
         Op::IntegerArithmetic { operator, .. } => plain(match operator {
             IntegerOperator::Add => CatalogOperator::Add.entry().identity,
@@ -2238,6 +2241,7 @@ pub(super) fn operation_identity(
             let kind = match operands {
                 EqualityOperandKind::Boolean => "boolean",
                 EqualityOperandKind::Integer => "integer",
+                EqualityOperandKind::Decimal => "decimal",
             };
             let name = match operator {
                 EqualityOperator::Equal => "eq",

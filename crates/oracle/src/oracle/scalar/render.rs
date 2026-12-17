@@ -3,13 +3,13 @@
 
 //! Render checked scalar claims and their oracle artifacts.
 
-use super::derive::{family_of_identity, Family};
+use super::derive::{Family, family_of_identity};
 use super::lower::operation_name;
 use super::{
     BooleanOperator, DecimalOperator, EqualityOperandKind, ExactScalarClaim, ExactScalarOperation,
     IeeeArithmeticOperator, OrderingOperandKind, QuantityOperator, RationalOperator,
 };
-use super::{ContractScalarError, ExactScalarOracles, ExactScalarPlan, EXACT_SCALAR_CRATE_NAME};
+use super::{ContractScalarError, EXACT_SCALAR_CRATE_NAME, ExactScalarOracles, ExactScalarPlan};
 use crate::core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES};
 use crate::core::contract_package::ContractRequestPosition;
 use crate::core::naming::unique_names;
@@ -112,6 +112,7 @@ pub fn render_clause_native_operation_helpers(
 
 /// Select an admitted clause subexpression's supported scalar renderer without
 /// duplicating the operation catalog in the clause generator.
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
 pub fn clause_scalar_operation(
     identity: &str,
     result_bound: Option<(i128, i128)>,
@@ -124,7 +125,12 @@ pub fn clause_scalar_operation(
         Family::Equality(operator, operands) => {
             Some(ExactScalarOperation::Equality { operator, operands })
         }
-        Family::Ordering(operator, operands) if operands == OrderingOperandKind::Integer => {
+        Family::Ordering(operator, operands)
+            if matches!(
+                operands,
+                OrderingOperandKind::Integer | OrderingOperandKind::Decimal
+            ) =>
+        {
             Some(ExactScalarOperation::Ordering { operator, operands })
         }
         Family::IntegerModulo => {
@@ -313,10 +319,13 @@ impl SourceBuilder {
                 let (ty, value_type, value) = match operands {
                     EqualityOperandKind::Boolean => ("bool", "Boolean", "Boolean"),
                     EqualityOperandKind::Integer => ("&rt::Integer", "Integer", "Integer"),
+                    EqualityOperandKind::Decimal => ("&rt::Decimal", "Decimal", "Decimal"),
                 };
                 let (left, right) = match operands {
                     EqualityOperandKind::Boolean => ("left".to_owned(), "right".to_owned()),
-                    EqualityOperandKind::Integer => ("left.clone()".to_owned(), "right.clone()".to_owned()),
+                    EqualityOperandKind::Integer | EqualityOperandKind::Decimal => {
+                        ("left.clone()".to_owned(), "right.clone()".to_owned())
+                    }
                 };
                 Body {
                     parameters: binary(ty),

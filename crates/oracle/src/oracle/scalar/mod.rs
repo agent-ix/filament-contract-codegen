@@ -381,6 +381,8 @@ pub enum EqualityOperandKind {
     Boolean,
     /// Integer operands.
     Integer,
+    /// Decimal operands compared by their exact numeric values.
+    Decimal,
 }
 
 /// A complete-V1 scalar type form as spelled on the V2 wire.

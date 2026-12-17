@@ -90,6 +90,7 @@ pub(super) fn lower(
             boolean: input.boolean,
             lower,
             upper,
+            decimal_type: None,
         });
     }
     let bindings = condition

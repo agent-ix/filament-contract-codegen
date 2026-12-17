@@ -94,6 +94,17 @@ pub enum TypedValueKind {
         /// Inclusive maximum.
         maximum: i128,
     },
+    /// A user-owned signed integer interpreted as a Decimal under this exact view.
+    Decimal {
+        /// Inclusive coefficient minimum.
+        minimum: i128,
+        /// Inclusive coefficient maximum.
+        maximum: i128,
+        /// Decimal scale from the owner-issued view.
+        scale: u32,
+        /// Rounding mode from the owner-issued Decimal view.
+        rounding: DecimalRoundingMode,
+    },
     /// A model enum and its exact Rust unit variant correspondence.
     Enum(EnumValueView),
 }
@@ -116,6 +127,17 @@ pub enum AdmittedTypedValueKind {
         minimum: i128,
         /// Inclusive maximum.
         maximum: i128,
+    },
+    /// A signed `i64` coefficient with an authenticated Decimal scale and rounding mode.
+    Decimal {
+        /// Inclusive coefficient minimum after confirming it fits `i64`.
+        minimum: i64,
+        /// Inclusive coefficient maximum after confirming it fits `i64`.
+        maximum: i64,
+        /// Exact scale from the owner-issued view and checked member type.
+        scale: u32,
+        /// Exact rounding mode from the owner-issued Decimal view.
+        rounding: DecimalRoundingMode,
     },
     /// The selected enum declaration and admitted mapping.
     Enum(Box<EnumDomain>),
@@ -143,6 +165,17 @@ pub enum TypedValueKindIdentity {
         minimum: i128,
         /// Inclusive maximum.
         maximum: i128,
+    },
+    /// Coefficient bounds and Decimal interpretation authenticated at this slot.
+    Decimal {
+        /// Inclusive coefficient minimum.
+        minimum: i64,
+        /// Inclusive coefficient maximum.
+        maximum: i64,
+        /// Decimal scale.
+        scale: u32,
+        /// Decimal rounding mode.
+        rounding: DecimalRoundingMode,
     },
     /// The exact enum shape and member correspondence.
     Enum(EnumDomainIdentity),
@@ -182,6 +215,71 @@ pub enum TypedValueViewRefusal {
     KindNotLowered,
     /// The enum view could not be admitted.
     Enum(EnumValueViewRefusal),
+    /// The Decimal view could not be admitted against a fixed-scale integer carrier.
+    Decimal(DecimalValueViewRefusal),
+}
+
+/// Why a Decimal view does not describe the checked fixed-scale signed-integer member.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum DecimalValueViewRefusal {
+    /// The checked range varies the scale.
+    ScaleNotFixed {
+        /// Checked minimum scale.
+        minimum: i128,
+        /// Checked maximum scale.
+        maximum: i128,
+    },
+    /// The owner view scale differs from the checked member scale.
+    ScaleMismatch {
+        /// Scale in the owner view.
+        view: u32,
+        /// Scale in the checked member type.
+        checked: i128,
+    },
+    /// The coefficient range does not match the checked member's range.
+    CoefficientRangeMismatch {
+        /// Owner view minimum.
+        view_minimum: i128,
+        /// Owner view maximum.
+        view_maximum: i128,
+        /// Checked member minimum.
+        checked_minimum: i128,
+        /// Checked member maximum.
+        checked_maximum: i128,
+    },
+    /// The declared coefficient range cannot be drawn in the signed `i64` user carrier.
+    CoefficientRangeNotI64 {
+        /// Inclusive checked minimum.
+        minimum: i128,
+        /// Inclusive checked maximum.
+        maximum: i128,
+    },
+    /// The owner view rounding mode differs from the complete checked Decimal type.
+    RoundingModeMismatch {
+        /// Rounding mode in the owner view.
+        view: DecimalRoundingMode,
+        /// Rounding mode in the checked Decimal type.
+        checked: DecimalRoundingMode,
+    },
+}
+
+/// Rounding modes accepted by the owner Decimal view and retained in typed-value identity.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecimalRoundingMode {
+    /// Refuse any discarded nonzero digit.
+    Exact,
+    /// Round toward zero.
+    TowardZero,
+    /// Round toward positive infinity.
+    TowardPositive,
+    /// Round toward negative infinity.
+    TowardNegative,
+    /// Nearest; ties choose the even coefficient.
+    NearestEven,
+    /// Nearest; ties choose the greater absolute coefficient.
+    NearestAway,
 }
 
 /// Chargeable work for authenticating views before using them to plan an ABI.
@@ -202,7 +300,9 @@ pub fn selected_views_work(views: &[TypedValueView]) -> u128 {
                 + lock.dependency_selections.len() as u128
                 + match &view.kind {
                     TypedValueKind::Enum(view) => view.admission_work(),
-                    TypedValueKind::Boolean | TypedValueKind::Integer { .. } => 1,
+                    TypedValueKind::Boolean
+                    | TypedValueKind::Integer { .. }
+                    | TypedValueKind::Decimal { .. } => 1,
                 }
         })
         .sum()
@@ -254,6 +354,29 @@ pub fn admit_typed_value(
             minimum: *minimum,
             maximum: *maximum,
         },
+        (
+            TypedValueKind::Decimal {
+                minimum,
+                maximum,
+                scale,
+                rounding,
+            },
+            CheckedMemberType::DecimalRange {
+                coefficient_min,
+                coefficient_max,
+                scale_min,
+                scale_max,
+            },
+        ) => admit_decimal_view(
+            *minimum,
+            *maximum,
+            *scale,
+            *rounding,
+            *coefficient_min,
+            *coefficient_max,
+            *scale_min,
+            *scale_max,
+        )?,
         (TypedValueKind::Enum(view), CheckedMemberType::Variant(declaration))
             if &view.declaration == declaration =>
         {
@@ -266,6 +389,61 @@ pub fn admit_typed_value(
     Ok(AdmittedTypedValue {
         selection: view.selection.clone(),
         kind,
+    })
+}
+
+fn admit_decimal_view(
+    view_minimum: i128,
+    view_maximum: i128,
+    view_scale: u32,
+    rounding: DecimalRoundingMode,
+    coefficient_min: i128,
+    coefficient_max: i128,
+    scale_min: i128,
+    scale_max: i128,
+) -> Result<AdmittedTypedValueKind, TypedValueViewRefusal> {
+    if scale_min != scale_max {
+        return Err(TypedValueViewRefusal::Decimal(
+            DecimalValueViewRefusal::ScaleNotFixed {
+                minimum: scale_min,
+                maximum: scale_max,
+            },
+        ));
+    }
+    if scale_min != i128::from(view_scale) {
+        return Err(TypedValueViewRefusal::Decimal(
+            DecimalValueViewRefusal::ScaleMismatch {
+                view: view_scale,
+                checked: scale_min,
+            },
+        ));
+    }
+    if (view_minimum, view_maximum) != (coefficient_min, coefficient_max) {
+        return Err(TypedValueViewRefusal::Decimal(
+            DecimalValueViewRefusal::CoefficientRangeMismatch {
+                view_minimum,
+                view_maximum,
+                checked_minimum: coefficient_min,
+                checked_maximum: coefficient_max,
+            },
+        ));
+    }
+    let (Ok(minimum), Ok(maximum)) = (
+        i64::try_from(coefficient_min),
+        i64::try_from(coefficient_max),
+    ) else {
+        return Err(TypedValueViewRefusal::Decimal(
+            DecimalValueViewRefusal::CoefficientRangeNotI64 {
+                minimum: coefficient_min,
+                maximum: coefficient_max,
+            },
+        ));
+    };
+    Ok(AdmittedTypedValueKind::Decimal {
+        minimum,
+        maximum,
+        scale: view_scale,
+        rounding,
     })
 }
 
@@ -331,10 +509,128 @@ impl AdmittedTypedValue {
                         maximum: *maximum,
                     }
                 }
+                AdmittedTypedValueKind::Decimal {
+                    minimum,
+                    maximum,
+                    scale,
+                    rounding,
+                } => TypedValueKindIdentity::Decimal {
+                    minimum: *minimum,
+                    maximum: *maximum,
+                    scale: *scale,
+                    rounding: *rounding,
+                },
                 AdmittedTypedValueKind::Enum(domain) => {
                     TypedValueKindIdentity::Enum(domain.identity())
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod decimal_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-015-AC-181", "FR-051-AC-3", "TC-065")]
+    #[test]
+    fn decimal_view_admits_exact_fixed_scale_and_user_coefficient_range() {
+        assert_eq!(
+            admit_decimal_view(
+                -100_000_000_000_000,
+                100_000_000_000_000,
+                2,
+                DecimalRoundingMode::NearestEven,
+                -100_000_000_000_000,
+                100_000_000_000_000,
+                2,
+                2,
+            ),
+            Ok(AdmittedTypedValueKind::Decimal {
+                minimum: -100_000_000_000_000,
+                maximum: 100_000_000_000_000,
+                scale: 2,
+                rounding: DecimalRoundingMode::NearestEven,
+            })
+        );
+    }
+
+    #[trace("FR-015-AC-181", "TC-065")]
+    #[test]
+    fn decimal_view_refuses_scale_and_coefficient_range_mismatches() {
+        assert_eq!(
+            admit_decimal_view(-100, 100, 2, DecimalRoundingMode::Exact, -100, 100, 0, 2,),
+            Err(TypedValueViewRefusal::Decimal(
+                DecimalValueViewRefusal::ScaleNotFixed {
+                    minimum: 0,
+                    maximum: 2,
+                }
+            ))
+        );
+        assert_eq!(
+            admit_decimal_view(-100, 100, 1, DecimalRoundingMode::Exact, -100, 100, 2, 2,),
+            Err(TypedValueViewRefusal::Decimal(
+                DecimalValueViewRefusal::ScaleMismatch {
+                    view: 1,
+                    checked: 2,
+                }
+            ))
+        );
+        assert_eq!(
+            admit_decimal_view(-99, 100, 2, DecimalRoundingMode::Exact, -100, 100, 2, 2,),
+            Err(TypedValueViewRefusal::Decimal(
+                DecimalValueViewRefusal::CoefficientRangeMismatch {
+                    view_minimum: -99,
+                    view_maximum: 100,
+                    checked_minimum: -100,
+                    checked_maximum: 100,
+                }
+            ))
+        );
+    }
+
+    #[trace("FR-051-AC-5", "TC-065")]
+    #[test]
+    fn decimal_view_refuses_coefficients_outside_the_i64_carrier() {
+        assert_eq!(
+            admit_decimal_view(
+                -100_000_000_000_000_000_000,
+                100,
+                2,
+                DecimalRoundingMode::Exact,
+                -100_000_000_000_000_000_000,
+                100,
+                2,
+                2,
+            ),
+            Err(TypedValueViewRefusal::Decimal(
+                DecimalValueViewRefusal::CoefficientRangeNotI64 {
+                    minimum: -100_000_000_000_000_000_000,
+                    maximum: 100,
+                }
+            ))
+        );
+    }
+
+    #[trace("FR-015-AC-181")]
+    #[test]
+    fn decimal_identity_retains_rounding_mode() {
+        let identity = TypedValueKindIdentity::Decimal {
+            minimum: -100,
+            maximum: 100,
+            scale: 2,
+            rounding: DecimalRoundingMode::NearestAway,
+        };
+        assert_eq!(
+            serde_json::to_value(identity).unwrap(),
+            serde_json::json!({
+                "kind": "decimal",
+                "minimum": -100,
+                "maximum": 100,
+                "scale": 2,
+                "rounding": "nearest-away",
+            })
+        );
     }
 }
