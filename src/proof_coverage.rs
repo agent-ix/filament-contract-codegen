@@ -1,8 +1,7 @@
-//! Proof-tool decisions and the current Codegen status for the FSL vocabulary.
+//! Proof-tool decisions and per-tool Codegen status for the FSL vocabulary.
 //!
-//! Tool choices follow the FSL proof roadmap. `status` describes the Codegen source today; it is
-//! deliberately separate from whether an installed Kani test exists. A harness reference is only
-//! present where a named Kani integration test currently exercises that area.
+//! Tool choices follow the FSL proof roadmap. Kani and Verus statuses describe their independent
+//! Codegen paths today; each is separate from whether a real harness currently exercises it.
 
 /// The kind of FSL item described by a coverage row.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -67,7 +66,16 @@ pub struct HarnessReference {
     pub test: &'static str,
 }
 
-/// One row of the FSL proof tool and Codegen status inventory.
+/// A real, named Verus integration test that verifies generated code for a coverage area.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VerusHarnessReference {
+    /// Rust source file containing the registered test module.
+    pub source: &'static str,
+    /// Existing named test function in that source file.
+    pub test: &'static str,
+}
+
+/// One row of the FSL proof-tool and per-tool Codegen status inventory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CoverageRow {
     /// The kind of item this row covers.
@@ -78,12 +86,18 @@ pub struct CoverageRow {
     pub tool: ProofTool,
     /// Qualification on the roadmap's first selected tool.
     pub tool_condition: ToolCondition,
-    /// Status read from the current Codegen source.
-    pub status: CodeStatus,
-    /// A real, named Kani test when Codegen has one for this area.
-    pub harness: Option<HarnessReference>,
-    /// The Codegen source that determines the status.
-    pub source: &'static str,
+    /// Status on the current Codegen Kani path.
+    pub kani_status: Option<CodeStatus>,
+    /// A real Kani test when one currently exercises the item.
+    pub kani_harness: Option<HarnessReference>,
+    /// Kani source that determines this status.
+    pub kani_source: &'static str,
+    /// Status on the current Codegen Verus path.
+    pub verus_status: Option<CodeStatus>,
+    /// A real Verus test when one currently exercises the item.
+    pub verus_harness: Option<VerusHarnessReference>,
+    /// Verus source that determines this status.
+    pub verus_source: &'static str,
 }
 
 const fn harness(module: &'static str, test: &'static str) -> Option<HarnessReference> {
@@ -97,9 +111,12 @@ macro_rules! row {
             items: &[$($item),+],
             tool: ProofTool::$tool,
             tool_condition: ToolCondition::Unconditional,
-            status: CodeStatus::$status,
-            harness: $harness,
-            source: $source,
+            kani_status: Some(CodeStatus::$status),
+            kani_harness: $harness,
+            kani_source: $source,
+            verus_status: Some(CodeStatus::Refused),
+            verus_harness: None,
+            verus_source: "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
         }
     };
 }
@@ -109,24 +126,64 @@ impl CoverageRow {
         self.tool_condition = condition;
         self
     }
+
+    const fn with_verus(
+        mut self,
+        status: CodeStatus,
+        harness: Option<VerusHarnessReference>,
+        source: &'static str,
+    ) -> Self {
+        self.verus_status = Some(status);
+        self.verus_harness = harness;
+        self.verus_source = source;
+        self
+    }
 }
 
-/// The single current inventory of proof tool, Codegen status and optional real-harness evidence.
+const fn verus_harness(source: &'static str, test: &'static str) -> Option<VerusHarnessReference> {
+    Some(VerusHarnessReference { source, test })
+}
+
+/// The single current inventory of proof tool, per-tool Codegen status and real-harness evidence.
 ///
 /// Operation rows enumerate their exact identities. The integration test compares their union
 /// with the pinned checked-operation catalog, so a catalog addition cannot disappear behind a
 /// family or prefix rule. Clause and value-type rows use the names reported by the source readers.
 pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
-        "filament.op.boolean.not", "filament.op.boolean.and", "filament.op.boolean.or",
-        "filament.op.boolean.eq", "filament.op.boolean.ne"),
+        "filament.op.boolean.not", "filament.op.boolean.and")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.boolean.or", "filament.op.boolean.eq", "filament.op.boolean.ne"),
     row!(Operation, Kani, Partial,
         harness("kani_obligations", "tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left"),
         "crates/kani-gen/src/kani/generate/scalar.rs";
-        "filament.op.boolean.implies"),
+        "filament.op.boolean.implies")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
-        "filament.op.integer.add", "filament.op.integer.sub", "filament.op.integer.mul",
-        "filament.op.integer.negate"),
+        "filament.op.integer.add")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.integer.sub")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_proves_unit_withdrawal_and_rejects_body_and_translation_mutants"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.integer.mul", "filament.op.integer.negate"),
     row!(Operation, Kani, Partial,
         harness("integer_division_harness", "native_constant_divisor_8_bit_div_truncating_verifies"),
         "crates/kani-gen/src/kani/generate/scalar/division.rs";
@@ -140,8 +197,28 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
         "crates/kani-gen/src/kani/generate/scalar/division.rs";
         "filament.op.integer.mod").with_tool_condition(ToolCondition::IntegerDivisionWidth),
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
-        "filament.op.integer.eq", "filament.op.integer.ne", "filament.op.integer.lt",
-        "filament.op.integer.le", "filament.op.integer.gt", "filament.op.integer.ge"),
+        "filament.op.integer.eq")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.integer.ne", "filament.op.integer.gt", "filament.op.integer.ge"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.integer.lt")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_checks_selected_authored_preconditions_and_callers"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
+        "filament.op.integer.le")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_proves_unit_withdrawal_and_rejects_body_and_translation_mutants"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.rational.negate", "filament.op.rational.add", "filament.op.rational.sub",
         "filament.op.rational.mul", "filament.op.rational.div"),
@@ -242,7 +319,14 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
         "filament.op.clock_reference.ref", "filament.op.clock_reference.eq", "filament.op.clock_reference.ne"),
     row!(Operation, Kani, Partial, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/clause/mod.rs";
-        "filament.op.numeric.convert", "filament.op.numeric.narrow", "filament.op.rational.narrow"),
+        "filament.op.numeric.convert")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
+    row!(Operation, Kani, Partial, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.numeric.narrow", "filament.op.rational.narrow"),
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
         "filament.op.record.project"),
     row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
@@ -252,7 +336,12 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
         "filament.op.option.present", "filament.op.option.slots", "filament.op.option.value"),
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
-        "filament.op.state.pre"),
+        "filament.op.state.pre")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(Operation, Kani, Partial,
         harness("kani_obligations_v2_control", "tc_025_installed_if_healthy_subject_verifies"),
         "crates/kani-gen/src/kani/generate/clause/mod.rs";
@@ -320,20 +409,40 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
         "filament.op.state.clause"),
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_precondition_with_its_cover_satisfied"),
-        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "precondition"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "precondition")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_checks_selected_authored_preconditions_and_callers"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied"),
-        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "postcondition"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "postcondition")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_state_frame", "tc_025_real_kani_proves_the_state_postcondition_and_a_mutated_subject_falsifies_it"),
-        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "state-postcondition"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs"; "state-postcondition")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_proves_unit_withdrawal_and_rejects_body_and_translation_mutants"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_invariant_with_its_cover_satisfied"),
         "crates/kani-gen/src/kani/generate/clause/mod.rs"; "invariant"),
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_v2_clause_controls", "tc_036_real_kani_runner_verifies_an_in_domain_produced_result"),
         "crates/kani-gen/src/kani/generate/constrained.rs";
-        "postcondition-with-result"),
+        "postcondition-with-result")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(ClauseKind, Kani, Partial, None, "crates/kani-gen/src/kani/generate/constrained.rs";
         "state-constraint"),
     row!(ClauseKind, Kani, Partial,
@@ -363,8 +472,18 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
         "timed-model"),
     row!(ClauseKind, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
         "refinement-correspondence"),
-    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "boolean"),
-    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "bounded-integer-i64"),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "boolean")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "bounded-integer-i64")
+        .with_verus(
+            CodeStatus::Partial,
+            verus_harness("crates/verus-gen/src/tests/proof.rs", "real_verus_rejects_changed_implementations_for_each_supported_rule"),
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/negotiate.rs"; "unbounded-integer"),
     row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "rational")
         .with_tool_condition(ToolCondition::FractionComparisonSize),
@@ -386,7 +505,12 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "json-object"),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "uuid"),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "timestamp"),
-    row!(ValueType, Neither, NotImplemented, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "duration-not-in-ir"),
+    row!(ValueType, Neither, NotImplemented, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "duration-not-in-ir")
+        .with_verus(
+            CodeStatus::NotImplemented,
+            None,
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "quantity")
         .with_tool_condition(ToolCondition::QuantityCarrierMeasurement),
     row!(ValueType, Kani, KernelOnly,
@@ -401,7 +525,12 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
         .with_tool_condition(ToolCondition::CollectionCardinality),
     row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/collection.rs"; "sequence-ordered-set")
         .with_tool_condition(ToolCondition::CollectionCardinality),
-    row!(ValueType, Neither, NotImplemented, None, "crates/kani-gen/src/kani/generate/collection.rs"; "map-not-in-ir"),
+    row!(ValueType, Neither, NotImplemented, None, "crates/kani-gen/src/kani/generate/collection.rs"; "map-not-in-ir")
+        .with_verus(
+            CodeStatus::NotImplemented,
+            None,
+            "crates/verus-gen/src/lib.rs; crates/verus-gen/src/lower.rs",
+        ),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs"; "nested-values"),
     row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/graph.rs"; "clock-clock-reference-dimension-unit"),
 ];

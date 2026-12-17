@@ -60,7 +60,7 @@ fn proof_coverage_inventory_matches_the_pinned_operation_catalog() {
 }
 
 #[test]
-fn roadmap_tool_conditions_are_structured_on_affected_rows() {
+fn proof_coverage_inventory_has_roadmap_tool_conditions() {
     for row in FSL_PROOF_COVERAGE {
         let expected_tool = match row.tool_condition {
             ToolCondition::IntegerDivisionWidth
@@ -273,7 +273,7 @@ fn selected_by_kani_lane(module_name: &str, test_name: &str, filters: &[&str]) -
 }
 
 #[test]
-fn every_claimed_real_kani_harness_is_registered_ignored_and_lane_selected() {
+fn proof_coverage_inventory_validates_claimed_harnesses() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let integration_main = fs::read_to_string(root.join("tests/it/main.rs"))
         .expect("the integration test module list is readable");
@@ -296,8 +296,40 @@ fn every_claimed_real_kani_harness_is_registered_ignored_and_lane_selected() {
         .expect("the Makefile declares the kani target");
     assert!(kani_recipe.contains("$(KANI_TEST)"));
 
+    let verus_lib = fs::read_to_string(root.join("crates/verus-gen/src/lib.rs"))
+        .expect("the Verus crate root is readable");
+    let verus_tests = fs::read_to_string(root.join("crates/verus-gen/src/tests.rs"))
+        .expect("the Verus unit-test module is readable");
+    let verus_source_path = "crates/verus-gen/src/tests/proof.rs";
+    let verus_proof = fs::read_to_string(root.join(verus_source_path))
+        .expect("the real Verus proof tests are readable");
+    assert!(verus_proof.contains("CODEGEN_TEST_VERUS"));
+
     for row in FSL_PROOF_COVERAGE {
-        if row.harness.is_some() {
+        assert!(
+            row.kani_status.is_some(),
+            "missing Kani status for {:?}",
+            row.items
+        );
+        assert!(
+            row.verus_status.is_some(),
+            "missing Verus status for {:?}",
+            row.items
+        );
+        match row.tool {
+            ProofTool::Kani => assert!(
+                row.kani_status.is_some(),
+                "selected Kani status missing for {:?}",
+                row.items
+            ),
+            ProofTool::Verus => assert!(
+                row.verus_status.is_some(),
+                "selected Verus status missing for {:?}",
+                row.items
+            ),
+            ProofTool::Neither => {}
+        }
+        if row.kani_harness.is_some() {
             assert_eq!(
                 row.items.len(),
                 1,
@@ -305,44 +337,64 @@ fn every_claimed_real_kani_harness_is_registered_ignored_and_lane_selected() {
                 row.items
             );
         }
-        for source in row.source.split(';').map(str::trim) {
+        for source in row.kani_source.split(';').map(str::trim) {
             assert!(
                 root.join(source).is_file(),
-                "missing status source {source}"
+                "missing Kani status source {source}"
+            );
+        }
+        for source in row.verus_source.split(';').map(str::trim) {
+            assert!(
+                root.join(source).is_file(),
+                "missing Verus status source {source}"
             );
         }
 
-        let Some(harness) = row.harness else {
-            continue;
-        };
-        assert!(
-            module_is_registered(&integration_main, harness.module).unwrap_or_else(|error| panic!(
-                "unsupported registration attributes on module {}: {error}",
+        if let Some(harness) = row.kani_harness {
+            assert!(
+                module_is_registered(&integration_main, harness.module).unwrap_or_else(
+                    |error| panic!(
+                        "unsupported registration attributes on Kani module {}: {error}",
+                        harness.module
+                    )
+                ),
+                "{} is named as a Kani harness module but is not registered by tests/it/main.rs",
                 harness.module
-            )),
-            "{} is named as a harness module but is not registered by tests/it/main.rs",
-            harness.module
-        );
-        let module_path = root.join("tests/it").join(format!("{}.rs", harness.module));
-        let module_source = fs::read_to_string(&module_path)
-            .unwrap_or_else(|error| panic!("cannot read {}: {error}", module_path.display()));
-        assert!(
-            has_test_and_ignore(&module_source, harness.test).unwrap_or_else(|error| {
-                panic!(
-                    "unsupported cfg on test {}::{}: {error}",
-                    harness.module, harness.test
-                )
-            }),
-            "{}::{} must be an actual #[test] #[ignore] function",
-            harness.module,
-            harness.test
-        );
-        assert!(
-            selected_by_kani_lane(harness.module, harness.test, &filters),
-            "{}::{} is not selected by the real-Kani Makefile lane",
-            harness.module,
-            harness.test
-        );
+            );
+            let module_path = root.join("tests/it").join(format!("{}.rs", harness.module));
+            let module_source = fs::read_to_string(&module_path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", module_path.display()));
+            assert!(
+                has_test_and_ignore(&module_source, harness.test).unwrap_or_else(|error| {
+                    panic!(
+                        "unsupported cfg on Kani test {}::{}: {error}",
+                        harness.module, harness.test
+                    )
+                }),
+                "{}::{} must be an actual #[test] #[ignore] function",
+                harness.module,
+                harness.test
+            );
+            assert!(
+                selected_by_kani_lane(harness.module, harness.test, &filters),
+                "{}::{} is not selected by the real-Kani Makefile lane",
+                harness.module,
+                harness.test
+            );
+        }
+
+        if let Some(harness) = row.verus_harness {
+            assert!(module_is_registered(&verus_lib, "tests").unwrap());
+            assert!(module_is_registered(&verus_tests, "proof").unwrap());
+            assert_eq!(harness.source, verus_source_path);
+            assert!(
+                has_test_and_ignore(&verus_proof, harness.test).unwrap_or_else(|error| {
+                    panic!("unsupported cfg on Verus test {}: {error}", harness.test)
+                }),
+                "{} must be an actual registered #[test] #[ignore] Verus proof",
+                harness.test
+            );
+        }
     }
 }
 
