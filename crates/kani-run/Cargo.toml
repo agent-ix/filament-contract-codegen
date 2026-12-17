@@ -38,6 +38,7 @@ filament-process-runner = { path = "../../process-runner", features = ["unix-lau
 
 [dev-dependencies]
 filament-codegen-core = { workspace = true, features = ["test-support"] }
+filament-codegen-kani-gen = { path = "../kani-gen", features = ["test-support"] }
 filament-codegen-replay.workspace = true
 fsl-replay.workspace = true
 fsl-package.workspace = true

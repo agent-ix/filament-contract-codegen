@@ -37,6 +37,15 @@ pub enum ClauseLeaf {
     Presence,
     /// A payload leaf of an option operand, by its path (empty for a scalar payload).
     Payload(String),
+    /// One finite scalar payload slot of a union parameter, in checked member/component order.
+    UnionPayload {
+        /// Checked operation parameter that owns the union value.
+        parameter_node_id: CheckedNodeId,
+        /// Authored union member containing the payload component.
+        member: String,
+        /// Zero-based component within that member.
+        component: usize,
+    },
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -134,12 +143,21 @@ pub enum ClauseTerm {
         then: Box<ClauseTerm>,
         other: Box<ClauseTerm>,
     },
-    /// `filament.op.control.case` over an arity-0 union operation parameter drawn as a member index:
-    /// one arm body per member in declaration order, only the selected arm is evaluated.
+    /// `filament.op.control.case` over a union parameter: one member-index draw, payload draws for
+    /// each member, and one body per member in declaration order. Only the selected arm is evaluated.
     Case {
         scrutinee: ClauseInput,
-        arms: Vec<ClauseTerm>,
+        payloads: Vec<Vec<ClauseInput>>,
+        arms: Vec<ClauseCaseArm>,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct ClauseCaseArm {
+    /// Binder slots in the order they appear in the checked member pattern.
+    pub binders: Vec<usize>,
+    /// The selected member's body.
+    pub body: ClauseTerm,
 }
 
 /// Option identities the clause readers lower (FR-054).
@@ -1103,7 +1121,7 @@ struct Reader<'a, 'view> {
     visiting: BTreeSet<(String, CheckedNodeId)>,
     visits: usize,
     /// The `let` binders in force, innermost last: the declared name and the binder's number.
-    scopes: Vec<(String, usize)>,
+    scopes: Vec<(String, Option<CheckedNodeId>, usize)>,
     next_binder: usize,
     current_node_id: Option<CheckedNodeId>,
     active_function: Option<ActiveFunction>,
@@ -1481,7 +1499,12 @@ impl Reader<'_, '_> {
         self.scopes
             .iter()
             .rev()
-            .find_map(|(bound, binder)| (*bound == name).then_some(*binder))
+            .find_map(|(bound, checked, binder)| {
+                checked
+                    .as_ref()
+                    .map_or(*bound == name, |checked| checked == id)
+                    .then_some(*binder)
+            })
     }
 
     /// The presence draw and payload leaves of the option parameter `operand` reads, recording
@@ -1636,7 +1659,7 @@ impl Reader<'_, '_> {
         let value = self.term(value, side)?;
         let binder = self.next_binder;
         self.next_binder = self.next_binder.checked_add(1)?;
-        self.scopes.push((name.to_string(), binder));
+        self.scopes.push((name.to_string(), None, binder));
         let body = self.term(body, side);
         self.scopes.pop();
         Some(ClauseTerm::Let {
@@ -1646,32 +1669,41 @@ impl Reader<'_, '_> {
         })
     }
 
+    #[implements("FR-015-AC-162")]
     fn case_term(&mut self, args: &[CheckedTerm], side: ClauseInputSide) -> Option<ClauseTerm> {
         let (scrutinee, arms) = args.split_first()?;
         let id = reference(scrutinee)?.clone();
         let node = self.node(&id)?;
+        let result_subject = self.result_id.as_ref() == Some(&id);
         if &*node.node_tag != "value"
             || &*node.semantic_form != "parameter"
             || side != ClauseInputSide::Current
-            || !self.allowed_parameters.contains(&id)
+            || (!self.allowed_parameters.contains(&id) && !result_subject)
         {
             return None;
         }
-        let members = union_members(self.package, self.nodes, &node.semantic_type)?;
-        if members.iter().any(|(_, arity)| *arity != 0) || members.len() != arms.len() {
+        let case_side = if result_subject {
+            ClauseInputSide::Result
+        } else {
+            ClauseInputSide::Parameter
+        };
+        let semantic_type = node.semantic_type.clone();
+        let members = union_members(self.package, self.nodes, &semantic_type)?;
+        if members.len() != arms.len() {
             return None;
         }
         let declaration = self.package.parameter_declaration(&id).ok()?;
         let input = ClauseInput {
             name: declaration.name.to_string(),
             leaf: ClauseLeaf::Whole,
-            side: ClauseInputSide::Parameter,
+            side: case_side,
             declaring_node_id: None,
             boolean: false,
             lower: 0,
             upper: i128::try_from(members.len()).ok()?.checked_sub(1)?,
         };
         let mut ordered = vec![None; members.len()];
+        let mut payloads = vec![Vec::new(); members.len()];
         for arm in arms {
             let CheckedTerm::Binding { name, value, .. } = arm else {
                 return None;
@@ -1682,23 +1714,86 @@ impl Reader<'_, '_> {
             let CheckedTerm::Aggregate { members: parts, .. } = value.as_ref() else {
                 return None;
             };
-            let [
-                CheckedTerm::Aggregate {
-                    members: binders, ..
-                },
-                body,
-            ] = parts.as_slice()
+            let [CheckedTerm::Aggregate {
+                members: binders, ..
+            }, body] = parts.as_slice()
             else {
                 return None;
             };
-            if !binders.is_empty() || ordered[position].is_some() {
+            if ordered[position].is_some() {
                 return None;
             }
-            ordered[position] = Some(self.term(body, side)?);
+            let payload_input = match (members[position].1, binders.as_slice()) {
+                (0, []) => None,
+                (1, [binder_term]) => {
+                    // An unbounded integer or a non-scalar payload has no finite draw.
+                    Some(union_payload_scalar(
+                        self.package,
+                        self.nodes,
+                        binder_term,
+                        &semantic_type,
+                        &members[position].0,
+                    )?)
+                }
+                _ => return None,
+            };
+            let expected_binders = usize::from(payload_input.is_some());
+            if binders.len() != expected_binders {
+                return None;
+            }
+            let mut arm_binders = Vec::with_capacity(binders.len());
+            for binder_term in binders {
+                let binder_id = match binder_term {
+                    CheckedTerm::Reference { target } => target,
+                    CheckedTerm::Binding {
+                        binder: Some(target),
+                        ..
+                    } => target,
+                    _ => return None,
+                };
+                let binder_name = self
+                    .package
+                    .parameter_declaration(binder_id)
+                    .ok()?
+                    .name
+                    .to_string();
+                let binder = self.next_binder;
+                self.next_binder = self.next_binder.checked_add(1)?;
+                arm_binders.push(binder);
+                self.scopes
+                    .push((binder_name, Some(binder_id.clone()), binder));
+            }
+            let body = self.term(body, side);
+            for _ in 0..arm_binders.len() {
+                self.scopes.pop();
+            }
+            let body = body?;
+            if let Some((boolean, lower, upper)) = payload_input {
+                let input = ClauseInput {
+                    name: declaration.name.to_string(),
+                    leaf: ClauseLeaf::UnionPayload {
+                        parameter_node_id: id.clone(),
+                        member: members[position].0.clone(),
+                        component: 0,
+                    },
+                    side: case_side,
+                    declaring_node_id: None,
+                    boolean,
+                    lower,
+                    upper,
+                };
+                self.inputs.insert(input.clone());
+                payloads[position].push(input);
+            }
+            ordered[position] = Some(ClauseCaseArm {
+                binders: arm_binders,
+                body,
+            });
         }
         self.inputs.insert(input.clone());
         Some(ClauseTerm::Case {
             scrutinee: input,
+            payloads,
             arms: ordered.into_iter().collect::<Option<Vec<_>>>()?,
         })
     }
@@ -1806,6 +1901,44 @@ pub fn union_members(
             Some((name.to_string(), payload.len()))
         })
         .collect()
+}
+
+/// The admitted native scalar draw domain of one checked union arm binder.
+pub fn union_payload_scalar(
+    package: &CheckedPackageV2,
+    nodes: &ClauseGraphView<'_>,
+    binder: &CheckedTerm,
+    declaration: &CheckedNodeId,
+    member: &str,
+) -> Option<(bool, i128, i128)> {
+    let binder_id = match binder {
+        CheckedTerm::Reference { target } => target,
+        CheckedTerm::Binding {
+            binder: Some(target),
+            ..
+        } => target,
+        _ => return None,
+    };
+    let binder_type = &nodes.node_in(package, binder_id)?.semantic_type;
+    let domain = match nodes.kind_in(package, binder_type) {
+        Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) => Some((true, 0, 1)),
+        Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)) => {
+            let (lower, upper) = integer_bound(package, binder_type)?;
+            Some((false, lower, upper))
+        }
+        _ => None,
+    }?;
+    if nodes.kind_in(package, declaration) == Some(CheckedNodeKind::Model(ModelForm::VariantType)) {
+        let admitted = package.model_variant_payload_member_type(declaration, member)?;
+        let consistent = match admitted {
+            CheckedMemberType::Boolean => domain == (true, 0, 1),
+            CheckedMemberType::IntRange { lower, upper } => domain == (false, lower, upper),
+            _ => false,
+        };
+        consistent.then_some(domain)
+    } else {
+        Some(domain)
+    }
 }
 
 pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<ClauseCondition> {

@@ -312,7 +312,39 @@ pub enum V2ClauseArgumentGroup {
         declaration: CheckedNodeId,
         /// Case names in authored declaration order.
         members: Vec<String>,
+        /// Checked source parameter that owns this union, when retained by a payload layout.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parameter_node_id: Option<CheckedNodeId>,
+        /// Zero-based position in the checked operation's authored parameter signature.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parameter_slot: Option<usize>,
+        /// Fixed member/component draws. Omitted for legacy nullary unions to preserve their
+        /// serialized identity bytes and tag-only playback contract.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payloads: Option<Vec<V2ClauseUnionPayloadMember>>,
     },
+}
+
+/// One member's fixed payload slots in checked component order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V2ClauseUnionPayloadMember {
+    /// Case label in authored declaration order.
+    pub member: String,
+    /// Payload components in checked member order.
+    pub components: Vec<V2ClauseUnionPayloadComponent>,
+}
+
+/// One physical scalar draw that is active only for its owning union member.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V2ClauseUnionPayloadComponent {
+    /// Zero-based component in the checked member payload.
+    pub component: usize,
+    /// Physical Boolean or integer identifier.
+    pub draw: String,
+    /// Active member's admitted scalar domain.
+    pub domain: SymbolicBounds,
 }
 
 /// One payload draw of a clause Option.
@@ -643,22 +675,80 @@ pub struct KaniV2ClauseObligationHarness {
     generated_obligation: ObligationIdentity,
     generated_rust: Artifact,
     generated_record: Artifact,
+    provenance: ClauseProvenance,
     preservation_link: Option<InvariantPreservationLink>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClauseProvenance {
+    Generator,
+    GeneratorWithUnionLayout,
+    #[cfg(feature = "test-support")]
+    TestFixture,
 }
 
 impl KaniV2ClauseObligationHarness {
     /// Construct generator-owned sealed output.
-    pub fn generated(
+    pub(crate) fn generated(
         identity: V2ClauseObligationIdentity,
         obligation: ObligationIdentity,
         rust: Artifact,
         record: Artifact,
+    ) -> Self {
+        Self::seal(
+            identity,
+            obligation,
+            rust,
+            record,
+            ClauseProvenance::Generator,
+        )
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn generated_for_test(
+        identity: V2ClauseObligationIdentity,
+        obligation: ObligationIdentity,
+        rust: Artifact,
+        record: Artifact,
+    ) -> Self {
+        Self::seal(
+            identity,
+            obligation,
+            rust,
+            record,
+            ClauseProvenance::TestFixture,
+        )
+    }
+
+    pub(crate) fn generated_with_payload_layout(
+        identity: V2ClauseObligationIdentity,
+        obligation: ObligationIdentity,
+        rust: Artifact,
+        record: Artifact,
+    ) -> Self {
+        Self::seal(
+            identity,
+            obligation,
+            rust,
+            record,
+            ClauseProvenance::GeneratorWithUnionLayout,
+        )
+    }
+
+    fn seal(
+        identity: V2ClauseObligationIdentity,
+        obligation: ObligationIdentity,
+        rust: Artifact,
+        record: Artifact,
+        provenance: ClauseProvenance,
     ) -> Self {
         Self {
             generated_identity: identity.clone(),
             generated_obligation: obligation.clone(),
             generated_rust: rust.clone(),
             generated_record: record.clone(),
+            provenance,
             preservation_link: None,
             identity,
             obligation,
@@ -679,11 +769,47 @@ impl KaniV2ClauseObligationHarness {
 
     /// Whether public fields retain their generator-owned values.
     pub fn has_valid_provenance(&self) -> bool {
+        self.seal_matches()
+            && match self.provenance {
+                ClauseProvenance::Generator => !has_union_payload_layout(&self.identity),
+                ClauseProvenance::GeneratorWithUnionLayout => true,
+                #[cfg(feature = "test-support")]
+                ClauseProvenance::TestFixture => false,
+            }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn has_valid_fixture_seal(&self) -> bool {
+        self.provenance == ClauseProvenance::TestFixture
+            && !has_union_payload_layout(&self.identity)
+            && self.seal_matches()
+    }
+
+    fn seal_matches(&self) -> bool {
         self.identity == self.generated_identity
             && self.obligation == self.generated_obligation
             && self.rust == self.generated_rust
             && self.record == self.generated_record
     }
+}
+
+fn has_union_payload_layout(identity: &V2ClauseObligationIdentity) -> bool {
+    identity.argument_groups.iter().any(|group| {
+        matches!(
+            group,
+            V2ClauseArgumentGroup::Union {
+                payloads: Some(_),
+                ..
+            } | V2ClauseArgumentGroup::Union {
+                parameter_node_id: Some(_),
+                ..
+            } | V2ClauseArgumentGroup::Union {
+                parameter_slot: Some(_),
+                ..
+            }
+        )
+    })
 }
 
 /// Exact operation implementation and concrete-input layout retained for owner replay.

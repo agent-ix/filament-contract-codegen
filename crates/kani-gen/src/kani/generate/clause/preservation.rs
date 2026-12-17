@@ -108,6 +108,7 @@ fn lower(
                 .and_then(machine_scalar)
                 .ok_or_else(invalid_signature)?;
             Ok(ResultParameter {
+                node_id: None,
                 name: parameter.name().to_owned(),
                 scalar,
                 union: None,
@@ -119,11 +120,12 @@ fn lower(
         declaring: operation.declaring_node_id().clone(),
         operation: operation.name().to_owned(),
         result,
+        result_node_id: None,
         parameters,
     };
     let linked = {
         let mut budget = context.traversal();
-        super::link::LinkedClause::bind(package, &signature, &mut budget, |facts| {
+        super::link::LinkedClause::bind(package, &signature, (&[], None), &mut budget, |facts| {
             entry.link.resolve_for_operation(
                 package,
                 entry.operation,
@@ -167,7 +169,9 @@ fn lower(
             MachineScalar::Integer { minimum, maximum } => (minimum, maximum),
             MachineScalar::Boolean => (0, 1),
             MachineScalar::Aggregate { .. } => continue,
-            MachineScalar::Option { .. } => return Err(refuse(entry.operation)),
+            MachineScalar::Option { .. } | MachineScalar::Union { .. } => {
+                return Err(refuse(entry.operation))
+            }
         };
         let identifier = format!("preservation_argument_{position}");
         body.push(Statement::Input {
@@ -201,7 +205,9 @@ fn lower(
         match parameter.scalar {
             MachineScalar::Integer { .. } => Some(identifier),
             MachineScalar::Boolean => Some(format!("({identifier} != 0)")),
-            MachineScalar::Aggregate { .. } | MachineScalar::Option { .. } => None,
+            MachineScalar::Aggregate { .. }
+            | MachineScalar::Option { .. }
+            | MachineScalar::Union { .. } => None,
         }
     };
     let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str| {
@@ -380,6 +386,8 @@ fn lower(
         oracle: lowered.oracle.clone(),
         native_integer: true,
         native_expectation: None,
+        argument_groups: Vec::new(),
+        result_union: None,
         function_helpers: String::new(),
         function_unwind: None,
         arithmetic: Vec::new(),

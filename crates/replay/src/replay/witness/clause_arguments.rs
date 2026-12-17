@@ -8,7 +8,7 @@ use ix_trace_rs::implements;
 use super::DecodeFailure;
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseObligationIdentity};
 
-#[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19")]
+#[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19", "FR-025-AC-22")]
 pub(super) fn group(
     identity: &V2ClauseObligationIdentity,
     decoded: Vec<(String, WitnessValue)>,
@@ -114,6 +114,8 @@ pub(super) fn group(
                 draw,
                 declaration,
                 members,
+                payloads,
+                ..
             } => {
                 let Some((index, WitnessValue::Integer(value))) = values.remove(draw) else {
                     return Err(invalid(parameter));
@@ -122,6 +124,60 @@ pub(super) fn group(
                     .ok()
                     .and_then(|value| members.get(value))
                     .ok_or_else(|| out_of_domain(draw))?;
+                let mut active_components = Vec::new();
+                if let Some(payloads) = payloads {
+                    if payloads.len() != members.len()
+                        || payloads
+                            .iter()
+                            .zip(members)
+                            .any(|(payload, member)| &payload.member != member)
+                    {
+                        return Err(invalid(parameter));
+                    }
+                    for payload in payloads {
+                        let active = &payload.member == member;
+                        if payload
+                            .components
+                            .iter()
+                            .enumerate()
+                            .any(|(component, slot)| component != slot.component)
+                        {
+                            return Err(invalid(parameter));
+                        }
+                        let mut components = Vec::new();
+                        for slot in &payload.components {
+                            let (_, value) = values
+                                .remove(&slot.draw)
+                                .ok_or_else(|| invalid(&slot.draw))?;
+                            let accepted = match (&value, &slot.domain) {
+                                (WitnessValue::Boolean(value), SymbolicBounds::Boolean) => {
+                                    active || !*value
+                                }
+                                (
+                                    WitnessValue::Integer(value),
+                                    SymbolicBounds::Integer { minimum, maximum },
+                                ) => {
+                                    if active {
+                                        (i128::from(*minimum)..=i128::from(*maximum))
+                                            .contains(value)
+                                    } else {
+                                        *value == 0
+                                    }
+                                }
+                                _ => return Err(invalid(&slot.draw)),
+                            };
+                            if !accepted {
+                                return Err(out_of_domain(&slot.draw));
+                            }
+                            if active {
+                                components.push(value);
+                            }
+                        }
+                        if active {
+                            active_components = components;
+                        }
+                    }
+                }
                 let declaration = fsl_package::wire_id::structural_key(declaration)
                     .map_err(|_| invalid(parameter))?;
                 groups.push((
@@ -131,7 +187,7 @@ pub(super) fn group(
                         WitnessValue::Union {
                             declaration,
                             member: member.clone(),
-                            components: Vec::new(),
+                            components: active_components,
                         },
                     ),
                 ));
