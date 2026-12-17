@@ -42,6 +42,17 @@ pub struct KaniUserProofEvidence {
     pub user_source: SnapshotDigest,
     /// The ordinary bounded Kani launch evidence and outcome.
     pub execution: KaniExecutionEvidence,
+    /// The same sealed source owner, retained for a later concrete user-function replay.
+    user_snapshot: UserSourceSnapshot,
+}
+
+impl KaniUserProofEvidence {
+    /// Borrow the exact sealed source snapshot used by this proof.
+    ///
+    /// The snapshot remains alive for as long as this evidence value is retained.
+    pub fn user_source_snapshot(&self) -> &UserSourceSnapshot {
+        &self.user_snapshot
+    }
 }
 
 /// Why the generated harness could not return user-proof evidence.
@@ -97,6 +108,7 @@ fn execute_with(
     Ok(KaniUserProofEvidence {
         user_source: user.digest(),
         execution: outcome?,
+        user_snapshot: user,
     })
 }
 

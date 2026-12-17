@@ -77,6 +77,9 @@ pub use filament_codegen_routed::routed;
 pub use routed::smt;
 // One caller-owned default parser context for this process entry point.
 
+/// Confined replay of a linked Rust function on a sealed user-source snapshot.
+pub use filament_codegen_function_runner as function_runner;
+
 /// Returns the explicit four-label invocation reference shared by test fixtures.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_invocation_ref() -> crate::replay::InvocationDocumentRef {
