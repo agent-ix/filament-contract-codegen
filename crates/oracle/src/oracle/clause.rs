@@ -190,7 +190,7 @@ pub fn derive_v2_clause_operation_widths(
 pub fn derive_v2_clause_operation_features(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<Vec<(String, Option<u32>, Option<bool>)>, V2ClauseRefusal> {
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
     clause_operation_features(node_id, &ClauseGraphView::new(package))
 }
 
@@ -224,14 +224,14 @@ pub fn clause_operation_widths(
 ) -> Result<Vec<(String, Option<u32>)>, V2ClauseRefusal> {
     Ok(clause_operation_features(node_id, nodes)?
         .into_iter()
-        .map(|(identity, width, _)| (identity, width))
+        .map(|(identity, width, _, _)| (identity, width))
         .collect())
 }
 
 pub fn clause_operation_features(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<Vec<(String, Option<u32>, Option<bool>)>, V2ClauseRefusal> {
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
     let prepared = plan_clause(node_id, nodes)?;
     let mut ranges: Vec<Option<Interval>> = Vec::with_capacity(prepared.plan.len());
     let mut widths = Vec::new();
@@ -281,7 +281,8 @@ pub fn clause_operation_features(
                     _ => None,
                 };
                 let divisor_constant = divisor_constant_feature(operation, &operands);
-                widths.push((identity.clone(), width, divisor_constant));
+                let division_profile = division_profile_feature(operation);
+                widths.push((identity.clone(), width, divisor_constant, division_profile));
                 match operation {
                     ExactScalarOperation::IntegerArithmetic { operator, domain } => {
                         image(*operator, &operands).map(|capacity| clip(capacity, domain))
@@ -314,6 +315,19 @@ fn divisor_constant_feature(
             .map(|(lower, upper)| lower == upper)
     })
     .flatten()
+}
+
+fn division_profile_feature(operation: &ExactScalarOperation) -> Option<&'static str> {
+    match operation {
+        ExactScalarOperation::IntegerDivision { profile, .. }
+        | ExactScalarOperation::IntegerRemainder { profile, .. } => Some(match profile {
+            filament_exact::DivisionProfile::Truncating => "truncating",
+            filament_exact::DivisionProfile::Floor => "floor",
+            filament_exact::DivisionProfile::Euclidean => "euclidean",
+        }),
+        ExactScalarOperation::IntegerModulo { .. } => Some("euclidean"),
+        _ => None,
+    }
 }
 
 /// The smallest interval holding every branch interval, or `None` when a branch has none.
@@ -1370,6 +1384,9 @@ mod tests {
                 "an unknown lowered divisor interval carries no shape"
             );
         }
+        assert_eq!(division_profile_feature(&division), Some("floor"));
+        assert_eq!(division_profile_feature(&remainder), Some("floor"));
+        assert_eq!(division_profile_feature(&modulo), Some("euclidean"));
         let addition = ExactScalarOperation::IntegerArithmetic {
             operator: IntegerOperator::Add,
             domain: filament_exact::IntegerDomain::Mathematical,
@@ -1378,6 +1395,11 @@ mod tests {
             divisor_constant_feature(&addition, &[Some((0, 1)), Some((1, 1))]),
             None,
             "non-division operations carry no divisor feature"
+        );
+        assert_eq!(
+            division_profile_feature(&addition),
+            None,
+            "non-division operations carry no division profile"
         );
     }
 
