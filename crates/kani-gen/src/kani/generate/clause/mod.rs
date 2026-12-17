@@ -2868,16 +2868,9 @@ pub(in crate::kani::generate) fn render_clause(
                     ),
                 });
             }
-            let where_clause = lowered
-                .undefined_locus
-                .as_ref()
-                .map(|node| format!(" at checked division {:?}", node))
-                .unwrap_or_default();
             body.push(Statement::Assert {
                 condition: ExprText::new(format!("!({undefined})"))?,
-                message: format!(
-                    "undefined-evaluation: the V2 precondition is undefined{where_clause}"
-                ),
+                message: "undefined-evaluation: the V2 precondition is undefined".to_owned(),
             });
         }
         if invariant {
