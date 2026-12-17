@@ -1266,6 +1266,7 @@ fn tc_070_every_shipped_row_carries_current_kernel_evidence() {
     assert_eq!(rows.len(), 81);
     for (index, row) in rows.iter().enumerate() {
         let context = format!("table row {index}");
+        assert_eq!(row.generator_version, GENERATOR_VERSION, "{context}");
         assert_eq!(row.kernel_version, KERNEL_VERSION, "{context}");
         let provenance = row.provenance.as_deref().expect("row provenance");
         if index < 74 {
