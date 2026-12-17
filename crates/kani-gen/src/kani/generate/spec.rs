@@ -299,6 +299,7 @@ pub(super) struct FrameSpec {
     pub(super) state_path: String,
     pub(super) subject_path: String,
     pub(super) state_fields: Vec<FrameField>,
+    pub(super) arguments: Vec<FrameArgument>,
     pub(super) domains: Vec<crate::kani::identity::StateFieldDomain>,
     pub(super) assertion: FrameAssertion,
 }
@@ -307,6 +308,30 @@ pub(super) struct FrameSpec {
 pub(super) struct FrameField {
     pub(super) name: String,
     pub(super) width: u32,
+    pub(super) enumeration: Option<FrameEnumField>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FrameEnumField {
+    pub(super) domain: super::enum_value::EnumDomain,
+    pub(super) rust_type: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FrameArgument {
+    pub(super) rust_position: usize,
+    pub(super) kind: FrameArgumentKind,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum FrameArgumentKind {
+    Boolean,
+    Integer {
+        minimum: i64,
+        maximum: i64,
+        width: u32,
+    },
+    Enum(FrameEnumField),
 }
 
 #[derive(Clone, Debug)]

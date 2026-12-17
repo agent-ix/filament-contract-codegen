@@ -299,6 +299,11 @@ fn slot_nodes_are_selected(slot: &TypedValueSlot, package: &CheckedPackageV2) ->
 }
 
 impl AdmittedTypedValue {
+    /// The semantic slot admitted for this value.
+    pub fn slot(&self) -> &TypedValueSlot {
+        &self.selection.slot
+    }
+
     /// Return the admitted kind for lowering.
     pub fn kind(&self) -> &AdmittedTypedValueKind {
         &self.kind

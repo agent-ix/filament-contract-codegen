@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use filament_codegen_rule_function::{
-    resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange, RangeFacts, ResolveCode,
-    ResolveError, ResolvedFunction, ResolvedPreservationFunction,
+    resolve_in_crate, resolve_in_crate_for_preservation, resolve_in_crate_with_enum_abi,
+    EnumAbiFacts, IntegerRange, RangeFacts, ResolveCode, ResolveError, ResolvedFunction,
+    ResolvedPreservationFunction,
 };
 use filament_contract_model::{CheckedModelOperation, CheckedNodeId, CheckedPackageV2};
 use fsl_package::BoundItem;
@@ -51,6 +52,27 @@ impl RuleFunctionLink<'_> {
         clause: &CheckedNodeId,
         facts: &RangeFacts,
     ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_clause(package, clause)?;
+        self.resolve(facts)
+    }
+
+    pub(super) fn resolve_for_clause_with_enums(
+        self,
+        package: &CheckedPackageV2,
+        clause: &CheckedNodeId,
+        facts: &RangeFacts,
+        enums: &EnumAbiFacts,
+    ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_clause(package, clause)?;
+        resolve_in_crate_with_enum_abi(self.bound, self.user_crate, facts, enums, false)
+            .map(|selection| selection.function)
+    }
+
+    fn check_clause(
+        self,
+        package: &CheckedPackageV2,
+        clause: &CheckedNodeId,
+    ) -> Result<(), ResolveError> {
         // Check structural membership in the selected IR package. The caller pairs
         // the full FSL occurrence, including its source role and ordinal.
         if package
@@ -64,7 +86,7 @@ impl RuleFunctionLink<'_> {
                 self.bound.item.to_string(),
             ));
         }
-        self.resolve(facts)
+        Ok(())
     }
 
     pub(super) fn resolve_for_occurrence(

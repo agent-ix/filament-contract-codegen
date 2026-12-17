@@ -1,7 +1,7 @@
 //! Shared enum value mapping for linked user-rule generators (FR-015-AC-181).
 
-use filament_contract_model::{CheckedNodeId, CheckedNodeKind, CheckedPackageV2, ModelForm};
-use filament_exact::{EnumMember, EnumShape, VariantId};
+use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
+use filament_exact::{ComparisonOperator, EnumMember, EnumShape, VariantId};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +70,8 @@ pub enum EnumValueViewRefusal {
     DeclarationMismatch,
     /// The ordered flag differs from the owner declaration.
     OrderingMismatch,
+    /// An ordering comparison selected an unordered enum declaration.
+    UnorderedComparison,
     /// A member is duplicated in the exported value view.
     DuplicateMember,
     /// A Rust variant is duplicated in the exported value view.
@@ -98,11 +100,6 @@ impl EnumValueView {
     /// cannot supply or mint an `OwnerEnum` as evidence.
     #[implements("FR-015-AC-181")]
     pub fn admit(&self, package: &CheckedPackageV2) -> Result<EnumDomain, EnumValueViewRefusal> {
-        if package.node_kind(&self.declaration)
-            != Some(CheckedNodeKind::Model(ModelForm::VariantType))
-        {
-            return Err(EnumValueViewRefusal::DeclarationMismatch);
-        }
         let selected_key = package
             .structural_key(&self.declaration)
             .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
@@ -113,6 +110,35 @@ impl EnumValueView {
             .any(|member| member.owner() != &selected_key)
         {
             return Err(EnumValueViewRefusal::ForeignMember);
+        }
+        if let Some(CheckedTerm::NominalBody(body)) = package.term(&self.declaration) {
+            let (ordered, cases) = body
+                .enum_details()
+                .ok_or(EnumValueViewRefusal::DeclarationMismatch)?;
+            if self.ordered != ordered
+                || !cases
+                    .iter()
+                    .map(|case| case.as_ref())
+                    .eq(self.members.iter().map(VariantId::case))
+            {
+                return Err(EnumValueViewRefusal::OrderingMismatch);
+            }
+            return self.admit_members();
+        }
+        let selected_body = package
+            .model_variant_body(&self.declaration)
+            .ok_or(EnumValueViewRefusal::DeclarationMismatch)?;
+        let cases = selected_body.cases();
+        if cases.len() != self.members.len() {
+            return Err(EnumValueViewRefusal::MissingMember);
+        }
+        for case in cases {
+            if case.arity() != 0 {
+                return Err(EnumValueViewRefusal::DeclarationMismatch);
+            }
+            if self.members.get(case.position()).map(VariantId::case) != Some(case.name()) {
+                return Err(EnumValueViewRefusal::OrderingMismatch);
+            }
         }
         self.admit_members()
     }
@@ -205,6 +231,63 @@ impl EnumDomain {
         &self.shape
     }
 
+    /// The inclusive finite domain of a symbolic rank draw.
+    pub fn rank_bounds(&self) -> (i64, i64) {
+        (0, self.members.len() as i64 - 1)
+    }
+
+    /// Exact Rust variant names in the admitted map.
+    pub fn rust_variants(&self) -> &[String] {
+        &self.rust_variants
+    }
+
+    /// Render a checked comparison between two ranks of this exact declaration.
+    #[implements("FR-015-AC-181")]
+    pub fn compare_ranks(
+        &self,
+        operator: ComparisonOperator,
+        left: &str,
+        right: &str,
+    ) -> Result<String, EnumValueViewRefusal> {
+        use crate::kani::abi::{scalar_limit_fields, SCALAR_HARNESS_LIMITS};
+
+        let ordered = self.shape.is_ordered();
+        if !ordered && operator.is_ordering() {
+            return Err(EnumValueViewRefusal::UnorderedComparison);
+        }
+        let left = syn::parse_str::<syn::Expr>(left)
+            .map_err(|_| EnumValueViewRefusal::InvalidAdapterExpression)?;
+        let right = syn::parse_str::<syn::Expr>(right)
+            .map_err(|_| EnumValueViewRefusal::InvalidAdapterExpression)?;
+        let count =
+            u32::try_from(self.members.len()).map_err(|_| EnumValueViewRefusal::MissingMember)?;
+        let operator = quote::format_ident!("{operator:?}");
+        let limits = scalar_limit_fields(&SCALAR_HARNESS_LIMITS).map(|(name, limit)| {
+            let field = quote::format_ident!("{name}");
+            quote::quote! { #field: #limit }
+        });
+        // Both operands have already been joined to this one exact domain.
+        Ok(quote::quote! {{
+            use ::filament_exact as enum_exact;
+            let left = enum_exact::NativeEnum::from_index(0, #ordered, (#left) as u32, #count)
+                .expect("the left enum rank belongs to the admitted declaration");
+            let right = enum_exact::NativeEnum::from_index(0, #ordered, (#right) as u32, #count)
+                .expect("the right enum rank belongs to the admitted declaration");
+            let mut meter = enum_exact::Meter::new(enum_exact::ScalarLimits { #(#limits,)* });
+            let outcome = enum_exact::compare_native_enum(
+                enum_exact::ComparisonOperator::#operator, &left, &right, &mut meter,
+            );
+            let comparison = match &outcome {
+                Ok(enum_exact::Outcome::Completed(value)) => *value,
+                _ => panic!("the admitted enum comparison did not complete"),
+            };
+            core::mem::forget(outcome);
+            core::mem::forget(meter);
+            comparison
+        }}
+        .to_string())
+    }
+
     /// The exact member identity and corresponding Rust variant at each rank.
     pub fn ranked_variants(&self) -> impl ExactSizeIterator<Item = (&EnumMember, &str)> {
         self.members
@@ -289,45 +372,17 @@ impl EnumDomain {
     /// Validate the exact linked Rust enum declaration selected for this value view.
     #[implements("FR-015-AC-181")]
     pub fn validate_rust_enum(&self, item: &syn::ItemEnum) -> Result<(), EnumValueViewRefusal> {
-        if !matches!(item.vis, syn::Visibility::Public(_))
-            || !item.generics.params.is_empty()
-            || item.generics.where_clause.is_some()
-        {
-            return Err(EnumValueViewRefusal::RustEnumNotPublicNongeneric);
-        }
-        if item.attrs.iter().any(|attribute| {
-            !matches!(
-                attribute
-                    .path()
-                    .get_ident()
-                    .map(ToString::to_string)
-                    .as_deref(),
-                Some("derive" | "doc" | "repr")
-            )
-        }) {
-            return Err(EnumValueViewRefusal::UnsupportedRustEnumAttribute);
-        }
-        let mut actual = Vec::<String>::with_capacity(item.variants.len());
-        for variant in &item.variants {
-            if variant
-                .attrs
-                .iter()
-                .any(|attribute| !attribute.path().is_ident("doc"))
-            {
-                return Err(EnumValueViewRefusal::ConditionalRustEnum);
-            }
-            if !matches!(variant.fields, syn::Fields::Unit) {
-                return Err(EnumValueViewRefusal::RustVariantHasPayload);
-            }
-            actual.push(variant.ident.to_string());
-        }
-        actual.sort_unstable();
-        let mut expected = self.rust_variants.iter().cloned().collect::<Vec<_>>();
-        expected.sort_unstable();
-        if actual != expected {
-            return Err(EnumValueViewRefusal::RustVariantSetMismatch);
-        }
-        Ok(())
+        use filament_codegen_rule_function::RustEnumRefusal;
+        use EnumValueViewRefusal as Refusal;
+        filament_codegen_rule_function::validate_rust_enum(item, &self.rust_variants).map_err(
+            |reason| match reason {
+                RustEnumRefusal::NotPublicNongeneric => Refusal::RustEnumNotPublicNongeneric,
+                RustEnumRefusal::ConditionalDeclaration => Refusal::ConditionalRustEnum,
+                RustEnumRefusal::UnsupportedAttribute => Refusal::UnsupportedRustEnumAttribute,
+                RustEnumRefusal::VariantHasPayload => Refusal::RustVariantHasPayload,
+                RustEnumRefusal::VariantSetMismatch => Refusal::RustVariantSetMismatch,
+            },
+        )
     }
 }
 

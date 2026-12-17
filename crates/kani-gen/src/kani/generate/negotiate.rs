@@ -1355,6 +1355,7 @@ fn classify<'a>(
             },
             role,
             obligation,
+            None,
             checked_lookup(checked_lookups, package, context, index)?,
             context,
             index,
@@ -1373,9 +1374,14 @@ fn dispatch_checked_rule<'a>(
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
-    let typed_values = match admit_selected_rule_values(rule, inputs, context, index)? {
-        Ok(values) => values,
-        Err(reason) => return Ok(refuse_typed_value(rule, reason)),
+    let typed_values = if matches!(inputs, CheckedRuleInputs::Frame { .. }) {
+        // The frame planner selects the full receiver layout, including unused fields.
+        Vec::new()
+    } else {
+        match admit_selected_rule_values(rule, inputs, context, index)? {
+            Ok(values) => values,
+            Err(reason) => return Ok(refuse_typed_value(rule, reason)),
+        }
     };
     if typed_values
         .iter()
@@ -1795,6 +1801,7 @@ fn lower_checked_rule<'a>(
                 },
                 StateFrameRole::Frame,
                 obligation,
+                Some(rule),
                 lookup,
                 context,
                 index,
@@ -2665,6 +2672,7 @@ fn classify_state_frame<'a>(
     request: &StateFrameRequest<'a>,
     role: StateFrameRole,
     obligation: &ObligationIdentity,
+    selected: Option<SelectedCheckedRule<'_>>,
     lookup: &CheckedLookup<'a>,
     context: &mut GenerationContext<'_>,
     index: usize,
@@ -2676,11 +2684,12 @@ fn classify_state_frame<'a>(
         request.package,
         request.clause,
     )?;
-    let outcome =
-        match generate_state_frame_role_with_context(request, role, obligation, context, index)? {
-            Ok(harness) => Outcome::StateFrame(Box::new(harness)),
-            Err(refusal) => Outcome::StateFrameRefused(refusal),
-        };
+    let outcome = match generate_state_frame_role_with_context(
+        request, role, obligation, selected, context, index,
+    )? {
+        Ok(harness) => Outcome::StateFrame(Box::new(harness)),
+        Err(refusal) => Outcome::StateFrameRefused(refusal),
+    };
     Ok(ItemState {
         kind: Some(role.obligation_kind()),
         subject: ObligationSubject::CheckedNode {

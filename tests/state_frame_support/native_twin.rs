@@ -1336,6 +1336,15 @@ impl Twin {
 
     /// Give `amount` a nominal union whose first case has the selected payload type.
     pub fn with_union_amount(self, payload: &str) -> Self {
+        self.with_variant_amount(Some(payload))
+    }
+
+    /// Give `amount` a nominal enum with the declaration order A, B, C.
+    pub fn with_enum_amount(self) -> Self {
+        self.with_variant_amount(None)
+    }
+
+    fn with_variant_amount(self, payload: Option<&str>) -> Self {
         let identity = format!("ix://{PACKAGE}/Kind");
         let mut shape = construct("variant_type", "filament.meaning.model.variant-type/v1");
         shape["construct"]["shape"] = json!("enumeration");
@@ -1352,7 +1361,9 @@ impl Twin {
                 }},
             })
         });
-        cases[0]["payloadType"] = json!(payload);
+        if let Some(payload) = payload {
+            cases[0]["payloadType"] = json!(payload);
+        }
         let declaration = json!({
             "identity": identity,
             "displayName": identity,

@@ -1405,6 +1405,15 @@ fn serialize_limit_kind<S: Serializer>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum StateFrameRefusal {
+    /// An owner view cannot supply the checked state frame slot.
+    TypedValueView {
+        /// The checked rule's name.
+        name: String,
+        /// The exact selected occurrence.
+        occurrence: Box<RequirementOccurrence>,
+        /// The typed admission failure.
+        reason: crate::kani::generate::typed_value::TypedValueViewRefusal,
+    },
     /// The FSL link or Rust implementation cannot be used for this frame.
     RuleFunction {
         /// The failing linkage step and the name of its element.
@@ -1583,6 +1592,9 @@ pub enum ModelMemberRangeReason {
 impl std::fmt::Display for StateFrameRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::TypedValueView { name, reason, .. } => {
+                write!(formatter, "typed value view for {name}: {reason:?}")
+            }
             Self::RuleFunction { source } => source.fmt(formatter),
             Self::TypeInvariant { operation, reason } => {
                 write!(formatter, "type invariants for {operation}: {reason:?}")
@@ -1695,6 +1707,15 @@ pub fn state_frame_disposition(refusal: StateFrameRefusal) -> ObligationDisposit
     let unsupported = |reason| ObligationDisposition::Unsupported { reason };
     let invalid = |reason| ObligationDisposition::InvalidRequest { reason };
     match refusal {
+        StateFrameRefusal::TypedValueView {
+            name,
+            occurrence,
+            reason,
+        } => unsupported(UnsupportedObligation::TypedValueView {
+            name,
+            occurrence,
+            reason,
+        }),
         // The lowering refusal is boxed, so it is read through a reference; the two arms that
         // keep a node clone it, and the arms that carry the refusal keep the box whole.
         StateFrameRefusal::NotLowered {
