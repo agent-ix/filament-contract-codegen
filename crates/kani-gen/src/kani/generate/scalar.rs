@@ -1,6 +1,7 @@
 //! The scalar family: lowering an IR-confirmed V2 exact-scalar claim and rendering its Kani
 //! harness (FR-015).
 
+pub(crate) mod decimal_machine;
 mod division;
 pub mod guard;
 
