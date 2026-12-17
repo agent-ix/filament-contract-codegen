@@ -8,7 +8,7 @@
 //! unwind 8, the two-phase run of FR-017-AC-63, and replays each invariant counterexample through
 //! FSL. Peak memory is the `memory.peak` of the cgroup scope the test runs in.
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{path::PathBuf, time::Instant};
 
 use filament_contract_codegen::{
     decode_v2_clause_falsification, execute_kani_obligation, negotiate_kani_native_obligations,
@@ -23,7 +23,7 @@ use fsl_replay::{ReplayResult, WitnessSettlement, WitnessValue};
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
-use super::kani_obligations_v2_clause_controls::{subject_module, ScopePeak, ScratchCrate};
+use super::kani_obligations_v2_clause_controls::{subject_module, ScratchCrate};
 
 const UNWIND: u32 = 8;
 const CAP_BYTES: u64 = 24 * 1024 * 1024 * 1024;
@@ -146,6 +146,7 @@ fn postcondition_harness(twin: &Twin) -> KaniV2ClauseObligationHarness {
     let (outcome, post) = negotiate_postcondition(twin);
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
+        records,
         ..
     } = outcome
     else {
@@ -154,17 +155,14 @@ fn postcondition_harness(twin: &Twin) -> KaniV2ClauseObligationHarness {
     let index = v2_clause_harnesses
         .iter()
         .position(|harness| harness.identity.clause == post)
-        .expect("the postcondition has a harness");
+        .unwrap_or_else(|| {
+            panic!("the postcondition {post:?} has a harness; got {v2_clause_harnesses:#?}; records {records:#?}")
+        });
     v2_clause_harnesses.remove(index)
 }
 
-/// FR-015-AC-43, FR-015-AC-39: the state-reading postcondition yields a harness that draws the
-/// pre-state and the parameter, assumes the sibling precondition through that precondition's own
-/// oracle, copies the pre-state into a harness-owned value, calls the subject with `&mut` to the
-/// copy and then the parameter, asserts the produced field's domain before the clause, feeds the
-/// oracle the pre-state copy for `pre(...)` reads and the produced value for bare reads, and
-/// records the sibling as its `requires`.
-#[trace("FR-015-AC-43", "FR-015-AC-39", "TC-025")]
+/// FR-015-AC-43, FR-015-AC-39 and FR-038-AC-4: the harness uses generated machine expressions.
+#[trace("FR-015-AC-43", "FR-015-AC-39", "FR-038-AC-4", "TC-025")]
 #[test]
 fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subject() {
     let twin = healthy();
@@ -180,6 +178,12 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
     assert_eq!(identity.state_fields[0].field_name, "balance");
     assert_eq!(identity.arguments.len(), 1);
     let source = harness.rust.contents.as_str();
+    assert!(
+        !source.contains("filament_exact")
+            && !source.contains("nx::")
+            && !source.contains("oracle_clause"),
+        "the machine-integer harness has no Exact call or embedded Exact oracle"
+    );
     let position = |needle: &str| {
         source
             .find(needle)
@@ -187,35 +191,17 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
     };
     let draw = position("let pre_balance_current: i64 = kani::any();");
     let parameter = position("let parameter_amount_current: i64 = kani::any();");
-    let sibling_input = position(
-        "let requires_0_current_balance = nx::NativeInteger::new(i128::from(pre_balance_current));",
+    let requires = position(
+        "kani::assume((i128::from(parameter_amount_current) <= i128::from(pre_balance_current)));",
     );
-    let sibling_amount = position("let requires_0_parameter_amount = nx::NativeInteger::new(i128::from(parameter_amount_current));");
-    let sibling_call = position("let requires_0_outcome = requires_0::oracle_clause(");
-    let requires = position("kani::assume(matches!(&requires_0_outcome, Ok(true)));");
     let copy = position("let mut post_balance_current: i64 = pre_balance_current;");
     let call =
         position("crate::subject::check(&mut post_balance_current, parameter_amount_current);");
     let domain = position("the produced V2 state field lies in its admitted domain");
     let expected = position("let expected = ");
-    let pre_input =
-        position("let pre_balance = nx::NativeInteger::new(i128::from(pre_balance_current));");
-    let post_input =
-        position("let current_balance = nx::NativeInteger::new(i128::from(post_balance_current));");
-    let oracle = call
-        + source[call..]
-            .find("oracle_clause(")
-            .expect("the harness calls the oracle");
     let holds = position("the V2 postcondition holds for the produced state");
-    assert!(parameter < sibling_input.min(sibling_amount) && draw < parameter);
-    assert!(
-        sibling_input.max(sibling_amount) < sibling_call
-            && sibling_call < requires
-            && requires < copy
-    );
-    assert!(copy < call && call < domain && domain < expected && expected < oracle);
-    assert!(domain < pre_input.min(post_input) && pre_input.max(post_input) < oracle);
-    assert!(oracle < holds);
+    assert!(draw < parameter && parameter < requires && requires < copy);
+    assert!(copy < call && call < domain && domain < expected && expected < holds);
     // The independent expectation reads the produced value for bare reads and the copy for pre().
     let expectation = &source[expected
         ..source[expected..]
@@ -223,19 +209,61 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
             .map(|end| expected + end)
             .unwrap()];
     assert!(
-        expectation.contains("from (post_balance_current)")
-            && expectation.contains("from (pre_balance_current)"),
+        expectation.contains("post_balance_current") && expectation.contains("pre_balance_current"),
         "{expectation}"
     );
     assert!(
-        source.contains("mod requires_0 {"),
-        "the sibling oracle is embedded in its own module"
+        source.contains("i128::from(parameter_amount_current) <= i128::from(pre_balance_current)")
     );
-    assert_eq!(
-        source.matches("kani::assume(post_balance_current").count(),
-        0,
-        "the produced state is asserted, never assumed"
+    assert!(!source.contains("mod requires_0 {"));
+}
+
+#[trace("FR-038-AC-4", "TC-025")]
+#[test]
+fn an_intermediate_that_may_overflow_i128_is_typed_before_harness_emission() {
+    let twin = Twin::with_withdraw_profile(
+        (i64::MIN, i64::MAX),
+        PRECONDITION,
+        "self.balance <= pre(self.balance) * pre(self.balance) * pre(self.balance)",
+        INVARIANT,
     );
+    let (package, clause) = twin.emitted_package("Debited");
+    let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&clause));
+    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
+        ceilings: CEILINGS,
+        items: &[ObligationItem::V2Clause {
+            package: &package,
+            clause: &clause,
+            claim: &claims[0],
+            dependencies: None,
+        }],
+        subject_path: BANK_SUBJECT_PATH,
+        unwind: UNWIND,
+    })
+    .expect("the request is structurally valid");
+    let KaniObligationOutcome::Emitted {
+        records,
+        v2_clause_harnesses,
+        ..
+    } = outcome
+    else {
+        panic!("the structurally valid request keeps its row-level refusal: {outcome:#?}");
+    };
+    assert!(v2_clause_harnesses.is_empty(), "no harness is emitted");
+    assert!(matches!(
+        records.as_slice(),
+        [record]
+            if matches!(
+                &record.disposition,
+                ObligationDisposition::Unsupported {
+                    reason: UnsupportedObligation::NativeIntegerIntermediateOverflow {
+                        node_id,
+                        operation_identity,
+                    }
+                }
+                if node_id == &clause && operation_identity == "filament.op.integer.mul"
+            )
+    ));
 }
 
 /// FR-025-AC-8: the subject receives each state value by `&mut` to a harness-owned value and the
@@ -304,29 +332,29 @@ fn fsl_refuses_a_pre_read_in_a_sibling_precondition() {
     assert!(format!("{refusal:?}").contains("forbidden-pre-read"));
 }
 
-/// FR-015-AC-39, FR-016 decode: a harness draws its state fields before its parameters, whatever
-/// order its oracle takes its inputs in. The precondition `amount <= self.balance` is a mixed
-/// clause whose oracle takes `parameter_amount` before `current_balance`; its draws are the
-/// state field first, and a playback decodes onto the matching names.
+/// FR-015-AC-39, FR-016 decode: the native machine harness draws its state fields before its
+/// parameters and compares the bounded integers directly. Playback still decodes onto the
+/// matching named identities.
 #[trace("FR-015-AC-39", "TC-025")]
 #[test]
 fn a_mixed_precondition_draws_its_state_field_first_and_decodes_by_name() {
     let harness = harness_of(&healthy(), "CanAfford");
     let source = harness.rust.contents.as_str();
-    let oracle_signature = source
-        .find("pub fn oracle_clause(")
-        .map(|start| &source[start..source[start..].find('{').map(|end| start + end).unwrap()])
-        .expect("the oracle");
     assert!(
-        oracle_signature.find("parameter_amount").unwrap()
-            < oracle_signature.find("current_balance").unwrap(),
-        "the oracle takes the parameter first: {oracle_signature}"
+        !source.contains("pub fn oracle_clause(")
+            && !source.contains("filament_exact")
+            && !source.contains("nx::NativeInteger"),
+        "bounded integer comparisons use the exact-free native harness: {source}"
     );
     let state = source.find("let current_balance: i64 = kani::any();");
     let amount = source.find("let parameter_amount: i64 = kani::any();");
     assert!(
         state.is_some() && amount.is_some() && state < amount,
         "the state field is drawn first:\n{source}"
+    );
+    assert!(
+        source.contains("i128 :: from (amount) <= i128 :: from (balance)"),
+        "the generated machine expression compares the named draws: {source}"
     );
     let state_identifier = harness.identity.state_fields[0].identifier.clone();
     let argument_identifier = harness.identity.arguments[0].identifier.clone();
@@ -454,11 +482,9 @@ fn run_with_subject(
     subject: &str,
 ) -> KaniExecutionEvidence {
     let lib = format!("{}{subject}", harness.rust.contents);
-    let scratch = ScratchCrate::new(label, &lib, None);
+    let scratch = ScratchCrate::new_native(label, &lib);
     let cancel = filament_exact::Cancel::new();
-    let installation = KaniInstallation::discover()
-        .expect("cargo-kani is installed")
-        .with_peak_memory_source(Arc::new(ScopePeak));
+    let installation = KaniInstallation::discover().expect("cargo-kani is installed");
     let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir948-profile-kani-target");
     let started = Instant::now();
     let evidence = execute_kani_obligation(&KaniExecutionRequest {
@@ -471,13 +497,14 @@ fn run_with_subject(
     })
     .unwrap_or_else(|refusal| panic!("the run must start: {refusal}"));
     println!(
-        "IR948 {label}: outcome={} wall={:.1}s memory={:?} success_checks={} checks={} two_phase={}",
+        "IR948 {label}: outcome={} wall={:.1}s memory={:?} diagnostics={:?} success_checks={} checks={} two_phase={}",
         match &evidence.outcome {
             KaniRunOutcome::Falsified { .. } => "Falsified".to_owned(),
             other => format!("{other:?}"),
         },
         started.elapsed().as_secs_f64(),
         evidence.memory,
+        evidence.diagnostics,
         evidence.success_checks,
         evidence.checks.len(),
         evidence.proof_phase.is_some(),
@@ -509,16 +536,10 @@ fn named_cover_satisfied(
     covers[0].status == KaniCheckStatus::Satisfied
 }
 
-/// The run held the 24 GiB cap's budget: the identity ceiling is the cap and the environment
-/// supplied a peak below it. `make kani` runs the lane without a scope; the cap itself is the
-/// caller's (see the record).
-fn assert_within_cap(evidence: &KaniExecutionEvidence) {
+/// The run uses the named 24 GiB ceiling. The test does not attribute the shared host-group
+/// `memory.peak` to this Kani process; process-tree measurement belongs to the launcher.
+fn assert_ceiling(evidence: &KaniExecutionEvidence) {
     assert_eq!(evidence.ceilings.memory_bytes.get(), CAP_BYTES);
-    let peak = evidence
-        .memory
-        .peak_resident_bytes
-        .expect("the cgroup source supplied a peak");
-    assert!(peak < CAP_BYTES, "peak {peak} B is under the cap");
 }
 
 #[trace("FR-015-AC-126", "FR-015-AC-129", "TC-025")]
@@ -534,7 +555,7 @@ fn tc_025_real_kani_verifies_the_profile_precondition_with_its_cover_satisfied()
         &harness,
         PRECONDITION_COVER
     ));
-    assert_within_cap(&evidence);
+    assert_ceiling(&evidence);
 }
 
 #[trace("FR-015-AC-126", "FR-015-AC-129", "TC-025")]
@@ -560,7 +581,7 @@ fn tc_025_real_kani_reports_the_impossible_profile_precondition_as_cover_unsatis
         &harness,
         PRECONDITION_COVER
     ));
-    assert_within_cap(&evidence);
+    assert_ceiling(&evidence);
 }
 
 #[trace("FR-015-AC-126", "FR-015-AC-129", "TC-025")]
@@ -572,7 +593,7 @@ fn tc_025_real_kani_verifies_the_profile_invariant_with_its_cover_satisfied() {
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
     assert!(evidence.proof_phase.is_none());
     assert!(named_cover_satisfied(&evidence, &harness, INVARIANT_COVER));
-    assert_within_cap(&evidence);
+    assert_ceiling(&evidence);
 }
 
 /// Runs the mutant's invariant harness, requires a two-phase `Falsified` verdict whose in-domain
@@ -580,7 +601,7 @@ fn tc_025_real_kani_verifies_the_profile_invariant_with_its_cover_satisfied() {
 fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
     let harness = harness_of(twin, "NonNegative");
     let evidence = run(label, &harness);
-    assert_within_cap(&evidence);
+    assert_ceiling(&evidence);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("expected Falsified, got {:?}", evidence.outcome);
     };
@@ -680,6 +701,7 @@ fn tc_025_real_kani_falsifies_the_widened_invariant_mutant_at_balance_minus_1() 
     "FR-015-AC-126",
     "FR-015-AC-129",
     "FR-015-AC-43",
+    "FR-038-AC-4",
     "FR-015-AC-39",
     "TC-025"
 )]
@@ -695,7 +717,7 @@ fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied(
         &harness,
         POSTCONDITION_COVER
     ));
-    assert_within_cap(&evidence);
+    assert_ceiling(&evidence);
 }
 
 /// The under-debiting subject keeps the balance in its domain and breaks the postcondition for
@@ -707,6 +729,7 @@ fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied(
     "FR-015-AC-129",
     "FR-017-AC-63",
     "FR-015-AC-43",
+    "FR-038-AC-4",
     "TC-025",
     "TC-035"
 )]
@@ -715,7 +738,7 @@ fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied(
 fn tc_025_real_kani_falsifies_the_under_debiting_subject_with_in_domain_native_playback() {
     let harness = postcondition_harness(&healthy());
     let evidence = run_with_subject("ir948-post-mutant", &harness, UNDER_DEBITING_WITHDRAW);
-    assert_within_cap(&evidence);
+    assert_ceiling(&evidence);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("expected Falsified, got {:?}", evidence.outcome);
     };

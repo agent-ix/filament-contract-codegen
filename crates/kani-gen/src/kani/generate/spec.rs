@@ -7,6 +7,7 @@ use crate::{
     kani::abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver},
     kani::identity::{CollectionIfBranch, CollectionKindIdentity, CollectionPredicateIdentity},
 };
+use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 use syn::{
     ext::IdentExt,
@@ -173,27 +174,6 @@ pub(super) enum LetType {
 pub(super) enum Init {
     Expression(ExprText),
     ScalarMeter(filament_exact::ScalarLimits),
-    NativeAdmission {
-        checked: ExprText,
-        stage: NativeAdmissionStage,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum NativeAdmissionStage {
-    OperandInterval,
-    PlanCapacity,
-    OperandPopulation,
-}
-
-impl NativeAdmissionStage {
-    pub(super) fn message(self) -> &'static str {
-        match self {
-            Self::OperandInterval => "checked operand interval",
-            Self::PlanCapacity => "checked native capacity",
-            Self::OperandPopulation => "original admitted operand population",
-        }
-    }
 }
 #[derive(Clone, Debug)]
 pub(super) struct LetBinding {
@@ -483,6 +463,56 @@ impl HarnessSpec {
         unwind: u32,
         solver: KaniSolver,
     ) -> Result<Self, HarnessSpecError> {
+        Self::new_with_call_count(
+            label,
+            path,
+            oracle_source,
+            proof,
+            body,
+            covers,
+            unwind,
+            solver,
+            1,
+        )
+    }
+
+    /// Construct a direct-expression harness that embeds no oracle and contains no generated
+    /// `Statement::Call`. Native V2 clause harnesses use this path so their machine expectation
+    /// cannot accidentally call Exact (FR-038-AC-4).
+    #[implements("FR-038-AC-4")]
+    pub(super) fn new_without_oracle(
+        label: String,
+        path: HarnessPath,
+        proof: ProofKind,
+        body: Vec<Statement>,
+        covers: Vec<Cover>,
+        unwind: u32,
+        solver: KaniSolver,
+    ) -> Result<Self, HarnessSpecError> {
+        Self::new_with_call_count(
+            label,
+            path,
+            String::new(),
+            proof,
+            body,
+            covers,
+            unwind,
+            solver,
+            0,
+        )
+    }
+
+    fn new_with_call_count(
+        label: String,
+        path: HarnessPath,
+        oracle_source: String,
+        proof: ProofKind,
+        body: Vec<Statement>,
+        covers: Vec<Cover>,
+        unwind: u32,
+        solver: KaniSolver,
+        expected_calls: usize,
+    ) -> Result<Self, HarnessSpecError> {
         if covers.len() != 1 {
             return Err(HarnessSpecError::CoverCount(covers.len()));
         }
@@ -502,7 +532,7 @@ impl HarnessSpec {
             .iter()
             .filter(|s| matches!(s, Statement::Call { .. }))
             .count();
-        if calls != 1 {
+        if calls != expected_calls || (expected_calls == 0 && !oracle_source.is_empty()) {
             return Err(HarnessSpecError::CallCount(calls));
         }
         let mut called = false;
@@ -565,7 +595,7 @@ impl HarnessSpec {
                 }
                 Statement::SubjectImplicationCall => {}
                 Statement::Assert { message: text, .. } => {
-                    if !called {
+                    if !called && expected_calls != 0 {
                         return Err(HarnessSpecError::AssertBeforeCall);
                     }
                     message(text)?;
@@ -585,7 +615,7 @@ impl HarnessSpec {
                     }
                 }
                 Statement::ConditionalProbe { body, .. } => {
-                    if !called {
+                    if !called && expected_calls != 0 {
                         return Err(HarnessSpecError::AssertBeforeCall);
                     }
                     let mut local = BTreeSet::new();
@@ -939,6 +969,52 @@ mod tests {
                 1
             ),
             HarnessSpecError::AssertBeforeCall
+        );
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn direct_machine_harness_allows_assertions_without_an_oracle_call() {
+        let path = HarnessPath {
+            module: ModuleSymbol::try_from("machine_control").unwrap(),
+            harness: HarnessSymbol::try_from("check").unwrap(),
+        };
+        let spec = HarnessSpec::new_without_oracle(
+            "machine expectation".into(),
+            path.clone(),
+            ProofKind::Proof,
+            vec![
+                input("x"),
+                Statement::Assert {
+                    condition: expression("x >= -1"),
+                    message: "the machine condition holds".into(),
+                },
+            ],
+            vec![Cover {
+                condition: expression("x == 0"),
+                message: "the machine condition is reachable".into(),
+            }],
+            1,
+            KaniSolver::Cadical,
+        )
+        .expect("direct machine harness with no Exact call");
+        assert_eq!(spec.path(), &path);
+
+        assert_eq!(
+            HarnessSpec::new_without_oracle(
+                "unexpected call".into(),
+                path,
+                ProofKind::Proof,
+                vec![call()],
+                vec![Cover {
+                    condition: expression("answer"),
+                    message: "the generated call is reachable".into(),
+                }],
+                1,
+                KaniSolver::Cadical,
+            )
+            .unwrap_err(),
+            HarnessSpecError::CallCount(1)
         );
     }
 

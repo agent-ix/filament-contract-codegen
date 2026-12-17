@@ -333,6 +333,13 @@ pub enum UnsupportedObligation {
         /// Complete original operand intervals.
         operands: Vec<crate::core::native_integer::NativeIntegerIntervalDecision>,
     },
+    /// A generated native `i128` intermediate may overflow for its declared operand ranges.
+    NativeIntegerIntermediateOverflow {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+        /// The source operation whose derived range exceeds `i128`.
+        operation_identity: String,
+    },
     /// The independently selected claim's record disagrees with the selected clause; refused
     /// before any harness is generated, whatever the structural identity (FR-015-AC-48).
     V2ClauseClaimMismatch {

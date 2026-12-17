@@ -295,6 +295,26 @@ pub(crate) struct ScratchCrate {
 }
 
 impl ScratchCrate {
+    /// An Exact-free scratch crate for generated machine-integer harnesses whose source has no
+    /// runtime or semantic-value imports. Keeping the dependency closure empty is part of the
+    /// native Kani control.
+    pub(crate) fn new_native(label: &str, lib: &str) -> Self {
+        let directory = TemporaryDirectory::new(label);
+        let package = format!("ir1669-native-controls-{label}");
+        let manifest = format!(
+            "[package]\nname = \"{package}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\n[workspace]\n"
+        );
+        write_manifest(&directory.path, &manifest);
+        fs::write(
+            directory.path.join("build.rs"),
+            "fn main() { println!(\"cargo:rustc-check-cfg=cfg(kani)\"); }\n",
+        )
+        .expect("write the native scratch build script");
+        fs::write(directory.path.join("src/lib.rs"), lib).expect("write the native scratch source");
+        resolve_seeded_lock(&directory.path);
+        Self { directory }
+    }
+
     pub(crate) fn new(label: &str, lib: &str, owner: Option<&OwnerMutation>) -> Self {
         let directory = TemporaryDirectory::new(label);
         let mut patch = String::new();
