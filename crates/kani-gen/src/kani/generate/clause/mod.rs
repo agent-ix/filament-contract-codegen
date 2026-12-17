@@ -3229,7 +3229,7 @@ fn native_term(
         ClauseTerm::Operation {
             identity,
             arguments,
-            ..
+            result_bound,
         } => {
             if identity == "filament.op.numeric.narrow" {
                 let literal = crate::oracle::clause::admitted_literal_narrow(term)?;
@@ -3305,7 +3305,7 @@ fn native_term(
                         operation: "Negate",
                         operand_bounds,
                         expected: expected.clone(),
-                        semantic_domain: None,
+                        semantic_domain: *result_bound,
                         guard: "true".to_owned(),
                     });
                     Some(NativeTerm::Integer {
@@ -3371,7 +3371,7 @@ fn native_term(
                         operation,
                         operand_bounds: vec![(al, ah), (bl, bh)],
                         expected: expected.clone(),
-                        semantic_domain: None,
+                        semantic_domain: *result_bound,
                         guard: "true".to_owned(),
                     });
                     Some(NativeTerm::Integer {
@@ -3466,6 +3466,56 @@ mod machine_integer_exact_agreement_tests {
         (-4..=4)
             .chain([i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX])
             .collect()
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn precondition_cover_requires_bounded_arithmetic_to_complete() {
+        let addition = ClauseTerm::Operation {
+            identity: "filament.op.integer.add".to_owned(),
+            arguments: vec![
+                ClauseTerm::Input(ClauseInput {
+                    side: ClauseInputSide::Parameter,
+                    name: "amount".to_owned(),
+                    declaring_node_id: None,
+                    leaf: ClauseLeaf::Whole,
+                    boolean: false,
+                    lower: 0,
+                    upper: 100,
+                }),
+                ClauseTerm::Integer("1".to_owned()),
+            ],
+            result_bound: Some((0, 100)),
+        };
+        let mut arithmetic = Vec::new();
+        let mut overflow = None;
+        let NativeTerm::Integer { expression, .. } = native_term(
+            &addition,
+            &[NativeBinding::parameter("amount", "amount_current")],
+            &[],
+            &mut arithmetic,
+            &mut overflow,
+        )
+        .expect("bounded Add lowers to an i128 expression")
+        else {
+            panic!("bounded Add lowers to an integer result");
+        };
+        assert!(expression.contains("amount_current") && expression.contains("1_i128"));
+        assert_eq!(arithmetic.len(), 1);
+        assert_eq!(arithmetic[0].semantic_domain, Some((0, 100)));
+        let prefix = append_arithmetic_probes(&mut Vec::new(), &arithmetic)
+            .expect("the bounded arithmetic probe renders");
+        assert!(prefix.contains("amount_current"));
+        assert!(prefix.contains(">= 0_i128"));
+        assert!(prefix.contains("<= 100_i128"));
+
+        // At amount 100 the wide predicate is true, while Add returns a value outside its
+        // declared result domain. A cover that tests only the wide predicate would be unsound.
+        let amount = 100_i128;
+        let wide_predicate = amount >= 100 && amount + 1 > 100;
+        let completed = (amount + 1) >= 0 && (amount + 1) <= 100;
+        assert!(wide_predicate);
+        assert!(!completed);
     }
 
     #[trace("FR-038-AC-4", "TC-025")]
