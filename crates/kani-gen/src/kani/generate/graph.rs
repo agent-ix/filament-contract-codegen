@@ -843,7 +843,6 @@ pub(super) fn render_graph(
         &lowered.object_type,
         n,
         &lowered.edge,
-        request.subject_path,
         request.unwind,
         request.ceilings,
     ))
@@ -872,7 +871,7 @@ pub(super) fn render_graph(
         object_type: lowered.object_type.clone(),
         maximum_population: n,
         edge: lowered.edge.clone(),
-        subject_path: request.subject_path.into(),
+        subject_path: String::new(),
         solver: KaniSolver::Cadical,
         unwind: request.unwind,
         options: adapter_options(

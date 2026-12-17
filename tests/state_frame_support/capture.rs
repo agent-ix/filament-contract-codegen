@@ -1,7 +1,7 @@
 //! The shared, process-free recipe for capturing the original native Twin frame pair.
 
+use super::native_twin;
 use super::{
-    model,
     native_twin::{Run, Twin},
     subject,
 };
@@ -11,6 +11,9 @@ use filament_contract_codegen::{
     StateFrameRequest, WitnessDecodeLimits,
 };
 use ix_trace_rs::implements;
+
+#[path = "bound_link.rs"]
+pub(crate) mod bound_link;
 
 /// A typed refusal while interpreting the original playback or constructing its native pair.
 #[derive(Debug)]
@@ -45,30 +48,82 @@ pub type NativeFramePair = (FrameReplay, (i64, i64), (i64, i64));
 /// Generate the original forbidden frame harness, retaining caller ceilings and unwind four.
 #[implements("FR-017-AC-70")]
 pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, StateFrameRefusal> {
-    forbidden_harness_with_state_fields(ceilings, &[model::FIELDS[0].0, model::FIELDS[1].0])
-}
-
-/// Generate the forbidden frame harness for the supplied caller-known fields.
-#[implements("FR-017-AC-70")]
-pub fn forbidden_harness_with_state_fields(
-    ceilings: ProofCeilings,
-    state_fields: &[&str],
-) -> Result<StateFrameHarness, StateFrameRefusal> {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = frame_link(
+        &twin,
+        "BalanceNeverDrops",
+        "deposit",
+        "deposit_touching_audit",
+    );
     generate_state_frame_obligations(
         &StateFrameRequest {
             ceilings,
             package: &package,
             clause: &clause,
-            state_path: "crate::subject::Account",
-            state_fields,
-            subject_path: "crate::subject::deposit_touching_audit",
+            link: link.as_link(),
             unwind: 4,
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )
     .map(|obligations| obligations.frame)
+}
+
+/// Check the requested frame fixture's link against the same Rust module used by Kani.
+pub(crate) fn frame_link(
+    twin: &Twin,
+    clause: &str,
+    operation: &str,
+    method: &str,
+) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let relation = format!(
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {{
+    type Bank::Account to "Account" {{ balance to "balance"; audit to "audit"; }};
+    population Bank::accounts to "accounts";
+    operation Bank::Account::{operation} to "Account::{method}" receiver "self" ();
+}}
+"#
+    );
+    bound_link::link_for(
+        twin,
+        clause,
+        &relation,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    )
+}
+
+/// Bind the fixture implementation to the node used by a synthetic IR control.
+///
+/// The operation and object bindings come from the checked FSL fixture. Only the
+/// occurrence key is selected from the synthetic package, whose caller is testing
+/// a frame-lowering condition independently of FSL source emission.
+#[allow(dead_code)]
+pub(crate) fn synthetic_frame_link(
+    package: &filament_contract_model::CheckedPackageV2,
+    clause: &filament_contract_model::CheckedNodeId,
+    method: &str,
+) -> &'static filament_contract_codegen::OwnedRuleFunctionLink {
+    use std::{collections::BTreeMap, sync::Mutex};
+    type OwnedLink = filament_contract_codegen::OwnedRuleFunctionLink;
+    static LINKS: Mutex<BTreeMap<String, OwnedLink>> = Mutex::new(BTreeMap::new());
+    let mut link = LINKS
+        .lock()
+        .expect("fixture registry")
+        .entry(method.to_owned())
+        .or_insert_with(|| frame_link(&Twin::new(), "BalanceNeverDrops", "deposit", method))
+        .clone();
+    if let Some(node) = package
+        .structural_key(clause)
+        .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
+    {
+        link.bound.item = fsl_replay::OccurrenceKey::new(node, link.bound.item.origin().clone());
+    }
+    Box::leak(Box::new(link))
 }
 
 /// Original subject bytes used by both the proof crate and actual native invocations.
@@ -80,11 +135,7 @@ pub fn subject_source() -> &'static str {
 /// Complete library text that embeds the original generated harness and subject unchanged.
 #[implements("FR-017-AC-70")]
 pub fn compiled_source(harness: &StateFrameHarness) -> String {
-    format!(
-        "//! Generated obligation check crate.\n\n{}\npub mod subject {{\n{}}}\n",
-        harness.rust.contents,
-        subject_source(),
-    )
+    format!("{}\n{}\n", subject_source(), harness.rust.contents,)
 }
 
 /// Read the actual two native pre-state draws under explicit original decoder bounds.

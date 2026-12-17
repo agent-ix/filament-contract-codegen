@@ -109,6 +109,14 @@ pub struct ConstrainedOperationIdentity {
     pub name: String,
     /// Selected customer implementation.
     pub subject_path: String,
+    /// Resolved user receiver path.
+    pub rust_receiver: String,
+    /// Rust member names and integer widths in effective model field order.
+    pub rust_fields: Vec<(String, Option<u32>)>,
+    /// Model parameter positions and integer widths in Rust call order.
+    pub rust_parameters: Vec<(usize, Option<u32>)>,
+    /// Whether the Rust result is a signed primitive integer.
+    pub rust_integer_result: bool,
     /// Parameter names and complete domains in producer order.
     pub parameters: Vec<(String, ConstrainedValueDomain)>,
     /// Complete result domain, absent only for a declared void result.

@@ -78,7 +78,8 @@ fn evidence(method: &ConstrainedMethodIdentity) -> ConstrainedBackendEvidence {
     "FR-048-AC-8",
     "FR-048-AC-12",
     "FR-048-AC-13",
-    "FR-048-AC-14"
+    "FR-048-AC-14",
+    "FR-015-AC-174"
 )]
 #[test]
 fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_evidence() {
@@ -92,6 +93,11 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     let bindings = support::bindings(&f);
     let request = support::request(&f, &initial, &bindings);
     let method = support::emit_method(&request).unwrap();
+    let rust = &method.rust().contents;
+    assert!(rust.contains("crate::subject::Node {"));
+    assert!(rust.contains("as i16") && rust.contains("as i32"));
+    assert!(rust.contains("crate::subject::Node::nudge(&mut subject,parameter_0 as i8)"));
+    assert!(rust.contains("i128::from(subject.n)"));
     let healthy = filament_codegen_core::core::fsl_replay::ClauseEvaluation::Completed(true);
     let observation = ConstrainedOwnerObservation {
         method: method.identity(),

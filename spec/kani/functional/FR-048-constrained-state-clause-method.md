@@ -41,7 +41,8 @@ unconstrained Kani outcomes.
   Boolean expression, display name or caller-provided assertion.
 - The complete initial object snapshot using FSL's existing snapshot value types,
   the complete canonical field and effective-operation census, and an explicit
-  implementation binding for every effective operation. Each initial field and
+  FSL binding export and user crate directory for every effective operation.
+  The resolved Rust receiver and method implement each step. Each initial field and
   every operation binder/result must belong to its admitted domain; no unread
   field or uncalled declaration may disappear from that census.
 - The finite state and transition domains, ordinary proof ceilings, ordered

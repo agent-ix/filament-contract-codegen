@@ -141,8 +141,6 @@ impl RoutedGenerationItem {
 pub struct KaniGenerationContext<'a> {
     /// Resource ceilings recorded by every generated harness.
     pub ceilings: crate::kani::identity::ProofCeilings,
-    /// Rust path of the customer subject.
-    pub subject_path: &'a str,
     /// Loop unwind bound.
     pub unwind: u32,
     /// The checked package's requirement records, keyed by occurrence. An empty map states that
@@ -230,7 +228,6 @@ pub struct RoutedGeneration {
     origin_digest: Option<[u8; 32]>,
     /// Kani options supplied for this generation, retained to reject cache records from a
     /// different subject or execution bound even when a particular output does not embed them.
-    kani_subject_path: Option<String>,
     kani_unwind: Option<u32>,
     kani_ceilings: Option<crate::kani::identity::ProofCeilings>,
 }
@@ -303,7 +300,7 @@ impl Serialize for RoutedGeneration {
         state.serialize_field("rejected", &self.rejected)?;
         state.serialize_field("claimMap", &self.claim_map)?;
         state.serialize_field("oracleArtifacts", &self.oracle_artifacts)?;
-        state.serialize_field("kaniSubjectPath", &self.kani_subject_path)?;
+        state.serialize_field("kaniSubjectPath", &Option::<String>::None)?;
         state.serialize_field("kaniUnwind", &self.kani_unwind)?;
         state.serialize_field("kaniCeilings", &self.kani_ceilings)?;
         state.end()
@@ -947,7 +944,6 @@ fn generate_routed_with_integer_policy(
         source: Some(package.wire().package.source.clone()),
         package_context: package_context_digest(package),
         origin_digest: None,
-        kani_subject_path: contexts.kani.map(|context| context.subject_path.to_owned()),
         kani_unwind: contexts.kani.map(|context| context.unwind),
         kani_ceilings: contexts.kani.map(|context| context.ceilings),
     };
@@ -1198,7 +1194,6 @@ fn generate_kani(
     let request = KaniObligationRequest {
         ceilings: context.ceilings,
         items: &items,
-        subject_path: context.subject_path,
         unwind: context.unwind,
     };
     let outcome = if native {

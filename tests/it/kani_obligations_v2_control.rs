@@ -30,8 +30,6 @@ use filament_contract_model::{
 };
 use serde_json::json;
 
-pub(crate) const SUBJECT: &str = "crate::subject::check";
-
 fn ceilings() -> ProofCeilings {
     ProofCeilings {
         memory_bytes: std::num::NonZeroU64::new(24 * 1024 * 1024 * 1024).unwrap(),
@@ -72,13 +70,13 @@ pub(crate) fn negotiate_packages(
             package,
             clause,
             claim,
+            link: None,
             dependencies: None,
         })
         .collect();
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: ceilings(),
         items: &requests,
-        subject_path: SUBJECT,
         unwind: 3,
     })
     .expect("the clauses negotiate");
@@ -151,8 +149,8 @@ pub(crate) fn rewrite_nodes(
 ) -> (CheckedPackageV2, CheckedNodeId) {
     let (package, clause) = twin.emitted_package(clause_name);
     let mut wire = twin.emitted_wire(clause_name);
-    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire)
-        .expect("original holding rows");
+    let frame =
+        fsl_package::wire_id::WireGraph::of_package_value(&wire).expect("original holding rows");
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap().clone();
     let package_name = wire["name"].as_str().unwrap().to_owned();
     for (position, node) in nodes.iter().enumerate() {

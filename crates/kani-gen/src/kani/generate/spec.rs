@@ -273,7 +273,22 @@ pub(super) struct CollectionSpec {
 pub(super) struct CollectionOperationSpec {
     pub(super) identity: crate::kani::identity::CollectionOperationIdentity,
     pub(super) postcondition: bool,
-    pub(super) subject_path: String,
+    pub(super) method: Option<CollectionMethod>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CollectionMethod {
+    pub(super) receiver: String,
+    pub(super) function: String,
+    pub(super) fields: Vec<(String, CollectionRustType)>,
+    pub(super) parameters: Vec<(String, Option<u32>)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CollectionRustType {
+    Boolean,
+    Integer(u32),
+    ExactValue,
 }
 
 #[derive(Clone, Debug)]
@@ -281,9 +296,15 @@ pub(super) struct FrameSpec {
     pub(super) prefix: String,
     pub(super) state_path: String,
     pub(super) subject_path: String,
-    pub(super) state_fields: Vec<String>,
+    pub(super) state_fields: Vec<FrameField>,
     pub(super) domains: Vec<crate::kani::identity::StateFieldDomain>,
     pub(super) assertion: FrameAssertion,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FrameField {
+    pub(super) name: String,
+    pub(super) width: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -414,9 +435,12 @@ impl HarnessSpec {
         }
         let mut fields = BTreeSet::new();
         for field in &frame.state_fields {
-            identifier(field)?;
-            if !fields.insert(field.clone()) {
-                return Err(HarnessSpecError::DuplicateBinding(field.clone()));
+            identifier(&field.name)?;
+            if !fields.insert(field.name.clone()) {
+                return Err(HarnessSpecError::DuplicateBinding(field.name.clone()));
+            }
+            if !matches!(field.width, 8 | 16 | 32 | 64 | 128) {
+                return Err(HarnessSpecError::InvalidDomain);
             }
         }
         for domain in &frame.domains {

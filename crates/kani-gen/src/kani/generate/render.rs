@@ -92,7 +92,17 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
     let fields = frame
         .state_fields
         .iter()
-        .map(|field| format!("{field}: kani::any()"))
+        .map(|field| {
+            let name = &field.name;
+            let width = field.width;
+            match width {
+                64 => format!("{name}: kani::any()"),
+                128 => format!("{name}: i128::from(kani::any::<i64>())"),
+                _ => format!(
+                    "{name}: {{ let draw: i64 = kani::any(); kani::assume(draw >= i64::from(i{width}::MIN) && draw <= i64::from(i{width}::MAX)); draw as i{width} }}"
+                ),
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let mut source = format!(
@@ -100,17 +110,36 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
         frame.prefix, path.module, path.harness, frame.state_path, frame.state_path,
     );
     for domain in &frame.domains {
+        let field = frame
+            .state_fields
+            .iter()
+            .find(|field| field.name == domain.field)
+            .ok_or(UnsupportedObligation::RenderFailed)?;
+        let (read, minimum, maximum) = match field.width {
+            64 => (
+                format!("pre.{}", field.name),
+                i64_literal(domain.minimum),
+                i64_literal(domain.maximum),
+            ),
+            _ => (
+                format!("i128::from(pre.{})", field.name),
+                format!("{}_i128", domain.minimum),
+                format!("{}_i128", domain.maximum),
+            ),
+        };
         source.push_str(&format!(
-            "        kani::assume(pre.{} >= {} && pre.{} <= {});\n",
-            domain.field,
-            i64_literal(domain.minimum),
-            domain.field,
-            i64_literal(domain.maximum),
+            "        kani::assume({read} >= {minimum} && {read} <= {maximum});\n",
         ));
     }
+    let field_copies = frame
+        .state_fields
+        .iter()
+        .map(|field| format!("{}: pre.{}", field.name, field.name))
+        .collect::<Vec<_>>()
+        .join(", ");
     source.push_str(&format!(
-        "        let mut post = pre.clone();\n        {}(&mut post);\n",
-        frame.subject_path
+        "        let mut post = {} {{ {field_copies} }};\n        {}(&mut post);\n",
+        frame.state_path, frame.subject_path
     ));
     match &frame.assertion {
         FrameAssertion::Postcondition {

@@ -230,7 +230,6 @@ pub(super) fn replay_fixture_guarded(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),
@@ -354,7 +353,6 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),

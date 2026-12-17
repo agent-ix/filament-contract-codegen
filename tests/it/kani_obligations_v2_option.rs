@@ -129,6 +129,7 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
@@ -136,7 +137,6 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
             std::time::Duration::from_secs(30 * 60),
         ),
         items: &[item],
-        subject_path: "crate::subject::check",
         unwind: 3,
     })
     .expect("the bounded option result parameter is native eligible");

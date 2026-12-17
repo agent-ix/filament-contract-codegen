@@ -160,7 +160,6 @@ fn assert_generated(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),

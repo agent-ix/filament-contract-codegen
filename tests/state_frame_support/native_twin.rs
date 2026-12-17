@@ -2349,6 +2349,17 @@ impl Twin {
         .map(|located| located.site)
     }
 
+    /// Source identity, unit and model bytes for a second S4 check of this fixture.
+    #[allow(dead_code)]
+    pub fn link_fixture_inputs(&self) -> (SourceIdentity, &str, &[u8], &[u8]) {
+        (
+            SourceIdentity::new(AUTHORITY, self.identity),
+            self.identity,
+            &self.unit,
+            &self.domain,
+        )
+    }
+
     /// `Bank::Account::<operation>`.
     fn operation(&self, operation: &str) -> OperationName {
         self.operation_for_object("Account", operation)

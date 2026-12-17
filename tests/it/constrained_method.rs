@@ -585,15 +585,7 @@ fn run_installed(method: &KaniConstrainedMethodHarness) -> ConstrainedBackendEvi
     evidence
 }
 
-const SUBJECT: &str = r#"
-pub mod subject {
-    pub fn idle(_n:&mut i64,_flag:&mut bool,_aux:&mut i64,enabled:bool)->bool { enabled }
-    pub fn nudge(_n:&mut i64,flag:&mut bool,aux:&mut i64,_delta:i64) {
-        *flag=!*flag;
-        *aux=(*aux+1)%2;
-    }
-}
-"#;
+const SUBJECT: &str = include_str!("constrained_method/user_crate/src/lib.rs");
 
 #[trace("TC-062", "FR-048-AC-1")]
 #[test]
@@ -661,7 +653,6 @@ fn a_standalone_collection_constraint_remains_unsupported_without_a_harness() {
         ceilings: proof_ceilings(),
         unwind: 8,
         items: &items,
-        subject_path: "crate::subject",
     })
     .unwrap();
     let KaniObligationOutcome::Emitted {

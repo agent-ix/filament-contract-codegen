@@ -30,12 +30,17 @@ thiserror = "2"
 syn = { version = "2.0.119", features = ["full", "visit"] }
 filament-codegen-core = { path = "../core" }
 filament-codegen-oracle = { path = "../oracle" }
+filament-codegen-rule-function.workspace = true
 
 [dev-dependencies]
+tempfile = "3.27.0"
 filament-codegen-replay = { workspace = true, features = ["fixture-api"] }
 filament-exact.workspace = true
 fsl-foundation.workspace = true
 fsl-cst.workspace = true
+fsl-eval.workspace = true
+fsl-forms.workspace = true
+filament-semantic-value.workspace = true
 fsl-package.workspace = true
 fsl-replay.workspace = true
 filament-codegen-core = { workspace = true, features = ["test-support"] }

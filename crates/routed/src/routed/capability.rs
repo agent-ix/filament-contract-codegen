@@ -263,12 +263,8 @@ pub enum KaniForm {
         clause: filament_contract_model::CheckedNodeId,
         /// The harness role requested from the checked state-clause node.
         role: KaniObligationRole,
-        /// Rust path of the state ABI.
-        state_path: String,
-        /// State ABI fields in declaration order.
-        state_fields: Vec<String>,
-        /// Rust path of the operation subject.
-        subject_path: String,
+        /// FSL binding export and directory of the user crate.
+        link: crate::kani::generate::rule_function::OwnedRuleFunctionLink,
     },
     /// A checked V2 function declaration and its local checked call item.
     /// The argument list is a request descriptor and is accepted only when
@@ -669,9 +665,7 @@ impl KaniForm {
                 package,
                 clause,
                 role,
-                state_path,
-                state_fields,
-                subject_path,
+                link,
             } => {
                 use crate::kani::generate::outcome::StateFrameRole;
                 if crate::core::ir::frame::is_imported_operation_clause(package, clause) {
@@ -705,14 +699,11 @@ impl KaniForm {
                         StateFrameRole::Contract
                     }
                 };
-                let state_fields = state_fields.iter().map(String::as_str).collect::<Vec<_>>();
                 let request = crate::kani::generate::frame::StateFrameRequest {
                     ceilings: crate::kani::generate::frame::default_settlement_ceilings(),
                     package,
                     clause,
-                    state_path,
-                    state_fields: &state_fields,
-                    subject_path,
+                    link: link.as_link(),
                     unwind: 4,
                 };
                 match crate::kani::generate::frame::classify_state_frame_role(&request, role) {

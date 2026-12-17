@@ -507,7 +507,7 @@ fn shared_rule_function_resolver_retains_width_model_range_and_assumptions() {
     assert_eq!(resolved.receiver, ["store", "Version"]);
     assert_eq!(resolved.fields.len(), 1);
     assert_eq!(resolved.fields[0].rust_name, "number");
-    assert_eq!(resolved.fields[0].rust_width, 16);
+    assert_eq!(resolved.fields[0].rust_width, Some(16));
     assert_eq!(resolved.fields[0].model_range, Some(field_range));
     assert!(resolved.parameters.is_empty());
     assert_eq!(resolved.return_type.as_deref(), Some("bool"));
@@ -555,7 +555,7 @@ fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
     assert_eq!(resolved.parameters[0].model_name, "amount");
     assert_eq!(resolved.parameters[0].rust_name, "amount");
     assert_eq!(resolved.parameters[0].rust_type, "i64");
-    assert_eq!(resolved.parameters[0].rust_width, 64);
+    assert_eq!(resolved.parameters[0].rust_width, Some(64));
     assert_eq!(resolved.parameters[0].model_range, Some(parameter_range));
     assert_eq!(resolved.assumed_ranges, [parameter_range]);
     let artifact = generate_verus_operation_contract(

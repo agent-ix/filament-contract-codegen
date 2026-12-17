@@ -1,5 +1,7 @@
 //! Bounded harnesses for admitted V2 scalar clauses (FR-015).
 
+mod link;
+
 #[cfg(test)]
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../../../../../tests/state_frame_support/model.rs"]
@@ -75,6 +77,8 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     result_postcondition: Option<ResultPostcondition>,
     state_postcondition: Option<StatePostcondition>,
     obligation: ObligationIdentity,
+    linked: Option<link::LinkedClause>,
+    pub(super) link_refusal: Option<UnsupportedObligation>,
     pub(super) module_symbol: String,
     pub(super) harness_symbol: String,
 }
@@ -98,6 +102,9 @@ struct ResultParameter {
 }
 
 struct ResultPostcondition {
+    context: CheckedNodeId,
+    declaring: CheckedNodeId,
+    operation: String,
     result: Option<MachineScalar>,
     parameters: Vec<ResultParameter>,
 }
@@ -219,6 +226,7 @@ struct StatePostcondition {
     reads: Vec<StateRead>,
     parameters: Vec<StateParameter>,
     requires: Vec<StateRequire>,
+    compare_boolean_result: bool,
 }
 
 struct StateRead {
@@ -369,7 +377,6 @@ fn lower_with_census<'a>(
     let (state_postcondition, state_expectation, state_arithmetic) = match &result_postcondition {
         Some(signature)
             if kind == ObligationKind::Postcondition
-                && signature.result.is_none()
                 && oracle
                     .descriptor
                     .inputs
@@ -573,6 +580,8 @@ fn lower_with_census<'a>(
         result_postcondition,
         state_postcondition,
         obligation: claim.obligation.clone(),
+        linked: None,
+        link_refusal: None,
         module_symbol,
         harness_symbol: if kind == ObligationKind::Postcondition {
             "prove_clause"
@@ -730,7 +739,20 @@ fn read_state_postcondition(
     let parameters = state_parameters(signature).ok_or_else(refusal)?;
     let mut fields = StateFieldDomains::new();
     for input in &condition.inputs {
-        record_state_input(&mut fields, &parameters, input).ok_or_else(refusal)?;
+        if input.side == ClauseInputSide::Result {
+            let matches_result = match signature.result {
+                Some(MachineScalar::Boolean) => input.boolean,
+                Some(MachineScalar::Integer { minimum, maximum }) => {
+                    !input.boolean && (input.lower, input.upper) == (minimum.into(), maximum.into())
+                }
+                Some(MachineScalar::Option { .. }) | None => false,
+            };
+            if !matches_result || input.leaf != ClauseLeaf::Whole {
+                return Err(refusal());
+            }
+        } else {
+            record_state_input(&mut fields, &parameters, input).ok_or_else(refusal)?;
+        }
     }
     let siblings = super::negotiate::same_anchor_preconditions(view.package(), clause);
     for precondition in &siblings {
@@ -765,10 +787,27 @@ fn read_state_postcondition(
     for parameter in &parameters {
         bindings.push(NativeBinding::parameter(&parameter.name, &parameter.drawn));
     }
+    let independent_result = matches!(signature.result, Some(MachineScalar::Boolean))
+        .then(|| result_expectation_term(&condition.term))
+        .flatten();
+    if independent_result.is_none() {
+        bindings.extend(
+            condition
+                .inputs
+                .iter()
+                .filter(|input| input.side == ClauseInputSide::Result)
+                .map(|input| NativeBinding {
+                    side: input.side,
+                    name: &input.name,
+                    leaf: input.leaf.clone(),
+                    symbolic: "subject_result",
+                }),
+        );
+    }
     let mut arithmetic = Vec::new();
     let mut overflow = None;
     let expectation = native_term(
-        &condition.term,
+        independent_result.unwrap_or(&condition.term),
         &bindings,
         &[],
         &mut arithmetic,
@@ -911,6 +950,7 @@ fn read_state_postcondition(
             reads,
             parameters,
             requires,
+            compare_boolean_result: independent_result.is_some(),
         },
         expectation,
         arithmetic,
@@ -1045,14 +1085,17 @@ fn read_postcondition_signature<'a>(
         .result()
         .map(|member| machine_scalar(member.ok_or_else(unsupported)?).ok_or_else(unsupported))
         .transpose()?;
-    validate_signature_binders(
+    let mut signature = validate_signature_binders(
         view,
         clause,
         context,
         members,
         operation.parameters(),
         result,
-    )
+    )?;
+    signature.declaring = operation.declaring_node_id().clone();
+    signature.operation = operation.name().to_owned();
+    Ok(signature)
 }
 
 fn validate_signature_binders(
@@ -1133,7 +1176,13 @@ fn validate_signature_binders(
             scalar,
         });
     }
-    Ok(ResultPostcondition { result, parameters })
+    Ok(ResultPostcondition {
+        context: context.clone(),
+        declaring: context.clone(),
+        operation: String::new(),
+        result,
+        parameters,
+    })
 }
 
 /// The first refusal the depth-first, left-to-right walk of a clause body meets.
@@ -1967,7 +2016,7 @@ pub(in crate::kani::generate) fn render_clause(
         } else {
             "oracle_clause".to_owned()
         },
-        subject_path: request.subject_path.to_owned(),
+        subject_path: String::new(),
         arguments,
         state_fields,
         module_symbol: spec.path().module.clone(),
@@ -2013,6 +2062,38 @@ fn binding(name: &str, init: Init, mutable: bool) -> Statement {
     })
 }
 
+fn append_linked_result(
+    body: &mut Vec<Statement>,
+    call: String,
+    domain: Option<(i64, i64)>,
+) -> Result<(), UnsupportedObligation> {
+    if let Some((minimum, maximum)) = domain {
+        body.push(binding(
+            "subject",
+            Init::Expression(expression(format!("i128::from({call})"))?),
+            false,
+        ));
+        body.push(Statement::ProducedResultDomainAssert {
+            condition: expression(format!(
+                "subject >= {minimum}_i128 && subject <= {maximum}_i128"
+            ))?,
+            message: "the operation result lies in its admitted integer domain".to_owned(),
+        });
+        body.push(binding(
+            "subject_result",
+            Init::Expression(expression("subject as i64")?),
+            false,
+        ));
+    } else {
+        body.push(binding(
+            "subject_result",
+            Init::Expression(expression(call)?),
+            false,
+        ));
+    }
+    Ok(())
+}
+
 fn native_expected_expression(text: &str) -> Result<String, UnsupportedObligation> {
     let mut expected =
         syn::parse_str::<syn::Expr>(text).map_err(|_| UnsupportedObligation::RenderFailed)?;
@@ -2035,6 +2116,8 @@ fn render_result_postcondition(
         node_id: lowered.node_id.clone(),
     };
     let mut body = Vec::new();
+    let linked = lowered.linked()?;
+    let state_fields = linked.draw_fields(&mut body, &[]);
     let mut arguments = Vec::new();
     let mut oracle_bindings = BTreeSet::new();
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
@@ -2096,22 +2179,9 @@ fn render_result_postcondition(
         });
         oracle_bindings.insert(oracle_name);
     }
-    let subject_arguments = signature
-        .parameters
-        .iter()
-        .flat_map(|parameter| match &parameter.scalar {
-            MachineScalar::Option { leaves } => option_symbolics(&parameter.name, leaves)
-                .into_iter()
-                .map(|(_, symbolic)| symbolic)
-                .collect::<Vec<_>>(),
-            _ => vec![format!("parameter_{}_current", parameter.name)],
-        })
-        .collect::<Vec<_>>();
-    let (result_type, result_domain) = match signature.result {
-        Some(MachineScalar::Boolean) => (LetType::Boolean, None),
-        Some(MachineScalar::Integer { minimum, maximum }) => {
-            (LetType::I64, Some((minimum, maximum)))
-        }
+    let result_domain = match signature.result {
+        Some(MachineScalar::Boolean) => None,
+        Some(MachineScalar::Integer { minimum, maximum }) => Some((minimum, maximum)),
         Some(MachineScalar::Option { .. }) | None => return Err(refusal()),
     };
     if let (true, Some(expectation)) = (lowered.native_integer, &lowered.native_expectation) {
@@ -2121,16 +2191,9 @@ fn render_result_postcondition(
             false,
         ));
     }
-    body.push(Statement::Let(LetBinding {
-        name: "subject_result".to_owned(),
-        ty: Some(result_type),
-        mutable: false,
-        init: Init::Expression(expression(format!(
-            "{}({})",
-            request.subject_path,
-            subject_arguments.join(", ")
-        ))?),
-    }));
+    linked.init_receiver(&mut body, &state_fields)?;
+    let call = linked.call(|parameter| Some(format!("parameter_{parameter}_current")))?;
+    append_linked_result(&mut body, call, result_domain)?;
     if lowered
         .oracle
         .descriptor
@@ -2269,9 +2332,9 @@ fn render_result_postcondition(
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
         oracle_symbol: "oracle_clause".to_owned(),
-        subject_path: request.subject_path.to_owned(),
+        subject_path: linked.function.clone(),
         arguments,
-        state_fields: Vec::new(),
+        state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
         solver: spec.solver(),
@@ -2299,6 +2362,8 @@ fn render_result_postcondition_machine(
     };
     let expectation = lowered.native_expectation.as_deref().ok_or_else(refusal)?;
     let mut body = Vec::new();
+    let linked = lowered.linked()?;
+    let state_fields = linked.draw_fields(&mut body, &[]);
     let mut arguments = Vec::new();
     let mut native_aliases = BTreeSet::new();
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
@@ -2342,34 +2407,14 @@ fn render_result_postcondition_machine(
             maximum: i64::try_from(domain.1).map_err(|_| refusal())?,
         });
     }
-    let subject_arguments = signature
-        .parameters
-        .iter()
-        .flat_map(|parameter| match &parameter.scalar {
-            MachineScalar::Option { leaves } => option_symbolics(&parameter.name, leaves)
-                .into_iter()
-                .map(|(_, symbolic)| symbolic)
-                .collect::<Vec<_>>(),
-            _ => vec![format!("parameter_{}_current", parameter.name)],
-        })
-        .collect::<Vec<_>>();
-    let (result_type, result_domain, is_boolean_result) = match signature.result {
-        Some(MachineScalar::Boolean) => (LetType::Boolean, None, true),
-        Some(MachineScalar::Integer { minimum, maximum }) => {
-            (LetType::I64, Some((minimum, maximum)), false)
-        }
+    let (result_domain, is_boolean_result) = match signature.result {
+        Some(MachineScalar::Boolean) => (None, true),
+        Some(MachineScalar::Integer { minimum, maximum }) => (Some((minimum, maximum)), false),
         Some(MachineScalar::Option { .. }) | None => return Err(refusal()),
     };
-    body.push(Statement::Let(LetBinding {
-        name: "subject_result".to_owned(),
-        ty: Some(result_type),
-        mutable: false,
-        init: Init::Expression(expression(format!(
-            "{}({})",
-            request.subject_path,
-            subject_arguments.join(", ")
-        ))?),
-    }));
+    linked.init_receiver(&mut body, &state_fields)?;
+    let call = linked.call(|parameter| Some(format!("parameter_{parameter}_current")))?;
+    append_linked_result(&mut body, call, result_domain)?;
     if lowered
         .oracle
         .descriptor
@@ -2454,9 +2499,9 @@ fn render_result_postcondition_machine(
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
         oracle_symbol: "native_expectation".to_owned(),
-        subject_path: request.subject_path.to_owned(),
+        subject_path: linked.function.clone(),
         arguments,
-        state_fields: Vec::new(),
+        state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
         solver: spec.solver(),
@@ -2473,11 +2518,8 @@ fn render_result_postcondition_machine(
     ))
 }
 
-/// A postcondition over state: the harness draws the pre-state of each state field and each
-/// parameter within their declared domains, assumes every sibling precondition, copies each field
-/// into a harness-owned value, calls the subject with `&mut` to that value and then the
-/// parameters, asserts that each produced field lies in its domain, and asserts the clause over
-/// the pre-state copy and the produced state. The subject returns `()`.
+/// A postcondition over state: draw the admitted pre-state and parameters, assume sibling
+/// preconditions, call the linked mutable method, then check the produced state and result.
 #[implements("FR-038-AC-4")]
 fn render_state_postcondition(
     request: &KaniObligationRequest<'_>,
@@ -2488,27 +2530,14 @@ fn render_state_postcondition(
         node_id: lowered.node_id.clone(),
     };
     let expectation = lowered.native_expectation.as_deref().ok_or_else(refusal)?;
+    let signature = lowered.result_postcondition.as_ref().ok_or_else(refusal)?;
     if !lowered.native_integer {
         return Err(refusal());
     }
     let mut body = Vec::new();
     let mut arguments = Vec::new();
-    let mut state_fields = Vec::new();
-    for read in &state.reads {
-        body.push(Statement::Input {
-            name: read.pre.clone(),
-            ty: KaniPrimitiveType::I64,
-            domain: (i128::from(read.minimum), i128::from(read.maximum)),
-            then: Vec::new(),
-        });
-        state_fields.push(V2ClauseStateField {
-            declaring_node_id: read.declaring_node_id.clone(),
-            field_name: read.field_name.clone(),
-            identifier: read.pre.clone(),
-            minimum: read.minimum,
-            maximum: read.maximum,
-        });
-    }
+    let linked = lowered.linked()?;
+    let state_fields = linked.draw_fields(&mut body, &state.reads);
     for parameter in &state.parameters {
         body.push(Statement::Input {
             name: parameter.drawn.clone(),
@@ -2574,46 +2603,28 @@ fn render_state_postcondition(
             }
         }
     }
-    for read in &state.reads {
-        body.push(Statement::Let(LetBinding {
-            name: read.post.clone(),
-            ty: Some(LetType::I64),
-            mutable: true,
-            init: Init::Expression(expression(&read.pre)?),
-        }));
+    linked.init_receiver(&mut body, &state_fields)?;
+    let call = linked.call(|name| {
+        state
+            .parameters
+            .iter()
+            .find(|parameter| parameter.name == name)
+            .map(|parameter| parameter.drawn.clone())
+    })?;
+    match signature.result {
+        None => body.push(Statement::Let(LetBinding {
+            name: "subject".to_owned(),
+            ty: Some(LetType::Unit),
+            mutable: false,
+            init: Init::Expression(expression(call)?),
+        })),
+        Some(MachineScalar::Boolean) => append_linked_result(&mut body, call, None)?,
+        Some(MachineScalar::Integer { minimum, maximum }) => {
+            append_linked_result(&mut body, call, Some((minimum, maximum)))?;
+        }
+        Some(MachineScalar::Option { .. }) => return Err(refusal()),
     }
-    let subject_arguments = state
-        .reads
-        .iter()
-        .map(|read| format!("&mut {}", read.post))
-        .chain(
-            state
-                .parameters
-                .iter()
-                .map(|parameter| parameter.drawn.clone()),
-        )
-        .collect::<Vec<_>>();
-    body.push(Statement::Let(LetBinding {
-        name: "subject".to_owned(),
-        ty: Some(LetType::Unit),
-        mutable: false,
-        init: Init::Expression(expression(format!(
-            "{}({})",
-            request.subject_path,
-            subject_arguments.join(", ")
-        ))?),
-    }));
-    for read in &state.reads {
-        body.push(Statement::ProducedResultDomainAssert {
-            condition: expression(format!(
-                "{post} >= {} && {post} <= {}",
-                crate::kani::abi::i64_literal(read.minimum),
-                crate::kani::abi::i64_literal(read.maximum),
-                post = read.post
-            ))?,
-            message: "the produced V2 state field lies in its admitted domain".to_owned(),
-        });
-    }
+    linked.post_fields(&mut body, &state.reads)?;
     // The expectation reads the produced state, so it follows the call.
     body.push(binding(
         "expected",
@@ -2621,6 +2632,17 @@ fn render_state_postcondition(
         false,
     ));
     let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    let (condition, message) = if state.compare_boolean_result {
+        (
+            "subject_result == expected",
+            "the produced V2 Boolean result agrees with the independent checked condition",
+        )
+    } else {
+        (
+            "expected",
+            "the V2 postcondition holds for the produced state",
+        )
+    };
     body.extend([
         Statement::Assert {
             condition: expression(format!("({completed_prefix})"))?,
@@ -2628,14 +2650,14 @@ fn render_state_postcondition(
                 .to_owned(),
         },
         Statement::Assert {
-            condition: expression("expected".to_owned())?,
-            message: "the V2 postcondition holds for the produced state".to_owned(),
+            condition: expression(condition.to_owned())?,
+            message: message.to_owned(),
         },
     ]);
     body.extend(sibling_meters.into_iter().map(Statement::Forget));
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {
-        condition: expression(format!("({completed_prefix}) && expected"))?,
+        condition: expression(format!("({completed_prefix}) && ({condition})"))?,
         message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
     }];
     let spec = if state
@@ -2707,7 +2729,7 @@ fn render_state_postcondition(
         } else {
             "native_expectation".to_owned()
         },
-        subject_path: request.subject_path.to_owned(),
+        subject_path: linked.function.clone(),
         arguments,
         state_fields,
         module_symbol: spec.path().module.clone(),
@@ -2789,7 +2811,10 @@ fn render_postcondition(
         .ok_or(UnsupportedObligation::RenderFailed)?;
     let minimum = i64::try_from(input.lower).map_err(|_| UnsupportedObligation::RenderFailed)?;
     let maximum = i64::try_from(input.upper).map_err(|_| UnsupportedObligation::RenderFailed)?;
-    let mut body = vec![Statement::Input {
+    let mut body = Vec::new();
+    let linked = lowered.linked()?;
+    let state_fields = linked.draw_fields(&mut body, &[]);
+    body.push(Statement::Input {
         name: symbolic.to_owned(),
         ty: KaniPrimitiveType::I64,
         domain: (input.lower, input.upper),
@@ -2803,7 +2828,7 @@ fn render_postcondition(
                 init: Init::Expression(expression(format!("rt::Integer::from({symbolic})"))?),
             }]
         },
-    }];
+    });
     if lowered.native_integer {
         body.push(binding(
             "expected",
@@ -2825,11 +2850,14 @@ fn render_postcondition(
             ],
         });
     }
+    linked.init_receiver(&mut body, &state_fields)?;
+    let call =
+        linked.call(|parameter| (parameter == input.declared_name).then(|| symbolic.to_owned()))?;
     body.push(Statement::Let(LetBinding {
         name: "subject".to_owned(),
         ty: Some(LetType::Unit),
         mutable: false,
-        init: Init::Expression(expression(format!("{}({symbolic})", request.subject_path))?),
+        init: Init::Expression(expression(call)?),
     }));
     let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
     if lowered.native_integer {
@@ -2914,13 +2942,13 @@ fn render_postcondition(
         } else {
             "oracle_clause".to_owned()
         },
-        subject_path: request.subject_path.to_owned(),
+        subject_path: linked.function.clone(),
         arguments: vec![ScalarObligationArgument {
             identifier: symbolic.to_owned(),
             minimum,
             maximum,
         }],
-        state_fields: Vec::new(),
+        state_fields,
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
         solver: spec.solver(),
@@ -3684,7 +3712,6 @@ mod machine_integer_exact_agreement_tests {
         let request = KaniObligationRequest {
             ceilings,
             items: &[],
-            subject_path: "crate::subject::check",
             unwind: 3,
         };
         render_clause(&request, &lowered)
@@ -4447,6 +4474,9 @@ mod state_postcondition_shape_tests {
     #[test]
     fn every_unrepresentable_state_shape_is_refused() {
         let boolean_parameter = ResultPostcondition {
+            context: node("account"),
+            declaring: node("account"),
+            operation: "operate".to_owned(),
             result: None,
             parameters: vec![ResultParameter {
                 name: "flag".to_owned(),

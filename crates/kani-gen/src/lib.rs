@@ -33,6 +33,9 @@ pub use filament_codegen_replay::replay::{
 pub use kani::generate::frame::StateFrameRoleIdentities;
 
 #[cfg(test)]
+pub use kani::generate::rule_function::{OwnedRuleFunctionLink, RuleFunctionLink};
+
+#[cfg(test)]
 #[path = "../../../tests/common/test_invocation.rs"]
 mod test_invocation;
 #[cfg(test)]

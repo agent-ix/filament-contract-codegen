@@ -26,18 +26,18 @@ use super::kani_obligations_state_frame::{
 use crate::common::state_frame_identities as ids;
 
 const BALANCE: &str = "BalanceNeverDrops";
-const STATE_FIELDS: [&str; 2] = ["balance", "audit"];
-const STATE_PATH: &str = "crate::subject::Account";
-const SUBJECT_PATH: &str = "crate::subject::deposit_debiting_within_range";
 
 fn request(fixture: &Fixture) -> StateFrameRequest<'_> {
     StateFrameRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         package: &fixture.package,
         clause: &fixture.clause,
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &fixture.package,
+            &fixture.clause,
+            "deposit_debiting_within_range",
+        )
+        .as_link(),
         unwind: 4,
     }
 }
@@ -347,14 +347,16 @@ fn negotiate(
         clause: &fixture.clause,
         role,
         obligation,
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &fixture.package,
+            &fixture.clause,
+            "deposit_debiting_within_range",
+        )
+        .as_link(),
     });
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: &items,
-        subject_path: "crate::request::unrelated",
         unwind: 4,
     })
     .expect("a well-formed request");

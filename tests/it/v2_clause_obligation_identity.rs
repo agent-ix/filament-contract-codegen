@@ -137,18 +137,18 @@ fn generate(
     fixture: &Fixture,
     claim: &V2ClauseObligationClaim,
     unwind: u32,
-    subject_path: &str,
+    _subject_path: &str,
 ) -> KaniObligationOutcome {
     let item = ObligationItem::V2Clause {
         package: &fixture.package,
         clause: &fixture.clause,
         claim,
+        link: None,
         dependencies: None,
     };
     let request = KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: std::slice::from_ref(&item),
-        subject_path,
         unwind,
     };
     if fixture.kind == ObligationKind::Precondition {
@@ -613,19 +613,20 @@ impl TwoClauses {
                 package: &self.package,
                 clause: &self.b,
                 claim: claim_b,
+                link: None,
                 dependencies: None,
             },
             ObligationItem::V2Clause {
                 package: &self.package,
                 clause: &self.a,
                 claim: claim_a,
+                link: None,
                 dependencies: None,
             },
         ];
         negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            subject_path: "crate::subject::deposit",
             unwind: 3,
         })
         .expect("a well-formed request")
@@ -774,12 +775,12 @@ fn a_key_mismatch_precedes_a_lowering_refusal() {
             package: &package,
             clause: &clause,
             claim,
+            link: None,
             dependencies: None,
         }];
         negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            subject_path: "crate::subject::deposit",
             unwind: 3,
         })
         .expect("a well-formed request")

@@ -209,7 +209,6 @@ impl Corpus {
         let contexts = filament_contract_codegen::GenerationContexts {
             kani: Some(filament_contract_codegen::KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 1,
                 requirement_records: &records,
             }),

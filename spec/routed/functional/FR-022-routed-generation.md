@@ -488,7 +488,7 @@ IR-815.
 - `GenerationContexts`: the optional `kani` and `verus` generation contexts
   and exhaustive kind handling required by this entry point. The `kani` field holds a
   `KaniGenerationContext`:
-  - `subject_path` and `unwind`, with FR-015's meanings;
+  - `ceilings` and `unwind`, with FR-015's meanings;
   - `requirement_records`: `&RequirementRecords` for the checked package. An
     empty map is the explicit statement that no record exists.
 

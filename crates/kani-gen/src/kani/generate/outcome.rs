@@ -11,6 +11,8 @@ use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
 
+use super::rule_function::RuleFunctionLink;
+
 use crate::{
     core::contract_package::ContractDriverResultSelection,
     core::identity::HarnessSymbol,
@@ -137,13 +139,14 @@ pub enum ObligationItem<'a> {
         /// FSL's producer-issued identity and the separately selected obligation record
         /// (FR-015-AC-48).
         claim: &'a V2ClauseObligationClaim,
+        /// Link required when the clause harness calls its operation.
+        link: Option<RuleFunctionLink<'a>>,
         /// Optional caller-declared proof-dependency census for this clause.
         dependencies: Option<&'a [crate::kani::census::ProofDependencyRequest<'a>]>,
     },
     /// One role of one `postcondition` `state_clause` of an admitted package. The inputs are
     /// those of [`StateFrameRequest`](crate::kani::generate::frame::StateFrameRequest), and the
-    /// request's unwind bound applies. The harness calls the item's own `subject_path`; the
-    /// request's `subject_path` serves the other arms and is not read by this one.
+    /// request's unwind bound applies. The item selects its own FSL link.
     StateFrame {
         /// The admitted package.
         package: &'a CheckedPackageV2,
@@ -155,12 +158,8 @@ pub enum ObligationItem<'a> {
         /// harness (FR-015-AC-141). Negotiation compares no identity across items and
         /// classification does not read it.
         obligation: &'a ObligationIdentity,
-        /// Rust path of the state struct.
-        state_path: &'a str,
-        /// Every field of the state struct, in declaration order.
-        state_fields: &'a [&'a str],
-        /// Rust path of the operation subject.
-        subject_path: &'a str,
+        /// FSL binding export and directory of the user crate.
+        link: RuleFunctionLink<'a>,
     },
     /// One selected occurrence in an FR-014 exact scalar claim map.
     ScalarClaim {
@@ -214,8 +213,6 @@ pub struct KaniObligationRequest<'a> {
     pub ceilings: crate::kani::identity::ProofCeilings,
     /// Items, in the order records are reported.
     pub items: &'a [ObligationItem<'a>],
-    /// Rust path of the customer subject called by postcondition and invariant harnesses.
-    pub subject_path: &'a str,
     /// Loop unwind bound, `1..=MAX_OBLIGATION_UNWIND`.
     pub unwind: u32,
 }
@@ -230,8 +227,6 @@ pub enum KaniObligationError {
         /// Items named.
         count: usize,
     },
-    /// The subject path is not a Rust path.
-    InvalidSubjectPath,
     /// The unwind bound is outside `1..=MAX_OBLIGATION_UNWIND`.
     InvalidUnwind {
         /// The requested bound.
@@ -314,6 +309,11 @@ pub enum OptionNotLoweredReason {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum UnsupportedObligation {
+    /// An operation clause cannot call the selected Rust implementation.
+    RuleFunction {
+        /// The failing linkage step and the name of its element.
+        source: filament_codegen_rule_function::ResolveError,
+    },
     /// The method cannot preserve its complete domain or owning oracle semantics.
     ConstrainedMethod {
         /// Original typed method refusal.
@@ -735,13 +735,7 @@ pub enum InvalidObligationItem {
     UnknownNode,
     /// The claim map was not generated from the package.
     PackageMismatch,
-    /// A `StateFrame` item's state path or subject path is not a Rust path.
-    InvalidStatePath {
-        /// The offending path.
-        path: String,
-    },
-    /// A `StateFrame` item's state fields hold a name that is not a distinct Rust identifier, or
-    /// lack the field its clause reads or its frame grants.
+    /// The model census lacks a referenced field or holds an unsupported field name.
     InvalidStateField {
         /// The offending name.
         name: String,
@@ -1096,17 +1090,17 @@ fn serialize_limit_kind<S: Serializer>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum StateFrameRefusal {
+    /// The FSL link or Rust implementation cannot be used for this frame.
+    RuleFunction {
+        /// The failing linkage step and the name of its element.
+        source: filament_codegen_rule_function::ResolveError,
+    },
     /// The unwind bound is outside `1..=MAX_OBLIGATION_UNWIND`.
     UnwindOutOfRange {
         /// The requested bound.
         unwind: u32,
     },
-    /// A path is not a Rust path.
-    InvalidPath {
-        /// The offending path.
-        path: String,
-    },
-    /// A field name the caller supplied is not a Rust identifier, or is named twice.
+    /// A field name in the admitted model is not a Rust identifier.
     InvalidField {
         /// The offending name.
         name: String,
@@ -1267,13 +1261,13 @@ pub enum ModelMemberRangeReason {
 impl std::fmt::Display for StateFrameRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::RuleFunction { source } => source.fmt(formatter),
             Self::UnwindOutOfRange { unwind } => {
                 write!(
                     formatter,
                     "unwind bound {unwind} is outside 1..={MAX_OBLIGATION_UNWIND}"
                 )
             }
-            Self::InvalidPath { path } => write!(formatter, "`{path}` is not a Rust path"),
             Self::InvalidField { name } => {
                 write!(
                     formatter,
@@ -1415,6 +1409,7 @@ pub fn state_frame_disposition(refusal: StateFrameRefusal) -> ObligationDisposit
                 | Cause::ModelMemberNotI64Range { .. },
             ..
         }
+        | StateFrameRefusal::RuleFunction { .. }
         | StateFrameRefusal::NotAPostcondition { .. }
         | StateFrameRefusal::MalformedClause { .. }
         | StateFrameRefusal::ConditionNotSupported { .. }
@@ -1429,9 +1424,6 @@ pub fn state_frame_disposition(refusal: StateFrameRefusal) -> ObligationDisposit
             unsupported(UnsupportedObligation::InvalidGeneratedSyntax { error })
         }
         StateFrameRefusal::RecordSerialization => unsupported(UnsupportedObligation::RenderFailed),
-        StateFrameRefusal::InvalidPath { path } => {
-            invalid(InvalidObligationItem::InvalidStatePath { path })
-        }
         StateFrameRefusal::InvalidField { name: field }
         | StateFrameRefusal::UnknownStateField { field } => {
             invalid(InvalidObligationItem::InvalidStateField { name: field })
@@ -1508,14 +1500,14 @@ mod tests {
                 StateFrameRefusal::UnwindOutOfRange { unwind: 0 },
                 invalid(InvalidObligationItem::InvalidStateUnwind { unwind: 0 }),
             ),
-            (
-                "invalid path",
-                StateFrameRefusal::InvalidPath {
-                    path: "not a path".to_owned(),
+            same(
+                "invalid rule function",
+                StateFrameRefusal::RuleFunction {
+                    source: filament_codegen_rule_function::ResolveError {
+                        code: filament_codegen_rule_function::ResolveCode::InvalidFunction,
+                        element: "Account::deposit".to_owned(),
+                    },
                 },
-                invalid(InvalidObligationItem::InvalidStatePath {
-                    path: "not a path".to_owned(),
-                }),
             ),
             (
                 "invalid field",

@@ -1,0 +1,10 @@
+[package]
+name = "kani-collection-subject"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "126fb3e343d1f54243a14b79f2c0b15b42639d64" }
+
+[workspace]

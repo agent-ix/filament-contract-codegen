@@ -32,6 +32,7 @@ struct ConditionBindings<'a> {
 pub(super) struct LoweredOperation {
     pub(super) spec: CollectionOperationSpec,
     pub(super) obligation: fsl_package::ObligationIdentity,
+    pub(super) link_refusal: Option<super::UnsupportedObligation>,
 }
 
 fn refused(reason: CollectionUnsupportedReason) -> CollectionDomainRefusal {
@@ -249,7 +250,7 @@ pub(super) fn lower(
     let mut spec = CollectionOperationSpec {
         identity,
         postcondition: kind == StateClauseKind::Postcondition,
-        subject_path: String::new(),
+        method: None,
     };
     if spec.postcondition {
         for sibling in graph.preconditions.get(&anchor_id).into_iter().flatten() {
@@ -284,6 +285,7 @@ pub(super) fn lower(
     Ok(LoweredOperation {
         spec,
         obligation: claim.obligation.clone(),
+        link_refusal: None,
     })
 }
 

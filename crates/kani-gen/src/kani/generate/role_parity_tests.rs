@@ -5,9 +5,11 @@
 #[path = "../../../../../tests/state_frame_support/model.rs"]
 mod model;
 // The FSL twin supplies an admitted CheckedPackageV2; this test uses only its package builder.
+#[path = "../../../../../tests/state_frame_support/bound_link.rs"]
+pub(super) mod bound_link;
 #[allow(dead_code)]
 #[path = "../../../../../tests/state_frame_support/native_twin.rs"]
-mod native_twin;
+pub(super) mod native_twin;
 
 use crate::kani::generate::collection::{
     lower_collection_claim, take_collection_graph_builds, CollectionDomainRefusal, CollectionGraph,
@@ -32,9 +34,36 @@ use crate::oracle::clause::{
     generate_v2_clause_oracle_with_view, V2ClauseRefusal,
 };
 
-const FIELDS: [&str; 2] = [model::FIELDS[0].0, model::FIELDS[1].0];
-const STATE_PATH: &str = "crate::subject::Account";
-const SUBJECT_PATH: &str = "crate::subject::deposit";
+fn frame_link(
+    twin: &native_twin::Twin,
+    clause: &str,
+) -> (tempfile::TempDir, crate::OwnedRuleFunctionLink) {
+    let user = tempfile::tempdir().unwrap();
+    std::fs::create_dir(user.path().join("src")).unwrap();
+    std::fs::write(
+        user.path().join("Cargo.toml"),
+        "[package]\nname = \"linked-bank\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        user.path().join("src/lib.rs"),
+        "pub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit(&mut self) {} }",
+    ).unwrap();
+    let link = bound_link::link_for(
+        twin,
+        clause,
+        r#"
+profile link = "filament.model.complete/v1";
+abstraction Bindings using link {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
+}
+"#,
+        user.path(),
+    );
+    (user, link)
+}
 
 /// Two hand-written role identities that differ in node, model and ordinal.
 fn role_identities() -> StateFrameRoleIdentities {
@@ -189,14 +218,13 @@ fn clause_planning_and_reading_share_one_graph_walk() {
 
 fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>) {
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let (_user, link) = frame_link(twin, "BalanceNeverDrops");
     let ceilings = crate::kani::test_support::proof_ceilings::proof_ceilings();
     let direct = StateFrameRequest {
         ceilings,
         package: &package,
         clause: &clause,
-        state_path: STATE_PATH,
-        state_fields: &FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: link.as_link(),
         unwind: 4,
     };
     let roles = [StateFrameRole::Frame, StateFrameRole::Contract];
@@ -206,14 +234,11 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
         clause: &clause,
         role,
         obligation: role_identity(&identities, role),
-        state_path: STATE_PATH,
-        state_fields: &FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: link.as_link(),
     });
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings,
         items: &items,
-        subject_path: "crate::request::unrelated",
         unwind: 4,
     })
     .expect("well-formed request");
@@ -308,16 +333,15 @@ fn state_frame_one_role_refused_matches_direct_generation() {
         Some(StateFrameRole::Contract),
     );
 
-    let (package, clause) =
-        native_twin::Twin::with_unbounded_audit_clause().emitted_package("AuditNeverDrops");
+    let twin = native_twin::Twin::with_unbounded_audit_clause();
+    let (package, clause) = twin.emitted_package("AuditNeverDrops");
+    let (_user, link) = frame_link(&twin, "AuditNeverDrops");
     let ceilings = crate::kani::test_support::proof_ceilings::proof_ceilings();
     let direct = StateFrameRequest {
         ceilings,
         package: &package,
         clause: &clause,
-        state_path: STATE_PATH,
-        state_fields: &FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: link.as_link(),
         unwind: 4,
     };
     let roles = [StateFrameRole::Frame, StateFrameRole::Contract];
@@ -327,14 +351,11 @@ fn state_frame_one_role_refused_matches_direct_generation() {
         clause: &clause,
         role,
         obligation: role_identity(&identities, role),
-        state_path: STATE_PATH,
-        state_fields: &FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: link.as_link(),
     });
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings,
         items: &items,
-        subject_path: "crate::request::unrelated",
         unwind: 4,
     })
     .expect("well-formed request");

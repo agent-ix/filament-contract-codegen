@@ -216,7 +216,6 @@ fn harness_at(
             occurrence,
             argument_path: path,
         }],
-        subject_path: "crate::graph_subject",
         unwind: 8,
     })
     .expect("a graph request is valid")
