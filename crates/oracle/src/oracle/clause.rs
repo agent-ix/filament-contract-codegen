@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use crate::core::ir::clause::{
-    read_clause, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf,
-    ClauseTerm,
+    ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
+    read_clause,
 };
 use crate::core::source_map::SourceProbe;
 
@@ -20,8 +20,8 @@ use super::claim::{ClaimDisposition, ClaimMap};
 use super::operator_catalog::IntegerOperator;
 use super::scalar::render::{clause_scalar_operation, render_clause_operation_helpers};
 use super::scalar::{
-    BooleanOperator, EqualityOperandKind, ExactScalarOperation, OperationProvenance,
-    OrderingOperandKind,
+    BooleanOperator, DecimalOperator, EqualityOperandKind, ExactScalarOperation,
+    OperationProvenance, OrderingOperandKind,
 };
 
 /// A state field or bounded operation value supplied to one generated clause oracle.
@@ -37,10 +37,29 @@ pub struct ClauseOracleInput {
     pub state_field: Option<ClauseOracleStateField>,
     /// Whether this parameter is a Boolean rather than an integer.
     pub boolean: bool,
+    /// Complete Decimal carrier type when this checked input is Decimal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimal_type: Option<ClauseOracleDecimalType>,
     /// Inclusive lower bound from the admitted model member or parameter type.
     pub lower: i128,
     /// Inclusive upper bound from the admitted model member or parameter type.
     pub upper: i128,
+}
+
+/// Serializable checked Decimal bounds and interpretation retained by a clause input.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClauseOracleDecimalType {
+    /// Inclusive coefficient lower bound.
+    pub coefficient_min: i128,
+    /// Inclusive coefficient upper bound.
+    pub coefficient_max: i128,
+    /// Inclusive minimum carried scale.
+    pub min_scale: u32,
+    /// Inclusive maximum carried scale and arithmetic target scale.
+    pub max_scale: u32,
+    /// Exact rounding spelling from the checked type.
+    pub rounding: String,
 }
 
 /// Source identity of a model state field read by a clause oracle.
@@ -249,6 +268,7 @@ pub fn clause_operation_features(
             StepTerm::Integer(value) => value.parse::<i128>().ok().map(|value| (value, value)),
             StepTerm::Input(input) if input.boolean => None,
             StepTerm::Input(input) => Some((input.lower, input.upper)),
+            StepTerm::DecimalInput { .. } => None,
             StepTerm::OptionValue { payload, .. } if payload.boolean => None,
             StepTerm::OptionValue { payload, .. } => Some((payload.lower, payload.upper)),
             StepTerm::Binder { source, .. } => ranges.get(*source).copied().flatten(),
@@ -444,6 +464,7 @@ fn plan_clause(
     })
 }
 
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
 fn plan_condition(
     node_id: &CheckedNodeId,
     condition: ClauseCondition,
@@ -498,6 +519,7 @@ fn plan_condition(
             _ => None,
         })
         .collect();
+    let decimal_types = decimal_input_types(&condition.term);
     let inputs = condition
         .inputs
         .iter()
@@ -512,6 +534,10 @@ fn plan_condition(
                     }
                 }),
                 boolean: input.boolean,
+                decimal_type: decimal_types
+                    .get(input)
+                    .map(clause_decimal_type)
+                    .transpose()?,
                 lower: input.lower,
                 upper: input.upper,
             })
@@ -530,6 +556,100 @@ fn plan_condition(
         plan,
         root,
     })
+}
+
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+fn decimal_input_types(term: &ClauseTerm) -> BTreeMap<ClauseInput, filament_exact::DecimalType> {
+    fn visit(term: &ClauseTerm, result: &mut BTreeMap<ClauseInput, filament_exact::DecimalType>) {
+        match term {
+            ClauseTerm::DecimalInput { input, value_type } => {
+                result.insert(input.clone(), value_type.clone());
+            }
+            ClauseTerm::Operation { arguments, .. }
+            | ClauseTerm::DecimalOperation { arguments, .. } => {
+                for argument in arguments {
+                    visit(argument, result);
+                }
+            }
+            ClauseTerm::IntegerDivision {
+                dividend, divisor, ..
+            } => {
+                visit(dividend, result);
+                visit(divisor, result);
+            }
+            ClauseTerm::FunctionCall { arguments, .. } => {
+                for argument in arguments {
+                    visit(argument, result);
+                }
+            }
+            ClauseTerm::Let { value, body, .. } => {
+                visit(value, result);
+                visit(body, result);
+            }
+            ClauseTerm::If {
+                condition,
+                then,
+                other,
+            } => {
+                visit(condition, result);
+                visit(then, result);
+                visit(other, result);
+            }
+            ClauseTerm::Case { arms, .. } => {
+                for arm in arms {
+                    visit(arm, result);
+                }
+            }
+            ClauseTerm::Boolean(_)
+            | ClauseTerm::Integer(_)
+            | ClauseTerm::Input(_)
+            | ClauseTerm::Enum { .. }
+            | ClauseTerm::OptionValue { .. }
+            | ClauseTerm::Binder { .. } => {}
+        }
+    }
+
+    let mut result = BTreeMap::new();
+    visit(term, &mut result);
+    result
+}
+
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+fn clause_decimal_type(
+    value_type: &filament_exact::DecimalType,
+) -> Result<ClauseOracleDecimalType, V2ClauseRefusal> {
+    Ok(ClauseOracleDecimalType {
+        coefficient_min: value_type
+            .lower()
+            .to_string()
+            .parse()
+            .map_err(|_| V2ClauseRefusal::Render)?,
+        coefficient_max: value_type
+            .upper()
+            .to_string()
+            .parse()
+            .map_err(|_| V2ClauseRefusal::Render)?,
+        min_scale: value_type.min_scale(),
+        max_scale: value_type.max_scale(),
+        rounding: value_type.rounding().as_str().to_owned(),
+    })
+}
+
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+fn decimal_clause_operator(identity: &str) -> Option<DecimalOperator> {
+    Some(match identity {
+        "filament.op.decimal.add" => DecimalOperator::Add,
+        "filament.op.decimal.sub" => DecimalOperator::Subtract,
+        "filament.op.decimal.mul" => DecimalOperator::Multiply,
+        "filament.op.decimal.div" => DecimalOperator::Divide,
+        "filament.op.decimal.negate" => DecimalOperator::Negate,
+        "filament.op.numeric.convert_rounding" => DecimalOperator::Round,
+        _ => return None,
+    })
+}
+
+fn is_decimal_value(kind: ValueKind) -> bool {
+    matches!(kind, ValueKind::Decimal | ValueKind::DecimalResult)
 }
 
 /// Generate a checked V2 clause's Boolean condition oracle.
@@ -604,6 +724,20 @@ pub fn generate_native_value_clause_oracle(
     )
 }
 
+/// Lower and render a value clause through Exact's general scalar evaluators.
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+pub fn generate_exact_value_clause_oracle(
+    node_id: &CheckedNodeId,
+    condition: ClauseCondition,
+) -> Result<(V2ClauseOracle, bool), V2ClauseRefusal> {
+    render_condition(
+        node_id,
+        plan_condition(node_id, condition)?,
+        IntegerRenderPolicy::General,
+        true,
+    )
+}
+
 fn render_condition(
     node_id: &CheckedNodeId,
     prepared: PreparedClause,
@@ -673,6 +807,8 @@ fn render_condition(
             let name = &input.name;
             if input.boolean {
                 format!("{name}: bool, ")
+            } else if input.decimal_type.is_some() {
+                format!("{name}: &rt::Decimal, ")
             } else {
                 format!("{name}: &{integer_type}, ")
             }
@@ -841,6 +977,8 @@ fn coverage_region(
 enum ValueKind {
     Boolean,
     Integer,
+    Decimal,
+    DecimalResult,
 }
 
 enum StepTerm {
@@ -851,6 +989,9 @@ enum StepTerm {
     Boolean(bool),
     Integer(String),
     Input(ClauseInput),
+    DecimalInput {
+        input: ClauseInput,
+    },
     Operation {
         identity: String,
         operation: ExactScalarOperation,
@@ -958,9 +1099,15 @@ fn lower_in(
             .ok_or(V2ClauseRefusal::Render)
     };
     let step = match term {
-        ClauseTerm::Enum { .. }
-        | ClauseTerm::DecimalInput { .. }
-        | ClauseTerm::DecimalOperation { .. } => return Err(V2ClauseRefusal::UnsupportedCondition),
+        ClauseTerm::Enum { .. } => return Err(V2ClauseRefusal::UnsupportedCondition),
+        ClauseTerm::DecimalInput { input, .. } if names.contains_key(input) => Step {
+            kind: ValueKind::Decimal,
+            term: StepTerm::DecimalInput {
+                input: input.clone(),
+            },
+            scope: scope.to_vec(),
+        },
+        ClauseTerm::DecimalInput { .. } => return Err(V2ClauseRefusal::UnsupportedCondition),
         ClauseTerm::Boolean(value) => Step {
             kind: ValueKind::Boolean,
             term: StepTerm::Boolean(*value),
@@ -1212,6 +1359,14 @@ fn lower_in(
                     operands: OrderingOperandKind::Integer,
                     ..
                 } => (ValueKind::Boolean, vec![ValueKind::Integer; 2]),
+                ExactScalarOperation::Equality {
+                    operands: EqualityOperandKind::Decimal,
+                    ..
+                } => (ValueKind::Boolean, vec![ValueKind::Decimal; 2]),
+                ExactScalarOperation::Ordering {
+                    operands: OrderingOperandKind::Decimal,
+                    ..
+                } => (ValueKind::Boolean, vec![ValueKind::Decimal; 2]),
                 ExactScalarOperation::IntegerArithmetic {
                     operator: crate::oracle::operator_catalog::IntegerOperator::Negate,
                     ..
@@ -1222,7 +1377,15 @@ fn lower_in(
                 }
                 _ => return Err(V2ClauseRefusal::UnsupportedCondition),
             };
-            if actual != expected {
+            if actual.len() != expected.len()
+                || actual.iter().zip(&expected).any(|(actual, expected)| {
+                    if *expected == ValueKind::Decimal {
+                        !is_decimal_value(*actual)
+                    } else {
+                        actual != expected
+                    }
+                })
+            {
                 return Err(V2ClauseRefusal::UnsupportedCondition);
             }
             Step {
@@ -1230,6 +1393,44 @@ fn lower_in(
                 term: StepTerm::Operation {
                     identity: identity.clone(),
                     operation,
+                    arguments: children,
+                },
+                scope: scope.to_vec(),
+            }
+        }
+        ClauseTerm::DecimalOperation {
+            identity,
+            arguments,
+            target,
+        } => {
+            let operator =
+                decimal_clause_operator(identity).ok_or(V2ClauseRefusal::UnsupportedCondition)?;
+            let children = arguments
+                .iter()
+                .map(|child| lower_in(child, names, plan, scope))
+                .collect::<Result<Vec<_>, _>>()?;
+            let expected = match operator {
+                DecimalOperator::Negate | DecimalOperator::Round => vec![ValueKind::Decimal],
+                DecimalOperator::Add
+                | DecimalOperator::Subtract
+                | DecimalOperator::Multiply
+                | DecimalOperator::Divide => vec![ValueKind::Decimal; 2],
+            };
+            if children.len() != expected.len()
+                || children
+                    .iter()
+                    .any(|child| kind_of(plan, *child).map_or(true, |kind| !is_decimal_value(kind)))
+            {
+                return Err(V2ClauseRefusal::UnsupportedCondition);
+            }
+            Step {
+                kind: ValueKind::DecimalResult,
+                term: StepTerm::Operation {
+                    identity: identity.clone(),
+                    operation: ExactScalarOperation::DecimalArithmetic {
+                        operator,
+                        target: target.clone(),
+                    },
                     arguments: children,
                 },
                 scope: scope.to_vec(),
@@ -1247,6 +1448,12 @@ fn substitute_function_parameters(
 ) -> ClauseTerm {
     match term {
         ClauseTerm::Input(input)
+            if input.side == ClauseInputSide::Parameter
+                && substitutions.contains_key(input.name.as_str()) =>
+        {
+            (*substitutions[input.name.as_str()]).clone()
+        }
+        ClauseTerm::DecimalInput { input, .. }
             if input.side == ClauseInputSide::Parameter
                 && substitutions.contains_key(input.name.as_str()) =>
         {
@@ -1421,7 +1628,12 @@ fn child_call(
         .scope
         .iter()
         .map(|bound| {
-            if Some(bound.binder) == local && bound.kind == ValueKind::Integer {
+            if Some(bound.binder) == local
+                && matches!(
+                    bound.kind,
+                    ValueKind::Integer | ValueKind::Decimal | ValueKind::DecimalResult
+                )
+            {
                 format!("&bound_{}, ", bound.binder)
             } else {
                 format!("bound_{}, ", bound.binder)
@@ -1429,6 +1641,32 @@ fn child_call(
         })
         .collect::<String>();
     Ok(format!("value_{child}({arguments}{binders}meter)"))
+}
+
+fn decimal_child(
+    plan: &[Step],
+    child: usize,
+    arguments: &str,
+    local_name: &str,
+) -> Result<(String, String), V2ClauseRefusal> {
+    let call = child_call(plan, child, arguments, None)?;
+    match plan
+        .get(child)
+        .map(|step| step.kind)
+        .ok_or(V2ClauseRefusal::Render)?
+    {
+        ValueKind::Decimal => Ok((
+            format!("let {local_name} = {call}?;"),
+            format!("&{local_name}"),
+        )),
+        ValueKind::DecimalResult => Ok((
+            format!(
+                "let {local_name}_result = {call}?;\n    let {local_name} = {local_name}_result.value().clone();"
+            ),
+            format!("&{local_name}"),
+        )),
+        _ => Err(V2ClauseRefusal::UnsupportedCondition),
+    }
 }
 
 #[implements("FR-015-AC-182")]
@@ -1446,6 +1684,8 @@ fn render_step(
         ValueKind::Boolean => "bool",
         ValueKind::Integer if policy.is_native() => "nx::NativeInteger",
         ValueKind::Integer => "rt::Integer",
+        ValueKind::Decimal => "rt::Decimal",
+        ValueKind::DecimalResult => "rt::DecimalResult",
     };
     let integer_type = if policy.is_native() {
         "nx::NativeInteger"
@@ -1457,7 +1697,14 @@ fn render_step(
         .iter()
         .map(|bound| match bound.kind {
             ValueKind::Boolean => format!("bound_{}: bool, ", bound.binder),
+            ValueKind::Integer if policy.is_native() => {
+                format!("bound_{}: &{integer_type}, ", bound.binder)
+            }
             ValueKind::Integer => format!("bound_{}: &{integer_type}, ", bound.binder),
+            ValueKind::Decimal => format!("bound_{}: &rt::Decimal, ", bound.binder),
+            ValueKind::DecimalResult => {
+                format!("bound_{}: &rt::DecimalResult, ", bound.binder)
+            }
         })
         .collect::<String>();
     source.push_str(&format!("\nfn value_{index}({parameters}{binder_parameters}meter: &mut rt::Meter) -> Result<{result}, ClauseStop> {{\n"));
@@ -1519,6 +1766,10 @@ fn render_step(
             }
             source.push_str("    Ok(value)\n");
         }
+        StepTerm::DecimalInput { input, .. } => source.push_str(&format!(
+            "    Ok({}.clone())\n",
+            names.get(input).ok_or(V2ClauseRefusal::Render)?
+        )),
         StepTerm::OptionValue { presence, payload } => {
             let presence = names.get(presence).ok_or(V2ClauseRefusal::Render)?;
             let payload = names.get(payload).ok_or(V2ClauseRefusal::Render)?;
@@ -1606,7 +1857,10 @@ fn render_step(
                     operator: BooleanOperator::Not,
                     ..
                 } => {
-                    format!("let operand = {};\n    let outcome = scalar_{index}(operand, meter).map_err({oracle_stop})?;", arg(0)?)
+                    format!(
+                        "let operand = {};\n    let outcome = scalar_{index}(operand, meter).map_err({oracle_stop})?;",
+                        arg(0)?
+                    )
                 }
                 ExactScalarOperation::Boolean { operator, .. } => {
                     let decided = match operator {
@@ -1615,29 +1869,109 @@ fn render_step(
                         BooleanOperator::Implies => "!left",
                         BooleanOperator::Not => return Err(V2ClauseRefusal::Render),
                     };
-                    format!("let left = {};\n    let right = if {decided} {{ false }} else {{ {} }};\n    let outcome = scalar_{index}(left, |_| rt::Outcome::Completed(right), meter).map_err({oracle_stop})?;", arg(0)?, arg(1)?)
+                    format!(
+                        "let left = {};\n    let right = if {decided} {{ false }} else {{ {} }};\n    let outcome = scalar_{index}(left, |_| rt::Outcome::Completed(right), meter).map_err({oracle_stop})?;",
+                        arg(0)?,
+                        arg(1)?
+                    )
                 }
                 ExactScalarOperation::IntegerArithmetic {
                     operator: crate::oracle::operator_catalog::IntegerOperator::Negate,
                     ..
                 } => {
-                    format!("let operand = {};\n    let outcome = scalar_{index}(&operand, meter).map_err({oracle_stop})?;", arg(0)?)
+                    format!(
+                        "let operand = {};\n    let outcome = scalar_{index}(&operand, meter).map_err({oracle_stop})?;",
+                        arg(0)?
+                    )
                 }
                 ExactScalarOperation::IntegerArithmetic { .. }
                 | ExactScalarOperation::IntegerModulo { .. }
                 | ExactScalarOperation::IntegerDivision { .. }
-                | ExactScalarOperation::Ordering { .. }
+                | ExactScalarOperation::Ordering {
+                    operands: OrderingOperandKind::Integer,
+                    ..
+                }
                 | ExactScalarOperation::Equality {
                     operands: EqualityOperandKind::Integer,
                     ..
                 } => {
-                    format!("let left = {};\n    let right = {};\n    let outcome = scalar_{index}(&left, &right, meter).map_err({oracle_stop})?;", arg(0)?, arg(1)?)
+                    format!(
+                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(&left, &right, meter).map_err({oracle_stop})?;",
+                        arg(0)?,
+                        arg(1)?
+                    )
+                }
+                ExactScalarOperation::DecimalArithmetic { operator, .. } => match operator {
+                    DecimalOperator::Negate | DecimalOperator::Round => {
+                        let child = *children.first().ok_or(V2ClauseRefusal::Render)?;
+                        let (declaration, operand) = decimal_child(
+                            plan,
+                            child,
+                            arguments,
+                            &format!("decimal_operand_{index}"),
+                        )?;
+                        format!(
+                            "{declaration}\n    let outcome = scalar_{index}({operand}, meter).map_err({oracle_stop})?;"
+                        )
+                    }
+                    DecimalOperator::Add
+                    | DecimalOperator::Subtract
+                    | DecimalOperator::Multiply
+                    | DecimalOperator::Divide => {
+                        let left_child = *children.first().ok_or(V2ClauseRefusal::Render)?;
+                        let right_child = *children.get(1).ok_or(V2ClauseRefusal::Render)?;
+                        let (left_declaration, left) = decimal_child(
+                            plan,
+                            left_child,
+                            arguments,
+                            &format!("decimal_left_{index}"),
+                        )?;
+                        let (right_declaration, right) = decimal_child(
+                            plan,
+                            right_child,
+                            arguments,
+                            &format!("decimal_right_{index}"),
+                        )?;
+                        format!(
+                            "{left_declaration}\n    {right_declaration}\n    let outcome = scalar_{index}({left}, {right}, meter).map_err({oracle_stop})?;"
+                        )
+                    }
+                },
+                ExactScalarOperation::Equality {
+                    operands: EqualityOperandKind::Decimal,
+                    ..
+                }
+                | ExactScalarOperation::Ordering {
+                    operands: OrderingOperandKind::Decimal,
+                    ..
+                } => {
+                    let left_child = *children.first().ok_or(V2ClauseRefusal::Render)?;
+                    let right_child = *children.get(1).ok_or(V2ClauseRefusal::Render)?;
+                    let (left_declaration, left) = decimal_child(
+                        plan,
+                        left_child,
+                        arguments,
+                        &format!("decimal_left_{index}"),
+                    )?;
+                    let (right_declaration, right) = decimal_child(
+                        plan,
+                        right_child,
+                        arguments,
+                        &format!("decimal_right_{index}"),
+                    )?;
+                    format!(
+                        "{left_declaration}\n    {right_declaration}\n    let outcome = scalar_{index}({left}, {right}, meter).map_err({oracle_stop})?;"
+                    )
                 }
                 ExactScalarOperation::Equality {
                     operands: EqualityOperandKind::Boolean,
                     ..
                 } => {
-                    format!("let left = {};\n    let right = {};\n    let outcome = scalar_{index}(left, right, meter).map_err({oracle_stop})?;", arg(0)?, arg(1)?)
+                    format!(
+                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(left, right, meter).map_err({oracle_stop})?;",
+                        arg(0)?,
+                        arg(1)?
+                    )
                 }
                 _ => return Err(V2ClauseRefusal::Render),
             };
@@ -1704,6 +2038,76 @@ mod tests {
         );
     }
 
+    #[trace("FR-019-AC-55")]
+    #[test]
+    fn decimal_value_clause_keeps_checked_inputs_and_uses_exact_evaluator() {
+        let id: CheckedNodeId = serde_json::from_value(serde_json::json!({
+            "package": "decimal-value-clause-test", "path": ["root"], "ordinal": 0,
+        }))
+        .expect("checked test identity");
+        let input = |name: &str| ClauseInput {
+            name: name.to_owned(),
+            leaf: ClauseLeaf::Whole,
+            side: ClauseInputSide::Parameter,
+            declaring_node_id: None,
+            boolean: false,
+            lower: -99,
+            upper: 99,
+        };
+        let left_input = input("left");
+        let right_input = input("right");
+        let operand_type = filament_exact::DecimalType::new(
+            (-99_i64).into(),
+            99_i64.into(),
+            2,
+            2,
+            filament_exact::RoundingMode::NearestEven,
+        )
+        .expect("checked operand type");
+        let sum_type = filament_exact::DecimalType::new(
+            (-198_i64).into(),
+            198_i64.into(),
+            2,
+            2,
+            filament_exact::RoundingMode::NearestEven,
+        )
+        .expect("checked sum type");
+        let decimal_input = |input: ClauseInput| ClauseTerm::DecimalInput {
+            input,
+            value_type: operand_type.clone(),
+        };
+        let add = |first: ClauseInput, second: ClauseInput| ClauseTerm::DecimalOperation {
+            identity: "filament.op.decimal.add".to_owned(),
+            arguments: vec![decimal_input(first), decimal_input(second)],
+            target: sum_type.clone(),
+        };
+        let condition = ClauseCondition {
+            term: ClauseTerm::Operation {
+                identity: "filament.op.decimal.eq".to_owned(),
+                arguments: vec![
+                    add(left_input.clone(), right_input.clone()),
+                    add(right_input.clone(), left_input.clone()),
+                ],
+                result_bound: None,
+            },
+            inputs: vec![left_input, right_input],
+            condition_node_id: None,
+        };
+
+        let (oracle, metered) = generate_exact_value_clause_oracle(&id, condition)
+            .expect("bounded Decimal equality and addition lower through Exact");
+        assert!(metered);
+        assert_eq!(oracle.descriptor.inputs.len(), 2);
+        assert!(oracle.descriptor.inputs.iter().all(|input| {
+            input.decimal_type.as_ref().is_some_and(|ty| {
+                ty.min_scale == 2 && ty.max_scale == 2 && ty.rounding == "nearest-even"
+            })
+        }));
+        assert!(oracle.source.contains("rt::evaluate_decimal"));
+        assert!(oracle.source.contains("left: &rt::Decimal"));
+        syn::parse_file(&oracle.source).expect("Exact Decimal oracle source parses");
+    }
+
     #[trace("FR-014-AC-54", "TC-024")]
     #[test]
     fn a_literal_narrow_is_elided_only_when_its_value_is_inside_the_target() {
@@ -1739,12 +2143,14 @@ mod tests {
             .unwrap_or_else(|_| panic!("{value} is inside [{low}, {high}]"));
             assert!(matches!(&edge[0].term, StepTerm::Integer(kept) if kept == value));
         }
-        assert!(lower(
-            &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
-            &BTreeMap::new(),
-            &mut Vec::new()
-        )
-        .is_err());
+        assert!(
+            lower(
+                &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
+                &BTreeMap::new(),
+                &mut Vec::new()
+            )
+            .is_err()
+        );
 
         for refused in [
             narrow("-1", Some((0, 1000))),

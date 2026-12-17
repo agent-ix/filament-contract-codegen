@@ -313,10 +313,13 @@ impl SourceBuilder {
                 let (ty, value_type, value) = match operands {
                     EqualityOperandKind::Boolean => ("bool", "Boolean", "Boolean"),
                     EqualityOperandKind::Integer => ("&rt::Integer", "Integer", "Integer"),
+                    EqualityOperandKind::Decimal => ("&rt::Decimal", "Decimal", "Decimal"),
                 };
                 let (left, right) = match operands {
                     EqualityOperandKind::Boolean => ("left".to_owned(), "right".to_owned()),
-                    EqualityOperandKind::Integer => ("left.clone()".to_owned(), "right.clone()".to_owned()),
+                    EqualityOperandKind::Integer | EqualityOperandKind::Decimal => {
+                        ("left.clone()".to_owned(), "right.clone()".to_owned())
+                    }
                 };
                 Body {
                     parameters: binary(ty),

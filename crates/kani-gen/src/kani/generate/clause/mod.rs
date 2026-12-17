@@ -2205,6 +2205,7 @@ fn unsupported_clause_operator(term: &ClauseTerm) -> Option<&str> {
     }
 }
 
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
 fn supported_clause_operator(identity: &str) -> bool {
     matches!(
         identity,
@@ -2226,6 +2227,18 @@ fn supported_clause_operator(identity: &str) -> bool {
             | "filament.op.integer.negate"
             | "filament.op.numeric.convert"
             | "filament.op.numeric.narrow"
+            | "filament.op.decimal.eq"
+            | "filament.op.decimal.ne"
+            | "filament.op.decimal.lt"
+            | "filament.op.decimal.le"
+            | "filament.op.decimal.gt"
+            | "filament.op.decimal.ge"
+            | "filament.op.decimal.add"
+            | "filament.op.decimal.sub"
+            | "filament.op.decimal.mul"
+            | "filament.op.decimal.div"
+            | "filament.op.decimal.negate"
+            | "filament.op.numeric.convert_rounding"
             | "filament.op.option.present"
             | "filament.op.option.value"
     )

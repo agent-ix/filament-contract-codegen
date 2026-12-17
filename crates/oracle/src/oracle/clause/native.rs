@@ -92,6 +92,7 @@ pub(super) fn helpers(
                 NativeIntegerInterval::new(input.lower, input.upper)
                     .map_err(|_| V2ClauseRefusal::Render)?,
             ),
+            StepTerm::DecimalInput { .. } => return Err(V2ClauseRefusal::UnsupportedCondition),
             StepTerm::OptionValue { payload, .. } if payload.boolean => None,
             StepTerm::OptionValue { payload, .. } => Some(
                 NativeIntegerInterval::new(payload.lower, payload.upper)

@@ -60,7 +60,7 @@ pub enum ClauseTerm {
     /// distinct from `Input`, whose values are mathematical integers.
     DecimalInput {
         input: ClauseInput,
-        member_type: CheckedMemberType,
+        value_type: DecimalType,
     },
     /// A member of an exact selected enum, as an input or a declared constant.
     Enum {
@@ -412,6 +412,7 @@ pub fn decimal_member_type(
 }
 
 /// The complete checked type of a `decimal_range` node.
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
 pub fn decimal_type(package: &CheckedPackageV2, id: &CheckedNodeId) -> Option<DecimalType> {
     let CheckedTerm::Aggregate { members, .. } = package.term(id)? else {
         return None;
@@ -1010,6 +1011,7 @@ impl Reader<'_, '_> {
         self.nodes.node(id)
     }
 
+    #[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
     fn term(&mut self, value: &CheckedTerm, side: ClauseInputSide) -> Option<ClauseTerm> {
         self.visits = self.visits.checked_add(1)?;
         if self.visits > MAX_CONDITION_TERMS {
@@ -1036,21 +1038,16 @@ impl Reader<'_, '_> {
                     let enumeration = self.enums.get(&node.semantic_type).map(|enumeration| {
                         (node.semantic_type.clone(), enumeration.variants().count())
                     });
-                    let decimal = decimal_member_type(self.package, &node.semantic_type);
+                    let decimal = decimal_type(self.package, &node.semantic_type);
                     let bound = if let Some((_, count)) = &enumeration {
                         (0, i128::try_from(*count).ok()?.checked_sub(1)?)
                     } else if boolean {
                         (0, 1)
                     } else if let Some(decimal) = &decimal {
-                        let CheckedMemberType::DecimalRange {
-                            coefficient_min,
-                            coefficient_max,
-                            ..
-                        } = decimal
-                        else {
-                            return None;
-                        };
-                        (*coefficient_min, *coefficient_max)
+                        (
+                            decimal.lower().to_string().parse().ok()?,
+                            decimal.upper().to_string().parse().ok()?,
+                        )
                     } else {
                         self.bound(&node.semantic_type)?
                     };
@@ -1081,8 +1078,8 @@ impl Reader<'_, '_> {
                             declaration,
                             rank: ClauseEnumRank::Input(input),
                         }
-                    } else if let Some(member_type) = decimal {
-                        ClauseTerm::DecimalInput { input, member_type }
+                    } else if let Some(value_type) = decimal {
+                        ClauseTerm::DecimalInput { input, value_type }
                     } else {
                         ClauseTerm::Input(input)
                     });
@@ -1574,6 +1571,7 @@ impl Reader<'_, '_> {
         })
     }
 
+    #[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
     fn field(
         &mut self,
         project: &CheckedTerm,
@@ -1607,20 +1605,12 @@ impl Reader<'_, '_> {
         }
         let fields = self.package.model_object_fields(declaration).ok()?;
         let field = fields.field(name)?;
-        let (boolean, lower, upper, enumeration, decimal) = match field.member_type()? {
-            CheckedMemberType::Boolean => (true, 0, 1, None, None),
-            CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper, None, None),
-            CheckedMemberType::DecimalRange {
-                coefficient_min,
-                coefficient_max,
-                ..
-            } => (
-                false,
-                *coefficient_min,
-                *coefficient_max,
-                None,
-                field.member_type().cloned(),
-            ),
+        let (boolean, lower, upper, enumeration) = match field.member_type()? {
+            CheckedMemberType::Boolean => (true, 0, 1, None),
+            CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper, None),
+            // The model-field view omits Decimal rounding. Do not collapse it to an integer
+            // input: a Decimal field needs its full checked type before exact clause lowering.
+            CheckedMemberType::DecimalRange { .. } => return None,
             CheckedMemberType::Variant(declaration) => (
                 false,
                 0,
@@ -1628,7 +1618,6 @@ impl Reader<'_, '_> {
                     .ok()?
                     .checked_sub(1)?,
                 Some(declaration.clone()),
-                None,
             ),
             _ => return None,
         };
@@ -1642,13 +1631,12 @@ impl Reader<'_, '_> {
             upper,
         };
         self.inputs.insert(input.clone());
-        Some(match (enumeration, decimal) {
-            (_, Some(member_type)) => ClauseTerm::DecimalInput { input, member_type },
-            (Some(declaration), _) => ClauseTerm::Enum {
+        Some(match enumeration {
+            Some(declaration) => ClauseTerm::Enum {
                 declaration,
                 rank: ClauseEnumRank::Input(input),
             },
-            (None, None) => ClauseTerm::Input(input),
+            None => ClauseTerm::Input(input),
         })
     }
 

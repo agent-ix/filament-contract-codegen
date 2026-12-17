@@ -216,6 +216,12 @@ pub(super) fn family_of_identity(identity: &str) -> Option<Family> {
         "filament.op.boolean.ne" => {
             Family::Equality(EqualityOperator::NotEqual, EqualityOperandKind::Boolean)
         }
+        "filament.op.decimal.eq" => {
+            Family::Equality(EqualityOperator::Equal, EqualityOperandKind::Decimal)
+        }
+        "filament.op.decimal.ne" => {
+            Family::Equality(EqualityOperator::NotEqual, EqualityOperandKind::Decimal)
+        }
         "filament.op.rational.add" => Family::RationalArithmetic(RationalOperator::Add),
         "filament.op.rational.sub" => Family::RationalArithmetic(RationalOperator::Subtract),
         "filament.op.rational.mul" => Family::RationalArithmetic(RationalOperator::Multiply),

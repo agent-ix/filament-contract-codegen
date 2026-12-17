@@ -38,11 +38,11 @@ use std::collections::BTreeSet;
 use fsl_replay_base::witness::WitnessValue;
 use ix_trace_rs::implements;
 
-use crate::core::typed_value::{TypedValueIdentity, TypedValueKindIdentity};
+use crate::core::typed_value::{TypedValueIdentity, TypedValueKindIdentity, TypedValueSlot};
 use crate::kani::{
     abi::{KaniBindingRole, KaniPrimitiveType},
     identity::{
-        KaniV2ClauseObligationHarness, ObligationBinding, COLLECTION_PRECONDITION_TOTALITY_MESSAGE,
+        COLLECTION_PRECONDITION_TOTALITY_MESSAGE, KaniV2ClauseObligationHarness, ObligationBinding,
     },
     output::playback::{Playback, PlaybackRefusal, WitnessDecodeLimits},
     terminal::ReplaySettlement,
@@ -57,6 +57,22 @@ pub struct DecodeFailure {
     pub source_id: String,
     /// Refusal context, including the limit when a bound was exceeded.
     pub context: String,
+}
+
+#[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19")]
+fn decimal_witness(
+    coefficient: i128,
+    minimum: i64,
+    maximum: i64,
+    scale: u32,
+) -> Option<WitnessValue> {
+    if !(i128::from(minimum)..=i128::from(maximum)).contains(&coefficient) {
+        return None;
+    }
+    Some(WitnessValue::Decimal {
+        coefficient: filament_exact::Integer::from(coefficient),
+        scale: filament_exact::Integer::from(u64::from(scale)),
+    })
 }
 
 impl DecodeFailure {
@@ -285,30 +301,103 @@ fn decode_clause_falsification(
             dependencies: Vec::new(),
         })
         .collect::<Vec<_>>();
-    let decoded = decode_falsification(
+    let mut decoded = decode_falsification(
         identity.harness_symbol.as_str(),
         identity.module_symbol.as_str(),
         &bindings,
         playback,
         limits,
     )?;
-    for ((name, value), (_, minimum, maximum)) in decoded.iter().zip(&drawn) {
+    for (position, ((name, value), (_, minimum, maximum))) in
+        decoded.iter_mut().zip(&drawn).enumerate()
+    {
         if matches!(value, WitnessValue::Boolean(_)) && identity.boolean_draws.contains(name) {
             continue;
         }
-        let WitnessValue::Integer(value) = value else {
+        let WitnessValue::Integer(coefficient) = value else {
             return Err(DecodeFailure::new(
                 "cg_witness_type_mismatch",
                 name,
                 identity.module_symbol.as_str(),
             ));
         };
-        if !(i128::from(*minimum)..=i128::from(*maximum)).contains(value) {
+        if !(i128::from(*minimum)..=i128::from(*maximum)).contains(coefficient) {
             return Err(DecodeFailure::new(
                 "cg_witness_out_of_domain",
                 name,
                 identity.module_symbol.as_str(),
             ));
+        }
+        let Some(value_clause) = identity.value_clause.as_ref() else {
+            continue;
+        };
+        let Some(parameter) = value_clause.parameters.get(position) else {
+            return Err(DecodeFailure::new(
+                "cg_witness_typed_value_mismatch",
+                name,
+                identity.module_symbol.as_str(),
+            ));
+        };
+        let mut typed_at_position = identity.typed_values.iter().filter_map(|typed| {
+            let TypedValueSlot::Parameter {
+                position: typed_position,
+                ..
+            } = &typed.selection.slot
+            else {
+                return None;
+            };
+            (*typed_position as usize == position).then_some(typed)
+        });
+        let typed = typed_at_position.next();
+        if typed_at_position.next().is_some() {
+            return Err(DecodeFailure::new(
+                "cg_witness_typed_value_mismatch",
+                name,
+                identity.module_symbol.as_str(),
+            ));
+        }
+        let typed = typed
+            .map(|typed| {
+                let TypedValueSlot::Parameter {
+                    operation,
+                    position: typed_position,
+                    name: typed_name,
+                } = &typed.selection.slot
+                else {
+                    return Err(DecodeFailure::new(
+                        "cg_witness_typed_value_mismatch",
+                        name,
+                        identity.module_symbol.as_str(),
+                    ));
+                };
+                if operation != &value_clause.declaration
+                    || *typed_position as usize != position
+                    || typed_name != &parameter.identifier
+                {
+                    return Err(DecodeFailure::new(
+                        "cg_witness_typed_value_mismatch",
+                        name,
+                        identity.module_symbol.as_str(),
+                    ));
+                }
+                Ok(&typed.kind)
+            })
+            .transpose()?;
+        if let Some(TypedValueKindIdentity::Decimal {
+            minimum: decimal_minimum,
+            maximum: decimal_maximum,
+            scale,
+            ..
+        }) = typed
+        {
+            *value = decimal_witness(*coefficient, *decimal_minimum, *decimal_maximum, *scale)
+                .ok_or_else(|| {
+                    DecodeFailure::new(
+                        "cg_witness_out_of_domain",
+                        name,
+                        identity.module_symbol.as_str(),
+                    )
+                })?;
         }
     }
     clause_arguments::group(identity, decoded, package)
@@ -452,7 +541,7 @@ pub fn read_entry(
             (WitnessValue::Boolean(value), comment.boolean == Some(value))
         }
         (KaniPrimitiveType::Boolean, _) => {
-            return Err(failure("kani_witness_boolean_byte_invalid"))
+            return Err(failure("kani_witness_boolean_byte_invalid"));
         }
         (KaniPrimitiveType::I64, _) => {
             let mut buffer = [0u8; 8];
@@ -616,6 +705,19 @@ mod tests {
                 ("balance_pre", KaniPrimitiveType::I64),
             ]
         );
+    }
+
+    /// A Decimal clause's physical coefficient draw replays as the source Decimal value.
+    #[trace("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19")]
+    #[test]
+    fn decimal_clause_draw_replays_its_scale() {
+        let value = decimal_witness(203, -999, 999, 2).expect("coefficient is within bounds");
+        assert!(matches!(
+            &value,
+            WitnessValue::Decimal { coefficient, scale }
+                if coefficient.to_string() == "203" && scale.to_string() == "2"
+        ));
+        assert!(decimal_witness(1000, -999, 999, 2).is_none());
     }
 
     /// A binding name used twice refuses the schema rather than typing two playback positions as
