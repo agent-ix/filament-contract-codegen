@@ -876,10 +876,15 @@ fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_abs
 #[test]
 fn kani_concrete_playback_test() {{
     let concrete_vals: Vec<Vec<u8>> = vec![
+        // 0
         vec![0, 0, 0, 0, 0, 0, 0, 0],
+        // 0
         vec![0, 0, 0, 0, 0, 0, 0, 0],
+        // {present}
         vec![{present}],
+        // {integer}
         vec![{integer_bytes}],
+        // {boolean}
         vec![{boolean}],
     ];
     kani::concrete_playback_run(concrete_vals, test);

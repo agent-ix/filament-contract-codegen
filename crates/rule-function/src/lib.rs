@@ -11,6 +11,7 @@ use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use fsl_package::BoundItem;
 use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
 use ix_trace_rs::implements;
+use quote::ToTokens;
 use syn::{spanned::Spanned, Field, Fields, ImplItem, Item, ItemImpl, ItemStruct, Type};
 
 use source::{can_shadow_type, linked_attributes, require_public, LibrarySource};
@@ -717,7 +718,7 @@ fn method_abi(
     ))
 }
 
-#[implements("FR-054-AC-8")]
+#[implements("FR-054-AC-8", "FR-054-AC-24")]
 fn parameter_abi(
     ty: &Type,
     verus_profile: bool,
@@ -731,6 +732,17 @@ fn parameter_abi(
         return None;
     }
     let payload = option_payload_type(plain_type_path(ty)?, items)?;
+    if let Type::Tuple(tuple) = payload {
+        if tuple.elems.is_empty()
+            || tuple.elems.iter().any(|element| {
+                abi_type(element, false, items)
+                    .is_none_or(|(spelling, width)| spelling != "bool" && width.is_none())
+            })
+        {
+            return None;
+        }
+        return Some((format!("Option<{}>", payload.to_token_stream()), None, None));
+    }
     let (spelling, _, aggregate) = method_abi(payload, false, items, modules)?;
     let aggregate = aggregate.filter(|shape| shape.passing == AggregatePassing::Value)?;
     Some((format!("Option<{spelling}>"), None, Some(aggregate)))

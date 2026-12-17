@@ -9,9 +9,10 @@ use super::checked_term::{application, reference};
 use filament_contract_model::{
     ApplicationOperator, BoundedDomainForm, CheckedMemberType, CheckedMemberTypeView,
     CheckedModelFieldReadError, CheckedModelTupleReadError, CheckedNodeComparisonError,
-    CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm,
-    CheckedTraversalBudget, CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm,
-    LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
+    CheckedNodeId, CheckedNodeKind, CheckedOperationMember, CheckedPackageV2,
+    CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget, CheckedTraversalCharge,
+    CheckedTraversalFootprint, CompositeTypeForm, LiteralKind, ModelForm, NativeJoinLocus,
+    NativeJoinLocusSource, ScalarTypeForm,
 };
 use ix_trace_rs::implements;
 
@@ -802,6 +803,9 @@ impl Reader<'_, '_> {
                         }
                         self.field(value, &args[0], side)
                     }
+                    "filament.op.tuple.project" if args.len() == 1 => {
+                        self.option_tuple_leaf_read(value, &args[0], side)?
+                    }
                     OPTION_PRESENT if args.len() == 1 => {
                         let option = self.option_operand(&args[0], side)?;
                         Some(ClauseTerm::Input(option.presence))
@@ -1040,6 +1044,62 @@ impl Reader<'_, '_> {
             .payload
             .iter()
             .find(|leaf| matches!(&leaf.leaf, ClauseLeaf::Payload(path) if path == name));
+        Some(payload.map(|payload| ClauseTerm::OptionValue {
+            presence: option.presence.clone(),
+            payload: payload.clone(),
+        }))
+    }
+
+    /// `filament.op.tuple.project` of `filament.op.option.value` of an option parameter: the
+    /// payload leaf at the admitted tuple position. Other tuple projections remain unsupported.
+    #[implements("FR-054-AC-24")]
+    fn option_tuple_leaf_read(
+        &mut self,
+        project: &CheckedTerm,
+        deref: &CheckedTerm,
+        side: ClauseInputSide,
+    ) -> Option<Option<ClauseTerm>> {
+        let read = self.term_body(deref)?;
+        let CheckedTerm::Application {
+            operation,
+            arguments,
+            ..
+        } = &read
+        else {
+            return None;
+        };
+        if operation.identity()? != OPTION_VALUE {
+            return None;
+        }
+        let CheckedTerm::Application {
+            operation: projection,
+            ..
+        } = project
+        else {
+            return Some(None);
+        };
+        let Some(CheckedOperationMember::Position {
+            declaration,
+            position,
+        }) = projection.read().ok()?.member
+        else {
+            return Some(None);
+        };
+        let [argument] = arguments.as_slice() else {
+            return Some(None);
+        };
+        let option_id = reference(argument)?;
+        let option_type = &self.node(option_id)?.semantic_type;
+        if option_payload(self.nodes, option_type)? != declaration {
+            return Some(None);
+        }
+        let Some(option) = self.option_operand(argument, side) else {
+            return Some(None);
+        };
+        let path = position.to_string();
+        let payload = option.payload.iter().find(
+            |leaf| matches!(&leaf.leaf, ClauseLeaf::Payload(leaf_path) if leaf_path == &path),
+        );
         Some(payload.map(|payload| ClauseTerm::OptionValue {
             presence: option.presence.clone(),
             payload: payload.clone(),

@@ -17,8 +17,9 @@ mod native_twin;
 
 use filament_contract_model::{
     ApplicationOperator, CheckedMemberType, CheckedModelOperations, CheckedNodeId, CheckedNodeKind,
-    CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2, CheckedTerm,
-    CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm, LiteralKind,
+    CheckedOperationMember, CheckedOperationParameter, CheckedOperationReadError,
+    CheckedPackageV2, CheckedTerm, CheckedTraversalBudgetError, CompositeTypeForm,
+    ContractSourceV1, FunctionForm, LiteralKind,
     ScalarTypeForm,
 };
 use quote::ToTokens;
@@ -1621,6 +1622,50 @@ fn unsupported_checked_clause_operator(
     unsupported_condition_operator(view, condition, None, &parameters, false)
 }
 
+/// True only for an admitted tuple-position projection whose operand is the value of an
+/// Option parameter with this same tuple declaration as its payload. Other tuple projections
+/// remain on the generic unsupported-operator path.
+#[implements("FR-054-AC-24")]
+fn option_tuple_projection(
+    view: &ClauseGraphView<'_>,
+    operation: &filament_contract_model::CheckedApplicationOperation,
+    arguments: &[CheckedTerm],
+) -> bool {
+    let Some(CheckedOperationMember::Position { declaration, .. }) =
+        operation.read().ok().and_then(|read| read.member)
+    else {
+        return false;
+    };
+    let [tuple_value] = arguments else {
+        return false;
+    };
+    let read = match tuple_value {
+        CheckedTerm::Reference { target } => view.package().term(target),
+        other => Some(other),
+    };
+    let Some(CheckedTerm::Application {
+        operation: option_operation,
+        arguments,
+        ..
+    }) = read
+    else {
+        return false;
+    };
+    if option_operation.identity() != Some(OPTION_VALUE) {
+        return false;
+    }
+    let [option_value] = arguments.as_slice() else {
+        return false;
+    };
+    let Some(option_id) = reference(option_value) else {
+        return false;
+    };
+    let Some(option_node) = view.node(option_id) else {
+        return false;
+    };
+    option_payload(view, &option_node.semantic_type) == Some(declaration)
+}
+
 fn unsupported_condition_operator(
     view: &ClauseGraphView<'_>,
     condition: &CheckedTerm,
@@ -1663,6 +1708,12 @@ fn unsupported_condition_operator(
                             terms.push((argument, None));
                         }
                     }
+                    continue;
+                }
+                if identity == "filament.op.tuple.project"
+                    && option_tuple_projection(view, operation, arguments)
+                {
+                    terms.extend(arguments.iter().rev().map(|term| (term, None)));
                     continue;
                 }
                 if matches!(
