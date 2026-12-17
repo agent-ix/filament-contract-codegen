@@ -525,7 +525,8 @@ fn plan(
         .package()
         .term(root)
         .ok_or_else(|| not_rendered(root))?;
-    if let Some(refusal) = unsupported_condition_operator(view, term, Some(root), parameters, true)
+    if let Some(refusal) =
+        unsupported_condition_operator(view, term, Some(root), parameters, true, false)
     {
         return Err(operator_refusal(root, refusal));
     }
