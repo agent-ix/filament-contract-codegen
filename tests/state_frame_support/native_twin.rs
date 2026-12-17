@@ -1181,7 +1181,7 @@ impl Twin {
 
     /// The same clause with `amount` declared as an unbounded native integer.
     pub fn with_unbounded_amount_condition(condition: &str) -> Self {
-        let mut twin = Self::with_bounded_amount_condition(condition);
+        let mut twin = Self::with_deposit_declaration(true, false);
         let mut domain: Value = serde_json::from_slice(&twin.domain).expect("domain document");
         let account = domain["types"]
             .as_array_mut()
@@ -1189,14 +1189,22 @@ impl Twin {
             .iter_mut()
             .find(|ty| ty["identity"] == account_type())
             .expect("account type");
+        for field in account["fields"].as_array_mut().expect("fields") {
+            field["typeRef"] = json!("ix://filament/native/Integer");
+        }
         let deposit = account["operations"]
             .as_array_mut()
             .expect("operations")
             .iter_mut()
             .find(|operation| operation["name"] == "deposit")
             .expect("deposit operation");
+        deposit["params"][0]["name"] = json!("amount");
+        deposit["params"][0]["identity"] = json!(format!("{}/deposit/amount", account_type()));
         deposit["params"][0]["typeRef"] = json!("ix://filament/native/Integer");
         twin.domain = domain.to_string().into_bytes();
+        twin.unit = unit_source(&[CLAUSES[0]], 0)
+            .replace("self.balance >= pre(self.balance)", condition)
+            .into_bytes();
         twin
     }
 
