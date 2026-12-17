@@ -5108,19 +5108,7 @@ mod machine_integer_exact_agreement_tests {
         let twin = native_twin::Twin::with_bounded_amount_condition(condition)
             .with_amount_minimum(minimum)
             .with_amount_maximum(maximum);
-        let (package, clause) = if condition.contains(" div ") {
-            let point = filament_contract_model::ExecutionPoint::Post {
-                operation: filament_contract_model::ExecutionPointName::new("deposit")
-                    .expect("operation name"),
-            };
-            let (package, clauses) =
-                twin.emitted_package_with_integer_division(&[("BalanceNeverDrops", point)]);
-            let [clause] =
-                <[CheckedNodeId; 1]>::try_from(clauses).expect("one selected precondition");
-            (package, clause)
-        } else {
-            twin.emitted_package("BalanceNeverDrops")
-        };
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
         let view = ClauseGraphView::new(&package);
         let claim = V2ClauseObligationClaim {
             obligation: crate::kani::test_support::fixture_obligation(),
@@ -5197,21 +5185,14 @@ mod machine_integer_exact_agreement_tests {
         use crate::kani::identity::V2ClauseObligationRecord;
         use std::num::NonZeroU64;
 
-        // The FSL public checker proves the literal divisor nonzero while preserving the checked
-        // division node. Its rejection of the variable-zero case is recorded separately; this
-        // control exercises the general-oracle undefined assertion and checked-locus bridge.
+        // The unpointed call-site package retains the checked division node without compiling
+        // the fixture's unlocated generated operation range; this control exercises the
+        // general-oracle undefined assertion and checked-locus bridge.
         let condition = "amount div 2 >= 1";
         let twin = native_twin::Twin::with_bounded_amount_condition(condition)
             .with_amount_minimum(0)
             .with_amount_maximum(5);
-        let point = filament_contract_model::ExecutionPoint::Post {
-            operation: filament_contract_model::ExecutionPointName::new("deposit")
-                .expect("operation name"),
-        };
-        let (package, clauses) =
-            twin.emitted_package_with_integer_division(&[("BalanceNeverDrops", point)]);
-        let [clause] = <[CheckedNodeId; 1]>::try_from(clauses)
-            .expect("one selected precondition with checked division");
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
         let view = ClauseGraphView::new(&package);
         let expected_locus = integer_division_locus(
             &read_clause(&clause, &view)
