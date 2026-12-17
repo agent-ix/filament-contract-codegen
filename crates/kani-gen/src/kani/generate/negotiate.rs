@@ -938,17 +938,10 @@ fn refuse_unrendered_postcondition_siblings(
             Outcome::LoweredCollectionOperation(_) => (false, false),
             _ => continue,
         };
-        context
-            .work(
-                index,
-                "read Kani sibling preconditions",
-                package.resolved_graph().nodes.len() as u128,
-            )
-            .map_err(KaniObligationError::Stopped)?;
         let mut missing = None;
         let mut unsupported = None;
         let mut requires_not_rendered = None;
-        for sibling in same_anchor_preconditions(package, clause) {
+        for sibling in same_anchor_preconditions_with_context(package, clause, context, index)? {
             let sibling_index = request.items.iter().position(|candidate| {
                 clause_selection(candidate)
                     .is_some_and(|(other, node)| std::ptr::eq(package, other) && node == &sibling)
