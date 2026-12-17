@@ -357,7 +357,8 @@ pub struct ValueClauseScope {
 #[serde(rename_all = "camelCase")]
 pub struct CollectionPreconditionIdentity {
     /// The admitted collection's complete typed symbolic identity.
-    pub collection: CollectionObligationIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection: Option<CollectionObligationIdentity>,
     /// Unique one-based line of the Boolean-completion assertion in generated Rust.
     pub totality_assertion_line: u32,
 }
@@ -403,6 +404,15 @@ pub enum CollectionOperationConditionIdentity {
         /// The validated generated expression, including every scalar literal and read side.
         expression: String,
     },
+    /// A checked Boolean expression that evaluates bounded collection operations.
+    Expression {
+        /// Authored root retained for proof provenance.
+        node_id: CheckedNodeId,
+        /// Rust expression returning a Boolean or propagating undefined evaluation.
+        expression: String,
+        /// Largest single traversal over an admitted operand.
+        maximum_iterations: u64,
+    },
     /// A checked collection predicate over one declaration-order field slot.
     Quantifier {
         /// Index of the exact state field in the operation context.
@@ -421,19 +431,24 @@ pub enum CollectionOperationConditionIdentity {
 #[serde(rename_all = "camelCase")]
 pub struct CollectionOperationIdentity {
     /// Exact admitted quantifier whose body is asserted or checked for totality.
-    pub quantifier_id: CheckedNodeId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantifier_id: Option<CheckedNodeId>,
     /// Exact admitted projection selecting the collection field.
-    pub projection_id: CheckedNodeId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projection_id: Option<CheckedNodeId>,
     /// Exact admitted predicate node.
-    pub predicate_id: CheckedNodeId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub predicate_id: Option<CheckedNodeId>,
     /// Checked predicate meaning retained by the generated oracle.
-    pub predicate: CollectionPredicateIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<CollectionPredicateIdentity>,
     /// Admitted operation anchor shared by sibling clauses.
     pub anchor_id: CheckedNodeId,
     /// Every admitted object field in checked declaration order.
     pub fields: Vec<CollectionObjectFieldIdentity>,
     /// Index of the clause's selected collection in `fields`.
-    pub selected_field: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_field: Option<usize>,
     /// Operation parameters in the FR-025 subject-call order.
     pub parameters: Vec<CollectionOperationValueIdentity>,
     /// Declared result, or absence for a unit-returning subject.

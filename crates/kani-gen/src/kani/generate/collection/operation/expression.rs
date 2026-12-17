@@ -1,0 +1,599 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Lower bounded collection expressions against the admitted graph and lexical binders.
+
+use super::{
+    aggregate_members, binding, parameter_name, refused, state_clause_parts,
+    CollectionDomainRefusal, CollectionGraph, CollectionOperationConditionIdentity,
+    CollectionUnsupportedReason, ConditionBindings, LiteralKind,
+};
+use crate::kani::{abi::i64_literal, identity::CollectionElementIdentity};
+use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm};
+use ix_trace_rs::implements;
+
+type Lowering<T> = Result<T, CollectionDomainRefusal>;
+const COLLECTION: &str = "filament.op.collection.";
+
+#[derive(Clone)]
+struct ValuePlan {
+    rust: String,
+    layout: Layout,
+}
+
+#[derive(Clone)]
+enum Layout {
+    Boolean,
+    Integer(Option<(i64, i64)>),
+    Collection {
+        kind: &'static str,
+        element: Box<Self>,
+        minimum: u64,
+        maximum: u64,
+    },
+}
+
+impl Layout {
+    fn type_expression(&self) -> String {
+        match self {
+            Self::Boolean => "filament_exact::ValueType::Boolean".into(),
+            Self::Integer(None) => "filament_exact::ValueType::Integer".into(),
+            Self::Integer(Some((minimum, maximum))) => format!(
+                "filament_exact::ValueType::Int(filament_exact::IntegerInterval::new(filament_exact::Integer::from({}), filament_exact::Integer::from({})).ok()?)",
+                i64_literal(*minimum),
+                i64_literal(*maximum),
+            ),
+            Self::Collection { .. } => format!(
+                "filament_exact::ValueType::collection({})",
+                self.collection_type().expect("collection layout"),
+            ),
+        }
+    }
+
+    fn collection_type(&self) -> Option<String> {
+        let Self::Collection {
+            kind,
+            element,
+            minimum,
+            maximum,
+        } = self
+        else {
+            return None;
+        };
+        Some(format!(
+            "filament_exact::CollectionType::new(filament_exact::CollectionKind::{kind}, {}, Some(filament_exact::CardinalityBound::new({minimum}, {maximum}).ok()?))",
+            element.type_expression(),
+        ))
+    }
+}
+
+struct Scope {
+    name: String,
+    layout: Layout,
+}
+
+struct Planner<'a, 'g> {
+    graph: &'a CollectionGraph<'g>,
+    clause: &'a CheckedNodeId,
+    bindings: &'a ConditionBindings<'a>,
+    declared: u64,
+    scopes: Vec<Scope>,
+    visits: usize,
+    maximum_iterations: u64,
+}
+
+fn unsupported(node: &CheckedNodeId, operation: &str) -> CollectionDomainRefusal {
+    refused(CollectionUnsupportedReason::ExpressionNotSupported {
+        node_id: node.clone(),
+        operation: operation.to_owned(),
+    })
+}
+
+pub(in crate::kani::generate::collection) fn has_collection_expression(
+    graph: &CollectionGraph<'_>,
+    body: &CheckedNodeId,
+) -> bool {
+    let Some(root) = graph.package.term(body) else {
+        return false;
+    };
+    let mut pending = vec![root];
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..256 {
+        match pending.pop() {
+            Some(CheckedTerm::Application {
+                operation,
+                arguments,
+                ..
+            }) => {
+                if operation
+                    .identity()
+                    .and_then(|id| id.strip_prefix(COLLECTION))
+                    .is_some_and(|id| !matches!(id, "forall" | "exists"))
+                {
+                    return true;
+                }
+                pending.extend(arguments);
+            }
+            Some(CheckedTerm::Reference { target }) if seen.insert(target) => {
+                pending.extend(graph.package.term(target));
+            }
+            Some(CheckedTerm::Binding { value, .. }) => pending.push(value),
+            Some(CheckedTerm::Aggregate { members, .. }) => pending.extend(members),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    false
+}
+
+#[implements("FR-015-AC-181", "FR-015-AC-184", "FR-015-AC-185")]
+pub(super) fn lower(
+    graph: &CollectionGraph<'_>,
+    clause: &CheckedNodeId,
+    body: &CheckedNodeId,
+    bindings: &ConditionBindings<'_>,
+    state: &'static str,
+) -> Lowering<CollectionOperationConditionIdentity> {
+    let failure = || unsupported(body, "clause");
+    let (_, parameters, _) =
+        state_clause_parts(&graph.index, graph.index.node(clause).ok_or_else(failure)?)
+            .ok_or_else(failure)?;
+    let mut planner = Planner {
+        graph,
+        clause,
+        bindings,
+        declared: parameters.len() as u64,
+        scopes: Vec::new(),
+        visits: 256,
+        maximum_iterations: 0,
+    };
+    let value = planner.node(body, state)?;
+    if !matches!(value.layout, Layout::Boolean) {
+        return Err(failure());
+    }
+    Ok(CollectionOperationConditionIdentity::Expression {
+        node_id: body.clone(),
+        expression: format!("boolean(&({}))", value.rust),
+        maximum_iterations: planner.maximum_iterations,
+    })
+}
+
+impl Planner<'_, '_> {
+    fn layout(&self, type_id: &CheckedNodeId) -> Lowering<Layout> {
+        self.layout_with_depth(type_id, 0)
+    }
+
+    fn layout_with_depth(&self, type_id: &CheckedNodeId, depth: usize) -> Lowering<Layout> {
+        let failure = || unsupported(type_id, "value_type");
+        let node = self.graph.index.node(type_id).ok_or_else(failure)?;
+        let term = self.graph.index.term(node).ok_or_else(failure)?;
+        let interval = |name| {
+            let CheckedTerm::Literal { value, .. } = binding(aggregate_members(term)?, name)?
+            else {
+                return None;
+            };
+            value.as_str()?.parse::<i64>().ok()
+        };
+        match node.semantic_form.as_ref() {
+            "boolean" => Ok(Layout::Boolean),
+            "integer" => Ok(Layout::Integer(None)),
+            "integer_range" => Ok(Layout::Integer(Some((
+                interval("min").ok_or_else(failure)?,
+                interval("max").ok_or_else(failure)?,
+            )))),
+            "collection_bounds" if depth == 0 => {
+                let base = self
+                    .graph
+                    .index
+                    .node(&node.semantic_type)
+                    .ok_or_else(failure)?;
+                let kind = match base.semantic_form.as_ref() {
+                    "sequence" => "Sequence",
+                    "ordered_set" => "OrderedSet",
+                    _ => return Err(failure()),
+                };
+                let [CheckedTerm::Reference { target }] =
+                    aggregate_members(self.graph.index.term(base).ok_or_else(failure)?)
+                        .ok_or_else(failure)?
+                else {
+                    return Err(failure());
+                };
+                let cardinality = |name| {
+                    interval(name)
+                        .and_then(|value| u64::try_from(value).ok())
+                        .ok_or_else(failure)
+                };
+                Ok(Layout::Collection {
+                    kind,
+                    element: Box::new(self.layout_with_depth(target, depth + 1)?),
+                    minimum: cardinality("min")?,
+                    maximum: cardinality("max")?,
+                })
+            }
+            "sequence" | "ordered_set" => Err(CollectionDomainRefusal::RequiresBound {
+                unbounded_type: type_id.clone(),
+            }),
+            _ => Err(failure()),
+        }
+    }
+
+    fn visit(&mut self, id: &CheckedNodeId) -> Lowering<()> {
+        self.visits = self
+            .visits
+            .checked_sub(1)
+            .ok_or_else(|| unsupported(id, "expression_depth"))?;
+        Ok(())
+    }
+
+    fn node(&mut self, id: &CheckedNodeId, state: &str) -> Lowering<ValuePlan> {
+        self.visit(id)?;
+        let failure = || unsupported(id, "node");
+        let node = self.graph.index.node(id).ok_or_else(failure)?;
+        if node.semantic_form.as_ref() == "parameter" {
+            return self.parameter(node);
+        }
+        let term = self.graph.index.term(node).ok_or_else(failure)?;
+        self.term(id, term, state)
+    }
+
+    fn parameter(&self, node: &CheckedSemanticNodeV2) -> Lowering<ValuePlan> {
+        let failure = || unsupported(&node.node_id, "parameter");
+        let name = parameter_name(&self.graph.index, node).ok_or_else(failure)?;
+        let level = super::super::parameter_level(&self.graph.index, node).ok_or_else(failure)?;
+        if let Some(offset) = level.checked_sub(self.declared) {
+            let scope = self
+                .scopes
+                .get(usize::try_from(offset).map_err(|_| failure())?)
+                .filter(|scope| scope.name == name)
+                .ok_or_else(failure)?;
+            return Ok(ValuePlan {
+                rust: format!("item_{level}.clone()"),
+                layout: scope.layout.clone(),
+            });
+        }
+        let parameter = self
+            .bindings
+            .parameters
+            .iter()
+            .chain(self.bindings.result)
+            .find(|parameter| parameter.name == name && parameter.type_id == node.semantic_type)
+            .ok_or_else(failure)?;
+        let rust = match parameter.domain {
+            CollectionElementIdentity::Boolean => {
+                format!("filament_exact::Value::Boolean({})", parameter.binding)
+            }
+            CollectionElementIdentity::Integer { .. } => format!(
+                "as_integer_value(filament_exact::Integer::from({}))",
+                parameter.binding
+            ),
+        };
+        Ok(ValuePlan {
+            rust,
+            layout: self.layout(&node.semantic_type)?,
+        })
+    }
+
+    fn term(&mut self, id: &CheckedNodeId, term: &CheckedTerm, state: &str) -> Lowering<ValuePlan> {
+        self.visit(id)?;
+        match term {
+            CheckedTerm::Reference { target } => self.node(target, state),
+            CheckedTerm::Literal {
+                value_kind,
+                value,
+                type_id,
+            } => {
+                let layout = self.layout(type_id)?;
+                let invalid_literal = || unsupported(id, "literal");
+                let rust = match value_kind {
+                    LiteralKind::Boolean => format!(
+                        "filament_exact::Value::Boolean({})",
+                        value.as_bool().ok_or_else(invalid_literal)?
+                    ),
+                    LiteralKind::Integer => {
+                        let value = value
+                            .as_str()
+                            .and_then(|value| value.parse().ok())
+                            .ok_or_else(invalid_literal)?;
+                        format!(
+                            "as_integer_value(filament_exact::Integer::from({}))",
+                            i64_literal(value)
+                        )
+                    }
+                    _ => return Err(invalid_literal()),
+                };
+                Ok(ValuePlan { rust, layout })
+            }
+            CheckedTerm::Application {
+                operation,
+                arguments,
+                result_type,
+                ..
+            } => {
+                let identity = operation
+                    .identity()
+                    .ok_or_else(|| unsupported(id, "application"))?;
+                let failure = || unsupported(id, identity);
+                let layout = self.layout(result_type)?;
+                let rust = match (identity, arguments.as_slice()) {
+                    ("filament.op.record.project", [_]) => {
+                        let (declaration, name) = operation
+                            .projection_field()
+                            .ok()
+                            .flatten()
+                            .ok_or_else(failure)?;
+                        let node = self.graph.index.node(id).ok_or_else(failure)?;
+                        let claim = self.graph.index.node(self.clause).ok_or_else(failure)?;
+                        super::super::verify_claim_receiver(
+                            &self.graph.index,
+                            claim,
+                            node,
+                            declaration,
+                        )?;
+                        let fields = self
+                            .graph
+                            .package
+                            .model_object_fields(declaration)
+                            .ok()
+                            .ok_or_else(failure)?;
+                        let field = fields.field(name).ok_or_else(failure)?;
+                        let slot = self
+                            .bindings
+                            .fields
+                            .iter()
+                            .find(|candidate| {
+                                candidate.field_name == name
+                                    && candidate.declaring_node_id == *field.declaring_node_id()
+                            })
+                            .ok_or_else(failure)?;
+                        format!("{state}.{}.clone()", slot.slot)
+                    }
+                    ("filament.op.state.pre", [read]) => return self.term(id, read, "pre"),
+                    (identity, arguments) if identity.starts_with(COLLECTION) => {
+                        let expression = self.collection(
+                            id,
+                            &identity[COLLECTION.len()..],
+                            arguments,
+                            &layout,
+                            state,
+                        )?;
+                        if matches!(layout, Layout::Integer(Some(_))) {
+                            format!(
+                                "admitted_value({}, {expression})?",
+                                layout.type_expression()
+                            )
+                        } else {
+                            expression
+                        }
+                    }
+                    (identity, arguments) => self.scalar(id, identity, arguments, state)?,
+                };
+                Ok(ValuePlan { rust, layout })
+            }
+            _ => Err(unsupported(id, "term")),
+        }
+    }
+
+    fn scan(&mut self, id: &CheckedNodeId, operation: &str, layout: &Layout) -> Lowering<Layout> {
+        let Layout::Collection {
+            maximum, element, ..
+        } = layout
+        else {
+            return Err(unsupported(id, operation));
+        };
+        self.maximum_iterations = self.maximum_iterations.max(*maximum);
+        Ok((**element).clone())
+    }
+
+    fn binder(
+        &mut self,
+        id: &CheckedNodeId,
+        term: &CheckedTerm,
+        layout: Layout,
+        state: &str,
+    ) -> Lowering<(String, String)> {
+        let CheckedTerm::Binding { name, value, .. } = term else {
+            return Err(unsupported(id, "binder"));
+        };
+        let binding = format!("item_{}", self.declared + self.scopes.len() as u64);
+        self.scopes.push(Scope {
+            name: name.to_string(),
+            layout,
+        });
+        let body = self.term(id, value, state);
+        self.scopes.pop();
+        Ok((binding, body?.rust))
+    }
+
+    fn collection(
+        &mut self,
+        id: &CheckedNodeId,
+        operator: &str,
+        args: &[CheckedTerm],
+        layout: &Layout,
+        state: &str,
+    ) -> Lowering<String> {
+        let failure = || unsupported(id, &format!("{COLLECTION}{operator}"));
+        let ty = || layout.collection_type().ok_or_else(failure);
+        match (operator, args) {
+            ("sequence" | "ordered_set", values) => {
+                self.scan(id, operator, layout)?;
+                let values = values
+                    .iter()
+                    .map(|value| self.term(id, value, state).map(|plan| plan.rust))
+                    .collect::<Lowering<Vec<_>>>()?
+                    .join(", ");
+                Ok(format!("form_value({}, vec![{values}])?", ty()?))
+            }
+            ("size", [source]) => {
+                let source = self.term(id, source, state)?.rust;
+                Ok(format!("as_integer_value(filament_exact::Integer::from(collection(&({source})).elements().len() as u64))"))
+            }
+            ("index", [source, position]) => {
+                let source = self.term(id, source, state)?.rust;
+                let position = self.term(id, position, state)?.rust;
+                Ok(format!("collection(&({source})).elements().get(usize::try_from(integer(&({position})).to_u64()?).ok()?)?.clone()"))
+            }
+            ("seq", [low, high, binder]) => {
+                self.scan(id, operator, layout)?;
+                let low = self.term(id, low, state)?;
+                let high = self.term(id, high, state)?;
+                let (binding, body) = self.binder(id, binder, Layout::Integer(None), state)?;
+                Ok(format!(
+                    "range_value({}, integer(&({})), integer(&({})), |{binding}| Some({body}))?",
+                    ty()?,
+                    low.rust,
+                    high.rust
+                ))
+            }
+            (
+                "count" | "only" | "sum.integer" | "map" | "filter" | "forall" | "exists",
+                [source, binder],
+            ) => {
+                let source = self.term(id, source, state)?;
+                let element = self.scan(id, operator, &source.layout)?;
+                let (binding, body) = self.binder(id, binder, element, state)?;
+                let source = source.rust;
+                let lambda = format!("|{binding}| Some({body})");
+                match operator {
+                    "map" | "filter" => {
+                        self.scan(id, operator, layout)?;
+                        let helper = if operator == "map" {
+                            "map_value"
+                        } else {
+                            "filter_value"
+                        };
+                        Ok(format!("{helper}({}, &({source}), {lambda})?", ty()?))
+                    }
+                    "count" => Ok(format!("count_value(&({source}), {lambda})?")),
+                    "only" => Ok(format!("only_value(&({source}), {lambda})?")),
+                    "sum.integer" => Ok(format!("sum_value(&({source}), {lambda})?")),
+                    "forall" | "exists" => Ok(format!(
+                        "quantify_value(&({source}), {}, {lambda})?",
+                        operator == "forall"
+                    )),
+                    _ => Err(failure()),
+                }
+            }
+            ("contains" | "remove_one", [source, probe]) => {
+                let source = self.term(id, source, state)?;
+                self.scan(id, operator, &source.layout)?;
+                let probe = self.term(id, probe, state)?.rust;
+                let source = source.rust;
+                if operator == "contains" {
+                    Ok(format!("contains_value(&({source}), &({probe}))?"))
+                } else {
+                    Ok(format!("remove_value({}, &({source}), &({probe}))?", ty()?))
+                }
+            }
+            ("sequence.drop_first" | "ordered_set.drop_first" | "convert", [source]) => {
+                let source = self.term(id, source, state)?;
+                self.scan(id, operator, &source.layout)?;
+                self.scan(id, operator, layout)?;
+                let skip = usize::from(operator != "convert");
+                Ok(format!("form_value({}, collection(&({})).elements().iter().skip({skip}).cloned().collect())?", ty()?, source.rust))
+            }
+            ("fold", [source, binder, seed]) => {
+                self.fold(id, operator, source, binder, Some(seed), state)
+            }
+            ("reduce", [source, binder]) => self.fold(id, operator, source, binder, None, state),
+            _ => Err(failure()),
+        }
+    }
+
+    fn fold(
+        &mut self,
+        id: &CheckedNodeId,
+        operator: &str,
+        source: &CheckedTerm,
+        binder: &CheckedTerm,
+        seed: Option<&CheckedTerm>,
+        state: &str,
+    ) -> Lowering<String> {
+        let source = self.term(id, source, state)?;
+        let element = self.scan(id, operator, &source.layout)?;
+        let seed = seed.map(|term| self.term(id, term, state)).transpose()?;
+        let CheckedTerm::Binding { name, value, .. } = binder else {
+            return Err(unsupported(id, "accumulator"));
+        };
+        let accumulator = format!("item_{}", self.declared + self.scopes.len() as u64);
+        let layout = seed
+            .as_ref()
+            .map_or_else(|| element.clone(), |seed| seed.layout.clone());
+        self.scopes.push(Scope {
+            name: name.to_string(),
+            layout,
+        });
+        let body = self.binder(id, value, element, state);
+        self.scopes.pop();
+        let (binding, body) = body?;
+        let seed = seed.map_or_else(|| "None".into(), |seed| format!("Some({})", seed.rust));
+        Ok(format!(
+            "fold_value(&({}), {seed}, |{accumulator}, {binding}| Some({body}))?",
+            source.rust
+        ))
+    }
+
+    fn scalar(
+        &mut self,
+        id: &CheckedNodeId,
+        identity: &str,
+        args: &[CheckedTerm],
+        state: &str,
+    ) -> Lowering<String> {
+        let values = args
+            .iter()
+            .map(|term| self.term(id, term, state))
+            .collect::<Lowering<Vec<_>>>()?;
+        let values = values
+            .iter()
+            .map(|plan| plan.rust.as_str())
+            .collect::<Vec<_>>();
+        let boolean = |expression| format!("filament_exact::Value::Boolean({expression})");
+        let integer = |left, method, right| {
+            format!("as_integer_value(integer(&({left})).{method}(integer(&({right}))))")
+        };
+        let compare = |left, operator, right| {
+            boolean(format!("integer(&({left})) {operator} integer(&({right}))"))
+        };
+        let equal = |left, operator, right| {
+            boolean(format!(
+                "({operator}structural_equal(&({left}), &({right})))"
+            ))
+        };
+        Ok(match (identity, values.as_slice()) {
+            ("filament.op.boolean.not", [value]) => boolean(format!("!boolean(&({value}))")),
+            ("filament.op.boolean.and", [a, b]) => {
+                boolean(format!("boolean(&({a})) && boolean(&({b}))"))
+            }
+            ("filament.op.boolean.or", [a, b]) => {
+                boolean(format!("boolean(&({a})) || boolean(&({b}))"))
+            }
+            ("filament.op.boolean.implies", [a, b]) => {
+                boolean(format!("!boolean(&({a})) || boolean(&({b}))"))
+            }
+            ("filament.op.control.if", [a, b, c]) => {
+                format!("if boolean(&({a})) {{ {b} }} else {{ {c} }}")
+            }
+            (
+                "filament.op.boolean.eq"
+                | "filament.op.integer.eq"
+                | "filament.op.numeric.eq"
+                | "filament.op.structural.eq",
+                [a, b],
+            ) => equal(a, "", b),
+            (
+                "filament.op.boolean.ne"
+                | "filament.op.integer.ne"
+                | "filament.op.numeric.ne"
+                | "filament.op.structural.ne",
+                [a, b],
+            ) => equal(a, "!", b),
+            ("filament.op.integer.lt" | "filament.op.numeric.lt", [a, b]) => compare(a, "<", b),
+            ("filament.op.integer.le" | "filament.op.numeric.le", [a, b]) => compare(a, "<=", b),
+            ("filament.op.integer.gt" | "filament.op.numeric.gt", [a, b]) => compare(a, ">", b),
+            ("filament.op.integer.ge" | "filament.op.numeric.ge", [a, b]) => compare(a, ">=", b),
+            ("filament.op.integer.add", [a, b]) => integer(a, "add", b),
+            ("filament.op.integer.sub", [a, b]) => integer(a, "sub", b),
+            ("filament.op.integer.mul", [a, b]) => integer(a, "mul", b),
+            _ => return Err(unsupported(id, identity)),
+        })
+    }
+}

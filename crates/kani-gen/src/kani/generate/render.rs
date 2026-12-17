@@ -74,10 +74,9 @@ pub(super) fn render(spec: &HarnessSpec) -> Result<Artifact, UnsupportedObligati
             body,
         } => render_statements(spec, label, oracle_source, *proof, body),
         HarnessShape::Collection(collection) => render_collection(spec, collection),
-        HarnessShape::CollectionOperation {
-            collection,
-            operation,
-        } => collection_operation::render(spec, collection, operation),
+        HarnessShape::CollectionOperation(operation) => {
+            collection_operation::render(spec, operation)
+        }
         HarnessShape::Frame(frame) => render_frame(spec, frame),
         HarnessShape::Constrained {
             identity,
