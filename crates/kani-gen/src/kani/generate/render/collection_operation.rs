@@ -86,6 +86,8 @@ fn collection_schema(source: &mut String, field: &CollectionObjectFieldIdentity)
     let kind = match field.collection_kind? {
         CollectionKindIdentity::Sequence => "Sequence",
         CollectionKindIdentity::OrderedSet => "OrderedSet",
+        CollectionKindIdentity::Set => "Set",
+        CollectionKindIdentity::Bag => "Bag",
     };
     writeln!(source, "fn type_{}() -> filament_exact::CollectionType {{ filament_exact::CollectionType::new(filament_exact::CollectionKind::{kind}, {ty}, Some(filament_exact::CardinalityBound::new({minimum_length}, {maximum_length}).expect(\"checked cardinality\"))) }}", field.slot).ok()?;
     writeln!(source, "fn admit_{}(ty: &filament_exact::ValueType, value: &filament_exact::Value) -> Result<(), filament_exact::ConstructionCause> {{\nif ty == &{ty} && {check} {{ Ok(()) }} else {{ Err(filament_exact::ConstructionCause::TypeMismatch) }}\n}}", field.slot).ok()?;
@@ -120,8 +122,8 @@ fn draw_field(source: &mut String, field: &CollectionObjectFieldIdentity) -> Opt
             };
             writeln!(source, "let {name}_len: i64 = kani::any();\nkani::assume({name}_len >= {minimum_length} && {name}_len <= {maximum_length});\nlet {name}_items: [{ty}; {maximum_length}] = kani::any();\nlet mut {name}_occurrences = Vec::new();\nfor index in 0..{name}_len {{\nlet item = {name}_items[index as usize];\n{assumption}").ok()?;
             match field.collection_kind? {
-                CollectionKindIdentity::Sequence => {}
-                CollectionKindIdentity::OrderedSet => {
+                CollectionKindIdentity::Sequence | CollectionKindIdentity::Bag => {}
+                CollectionKindIdentity::OrderedSet | CollectionKindIdentity::Set => {
                     writeln!(source, "for prior in 0..index {{ kani::assume(item != {name}_items[prior as usize]); }}").ok()?;
                 }
             }

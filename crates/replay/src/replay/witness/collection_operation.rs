@@ -122,7 +122,7 @@ fn value<'a>(
                 let (_, item) = decoded.next().ok_or_else(failure)?;
                 if i128::from(index) < *length {
                     if !check(item, element)
-                        || (kind == Some(CollectionKindIdentity::OrderedSet)
+                        || (kind.is_some_and(CollectionKindIdentity::is_unique)
                             && active.contains(item))
                     {
                         return Err(failure());
@@ -133,6 +133,8 @@ fn value<'a>(
             match kind {
                 Some(CollectionKindIdentity::Sequence) => Ok(WitnessValue::Sequence(active)),
                 Some(CollectionKindIdentity::OrderedSet) => Ok(WitnessValue::OrderedSet(active)),
+                Some(CollectionKindIdentity::Set) => Ok(WitnessValue::Set(active)),
+                Some(CollectionKindIdentity::Bag) => Ok(WitnessValue::Bag(active)),
                 None => Err(failure()),
             }
         }

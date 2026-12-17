@@ -17,4 +17,9 @@ impl CollectionSubject {
         self.step(limit, enabled);
         2
     }
+
+    pub fn wrong_result(&mut self, limit: i64, enabled: bool) -> i16 {
+        self.step(limit, enabled);
+        1
+    }
 }

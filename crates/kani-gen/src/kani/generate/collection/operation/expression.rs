@@ -188,6 +188,8 @@ impl Planner<'_, '_> {
                 let kind = match base.semantic_form.as_ref() {
                     "sequence" => "Sequence",
                     "ordered_set" => "OrderedSet",
+                    "set" => "Set",
+                    "bag" => "Bag",
                     _ => return Err(failure()),
                 };
                 let [CheckedTerm::Reference { target }] =
@@ -208,7 +210,7 @@ impl Planner<'_, '_> {
                     maximum: cardinality("max")?,
                 })
             }
-            "sequence" | "ordered_set" => Err(CollectionDomainRefusal::RequiresBound {
+            "sequence" | "ordered_set" | "set" | "bag" => Err(CollectionDomainRefusal::RequiresBound {
                 unbounded_type: type_id.clone(),
             }),
             _ => Err(failure()),
@@ -413,7 +415,7 @@ impl Planner<'_, '_> {
         let failure = || unsupported(id, &format!("{COLLECTION}{operator}"));
         let ty = || layout.collection_type().ok_or_else(failure);
         match (operator, args) {
-            ("sequence" | "ordered_set", values) => {
+            ("sequence" | "ordered_set" | "set" | "bag", values) => {
                 self.scan(id, operator, layout)?;
                 let values = values
                     .iter()

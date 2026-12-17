@@ -1299,6 +1299,9 @@ fn collection_element_type(
     let expected_form = match kind {
         CollectionKindIdentity::Sequence => "sequence",
         CollectionKindIdentity::OrderedSet => "ordered_set",
+        CollectionKindIdentity::Set | CollectionKindIdentity::Bag => {
+            return Err(CollectionDomainRefusal::UnsupportedFieldType);
+        }
     };
     let type_node = graph
         .node(&collection.semantic_type)

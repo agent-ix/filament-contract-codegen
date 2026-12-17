@@ -89,7 +89,8 @@ fn field_domain(
             let kind = match kind {
                 CheckedCollectionKind::Sequence => CollectionKindIdentity::Sequence,
                 CheckedCollectionKind::OrderedSet => CollectionKindIdentity::OrderedSet,
-                _ => return Err(refused(CollectionUnsupportedReason::UnsupportedObjectState)),
+                CheckedCollectionKind::Set => CollectionKindIdentity::Set,
+                CheckedCollectionKind::Bag => CollectionKindIdentity::Bag,
             };
             Ok((
                 SymbolicBounds::Sequence {
@@ -725,7 +726,9 @@ pub(super) fn validate(
                     ),
                     _ => return Err(failure(CollectionUnsupportedReason::UnsupportedObjectState)),
                 };
-                if field.collection_kind == Some(CollectionKindIdentity::OrderedSet)
+                if field
+                    .collection_kind
+                    .is_some_and(CollectionKindIdentity::is_unique)
                     && capacity_failure.is_none()
                 {
                     capacity_failure =
