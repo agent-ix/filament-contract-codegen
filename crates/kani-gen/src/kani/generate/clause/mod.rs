@@ -1999,14 +1999,6 @@ fn control_operands<'a>(
     }
 }
 
-fn unsupported_checked_clause_operator(
-    view: &ClauseGraphView<'_>,
-    clause: &CheckedNodeId,
-    kind: ObligationKind,
-) -> Option<ClauseRefusal> {
-    unsupported_checked_clause_operator_for_route(view, clause, kind, false)
-}
-
 fn unsupported_checked_clause_operator_for_route(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,
