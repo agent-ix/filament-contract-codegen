@@ -3,6 +3,12 @@
 
 pub fn expression(op: &str, a: &str, b: &str) -> Option<String> {
     let symbol = match op {
+        "decimal.add" => return Some(format!("(i128::from({a}) + i128::from({b}))")),
+        "decimal.sub" => return Some(format!("(i128::from({a}) - i128::from({b}))")),
+        "decimal.negate" => return Some(format!("(-i128::from({a}))")),
+        "decimal.compare" => {
+            return Some(format!("i128::from({a}).cmp(&i128::from({b}))"));
+        }
         "integer.add" => "+",
         "integer.sub" => "-",
         "integer.mul" => return Some(format!("i128::from((({a}) as i64) * (({b}) as i64))")),

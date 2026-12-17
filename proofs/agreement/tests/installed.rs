@@ -3,7 +3,7 @@
 mod table;
 use ix_trace_rs::trace;
 use std::collections::BTreeSet;
-use table::{CONTROLS, PROOFS};
+use table::{CONTROLS, DECIMAL_CONTROLS, DECIMAL_PROOFS, PROOFS};
 
 #[test]
 #[trace("FR-038-AC-4")]
@@ -28,6 +28,8 @@ fn every_selector_names_a_generated_proof() {
         .iter()
         .map(|row| row.2)
         .chain(CONTROLS.iter().map(|row| row.1))
+        .chain(DECIMAL_PROOFS.iter().map(|row| row.4))
+        .chain(DECIMAL_CONTROLS.iter().map(|row| row.1))
     {
         assert!(functions.remove(name), "missing or duplicate proof {name}");
     }
@@ -38,12 +40,21 @@ fn every_selector_names_a_generated_proof() {
 #[ignore = "requires installed Kani and CaDiCaL"]
 #[trace("FR-038-AC-4")]
 fn installed_agreement() {
-    for (name, control) in PROOFS
+    for (name, control, unwind) in PROOFS
         .iter()
-        .map(|row| (row.2, false))
-        .chain(CONTROLS.iter().map(|row| (row.1, true)))
+        .map(|row| (row.2, false, 8))
+        .chain(CONTROLS.iter().map(|row| (row.1, true, 8)))
+        .chain(DECIMAL_PROOFS.iter().map(|row| (row.4, false, row.5)))
+        .chain(DECIMAL_CONTROLS.iter().map(|control| {
+            let row = DECIMAL_PROOFS
+                .iter()
+                .find(|row| row.0 == control.0)
+                .expect("Decimal control must name a proof row");
+            (control.1, true, row.5)
+        }))
     {
         eprintln!("Checking {name}");
+        let unwind = unwind.to_string();
         let output = std::process::Command::new(env!("CARGO"))
             .args([
                 "kani",
@@ -55,7 +66,7 @@ fn installed_agreement() {
                 "--solver",
                 "cadical",
                 "--unwind",
-                "8",
+                &unwind,
                 "--output-format",
                 "regular",
             ])

@@ -15,6 +15,12 @@ fn main() {
         let body = obligation(op, domain, &expr);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
     }
+    for &(op, exact_operation, _, _, name, _) in table::DECIMAL_PROOFS {
+        let expr =
+            machine::expression(op, "a", "b").expect("Decimal row must name a real operation");
+        let body = decimal_obligation(op, exact_operation, &expr);
+        source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
+    }
     for &(op, name) in table::CONTROLS {
         let (_, domain, _) = PROOFS.iter().find(|row| row.0 == op).unwrap();
         let expr = machine::expression(op, "a", "b").unwrap();
@@ -27,11 +33,87 @@ fn main() {
         let body = obligation(op, *domain, &wrong);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
     }
+    for &(op, name) in table::DECIMAL_CONTROLS {
+        let expr = machine::expression(op, "a", "b").unwrap();
+        let wrong = match op {
+            "decimal.add" => format!("({expr} + 1)"),
+            "decimal.sub" => format!("({expr} - 1)"),
+            "decimal.negate" => format!("({expr} + 1)"),
+            "decimal.compare" => format!("({expr}).reverse()"),
+            _ => panic!("no deliberate Decimal mutant for {op}"),
+        };
+        let exact_operation = table::DECIMAL_PROOFS
+            .iter()
+            .find(|&&(key, _, _, _, _, _)| key == op)
+            .expect("Decimal control must have a row")
+            .1;
+        let body = decimal_obligation(op, exact_operation, &wrong);
+        source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
+    }
     std::fs::write(
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("proofs.rs"),
         source,
     )
     .unwrap();
+}
+
+fn decimal_obligation(op: &str, exact_operation: &str, expr: &str) -> String {
+    match op {
+        "decimal.add" | "decimal.sub" => {
+            let expected_exact = if op == "decimal.add" {
+                "add"
+            } else {
+                "subtract"
+            };
+            assert_eq!(exact_operation, expected_exact);
+            let (left, right) = if op == "decimal.add" {
+                ("i64::MIN", "i64::MIN")
+            } else {
+                ("i64::MIN", "i64::MAX")
+            };
+            format!(
+                r#"
+                let a:i64 = kani::any();
+                let b:i64 = kani::any();
+                let owner = filament_exact::kani_decimal::{exact_operation}(&a.into(), &b.into());
+                let owner = filament_exact::kani_decimal::coefficient(&owner);
+                let plain:i128 = {expr};
+                assert_eq!(owner, Some(plain), "machine agrees with Exact");
+                kani::cover!(a == {left} && b == {right});
+                kani::cover!(a == i64::MAX && b == i64::MAX);
+                "#
+            )
+        }
+        "decimal.negate" => {
+            assert_eq!(exact_operation, "negate");
+            format!(
+                r#"
+            let a:i64 = kani::any();
+            let owner = filament_exact::kani_decimal::negate(&a.into());
+            let owner = filament_exact::kani_decimal::coefficient(&owner);
+            let plain:i128 = {expr};
+            assert_eq!(owner, Some(plain), "machine agrees with Exact");
+            kani::cover!(a == i64::MIN);
+            kani::cover!(a == i64::MAX);
+            "#
+            )
+        }
+        "decimal.compare" => {
+            assert_eq!(exact_operation, "compare");
+            format!(
+                r#"
+            let a:i64 = kani::any();
+            let b:i64 = kani::any();
+            let owner = filament_exact::kani_decimal::compare(&a.into(), &b.into());
+            let plain = {expr};
+            assert_eq!(plain, owner, "machine agrees with Exact");
+            kani::cover!(a < b);
+            kani::cover!(a >= b);
+            "#
+            )
+        }
+        _ => panic!("no Decimal obligation for {op}"),
+    }
 }
 
 fn obligation(op: &str, domain: Domain, expr: &str) -> String {

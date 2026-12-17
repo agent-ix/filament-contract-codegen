@@ -10,7 +10,7 @@ use ix_trace_rs::implements;
 type Interval = (i128, i128);
 #[path = "proof_table.rs"]
 mod proof_table;
-use proof_table::{Domain, PROOFS};
+use proof_table::{DecimalDomain, Domain, DECIMAL_PROOFS, PROOFS};
 
 impl Domain {
     fn admits(self, operands: &[Interval]) -> bool {
@@ -58,6 +58,45 @@ pub(super) fn expression(op: &str, operands: &[Interval], a: &str, b: &str) -> O
     renderer::expression(key, a, b)
 }
 
+/// Render a fixed-scale Decimal operation only when the complete coefficient
+/// intervals fit an Exact-backed Decimal proof row.
+#[implements("FR-038-AC-4")]
+#[allow(dead_code)]
+pub(super) fn decimal_expression(
+    op: &str,
+    scales: &[u32],
+    operands: &[Interval],
+    a: &str,
+    b: &str,
+) -> Option<String> {
+    let key = op.strip_prefix("filament.op.").unwrap_or(op);
+    let (_, _, row_scale, domain, _, _) = DECIMAL_PROOFS
+        .iter()
+        .find(|&&(row_key, _, _, _, _, _)| row_key == key)?;
+    let expected_scales = match key {
+        "decimal.add" | "decimal.sub" => 3,
+        "decimal.negate" | "decimal.compare" => 2,
+        _ => return None,
+    };
+    if scales.len() != expected_scales
+        || scales.iter().any(|scale| scale != row_scale)
+        || operands.iter().any(|(lo, hi)| lo > hi)
+    {
+        return None;
+    }
+    let arity_matches = match (domain, operands) {
+        (DecimalDomain::I64Unary, [_]) | (DecimalDomain::I64Pair, [_, _]) => true,
+        _ => false,
+    };
+    let coefficients_fit = operands
+        .iter()
+        .all(|&(lo, hi)| i64::try_from(lo).is_ok() && i64::try_from(hi).is_ok());
+    if !arity_matches || !coefficients_fit {
+        return None;
+    }
+    renderer::expression(key, a, b)
+}
+
 #[implements("FR-015-AC-182")]
 pub(super) fn inclusive_membership(value: &str, minimum: &str, maximum: &str) -> String {
     renderer::inclusive_membership(value, minimum, maximum)
@@ -97,7 +136,34 @@ mod tests {
             assert!(keys.0.remove(key), "duplicate or unused row {key}");
             assert!(selectors.insert(proof), "reused selector {proof}");
         }
+        for &(key, _, _, _, proof, _) in DECIMAL_PROOFS {
+            assert!(keys.0.remove(key), "duplicate or unused Decimal row {key}");
+            assert!(selectors.insert(proof), "reused selector {proof}");
+        }
         assert!(keys.0.is_empty(), "unproved renderings: {:?}", keys.0);
+    }
+
+    #[test]
+    #[trace("FR-038-AC-4")]
+    fn decimal_rows_require_the_proved_scale_and_full_i64_intervals() {
+        let full = (i128::from(i64::MIN), i128::from(i64::MAX));
+        assert!(decimal_expression("decimal.add", &[0, 0, 0], &[full, full], "a", "b").is_some());
+        assert!(decimal_expression("decimal.sub", &[0, 0, 0], &[full, full], "a", "b").is_some());
+        assert!(decimal_expression("decimal.negate", &[0, 0], &[full], "a", "").is_some());
+        assert!(decimal_expression("decimal.compare", &[0, 0], &[full, full], "a", "b").is_some());
+        assert!(decimal_expression("decimal.add", &[2, 2, 2], &[full, full], "a", "b").is_none());
+        assert!(decimal_expression("decimal.add", &[0, 0], &[full, full], "a", "b").is_none());
+        assert!(decimal_expression("decimal.add", &[0, 2, 0], &[full, full], "a", "b").is_none());
+        assert!(decimal_expression(
+            "decimal.add",
+            &[0, 0, 0],
+            &[(i128::from(i64::MIN) - 1, i128::from(i64::MAX)), full],
+            "a",
+            "b"
+        )
+        .is_none());
+        assert!(decimal_expression("decimal.negate", &[0, 0], &[full, full], "a", "b").is_none());
+        assert!(decimal_expression("decimal.unknown", &[0], &[full], "a", "").is_none());
     }
 
     #[test]
