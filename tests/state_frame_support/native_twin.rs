@@ -1344,6 +1344,20 @@ impl Twin {
         self.with_variant_amount(None)
     }
 
+    /// Reverse the model declaration order of the Account fields.
+    pub fn with_reversed_account_fields(mut self) -> Self {
+        let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let account = document["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .unwrap();
+        account["fields"].as_array_mut().unwrap().reverse();
+        self.domain = document.to_string().into_bytes();
+        self
+    }
+
     fn with_variant_amount(self, payload: Option<&str>) -> Self {
         let identity = format!("ix://{PACKAGE}/Kind");
         let mut shape = construct("variant_type", "filament.meaning.model.variant-type/v1");
@@ -2557,6 +2571,50 @@ impl Twin {
         ),
         edit: impl FnOnce(&mut Option<SelectedFrameTarget>, &mut OccurrenceKey, &mut CheckedPackageV2),
     ) -> Result<FrameReplay, FrameReplayError> {
+        self.try_frame_replay_core(
+            selection,
+            invocation,
+            account,
+            field,
+            run,
+            limits,
+            &[],
+            edit,
+        )
+    }
+
+    pub fn try_typed_frame_replay(
+        &self,
+        invocation: &Invocation,
+        run: &Run,
+        selected_values: &[filament_contract_codegen::TypedValueIdentity],
+    ) -> Result<FrameReplay, FrameReplayError> {
+        self.try_frame_replay_core(
+            ("Account", "deposit"),
+            invocation,
+            "account",
+            "audit",
+            run,
+            (run.decode_limits, run.decode_limits),
+            selected_values,
+            |_, _, _| {},
+        )
+    }
+
+    fn try_frame_replay_core(
+        &self,
+        selection: (&str, &str),
+        invocation: &Invocation,
+        account: &str,
+        field: &str,
+        run: &Run,
+        limits: (
+            filament_contract_codegen::WitnessDecodeLimits,
+            filament_contract_codegen::WitnessDecodeLimits,
+        ),
+        selected_values: &[filament_contract_codegen::TypedValueIdentity],
+        edit: impl FnOnce(&mut Option<SelectedFrameTarget>, &mut OccurrenceKey, &mut CheckedPackageV2),
+    ) -> Result<FrameReplay, FrameReplayError> {
         let (limits, parse_limits) = limits;
         let mut inputs = self.run();
         inputs.decode_limits = run.decode_limits;
@@ -2594,33 +2652,36 @@ impl Twin {
             &mut selected_occurrence,
             &mut selected_package,
         );
-        FrameReplay::new(FrameReplayInputs {
-            run: inputs,
-            packages: self.packages(),
-            state_documents: invocation
-                .documents
-                .iter()
-                .map(|(_, bytes)| document(bytes))
-                .collect(),
-            operation: self.operation_for_object(selection.0, selection.1),
-            selected_item: SelectedFrameItem {
-                package: &selected_package,
-                request_index: 0,
-                occurrence: &selected_occurrence,
-            },
-            selected_target,
-            invocation: invocation.reference.clone(),
-            change: ClaimedChange::FieldWrite {
-                object: SelectedObject {
-                    population: fsl_semantics::model::key::PopulationKey::decode(population()),
-                    key: account.to_owned(),
+        FrameReplay::new_with_typed_values(
+            FrameReplayInputs {
+                run: inputs,
+                packages: self.packages(),
+                state_documents: invocation
+                    .documents
+                    .iter()
+                    .map(|(_, bytes)| document(bytes))
+                    .collect(),
+                operation: self.operation_for_object(selection.0, selection.1),
+                selected_item: SelectedFrameItem {
+                    package: &selected_package,
+                    request_index: 0,
+                    occurrence: &selected_occurrence,
                 },
-                field: field.to_owned(),
+                selected_target,
+                invocation: invocation.reference.clone(),
+                change: ClaimedChange::FieldWrite {
+                    object: SelectedObject {
+                        population: fsl_semantics::model::key::PopulationKey::decode(population()),
+                        key: account.to_owned(),
+                    },
+                    field: field.to_owned(),
+                },
+                harness: run.harness.clone(),
+                playback,
+                requested_decode_limits: limits,
             },
-            harness: run.harness.clone(),
-            playback,
-            requested_decode_limits: limits,
-        })
+            selected_values,
+        )
     }
 
     /// The proving run's lock: the unit, no dependency, and the limits the twin replays under.

@@ -397,6 +397,26 @@ pub(super) fn generate_state_frame_role_with_context(
         Ok(prepared) => prepared,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    if let Some(rule) = selection {
+        let structural = |node| {
+            rule.package
+                .structural_key(node)
+                .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+        };
+        let frame = structural(&prepared.shape.scope.frame);
+        let legacy_clause = rule
+            .typed_values
+            .is_empty()
+            .then(|| structural(request.clause))
+            .flatten();
+        if frame.as_ref() != Some(obligation.node())
+            && legacy_clause.as_ref() != Some(obligation.node())
+        {
+            return Ok(Err(StateFrameRefusal::RuleFunction {
+                source: link_error(ResolveCode::WrongSelection, rule.name),
+            }));
+        }
+    }
     if let Err(refusal) = prepared.validate_role(role) {
         return Ok(Err(refusal));
     }

@@ -1777,8 +1777,7 @@ fn lower_checked_rule<'a>(
                 .package
                 .structural_key(clause)
                 .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
-            if node.as_ref() != Some(obligation.node())
-                || node.as_ref() != Some(link.bound.item.node())
+            if node.as_ref() != Some(link.bound.item.node())
                 || origin.role().as_str() != rule.occurrence.role.as_wire()
                 || origin.ordinal() != rule.occurrence.ordinal
             {

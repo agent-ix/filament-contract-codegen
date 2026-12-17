@@ -6812,6 +6812,7 @@ fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
     let link = out_of_line_link(&twin, &user.path);
     let (package, clause) = twin.emitted_package_with_unread_variant_audit("BalanceNeverDrops");
     let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let site = twin.operation_site("deposit").expect("linked frame site");
     let object = package
         .resolved_graph()
         .nodes
@@ -6863,7 +6864,7 @@ fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
             typed_values,
         }
         .with_inputs(CheckedRuleInputs::Frame {
-            obligation: &claim.obligation,
+            obligation: site.obligation_identity(),
             link: link.as_link(),
         });
         negotiate_kani_native_obligations(
@@ -6945,6 +6946,7 @@ impl Account {
     let twin =
         Twin::with_bounded_amount_condition("self.balance >= pre(self.balance)").with_enum_amount();
     let mut link = amount_link(&twin, "deposit_by_amount");
+    let site = twin.operation_site("deposit").expect("linked frame site");
     link.user_crate = user.path.clone();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let graph = filament_contract_codegen::core::ir::clause::ClauseGraphView::new(&package);
@@ -6998,7 +7000,7 @@ impl Account {
         typed_values: &views,
     }
     .with_inputs(CheckedRuleInputs::Frame {
-        obligation: &claim.obligation,
+        obligation: site.obligation_identity(),
         link: link.as_link(),
     });
     let outcome = negotiate_kani_native_obligations(
@@ -7041,6 +7043,49 @@ impl Account {
         StateFrameIdentity::from_record(&frame.record.contents).unwrap(),
         frame.identity
     );
+    let Some(filament_contract_model::CheckedNodeOwner::Model {
+        node: model_type, ..
+    }) = graph.node(declaration).and_then(|node| node.owner.as_ref())
+    else {
+        panic!("the selected enum has an exact model declaration identity");
+    };
+    let invocation = twin.invocation("account", (5, 0), (6, 1)).edited(
+        native_twin::INVOCATION_DOCUMENT,
+        |document| {
+            document["parameters"]["amount"] =
+                serde_json::json!({"variant": {"type": model_type, "case": "A"}});
+        },
+    );
+    let run = Run {
+        playback: playback_text(&frame.identity, FORBIDDEN_CHECK, &[5, 0, 0]),
+        harness: frame.identity.clone(),
+        decode_limits: native_twin::frame_decode_limits(),
+    };
+    let prepared = twin
+        .try_typed_frame_replay(&invocation, &run, &frame.identity.typed_values)
+        .expect("the exact replay view and invocation enum member agree");
+    assert!(
+        matches!(&prepared.wire.source, ReplaySource::Witness(witness) if witness.transcript().contains("amount="))
+    );
+    let wrong_type = invocation.edited(native_twin::INVOCATION_DOCUMENT, |document| {
+        document["parameters"]["amount"]["variant"]["type"] = serde_json::json!("ix://wrong/Kind");
+    });
+    assert!(matches!(
+        twin.try_typed_frame_replay(&wrong_type, &run, &frame.identity.typed_values),
+        Err(FrameReplayError::TypedObservationMismatch { name, parameter: true }) if name == "amount"
+    ));
+    let mut wrong_view = frame.identity.typed_values.clone();
+    let filament_contract_codegen::TypedValueKindIdentity::Enum(domain) = &mut wrong_view[0].kind
+    else {
+        panic!("the replay fixture has an enum view");
+    };
+    let wrong_variant = domain.member_map[1].rust_variant.clone();
+    domain.member_map[1].rust_variant = domain.member_map[0].rust_variant.clone();
+    domain.member_map[0].rust_variant = wrong_variant;
+    assert!(matches!(
+        twin.try_typed_frame_replay(&invocation, &run, &wrong_view),
+        Err(FrameReplayError::TypedValueIdentityMismatch)
+    ));
 }
 
 /// The playback is decoded against the harness's draw order, not the order of its ranges or its
@@ -7049,7 +7094,7 @@ impl Account {
 #[trace("FR-024-AC-23", "FR-024-AC-25", "TC-035")]
 #[test]
 fn tc_035_the_playback_is_decoded_in_the_harnesss_draw_order() {
-    let twin = Twin::new();
+    let twin = Twin::new().with_reversed_account_fields();
     let harness = generated_from_twin(
         &twin,
         "BalanceNeverDrops",
