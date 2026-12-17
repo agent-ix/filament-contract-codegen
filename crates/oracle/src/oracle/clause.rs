@@ -280,16 +280,7 @@ pub fn clause_operation_features(
                         .filter(|_| !operands.is_empty()),
                     _ => None,
                 };
-                let divisor_constant = match operation {
-                    ExactScalarOperation::IntegerDivision { .. }
-                    | ExactScalarOperation::IntegerRemainder { .. }
-                    | ExactScalarOperation::IntegerModulo { .. } => operands
-                        .get(1)
-                        .copied()
-                        .flatten()
-                        .map(|(lower, upper)| lower == upper),
-                    _ => None,
-                };
+                let divisor_constant = divisor_constant_feature(operation, &operands);
                 widths.push((identity.clone(), width, divisor_constant));
                 match operation {
                     ExactScalarOperation::IntegerArithmetic { operator, domain } => {
@@ -302,6 +293,27 @@ pub fn clause_operation_features(
         ranges.push(range);
     }
     Ok(widths)
+}
+
+/// Whether the lowered divisor interval of a division-family operation is a singleton.
+fn divisor_constant_feature(
+    operation: &ExactScalarOperation,
+    operands: &[Option<Interval>],
+) -> Option<bool> {
+    matches!(
+        operation,
+        ExactScalarOperation::IntegerDivision { .. }
+            | ExactScalarOperation::IntegerRemainder { .. }
+            | ExactScalarOperation::IntegerModulo { .. }
+    )
+    .then(|| {
+        operands
+            .get(1)
+            .copied()
+            .flatten()
+            .map(|(lower, upper)| lower == upper)
+    })
+    .flatten()
 }
 
 /// The smallest interval holding every branch interval, or `None` when a branch has none.
@@ -1328,6 +1340,46 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[trace("FR-056-AC-2", "TC-070")]
+    #[test]
+    fn division_shape_is_a_singleton_test_of_the_lowered_divisor_interval() {
+        let division = ExactScalarOperation::IntegerDivision {
+            profile: filament_exact::DivisionProfile::Floor,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        let remainder = ExactScalarOperation::IntegerRemainder {
+            profile: filament_exact::DivisionProfile::Floor,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        let modulo = ExactScalarOperation::IntegerModulo {
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        for operation in [&division, &remainder, &modulo] {
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), Some((8, 8))]),
+                Some(true)
+            );
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), Some((-2, 2))]),
+                Some(false)
+            );
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), None]),
+                None,
+                "an unknown lowered divisor interval carries no shape"
+            );
+        }
+        let addition = ExactScalarOperation::IntegerArithmetic {
+            operator: IntegerOperator::Add,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        assert_eq!(
+            divisor_constant_feature(&addition, &[Some((0, 1)), Some((1, 1))]),
+            None,
+            "non-division operations carry no divisor feature"
+        );
+    }
 
     #[trace("FR-014-AC-54", "TC-024")]
     #[test]
