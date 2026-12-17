@@ -1942,9 +1942,44 @@ fn required_clause_enum_slots(
                 continue;
             }
             for operation in invariant.operations {
+                let Some(anchor_key) = operation.link.operation_anchor() else {
+                    continue;
+                };
+                let mut anchor_node = None;
+                for node in &rule.package.resolved_graph().nodes {
+                    context
+                        .work(
+                            index,
+                            "resolve linked Kani invariant operation anchor",
+                            1 + node.node_id.path.len() as u128,
+                        )
+                        .map_err(KaniObligationError::Stopped)?;
+                    let key = rule
+                        .package
+                        .structural_key(&node.node_id)
+                        .and_then(|key| fsl_package::wire_id::structural_key(key).ok());
+                    if key.as_ref() == Some(&anchor_key) {
+                        context
+                            .index_entry(
+                                index,
+                                "retain linked Kani invariant operation anchor",
+                                CheckedTraversalFootprint {
+                                    logical_units: 1,
+                                    owned_bytes: std::mem::size_of::<CheckedNodeId>() as u128
+                                        + node.node_id.path.len() as u128,
+                                },
+                            )
+                            .map_err(KaniObligationError::Stopped)?;
+                        anchor_node = Some(node.node_id.clone());
+                        break;
+                    }
+                }
+                let Some(anchor_node) = anchor_node else {
+                    continue;
+                };
                 for side in [InvariantSide::Pre, InvariantSide::Post] {
                     let slot = TypedValueSlot::InvariantField {
-                        operation: operation.operation.clone(),
+                        operation: anchor_node.clone(),
                         declaration: read.declaring_node_id.clone(),
                         side,
                         name: read.field_name.clone(),
