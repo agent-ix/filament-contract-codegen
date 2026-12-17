@@ -108,7 +108,7 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.rational.negate", "filament.op.rational.add", "filament.op.rational.sub",
         "filament.op.rational.mul", "filament.op.rational.div"),
-    row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.rational.eq", "filament.op.rational.ne", "filament.op.rational.lt",
         "filament.op.rational.le", "filament.op.rational.gt", "filament.op.rational.ge"),
     row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
@@ -124,7 +124,7 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.quantity.eq", "filament.op.quantity.ne", "filament.op.quantity.lt",
         "filament.op.quantity.le", "filament.op.quantity.gt", "filament.op.quantity.ge"),
-    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; src/gen/frame.rs";
+    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/frame.rs";
         "filament.op.quantity.convert"),
     row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
         "filament.op.ieee.float32.add", "filament.op.ieee.float32.sub", "filament.op.ieee.float32.mul",
