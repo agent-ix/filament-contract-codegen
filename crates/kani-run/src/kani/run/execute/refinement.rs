@@ -1,9 +1,8 @@
 //! The typed refinement execution entry (FR-028-AC-24): one native process, launched through
 //! FR-017's bounded launcher and held to the wall-clock ceiling of its shadow harness identity.
 //!
-//! The runner measures no memory and enforces no cap (FR-028-AC-21, ADR-007): the memory ceiling
-//! the evidence names is the one the caller's environment is expected to enforce, and a process
-//! the environment ends by a signal is recorded as ended, never as a verdict.
+//! The runner applies the same host-enforced process-group memory ceiling as Kani runs
+//! (FR-028-AC-21); a ceiling stop is incomplete, never a refinement agreement or disagreement.
 
 use std::{fs, io, num::NonZeroUsize, path::Path, time::Instant};
 
@@ -11,19 +10,18 @@ use filament_exact::Cancel;
 
 use serde::Serialize;
 
-use super::{Concluded, KaniExecutionRefusal, settle};
+use super::{settle, Concluded, KaniExecutionRefusal};
 use crate::kani::{
     identity::{
-        ProofCeilings,
         refinement::{
-            CaseCount, RefinementBudget, RefinementClass, RefinementDisagreement,
+            plan_refinement, CaseCount, RefinementBudget, RefinementClass, RefinementDisagreement,
             RefinementOutcome, RefinementPlanError, RefinementSummary, RefinementVersions,
-            plan_refinement,
         },
         shadow::KaniShadowHarness,
+        ProofCeilings,
     },
     run::{
-        launch::run_bounded_launcher,
+        launch::run_bounded_launcher_with_memory_limit,
         memory::MemoryObservation,
         tool::{KaniInstallation, KaniTool, KaniToolError},
     },
@@ -68,8 +66,7 @@ pub struct RefinementEvidence {
     pub sample_size: u64,
     /// The seed.
     pub seed: u64,
-    /// The two ceilings the run was held to: the identity wall clock, and the memory ceiling
-    /// the caller's environment is expected to enforce.
+    /// The applied wall-clock and memory ceilings.
     pub ceilings: ProofCeilings,
     /// The peak the environment provided, when it provided one.
     pub memory: MemoryObservation,
@@ -86,9 +83,9 @@ impl RefinementEvidence {
         match &self.outcome {
             RefinementOutcome::Agreed => RefinementSummary::Agreed(self.class),
             RefinementOutcome::Disagreed { .. } => RefinementSummary::Disagreed,
-            RefinementOutcome::ReachedWallClockCeiling | RefinementOutcome::EndedBySignal => {
-                RefinementSummary::ReachedCeiling
-            }
+            RefinementOutcome::ReachedWallClockCeiling
+            | RefinementOutcome::ReachedMemoryCeiling
+            | RefinementOutcome::EndedBySignal => RefinementSummary::ReachedCeiling,
         }
     }
 }
@@ -154,16 +151,17 @@ pub fn execute_kani_refinement(
         .collect();
     fs::write(&cases_path, text).map_err(KaniRefinementRefusal::CasesUnwritable)?;
 
-    let ceilings = request.harness.identity.ceilings;
+    let ceilings = applied_refinement_ceilings(request.harness.identity.ceilings);
     let mut command = std::process::Command::new(request.program);
     command.arg(&cases_path).current_dir(request.work_directory);
-    let launched = run_bounded_launcher(
+    let launched = run_bounded_launcher_with_memory_limit(
         command,
         ceilings.wall_clock,
         NonZeroUsize::MIN,
         Instant::now().checked_add(ceilings.wall_clock),
         request.cancel,
         request.installation.owners(),
+        Some(ceilings.memory_bytes),
     );
     let _ = fs::remove_file(&cases_path);
     let launch = launched.map_err(|error| {
@@ -178,9 +176,7 @@ pub fn execute_kani_refinement(
         .map_err(KaniRefinementRefusal::Execution)?
     {
         Concluded::TimedOut => (RefinementOutcome::ReachedWallClockCeiling, 0),
-        Concluded::MemoryExhausted => {
-            unreachable!("native refinement launch has no memory ceiling")
-        }
+        Concluded::MemoryExhausted => (RefinementOutcome::ReachedMemoryCeiling, 0),
         Concluded::Cancelled { source } => return Err(KaniRefinementRefusal::Cancelled { source }),
         Concluded::Completed {
             exit_code: None, ..
@@ -227,6 +223,63 @@ pub fn execute_kani_refinement(
         outcome,
         versions: request.versions.clone(),
     })
+}
+
+fn applied_refinement_ceilings(identity: ProofCeilings) -> ProofCeilings {
+    ProofCeilings {
+        memory_bytes: std::num::NonZeroU64::new(
+            identity
+                .memory_bytes
+                .get()
+                .min(super::KANI_MEMORY_LIMIT_BYTES),
+        )
+        .expect("identity memory ceiling is nonzero"),
+        wall_clock: identity.wall_clock,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kani::identity::refinement::{CaseCount, RefinementClass};
+
+    #[test]
+    fn refinement_uses_the_identity_cap_and_maps_memory_stop_to_incomplete_strength() {
+        let strict = ProofCeilings {
+            memory_bytes: std::num::NonZeroU64::new(8 * 1024 * 1024).unwrap(),
+            wall_clock: std::time::Duration::from_secs(2),
+        };
+        assert_eq!(applied_refinement_ceilings(strict), strict);
+        let product_larger = ProofCeilings {
+            memory_bytes: std::num::NonZeroU64::new(super::super::KANI_MEMORY_LIMIT_BYTES * 2)
+                .unwrap(),
+            wall_clock: strict.wall_clock,
+        };
+        assert_eq!(
+            applied_refinement_ceilings(product_larger)
+                .memory_bytes
+                .get(),
+            super::super::KANI_MEMORY_LIMIT_BYTES
+        );
+        let evidence = RefinementEvidence {
+            harness_path: "harness".to_owned(),
+            class: RefinementClass::Exhaustive,
+            case_count: CaseCount::Exact(1),
+            cases_run: 0,
+            cases_planned: 1,
+            boundary_cases: 0,
+            sample_size: 0,
+            seed: 0,
+            ceilings: strict,
+            memory: MemoryObservation::default(),
+            outcome: RefinementOutcome::ReachedMemoryCeiling,
+            versions: RefinementVersions {
+                rust_compiler: "rustc".to_owned(),
+                subject_crate: "subject".to_owned(),
+            },
+        };
+        assert_eq!(evidence.summary(), RefinementSummary::ReachedCeiling);
+    }
 }
 
 struct ProgramReport {

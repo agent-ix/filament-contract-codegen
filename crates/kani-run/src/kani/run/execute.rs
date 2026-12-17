@@ -31,21 +31,22 @@ use serde::Serialize;
 use crate::kani::{
     abi::KaniSolver,
     classify::{
-        ClassifiedRun, KaniInconclusiveReason, KaniRunOutcome, classify_kani_run, classify_member,
+        classify_kani_run, classify_member, ClassifiedRun, KaniInconclusiveReason, KaniRunOutcome,
     },
     identity::ObligationKind,
     output::{
         diagnostics::{KaniNoVerdictDiagnostics, KnownDirectories, ProcessOutput},
         playback::{counterexample_from_blocks, playback_blocks, select_counterexample},
         report::{
-            KaniCheckClass, KaniCheckLocation, KaniCheckResult, KaniCheckStatus, KaniFailureCause,
-            KaniHarnessReport, KaniHarnessStatus, KaniReportRefusal, members_in_request_order,
+            members_in_request_order, KaniCheckClass, KaniCheckLocation, KaniCheckResult,
+            KaniCheckStatus, KaniFailureCause, KaniHarnessReport, KaniHarnessStatus,
+            KaniReportRefusal,
         },
     },
     run::{
         capture::{KaniLaunchCapture, KaniLaunchPhase as Phase},
         harness::{HarnessView, KaniExecutableHarness},
-        launch::{BoundedLaunch, CaptureStream, CapturedStreams, LaunchOutcome},
+        launch::{BoundedLaunch, CaptureStream, CapturedStreams, LaunchOutcome, MemoryStop},
         memory::MemoryObservation,
         report_file::{fresh_report_path, read_report, remove_stale_report},
         tool::{KaniInstallation, KaniTool, KaniToolError},
@@ -145,7 +146,7 @@ pub enum KaniExecutionRefusal {
     Tool(KaniToolError),
     /// The host cannot enforce Codegen's product-wide Kani memory ceiling.
     MemoryEnforcementUnavailable { detail: String },
-    /// The memory monitor stopped returning readings during an enforced run.
+    /// The host could not confirm the memory scope's enforcement result or teardown.
     MemoryEnforcementFailed { detail: String },
     /// The installed Kani or CBMC release differs from the supported pins.
     ToolVersionMismatch { observed: KaniToolVersions },
@@ -584,14 +585,18 @@ pub fn execute_kani_concrete_playback(
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_TARGET_DIR", request.target_directory)
         .current_dir(request.crate_directory);
-    let (launch, _) = start(
+    let (launch, _, _) = start(
         request,
         command,
         request.harness.view().ceilings.wall_clock,
         NonZeroUsize::MIN,
     )?;
     let memory = launch.memory;
-    match settle(launch.outcome)? {
+    let concluded = match launch_memory_stop(&launch.memory_stop)? {
+        Some(concluded) => concluded,
+        None => settle(launch.outcome)?,
+    };
+    match concluded {
         Concluded::Completed {
             exited_successfully,
             exit_code,
@@ -787,24 +792,14 @@ fn start(
     command: Command,
     timeout: Duration,
     harnesses: NonZeroUsize,
-) -> Result<(BoundedLaunch, crate::kani::identity::ProofCeilings), KaniExecutionRefusal> {
-    let deadline = Instant::now().checked_add(timeout);
-    if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        request.installation.require_executable()?;
-    }
-    if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        request
-            .installation
-            .require_memory_enforcement()
-            .map_err(|detail| KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })?;
-        match KaniToolVersions::of(request.installation, request.cancel) {
-            KaniToolVersions::Reported { kani, cbmc }
-                if kani == PINNED_KANI_VERSION && cbmc == PINNED_CBMC_VERSION => {}
-            observed => {
-                return Err(KaniExecutionRefusal::ToolVersionMismatch { observed });
-            }
-        }
-    }
+) -> Result<
+    (
+        BoundedLaunch,
+        crate::kani::identity::ProofCeilings,
+        KaniToolVersions,
+    ),
+    KaniExecutionRefusal,
+> {
     let identity = request.harness.view().ceilings;
     let applied = crate::kani::identity::ProofCeilings {
         memory_bytes: std::num::NonZeroU64::new(
@@ -817,7 +812,71 @@ fn start(
             .filter(|_| timeout != Duration::MAX)
             .unwrap_or(identity.wall_clock),
     };
-    crate::kani::run::launch::run_bounded_launcher_with_memory_limit(
+    if let Some(source) = request.cancel.cause() {
+        return Ok((
+            cancelled_before_launch(source),
+            applied,
+            not_probed_versions(),
+        ));
+    }
+    let deadline = Instant::now().checked_add(timeout);
+    if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        request.installation.require_executable()?;
+    }
+    if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        request
+            .installation
+            .require_memory_enforcement()
+            .map_err(|detail| KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })?;
+        let versions = KaniToolVersions::of(request.installation, request.cancel);
+        if let Some(source) = request.cancel.cause() {
+            return Ok((
+                cancelled_before_launch(source),
+                applied,
+                not_probed_versions(),
+            ));
+        }
+        match &versions {
+            KaniToolVersions::Reported { kani, cbmc }
+                if kani == PINNED_KANI_VERSION && cbmc == PINNED_CBMC_VERSION => {}
+            observed => {
+                return Err(KaniExecutionRefusal::ToolVersionMismatch {
+                    observed: observed.clone(),
+                });
+            }
+        }
+        return launch_with_policy(
+            request, command, timeout, harnesses, deadline, applied, versions,
+        );
+    }
+    launch_with_policy(
+        request,
+        command,
+        timeout,
+        harnesses,
+        deadline,
+        applied,
+        not_probed_versions(),
+    )
+}
+
+fn launch_with_policy(
+    request: &KaniExecutionRequest<'_>,
+    command: Command,
+    timeout: Duration,
+    harnesses: NonZeroUsize,
+    deadline: Option<Instant>,
+    applied: crate::kani::identity::ProofCeilings,
+    versions: KaniToolVersions,
+) -> Result<
+    (
+        BoundedLaunch,
+        crate::kani::identity::ProofCeilings,
+        KaniToolVersions,
+    ),
+    KaniExecutionRefusal,
+> {
+    let launch = crate::kani::run::launch::run_bounded_launcher_with_memory_limit(
         command,
         timeout,
         harnesses,
@@ -826,14 +885,39 @@ fn start(
         request.installation.owners(),
         Some(applied.memory_bytes),
     )
-    .map(|launch| (launch, applied))
     .map_err(|error| {
         KaniExecutionRefusal::Tool(KaniToolError::Io {
             tool: KaniTool::Launcher,
             path: request.installation.launcher.clone(),
             error,
         })
-    })
+    })?;
+    #[cfg(test)]
+    let launch = {
+        let mut launch = launch;
+        if let Some(sampled_bytes) = request.installation.forced_memory_stop_for_test() {
+            launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::Exceeded {
+                resident_bytes: sampled_bytes,
+            });
+        }
+        launch
+    };
+    Ok((launch, applied, versions))
+}
+
+fn not_probed_versions() -> KaniToolVersions {
+    KaniToolVersions::Unreported {
+        reason: super::versions::KaniToolVersionsAbsence::NotProbed,
+    }
+}
+
+fn cancelled_before_launch(source: filament_exact::CancelCause) -> BoundedLaunch {
+    BoundedLaunch {
+        launcher: None,
+        outcome: LaunchOutcome::Cancelled { source },
+        memory: MemoryObservation::default(),
+        memory_stop: None,
+    }
 }
 
 /// Reads the report `launch` exported to `report_path` when it completed, then removes that file
@@ -853,6 +937,18 @@ fn take_report(
     };
     let _ = fs::remove_file(report_path);
     report
+}
+
+fn take_bounded_report(
+    launch: &BoundedLaunch,
+    report_path: &Path,
+) -> Result<Option<Vec<u8>>, KaniReportRefusal> {
+    if launch.memory_stop.is_some() {
+        let _ = fs::remove_file(report_path);
+        Ok(None)
+    } else {
+        take_report(&launch.outcome, report_path)
+    }
 }
 
 /// The evidence of one harness from its `run` of a process that exited with `exit_code`.
@@ -1068,13 +1164,15 @@ fn run_phase_single(
     let report_path = fresh_report_path(request.target_directory);
     remove_stale_report(&report_path)?;
     let (arguments, command) = launch_command(request, phase, &report_path, library_only);
-    let (launch, applied) = start(
+    let (launch, applied, versions) = start(
         request,
         command,
         request.harness.view().ceilings.wall_clock,
         NonZeroUsize::MIN,
     )?;
-    let report = take_report(&launch.outcome, &report_path);
+    let report = take_bounded_report(&launch, &report_path);
+    let memory_stop_outcome = memory_stop_outcome(&launch.memory_stop);
+    let observed_outcome = memory_stop_outcome.as_ref().unwrap_or(&launch.outcome);
     let capture_error = launch.launcher.and_then(|launcher_pid| {
         request
             .installation
@@ -1086,7 +1184,7 @@ fn run_phase_single(
                 target_directory: request.target_directory,
                 arguments: &arguments,
                 selections: std::slice::from_ref(&request.harness.view().selection),
-                outcome: &launch.outcome,
+                outcome: observed_outcome,
                 report: report.as_ref().map(|bytes| bytes.as_deref()),
                 applied_ceilings: applied,
                 memory: &launch.memory,
@@ -1096,10 +1194,13 @@ fn run_phase_single(
     if let Some(error) = capture_error {
         return Err(capture_collision(error, launch, report, applied, None));
     }
-    finish_single(request, arguments, launch.outcome, report?, totality_line).map(|reported| {
-        let versions = KaniToolVersions::of(request.installation, request.cancel);
-        reported.with_launch(launch.memory, applied, versions)
-    })
+    let outcome = match launch_memory_stop(&launch.memory_stop)? {
+        Some(Concluded::MemoryExhausted) => LaunchOutcome::MemoryLimitExceeded,
+        Some(_) => unreachable!("memory stop helper returns only a memory outcome"),
+        None => launch.outcome,
+    };
+    finish_single(request, arguments, outcome, report?, totality_line)
+        .map(|reported| reported.with_launch(launch.memory, applied, versions))
 }
 
 /// Classify one captured launch and its own report, without asserting memory enforcement.
@@ -1438,13 +1539,15 @@ fn run_group(
     let report_path = fresh_report_path(first.target_directory);
     remove_stale_report(&report_path)?;
     let (arguments, command) = batch_launch_command(first, &selections, phase, &report_path);
-    let (launch, applied) = start(
+    let (launch, applied, versions) = start(
         first,
         command,
         outer_bound(first.harness.view().ceilings.wall_clock, group.len()),
         count,
     )?;
-    let report = take_report(&launch.outcome, &report_path);
+    let report = take_bounded_report(&launch, &report_path);
+    let memory_stop_outcome = memory_stop_outcome(&launch.memory_stop);
+    let observed_outcome = memory_stop_outcome.as_ref().unwrap_or(&launch.outcome);
     let capture_error = launch.launcher.and_then(|launcher_pid| {
         first
             .installation
@@ -1456,7 +1559,7 @@ fn run_group(
                 target_directory: first.target_directory,
                 arguments: &arguments,
                 selections: &selections,
-                outcome: &launch.outcome,
+                outcome: observed_outcome,
                 report: report.as_ref().map(|bytes| bytes.as_deref()),
                 applied_ceilings: applied,
                 memory: &launch.memory,
@@ -1472,8 +1575,10 @@ fn run_group(
             Some((group.len(), first.harness.view().ceilings.wall_clock)),
         ));
     }
-    if matches!(launch.outcome, LaunchOutcome::MemoryLimitExceeded) {
-        let versions = KaniToolVersions::of(first.installation, first.cancel);
+    if matches!(
+        launch_memory_stop(&launch.memory_stop)?,
+        Some(Concluded::MemoryExhausted)
+    ) {
         let invocation = (group.len() > 1).then(|| KaniBatchInvocation {
             members: selections.clone(),
             timeout_seconds: whole_seconds(first.harness.view().ceilings.wall_clock),
@@ -1505,7 +1610,11 @@ fn run_group(
             })
             .collect());
     }
-    let (exited_successfully, exit_code, streams) = match settle(launch.outcome)? {
+    let concluded = match launch_memory_stop(&launch.memory_stop)? {
+        Some(concluded) => concluded,
+        None => settle(launch.outcome)?,
+    };
+    let (exited_successfully, exit_code, streams) = match concluded {
         Concluded::Completed {
             exited_successfully,
             exit_code,
@@ -1535,7 +1644,6 @@ fn run_group(
         totality_lines,
     )
     .map(|reported| {
-        let versions = KaniToolVersions::of(first.installation, first.cancel);
         reported
             .into_iter()
             .map(|run| run.with_launch(launch.memory.clone(), applied, versions.clone()))
@@ -1552,6 +1660,22 @@ fn capture_collision(
     applied: crate::kani::identity::ProofCeilings,
     group: Option<(usize, Duration)>,
 ) -> KaniExecutionRefusal {
+    if let Some(MemoryStop::Exceeded { .. }) = launch.memory_stop {
+        return KaniExecutionRefusal::CaptureStopped {
+            outcome: KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::MemoryExhausted,
+            },
+            memory: launch.memory,
+            applied_ceilings: applied,
+            error,
+        };
+    }
+    if let Some(MemoryStop::ObservationFailed { detail }) = launch.memory_stop {
+        return capture_refused(
+            error,
+            KaniExecutionRefusal::MemoryEnforcementFailed { detail },
+        );
+    }
     if let Err(refusal) = report {
         return capture_refused(error, KaniExecutionRefusal::Report(refusal));
     }
@@ -1773,6 +1897,32 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
     }
 }
 
+fn launch_memory_stop(
+    memory_stop: &Option<MemoryStop>,
+) -> Result<Option<Concluded>, KaniExecutionRefusal> {
+    match memory_stop {
+        Some(MemoryStop::Exceeded { .. }) => Ok(Some(Concluded::MemoryExhausted)),
+        Some(MemoryStop::ObservationFailed { detail }) => {
+            Err(KaniExecutionRefusal::MemoryEnforcementFailed {
+                detail: detail.clone(),
+            })
+        }
+        None => Ok(None),
+    }
+}
+
+fn memory_stop_outcome(memory_stop: &Option<MemoryStop>) -> Option<LaunchOutcome> {
+    match memory_stop {
+        Some(MemoryStop::Exceeded { .. }) => Some(LaunchOutcome::MemoryLimitExceeded),
+        Some(MemoryStop::ObservationFailed { detail }) => {
+            Some(LaunchOutcome::MemoryObservationFailed {
+                detail: detail.clone(),
+            })
+        }
+        None => None,
+    }
+}
+
 /// Builds the exact argument vector and backend recipe [`execute_kani_obligation`] launches for
 /// `request`, without spawning it, for owning-module argument-vector checks.
 ///
@@ -1936,14 +2086,14 @@ mod tests {
     use ix_trace_rs::trace;
     use std::path::PathBuf;
 
-    use super::batch_tests::{StandIn, T, member};
+    use super::batch_tests::{member, StandIn, T};
     use super::*;
     use crate::{
         core::test_support::discover_scratch,
         kani::{
             identity::StateFrameProperty,
             test_support::{
-                COVER_NO, COVER_OK, PASSED, report, state_frame_harness, write_launcher,
+                report, state_frame_harness, write_launcher, COVER_NO, COVER_OK, PASSED,
             },
         },
     };
@@ -2267,11 +2417,11 @@ mod tests {
     /// launcher call.
     #[trace("FR-017-AC-71", "FR-028-AC-23", "TC-039")]
     #[test]
-    fn an_unexpected_kani_version_is_refused_before_proof_launch() {
-        let stand_in = StandIn::scaffold("kani-version-mismatch");
+    fn a_kani_only_version_mismatch_is_refused_before_proof_launch() {
+        let stand_in = StandIn::scaffold("kani-only-version-mismatch");
         write_launcher(
             &stand_in.installation.launcher,
-            "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier 0.67.0 (cargo plugin)\\nCBMC 6.10.0 (cbmc-6.10.0)\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n",
+            &format!("if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier 0.67.0 (cargo plugin)\\nCBMC %s (cbmc-%s)\\n' '{PINNED_CBMC_VERSION}' '{PINNED_CBMC_VERSION}'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n"),
         );
         let harness = member("version", "check", 3);
         stand_in.containing(&[&harness]);
@@ -2280,11 +2430,62 @@ mod tests {
             result,
             Err(KaniExecutionRefusal::ToolVersionMismatch {
                 observed: KaniToolVersions::Reported { kani, cbmc }
-            }) if kani == "0.67.0" && cbmc == "6.10.0"
+            }) if kani == "0.67.0" && cbmc == PINNED_CBMC_VERSION
         ));
         assert!(
             !stand_in.directory.join("calls").exists(),
             "the proof launcher must not run after a version mismatch"
+        );
+    }
+
+    /// A CBMC-only mismatch is independently refused; the accepted Kani pin cannot hide it.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "TC-039")]
+    #[test]
+    fn a_cbmc_only_version_mismatch_is_refused_before_proof_launch() {
+        let stand_in = StandIn::scaffold("cbmc-only-version-mismatch");
+        write_launcher(
+            &stand_in.installation.launcher,
+            &format!("if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC 6.10.0 (cbmc-6.10.0)\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n", PINNED_KANI_VERSION),
+        );
+        let harness = member("version", "check", 3);
+        stand_in.containing(&[&harness]);
+        let result = execute_kani_obligation(&stand_in.request(&harness, T));
+        assert!(
+            matches!(
+                &result,
+                Err(KaniExecutionRefusal::ToolVersionMismatch {
+                    observed: KaniToolVersions::Reported { kani, cbmc }
+                }) if kani == PINNED_KANI_VERSION && cbmc == "6.10.0"
+            ),
+            "unexpected version result: {result:?}"
+        );
+        assert!(!stand_in.directory.join("calls").exists());
+    }
+
+    /// The exact pair accepted by the policy reaches the proof launch and its evidence.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "TC-039")]
+    #[test]
+    fn the_pinned_tool_pair_reaches_the_proof_launch_and_evidence() {
+        let stand_in = StandIn::verifying("kani-cbmc-pinned-pair");
+        let harness = member("version", "check", 3);
+        stand_in.containing(&[&harness]);
+        let result = execute_kani_obligation(&stand_in.request(&harness, T)).unwrap();
+        assert!(stand_in.directory.join("calls").exists());
+        assert_eq!(result.outcome, KaniRunOutcome::Verified);
+        assert_eq!(
+            result.tool_versions,
+            KaniToolVersions::Reported {
+                kani: PINNED_KANI_VERSION.to_owned(),
+                cbmc: PINNED_CBMC_VERSION.to_owned(),
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(stand_in.directory.join("version-calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "the launch reuses the pair validated before it"
         );
     }
 
@@ -2296,14 +2497,14 @@ mod tests {
         stand_in.installation = stand_in
             .installation
             .clone()
-            .with_memory_enforcement_failure_for_test("process memory sampler is unavailable");
+            .with_memory_enforcement_failure_for_test("host memory scope is unavailable");
         let harness = member("memory", "check", 3);
         stand_in.containing(&[&harness]);
         let result = execute_kani_obligation(&stand_in.request(&harness, T));
         assert!(matches!(
             result,
             Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail })
-                if detail == "process memory sampler is unavailable"
+                if detail == "host memory scope is unavailable"
         ));
         assert!(
             !stand_in.directory.join("calls").exists(),
@@ -2388,8 +2589,8 @@ pub mod batch_tests {
             identity::{KaniV2ClauseObligationHarness, StateFrameHarness, StateFrameProperty},
             run::launch::CAPTURE_LIMIT,
             test_support::{
-                BatchEntry, COVER_OK, PASSED, batch_report, named_state_frame_harness,
-                write_launcher,
+                batch_report, named_state_frame_harness, write_launcher, BatchEntry, COVER_OK,
+                PASSED,
             },
         },
     };
@@ -2484,13 +2685,22 @@ pub mod batch_tests {
             }
         );
 
-        let mut over = memory_member("over", 1024 * 1024);
+        let mut over = memory_member("over", 64 * 1024 * 1024);
         over.identity.ceilings.wall_clock = T;
-        let over_limit = StandIn::running(
-            "stricter-memory-identity-limit",
-            &format!("sleep 45\n{VERIFY_EVERY_HARNESS}"),
-        );
+        let mut over_limit = StandIn::scaffold("stricter-memory-identity-limit");
         over_limit.containing(&[&over]);
+        let descendant_pid = over_limit.directory.join("descendant.pid");
+        over_limit.installation = over_limit
+            .installation
+            .clone()
+            .with_memory_stop_for_test(64 * 1024 * 1024);
+        let success_report = VERIFY_EVERY_HARNESS
+            .strip_suffix("exit 0\n")
+            .expect("verification fixture ends at its explicit success exit");
+        over_limit.install(&format!(
+            "{success_report}sleep 45 & echo $! > '{}'; sleep 0.2; exit 0",
+            descendant_pid.display(),
+        ));
         let evidence = execute_kani_obligation(&over_limit.request(&over, T)).unwrap();
         assert_eq!(
             evidence.outcome,
@@ -2498,8 +2708,18 @@ pub mod batch_tests {
                 reason: KaniInconclusiveReason::MemoryExhausted
             }
         );
-        assert_eq!(evidence.ceilings.memory_bytes.get(), 1024 * 1024);
-        assert!(evidence.memory.peak_resident_bytes.unwrap() > 1024 * 1024);
+        assert_eq!(evidence.ceilings.memory_bytes.get(), 64 * 1024 * 1024);
+        assert!(
+            evidence.checks.is_empty(),
+            "the success report is not partial evidence"
+        );
+        assert_eq!(evidence.success_checks, 0);
+        assert!(evidence.memory.peak_resident_bytes.is_some());
+        assert!(
+            descendant_pid.is_file(),
+            "the descendant started before the cap stop"
+        );
+        recorded_process_gone(&descendant_pid);
     }
 
     /// The peak evidence is the maximum RSS sample across the whole process group (FR-028-AC-21).
@@ -2515,12 +2735,10 @@ pub mod batch_tests {
         let evidence = execute_kani_obligation(&stand_in.request(&harness, T)).unwrap();
         assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
         assert_eq!(evidence.memory.source.as_deref(), Some("process_group_rss"));
-        assert!(
-            evidence
-                .memory
-                .peak_resident_bytes
-                .is_some_and(|peak| peak > 0)
-        );
+        assert!(evidence
+            .memory
+            .peak_resident_bytes
+            .is_some_and(|peak| peak > 0));
     }
 
     /// A sealed V2 clause harness whose artifact is a small module, with the given wall clock.
@@ -2905,11 +3123,9 @@ pub mod batch_tests {
             let request = group[0].1;
             let (arguments, _) =
                 launch_command(request, Phase::Proof, &PathBuf::from("report.json"), false);
-            assert!(
-                arguments
-                    .windows(3)
-                    .any(|selection| selection == ["--harness", expected, "--exact"])
-            );
+            assert!(arguments
+                .windows(3)
+                .any(|selection| selection == ["--harness", expected, "--exact"]));
         }
         assert!(
             !shares_process(&requests[0], &requests[1], Phase::Proof),
@@ -2920,7 +3136,8 @@ pub mod batch_tests {
     /// What a launcher stand-in does before anything else: it records that it ran and what it was
     /// given, and finds the report path (its last argument) and the harnesses it was asked for.
     const PROLOGUE: &str = r#"if [ "$1" = --version ]; then
-  printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\nCBMC 6.11.0 (cbmc-6.11.0)\n'
+  printf 'VERSION\n' >> "$VERSION_CALLS"
+  printf 'Kani Rust Verifier %s (cargo plugin)\nCBMC %s (cbmc-%s)\n' "$POLICY_KANI" "$POLICY_CBMC" "$POLICY_CBMC"
   exit 0
 fi
 printf 'RUN\n' >> "$CALLS"
@@ -2936,7 +3153,7 @@ done
 
     /// A stand-in that reports every harness it is asked for as verified: one passed check and
     /// one satisfied cover.
-    const VERIFY_EVERY_HARNESS: &str = r#"results=; sep=
+    pub(super) const VERIFY_EVERY_HARNESS: &str = r#"results=; sep=
 for id in $ids; do
   results="$results$sep{\"harness_id\":\"$id\",\"status\":\"Success\",\"checks\":[{\"id\":1,\"status\":\"Success\",\"category\":\"assertion\",\"location\":{\"file\":\"src/lib.rs\",\"line\":\"1\"}},{\"id\":2,\"status\":\"Satisfied\",\"category\":\"cover\",\"location\":{\"file\":\"src/lib.rs\",\"line\":\"2\"}}]}"
   sep=,
@@ -3005,8 +3222,11 @@ exit 0
             write_launcher(
                 &self.installation.launcher,
                 &format!(
-                    "CALLS='{}'\n{PROLOGUE}{body}\n",
-                    self.directory.join("calls").display()
+                    "CALLS='{}'\nVERSION_CALLS='{}'\nPOLICY_KANI='{}'\nPOLICY_CBMC='{}'\n{PROLOGUE}{body}\n",
+                    self.directory.join("calls").display(),
+                    self.directory.join("version-calls").display(),
+                    PINNED_KANI_VERSION,
+                    PINNED_CBMC_VERSION,
                 ),
             );
         }
@@ -3759,7 +3979,7 @@ exec sleep 45
             ),
         ] {
             let harness = member("pre_cancel", "check", 4);
-            let stand_in = StandIn::running("pre-cancel", VERIFY_EVERY_HARNESS);
+            let stand_in = StandIn::scaffold("pre-cancel-fresh-install");
             stand_in.containing(&[&harness]);
             stand_in.cancel.cancel(cause);
             for _ in 0..2 {
@@ -3774,6 +3994,48 @@ exec sleep 45
                 assert_cancelled_terminal(&terminal, cause);
             }
         }
+    }
+
+    /// Cancellation during a fresh install's version probe remains its source outcome.
+    #[trace("FR-040-AC-1", "FR-040-AC-6", "FR-017-AC-71", "TC-039")]
+    #[test]
+    fn cancellation_during_version_probe_is_not_a_version_mismatch() {
+        let stand_in = StandIn::scaffold("cancel-version-probe");
+        let harness = member("pre_cancel", "check", 4);
+        stand_in.containing(&[&harness]);
+        let probe_marker = stand_in.directory.join("version-probe-started");
+        let body = format!(
+            "CALLS='{}'\nif [ \"$1\" = --version ]; then touch '{}'; sleep 2; printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {} (cbmc-{})\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n",
+            stand_in.directory.join("calls").display(),
+            probe_marker.display(),
+            PINNED_KANI_VERSION,
+            PINNED_CBMC_VERSION,
+            PINNED_CBMC_VERSION,
+        );
+        write_launcher(&stand_in.installation.launcher, &body);
+        let request = stand_in.request(&harness, T);
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| execute_kani_obligation(&request));
+            let until = Instant::now() + Duration::from_secs(3);
+            while !probe_marker.is_file() {
+                assert!(Instant::now() < until, "version probe did not start");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stand_in
+                .cancel
+                .cancel(filament_exact::CancelCause::Requested);
+            let evidence = run.join().unwrap().unwrap();
+            assert_eq!(
+                evidence.outcome,
+                KaniRunOutcome::Cancelled {
+                    source: KaniCancellationSource::Requested
+                }
+            );
+            assert!(
+                stand_in.calls().is_empty(),
+                "proof launcher remains unstarted"
+            );
+        });
     }
 
     pub(super) const CANCELLATION_BARRIER: &str = r#"printf '%s' "$$" > "$CALLS.child"
@@ -4037,11 +4299,9 @@ exec sleep 45
             let calls = stand_in.calls();
             assert_eq!(calls.len(), 2);
             for member in ["a::check", "b::check"] {
-                assert!(
-                    calls[0]
-                        .windows(3)
-                        .any(|args| args == ["--harness", member, "--exact"])
-                );
+                assert!(calls[0]
+                    .windows(3)
+                    .any(|args| args == ["--harness", member, "--exact"]));
             }
         }
     }
@@ -4069,11 +4329,9 @@ exec sleep 45
                 .collect::<Vec<_>>(),
             [vec![0], vec![1]]
         );
-        assert!(
-            groups.iter().all(
-                |group| group.evidence.as_ref().unwrap()[0].outcome == KaniRunOutcome::Verified
-            )
-        );
+        assert!(groups
+            .iter()
+            .all(|group| group.evidence.as_ref().unwrap()[0].outcome == KaniRunOutcome::Verified));
         assert_eq!(stand_in.calls().len(), 2);
     }
 
@@ -4205,11 +4463,9 @@ exec sleep 45
             assert_eq!(runs[0].members, (0..count).collect::<Vec<_>>());
             let evidence = runs.into_iter().next().unwrap().evidence.unwrap();
             assert_eq!(evidence.len(), count);
-            assert!(
-                evidence
-                    .iter()
-                    .all(|evidence| evidence.outcome == KaniRunOutcome::Verified)
-            );
+            assert!(evidence
+                .iter()
+                .all(|evidence| evidence.outcome == KaniRunOutcome::Verified));
 
             let received = &calls[0];
             let (report_flag, export) = received.split_at(received.len() - 1);
@@ -4295,12 +4551,11 @@ exec sleep 45
             [vec![0, 4], vec![1, 5], vec![2, 6], vec![3, 7]]
         );
         for run in runs {
-            assert!(
-                run.reports
-                    .unwrap()
-                    .iter()
-                    .all(|evidence| evidence.batch.is_some())
-            );
+            assert!(run
+                .reports
+                .unwrap()
+                .iter()
+                .all(|evidence| evidence.batch.is_some()));
         }
         // Equal options and timeouts again but in other crates would be two processes; with
         // one crate, one harness of each shape is two single runs, not a batch.
@@ -4518,11 +4773,9 @@ exec sleep 45
     fn tc_043_a_duration_max_batch_runs_without_a_member_timeout_and_the_maximum_runs_with_one() {
         let without = StandIn::verifying("duration-max");
         let evidence = only_report_group(without.reported_batch(&pair(), Duration::MAX)).unwrap();
-        assert!(
-            evidence
-                .iter()
-                .all(|evidence| evidence.outcome == KaniRunOutcome::Verified)
-        );
+        assert!(evidence
+            .iter()
+            .all(|evidence| evidence.outcome == KaniRunOutcome::Verified));
         assert!(!without.calls()[0].contains(&"--harness-timeout".to_owned()));
         assert_eq!(
             evidence[0].batch.as_ref().unwrap().timeout_seconds,
@@ -4534,11 +4787,9 @@ exec sleep 45
         let evidence =
             only_report_group(maximum.reported_batch(&pair(), Duration::from_secs(seconds)))
                 .unwrap();
-        assert!(
-            evidence
-                .iter()
-                .all(|evidence| evidence.outcome == KaniRunOutcome::Verified)
-        );
+        assert!(evidence
+            .iter()
+            .all(|evidence| evidence.outcome == KaniRunOutcome::Verified));
         let received = &maximum.calls()[0];
         let at = received
             .iter()
@@ -4552,8 +4803,8 @@ exec sleep 45
     /// inconclusive `NoVerdict`, carrying the exit code and the batch statement.
     #[trace("FR-017-AC-21", "TC-043")]
     #[test]
-    fn tc_043_a_batch_with_no_report_is_refused_after_a_clean_exit_and_no_verdict_after_a_failed_one()
-     {
+    fn tc_043_a_batch_with_no_report_is_refused_after_a_clean_exit_and_no_verdict_after_a_failed_one(
+    ) {
         let clean = StandIn::replaying("no-report-clean", None, "", 0);
         assert!(matches!(
             only_report_group(clean.reported_batch(&pair(), T)),
@@ -5114,11 +5365,9 @@ printf '%s' "$!" > "$CALLS.child"
         let exact = StandIn::running("flood-exact", &flood(2 * CAPTURE_LIMIT, 1));
         let evidence = only_report_group(exact.reported_batch(&pair(), T)).unwrap();
         recorded_process_gone(&exact.directory.join("calls.child"));
-        assert!(
-            evidence
-                .iter()
-                .all(|evidence| evidence.exit_code == Some(1))
-        );
+        assert!(evidence
+            .iter()
+            .all(|evidence| evidence.exit_code == Some(1)));
         assert_eq!(
             reported_outcomes(&evidence),
             vec![
@@ -5136,7 +5385,7 @@ printf '%s' "$!" > "$CALLS.child"
         use super::*;
         use crate::kani::{
             output::diagnostics::KaniFailurePhase,
-            test_support::{COVER_NO, report},
+            test_support::{report, COVER_NO},
         };
 
         const BANNER: &str = "Kani Rust Verifier 0.68.0 (cargo plugin)\n";
@@ -5668,11 +5917,9 @@ printf '%s' "$!" > "$CALLS.child"
                 );
                 stripped.push(evidence);
             }
-            assert!(
-                paths
-                    .iter()
-                    .all(|path| path.contains("filament-kani-report-"))
-            );
+            assert!(paths
+                .iter()
+                .all(|path| path.contains("filament-kani-report-")));
             assert_ne!(
                 paths[0], paths[1],
                 "each run exports to its own report path"
@@ -5718,10 +5965,10 @@ printf '%s' "$!" > "$CALLS.child"
 
             let failed = format!("{BANNER}error: Failed to execute cargo (exit status: 101).\n");
             let evidence = group_evidence(&printing("diag-group-compile", None, &failed, "", 1));
-            assert!(
-                evidence.iter().all(|e| e.outcome == NO_VERDICT
-                    && diagnostics(e).phase == KaniFailurePhase::Compile)
-            );
+            assert!(evidence
+                .iter()
+                .all(|e| e.outcome == NO_VERDICT
+                    && diagnostics(e).phase == KaniFailurePhase::Compile));
         }
 
         /// A group whose report states success for every member beside an unsuccessful exit is
@@ -5741,16 +5988,12 @@ printf '%s' "$!" > "$CALLS.child"
             let stand_in = printing("diag-group-success", Some(&all_success), &stdout, "", 1);
             let evidence = group_evidence(&stand_in);
             assert!(evidence.iter().all(|e| e.outcome == NO_VERDICT));
-            assert!(
-                evidence
-                    .iter()
-                    .all(|e| diagnostics(e).phase == KaniFailurePhase::Unknown)
-            );
-            assert!(
-                evidence
-                    .iter()
-                    .all(|e| diagnostics(e).stdout.text == stdout)
-            );
+            assert!(evidence
+                .iter()
+                .all(|e| diagnostics(e).phase == KaniFailurePhase::Unknown));
+            assert!(evidence
+                .iter()
+                .all(|e| diagnostics(e).stdout.text == stdout));
 
             let with_failure = batch_report(&[
                 entry("a::check", "Success", &[PASSED, COVER_OK]),
@@ -5812,7 +6055,7 @@ printf '%s' "$!" > "$CALLS.child"
 
         /// The CBMC failure cause kept on `FailedWithoutCounterexample` evidence.
         pub mod failure_cause {
-            use serde_json::{Value, json};
+            use serde_json::{json, Value};
 
             use super::*;
 
@@ -5927,12 +6170,10 @@ printf '%s' "$!" > "$CALLS.child"
                 observe("exit_code_64", &evidence);
                 let record = diagnostics(&evidence);
                 assert_eq!(record.phase, KaniFailurePhase::Unknown);
-                assert!(
-                    record
-                        .stderr
-                        .text
-                        .contains("Unknown option: --no-such-option")
-                );
+                assert!(record
+                    .stderr
+                    .text
+                    .contains("Unknown option: --no-such-option"));
                 assert!(record.stdout.text.contains("CBMC failed with status 64"));
 
                 let crate_path = format!("{}/x", stand_in.crate_directory.display());

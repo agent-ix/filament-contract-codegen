@@ -27,11 +27,11 @@ it, e.g. `make lint LOCKED=`, when a patch or a deliberate lock change makes `--
 
 ## Bounded Kani execution
 
-The runner starts Kani as the leader of its own process group, enforces the smaller of the harness
-memory ceiling and a product-wide 16 GiB maximum, and stops the whole group at either its memory or
-wall-clock ceiling. It records the sampled process-group peak and refuses before launch if the host
-cannot provide the required memory observation. There is no namespace, bubblewrap or pidfd
-requirement. A structural scan
+The runner starts Kani inside a host-enforced memory group with the smaller of the harness ceiling
+and the product-wide 16 GiB maximum, and stops the whole group at either its memory or wall-clock
+ceiling. It records the maximum process-group RSS sample as evidence; sampling does not enforce the
+limit. It refuses before launch if the host cannot enforce the ceiling and terminate the whole group.
+There is no namespace, bubblewrap or pidfd requirement. A structural scan
 (`tests/it/kani_run_scan.rs`) keeps those constructs out of `src/kani/run/`.
 
 ## Safety scaffolding

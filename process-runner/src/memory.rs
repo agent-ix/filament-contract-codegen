@@ -3,7 +3,8 @@
 use std::{
     fmt::Debug,
     io,
-    process::{Command, ExitStatus},
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use ix_trace_rs::implements;
@@ -19,54 +20,149 @@ pub(super) trait ProcessGroupMemorySource: Debug + Send + Sync {
 #[derive(Debug)]
 pub(super) struct SystemProcessGroupMemory;
 
-/// Checks before a bounded Kani launch that the host's process-group RSS sampler is usable.
+/// Checks that systemd can create a cgroup with a hard memory ceiling and whole-unit OOM teardown.
 pub fn require_process_group_memory_support() -> io::Result<()> {
-    require_process_group_memory_support_with("/bin/ps")
-}
-
-fn require_process_group_memory_support_with(program: &str) -> io::Result<()> {
-    let output = Command::new(program)
-        .args(["-A", "-o", "pgid=,rss="])
+    let manager = Command::new("systemctl")
+        .args(["--user", "show-environment"])
         .output()?;
-    require_process_group_memory_output(output.status, &output.stdout)
+    if !manager.status.success() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "host user service manager is unavailable for process-group memory enforcement",
+        ));
+    }
+    let unit = fresh_memory_unit();
+    let status = Command::new("systemd-run")
+        .args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--unit",
+            &unit,
+            "--property=MemoryMax=16G",
+            "--property=MemorySwapMax=0",
+            "--property=OOMPolicy=kill",
+            "--",
+            "/bin/true",
+        ])
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "host could not create a hard memory-limited process group with whole-group OOM teardown",
+        ))
+    }
 }
 
-fn require_process_group_memory_output(status: ExitStatus, stdout: &[u8]) -> io::Result<()> {
-    if !status.success() {
+static MEMORY_UNIT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_memory_unit() -> String {
+    format!(
+        "cgk-{}-{}.scope",
+        std::process::id(),
+        MEMORY_UNIT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Wrap a command in a host scope whose memory limit is active before its first instruction.
+pub(super) fn memory_limited_command(
+    command: Command,
+    memory_limit_bytes: u64,
+) -> io::Result<(Command, String)> {
+    let unit = fresh_memory_unit();
+    let mut scoped = Command::new("systemd-run");
+    scoped.args([
+        "--user",
+        "--scope",
+        "--quiet",
+        "--unit",
+        &unit,
+        &format!("--property=MemoryMax={memory_limit_bytes}"),
+        "--property=MemorySwapMax=0",
+        "--property=OOMPolicy=kill",
+        "--",
+    ]);
+    scoped.arg(command.get_program());
+    scoped.args(command.get_args());
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => {
+                scoped.env(key, value);
+            }
+            None => {
+                scoped.env_remove(key);
+            }
+        }
+    }
+    if let Some(directory) = command.get_current_dir() {
+        scoped.current_dir(directory);
+    }
+    Ok((scoped, unit))
+}
+
+/// Whether a completed systemd unit stopped because its memory limit OOM-killed the group.
+pub(super) fn memory_scope_oom_killed(unit: &str) -> io::Result<bool> {
+    if memory_scope_load_state(unit)? == "not-found" {
+        return Ok(false);
+    }
+    let output = systemctl_show(unit, "Result")?;
+    if !output.status.success() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "host process listing cannot enforce the Kani memory ceiling",
+            "host did not retain the memory-limited process-group result",
         ));
     }
-    let text = std::str::from_utf8(stdout).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "host process listing returned invalid memory data",
-        )
-    })?;
-    let mut rows = 0;
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let mut fields = line.split_ascii_whitespace();
-        let group = fields.next().and_then(|field| field.parse::<u32>().ok());
-        let rss = fields.next().and_then(|field| field.parse::<u64>().ok());
-        if group.is_none() || rss.is_none() || fields.next().is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "host process listing returned an invalid memory row",
-            ));
-        }
-        rows += 1;
+    Ok(output.stdout.trim_ascii() == b"oom-kill")
+}
+
+/// Kill every process remaining in the owned systemd scope, including descendants that changed
+/// process group or session.
+pub(super) fn kill_memory_scope(unit: &str) -> io::Result<()> {
+    if memory_scope_load_state(unit)? == "not-found" {
+        return Ok(());
     }
-    if rows == 0 {
+    let result = Command::new("systemctl")
+        .args([
+            "--user",
+            "kill",
+            "--kill-whom=all",
+            "--signal=SIGKILL",
+            unit,
+        ])
+        .output()?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Other,
+            String::from_utf8_lossy(&result.stderr).trim().to_owned(),
+        ))
+    }
+}
+
+fn memory_scope_load_state(unit: &str) -> io::Result<String> {
+    let output = systemctl_show(unit, "LoadState")?;
+    if !output.status.success() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "host process listing returned no process memory rows",
+            "host could not inspect the memory-limited process group",
         ));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn systemctl_show(unit: &str, property: &str) -> io::Result<std::process::Output> {
+    Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            &format!("--property={property}"),
+            "--value",
+            unit,
+        ])
+        .output()
 }
 
 impl ProcessGroupMemorySource for SystemProcessGroupMemory {
@@ -188,22 +284,19 @@ impl MemoryObservation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::process::ExitStatusExt;
 
     #[test]
-    fn memory_enforcement_preflight_rejects_unusable_host_memory_output() {
-        assert!(require_process_group_memory_output(ExitStatus::from_raw(0), b"123 456\n").is_ok());
-        assert!(matches!(
-            require_process_group_memory_output(ExitStatus::from_raw(0), b"unknown row\n"),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported
-        ));
-        assert!(matches!(
-            require_process_group_memory_output(ExitStatus::from_raw(0), b""),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported
-        ));
-        assert!(matches!(
-            require_process_group_memory_support_with("/missing/ps"),
-            Err(error) if error.kind() == io::ErrorKind::NotFound
-        ));
+    fn launch_scope_carries_exact_limit_and_group_oom_policy() {
+        let (command, unit) = memory_limited_command(Command::new("true"), 67_108_864).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert!(unit.ends_with(".scope"));
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--property=MemoryMax=67108864"));
+        assert!(args.iter().any(|arg| arg == "--property=MemorySwapMax=0"));
+        assert!(args.iter().any(|arg| arg == "--property=OOMPolicy=kill"));
     }
 }

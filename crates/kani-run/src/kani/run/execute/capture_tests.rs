@@ -131,6 +131,50 @@ fn launch_observer_keeps_original_binary_bytes_and_one_group_event() {
 }
 
 #[test]
+#[trace("FR-017-AC-69", "FR-028-AC-21", "TC-039")]
+fn memory_stop_overrides_success_report_when_observer_persistence_fails() {
+    let harness = member("memory_capture", "check", 4);
+    let mut stand_in = StandIn::scaffold("memory-stop-capture-collision");
+    stand_in.containing(&[&harness]);
+    stand_in.installation = stand_in
+        .installation
+        .clone()
+        .with_memory_stop_for_test(64 * 1024 * 1024);
+    let report_present = stand_in.directory.join("success-report-written");
+    let success_report = batch_tests::VERIFY_EVERY_HARNESS
+        .strip_suffix("exit 0\n")
+        .expect("verification fixture ends with an explicit success exit");
+    stand_in.install(&format!(
+        "{success_report}[ -s \"$last\" ] && touch '{}'\nsleep 0.2\nexit 0",
+        report_present.display(),
+    ));
+    let (stand_in, observer) = observed(stand_in, Some(Phase::Proof));
+
+    let result = execute_kani_obligation(&stand_in.request(&harness, T));
+    assert!(
+        report_present.is_file(),
+        "the launcher wrote a success report"
+    );
+    assert!(matches!(
+        result,
+        Err(KaniExecutionRefusal::CaptureStopped {
+            outcome: KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::MemoryExhausted
+            },
+            ..
+        })
+    ));
+    let events = observer.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].report,
+        Ok(None),
+        "no partial success report is persisted"
+    );
+    no_report_file(&stand_in);
+}
+
+#[test]
 #[trace("FR-017-AC-69")]
 fn launch_observer_owner_identity_applies_to_both_phase_plans() {
     let harnesses = [member("a", "check", 4), member("b", "check", 4)];

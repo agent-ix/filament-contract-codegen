@@ -78,6 +78,8 @@ pub struct KaniInstallation {
     observer: Option<Arc<dyn KaniLaunchObserver>>,
     #[cfg(test)]
     memory_enforcement_failure: Option<String>,
+    #[cfg(test)]
+    forced_memory_stop: Option<u64>,
 }
 
 impl PartialEq for KaniInstallation {
@@ -113,6 +115,8 @@ impl KaniInstallation {
             observer: None,
             #[cfg(test)]
             memory_enforcement_failure: None,
+            #[cfg(test)]
+            forced_memory_stop: None,
         }
     }
 
@@ -162,7 +166,8 @@ impl KaniInstallation {
         &self.owners
     }
 
-    /// Verify before launch that this host can sample the process group used for enforcement.
+    /// Verify before probing versions that this host can enforce a launch-time memory cap and
+    /// terminate the whole process group through its host scope.
     pub(in crate::kani::run) fn require_memory_enforcement(&self) -> Result<(), String> {
         #[cfg(test)]
         if let Some(detail) = &self.memory_enforcement_failure {
@@ -179,6 +184,17 @@ impl KaniInstallation {
     ) -> Self {
         self.memory_enforcement_failure = Some(detail.into());
         self
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn with_memory_stop_for_test(mut self, sampled_bytes: u64) -> Self {
+        self.forced_memory_stop = Some(sampled_bytes);
+        self
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn forced_memory_stop_for_test(&self) -> Option<u64> {
+        self.forced_memory_stop
     }
 
     /// Inspects the launcher's current file kind and Unix execute bits before dispatch.

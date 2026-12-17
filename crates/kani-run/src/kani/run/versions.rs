@@ -24,9 +24,9 @@ use super::{
 const PROBE_BUDGET: Duration = Duration::from_secs(60);
 
 /// Kani release installed and accepted by Codegen.
-pub const PINNED_KANI_VERSION: &str = "0.68.0";
+pub const PINNED_KANI_VERSION: &str = env!("KANI_VERSION");
 /// CBMC release installed by the pinned Kani setup.
-pub const PINNED_CBMC_VERSION: &str = "6.11.0";
+pub const PINNED_CBMC_VERSION: &str = env!("CBMC_VERSION");
 
 /// What a run records of the tools that produced it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

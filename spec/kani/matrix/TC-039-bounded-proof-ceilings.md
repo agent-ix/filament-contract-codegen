@@ -91,24 +91,29 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
 24. Run a launcher stand-in that exits with a verified report, through `PeakMemorySource` injected
     with a source named `test_peak_source` that returns 123456789 bytes, then one reporting 1048576
     KiB; read the normalized source and peak in evidence.
-25. Inject a process-group sample greater than 16 GiB into the bounded launch. Require the launcher
-    group to be killed, its sampled peak to be recorded and its run to become
-    `Inconclusive(MemoryExhausted)`; no exported report may override that stop.
-26. Make the host memory preflight return unavailable and call a proof entry with a launcher that
-    records every invocation. Require a typed refusal and no version or proof invocation. Make the
-    launcher report an unexpected Kani release and then an unexpected CBMC release; each is refused
-    with observed versions and no proof invocation.
-27. Run a version-correct launcher through the normal proof entry and read evidence containing
-    Kani 0.68.0, CBMC 6.11.0 and an applied memory ceiling equal to the smaller of the harness
-    identity ceiling and 16 GiB. Use identities below and above 16 GiB to distinguish both cases.
+25. Start the public proof entry with a launcher that writes a successful report and then exceeds
+    its requested cap inside the launch-time host memory group. Check a request below 16 GiB and
+    one above it: the applied ceilings are respectively the exact identity value and exactly 16
+    GiB. In each case the host cap is active from process start, the whole process group and its
+    descendants are stopped, the process group's maximum RSS sample through teardown is recorded,
+    and settlement is `Inconclusive(MemoryExhausted)` with no report-derived checks or verdict.
+26. Make the host memory preflight unavailable and call a proof entry with a launcher that records
+    every invocation. Require a typed refusal and no version or proof invocation. Then run separate
+    launchers with only Kani mismatched and only CBMC mismatched; each is refused with the observed
+    pair and no proof launch marker.
+27. Run the exact Kani/CBMC pair from `tools/kani-toolchain.mk` through the normal proof entry. Require
+    the proof-launch marker and evidence with that exact pair. Check identity ceilings below and
+    above 16 GiB: applied values equal `min(identity ceiling, 16 GiB)`.
 
 ## Expected Results
 
 1. Each ceiling change changes the identity (FR-028-AC-1).
 2. The run is stopped and is `inconclusive` with the timed-out reason naming the ceiling, never
    verified or falsified (FR-028-AC-2).
-3. See step 25: Codegen stops the process group, records the observed memory stop and classifies it
-   `Inconclusive(MemoryExhausted)`, never as `TimedOut`, `Failed` or a proof verdict.
+3. See step 25: the host launch-time memory group stops the process group and descendants; Codegen
+   records the peak RSS sampled over the run and classifies it `Inconclusive(MemoryExhausted)`, never
+   as `TimedOut`, `Failed` or a proof verdict. A successful report already present at stop supplies
+   no partial evidence.
 4. Each evidence records every argument's bounds and both ceilings (FR-028-AC-4).
 5. Each names the family (FR-028-AC-5).
 6. The harness records proof subject `production` (FR-028-AC-6).
@@ -169,7 +174,8 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     observed process-group peak.
 26. An unavailable memory monitor yields `MemoryEnforcementUnavailable` and leaves the invocation
     marker absent; version mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
-27. Successful evidence records Kani 0.68.0, CBMC 6.11.0 and 17,179,869,184 bytes.
+27. Successful evidence records the Kani/CBMC pair from `tools/kani-toolchain.mk` and the exact
+    applied ceiling selected by `min(identity ceiling, 16 GiB)`.
 
 ## Status
 
@@ -209,11 +215,11 @@ Step 10 (FR-028-AC-12, the batch wall-clock rule) remains implemented (IR-277), 
 `tc_043_*` batch tests listed in TC-043. Batching now also requires equal identity memory and
 wall-clock ceilings.
 
-The process-tree part of step 19 (the former FR-028-AC-21) once ran with a Linux PID-namespace owner
-and a procfs resident-memory observer. ADR-007 withdrew that design and IR-1510 deleted it and its
-memory-overage, observer, procfs, ancestry and gated-startup fixtures: FR-028-AC-21 is now
-environmental. The identity-ceiling and expired-deadline fixtures above are unaffected. Steps 23 to 26 are implemented under
-IR-1510: `execute.rs` (`identity_ceilings_govern_execution_and_the_runner_enforces_no_memory_cap`, `the_evidence_records_the_named_peak_the_environment_provides_in_bytes`, `an_environment_memory_kill_is_classified_from_the_report_only`), `two_phase_tests.rs` (`a_witness_phase_killed_by_the_environment_is_no_verdict`, `a_witness_report_stating_out_of_memory_is_failed_without_counterexample`) and `tests/it/kani_run_scan.rs`.
+Historical process-tree work for the former FR-028-AC-21 used a Linux PID-namespace owner and a
+procfs RSS observer. ADR-007 withdrew that design and IR-1510 deleted it and its fixtures. The
+current FR-028-AC-21 is Codegen-owned launch-time host memory containment, specified in steps 25 to
+27 above; the historical tests named earlier do not verify the current policy. The identity-ceiling
+and expired-deadline fixtures above remain applicable.
 
 Steps 5 to 9 remain planned: the ceiling slice supplies no family or proof-subject field on the
 other identities.

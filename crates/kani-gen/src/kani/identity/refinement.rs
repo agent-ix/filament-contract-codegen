@@ -255,7 +255,9 @@ pub enum RefinementOutcome {
     },
     /// The wall-clock ceiling of the harness identity stopped the run.
     ReachedWallClockCeiling,
-    /// The environment ended the process by a signal, which is how it enforces its memory cap.
+    /// Codegen's host-enforced launch-time memory ceiling stopped the process group.
+    ReachedMemoryCeiling,
+    /// An external mechanism ended the process by a signal.
     EndedBySignal,
 }
 
