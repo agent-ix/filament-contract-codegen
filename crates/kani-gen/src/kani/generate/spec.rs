@@ -528,6 +528,19 @@ impl HarnessSpec {
         )
     }
 
+    /// Attach generated source helpers without dropping any existing oracle source.
+    pub(super) fn with_harness_helpers(mut self, helpers: String) -> Self {
+        if let HarnessShape::Statements { oracle_source, .. } = &mut self.shape {
+            if !helpers.is_empty() {
+                if !oracle_source.is_empty() {
+                    oracle_source.push('\n');
+                }
+                oracle_source.push_str(&helpers);
+            }
+        }
+        self
+    }
+
     fn new_with_call_count(
         label: String,
         path: HarnessPath,
@@ -811,10 +824,11 @@ mod tests {
             message: "reachable".into(),
         }
     }
-    fn construct(
+    fn construct_with_oracle(
         body: Vec<Statement>,
         covers: Vec<Cover>,
         unwind: u32,
+        oracle_source: &str,
     ) -> Result<HarnessSpec, HarnessSpecError> {
         HarnessSpec::new(
             "control".into(),
@@ -822,7 +836,7 @@ mod tests {
                 module: ModuleSymbol::try_from("control").unwrap(),
                 harness: HarnessSymbol::try_from("check").unwrap(),
             },
-            "fn probe(_: &i64) -> bool { true }".into(),
+            oracle_source.into(),
             ProofKind::Proof,
             body,
             covers,
@@ -830,8 +844,33 @@ mod tests {
             KaniSolver::Cadical,
         )
     }
+    fn construct(
+        body: Vec<Statement>,
+        covers: Vec<Cover>,
+        unwind: u32,
+    ) -> Result<HarnessSpec, HarnessSpecError> {
+        construct_with_oracle(body, covers, unwind, "fn probe(_: &i64) -> bool { true }")
+    }
     fn error(body: Vec<Statement>, covers: Vec<Cover>, unwind: u32) -> HarnessSpecError {
         construct(body, covers, unwind).unwrap_err()
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn harness_helpers_append_without_replacing_oracle_modules() {
+        const ORACLE_SOURCE: &str = "fn probe(_: &i64) -> bool { true }\npub fn oracle_clause() -> bool { true }\nmod requires_0 { pub fn oracle_clause() -> bool { true } }";
+        let spec = construct_with_oracle(vec![input("x"), call()], vec![cover()], 4, ORACLE_SOURCE)
+            .expect("the oracle-backed harness is valid")
+            .with_harness_helpers("fn __fsl_function_UnderOne_0(_: i64) -> bool { true }".into());
+        let HarnessShape::Statements { oracle_source, .. } = spec.shape else {
+            panic!("the helper fixture is a statements harness");
+        };
+        assert!(oracle_source.contains("pub fn oracle_clause() -> bool { true }"));
+        assert!(oracle_source.contains("fn probe(_: &i64) -> bool { true }"));
+        assert!(
+            oracle_source.contains("mod requires_0 { pub fn oracle_clause() -> bool { true } }")
+        );
+        assert!(oracle_source.contains("fn __fsl_function_UnderOne_0(_: i64) -> bool { true }"));
     }
 
     #[trace("FR-015-AC-99", "TC-025")]

@@ -10,6 +10,7 @@ pub(super) fn native_term(
     overflow: &mut Option<String>,
     view: Option<&ClauseGraphView<'_>>,
     clause: Option<&CheckedNodeId>,
+    helpers: &mut FunctionHelpers,
 ) -> Option<NativeTerm> {
     let mut profiles = view
         .zip(clause)
@@ -38,6 +39,7 @@ pub(super) fn native_term(
         view,
         clause,
         &mut profiles,
+        helpers,
     )
 }
 
@@ -50,9 +52,132 @@ fn visit(
     view: Option<&ClauseGraphView<'_>>,
     clause: Option<&CheckedNodeId>,
     profiles: &mut std::collections::VecDeque<(String, Option<&'static str>)>,
+    helpers: &mut FunctionHelpers,
 ) -> Option<NativeTerm> {
     match term {
         ClauseTerm::IntegerDivision { .. } => None,
+        ClauseTerm::FunctionCall {
+            call_node_id,
+            function_node_id,
+            function_name,
+            helper_name,
+            parameters,
+            result_boolean,
+            body,
+            arguments,
+        } => {
+            let actuals = arguments
+                .iter()
+                .map(|argument| {
+                    visit(
+                        argument, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                        helpers,
+                    )
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if !helpers.source.contains_key(helper_name) {
+                let parameter_names = parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| format!("__fsl_arg_{index}"))
+                    .collect::<Vec<_>>();
+                let function_bindings = parameters
+                    .iter()
+                    .zip(&parameter_names)
+                    .map(|((name, _, _, _), symbolic)| NativeBinding::parameter(name, symbolic))
+                    .collect::<Vec<_>>();
+                let mut function_arithmetic = Vec::new();
+                let mut function_overflow = None;
+                let mut function_profiles = std::collections::VecDeque::new();
+                let body_value = visit(
+                    body,
+                    &function_bindings,
+                    &[],
+                    &mut function_arithmetic,
+                    &mut function_overflow,
+                    view,
+                    clause,
+                    &mut function_profiles,
+                    helpers,
+                )?;
+                if let Some(operation) = function_overflow {
+                    *overflow = Some(operation);
+                    return None;
+                }
+                let (return_type, return_expression, bounds) = if *result_boolean {
+                    ("bool", body_value.clone_boolean()?, None)
+                } else {
+                    let (expression, lower, upper, _) = body_value.clone_integer()?;
+                    ("i128", expression, Some((lower, upper)))
+                };
+                let parameter_source = parameters
+                    .iter()
+                    .zip(&parameter_names)
+                    .map(|((_, boolean, _, _), name)| {
+                        format!("{name}: {}", if *boolean { "bool" } else { "i128" })
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut checks = String::new();
+                for probe in &function_arithmetic {
+                    if probe.operation == DEFINED_PROBE {
+                        checks.push_str(&format!(
+                            "    assert!(!({}) || ({}), \"function {} requires a defined option read\");\n",
+                            probe.guard, probe.expected, function_name
+                        ));
+                    } else if let Some((lower, upper)) = probe.semantic_domain {
+                        checks.push_str(&format!(
+                            "    assert!(!({}) || (({}) >= {} && ({}) <= {}), \"function {} intermediate is in its declared domain\");\n",
+                            probe.guard,
+                            probe.expected,
+                            crate::core::rust_literal::i128_literal(lower),
+                            probe.expected,
+                            crate::core::rust_literal::i128_literal(upper),
+                            function_name
+                        ));
+                    }
+                }
+                let call_locus = call_node_id
+                    .as_ref()
+                    .map(|id| format!("{id:?}"))
+                    .unwrap_or_else(|| "embedded-call".to_owned());
+                let source = format!(
+                    "// checked function declaration {function_node_id:?}; call occurrence {call_locus}; source name {function_name}\n#[inline(never)]\nfn {helper_name}({parameter_source}) -> {return_type} {{\n{checks}    {return_expression}\n}}\n"
+                );
+                helpers.source.insert(helper_name.clone(), source);
+                if let Some((lower, upper)) = bounds {
+                    helpers
+                        .integer_bounds
+                        .insert(helper_name.clone(), (lower, upper));
+                }
+            }
+            let argument_source = actuals
+                .iter()
+                .zip(parameters)
+                .map(|(actual, (_, boolean, _, _))| {
+                    if *boolean {
+                        actual.clone_boolean()
+                    } else {
+                        actual
+                            .clone_integer()
+                            .map(|(expression, _, _, _)| expression)
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join(", ");
+            let expression = format!("{helper_name}({argument_source})");
+            if *result_boolean {
+                Some(NativeTerm::Boolean(expression))
+            } else {
+                let (lower, upper) = helpers.integer_bounds.get(helper_name)?;
+                Some(NativeTerm::Integer {
+                    expression,
+                    lower: *lower,
+                    upper: *upper,
+                    small_expression: None,
+                })
+            }
+        }
         ClauseTerm::Binder { binder } => scope
             .iter()
             .rev()
@@ -63,12 +188,12 @@ fn visit(
             body,
         } => {
             let value = visit(
-                value, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                value, bindings, scope, arithmetic, overflow, view, clause, profiles, helpers,
             )?;
             let mut inner = scope.to_vec();
             inner.push((*binder, value));
             visit(
-                body, bindings, &inner, arithmetic, overflow, view, clause, profiles,
+                body, bindings, &inner, arithmetic, overflow, view, clause, profiles, helpers,
             )
         }
         ClauseTerm::If {
@@ -77,16 +202,16 @@ fn visit(
             other,
         } => {
             let selector = visit(
-                condition, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                condition, bindings, scope, arithmetic, overflow, view, clause, profiles, helpers,
             )?
             .clone_boolean()?;
             let first_then = arithmetic.len();
             let then = visit(
-                then, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                then, bindings, scope, arithmetic, overflow, view, clause, profiles, helpers,
             )?;
             let first_other = arithmetic.len();
             let other = visit(
-                other, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                other, bindings, scope, arithmetic, overflow, view, clause, profiles, helpers,
             )?;
             for probe in &mut arithmetic[first_then..first_other] {
                 probe.guard = format!("({}) && ({selector})", probe.guard);
@@ -112,7 +237,7 @@ fn visit(
             for (member, arm) in arms.iter().enumerate() {
                 let first = arithmetic.len();
                 let value = visit(
-                    arm, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                    arm, bindings, scope, arithmetic, overflow, view, clause, profiles, helpers,
                 )?;
                 for probe in &mut arithmetic[first..] {
                     probe.guard = format!("({}) && ({selector} == {member}_i64)", probe.guard);
@@ -209,13 +334,14 @@ fn visit(
                 view,
                 clause,
                 profiles,
+                helpers,
             ) {
                 return Some(division);
             }
             if identity == "filament.op.numeric.narrow" {
                 let literal = crate::oracle::clause::admitted_literal_narrow(term)?;
                 return visit(
-                    literal, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                    literal, bindings, scope, arithmetic, overflow, view, clause, profiles, helpers,
                 );
             }
             if let [left, right] = arguments.as_slice() {
@@ -227,11 +353,13 @@ fn visit(
                 if let Some(invert) = gate {
                     let left = visit(
                         left, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                        helpers,
                     )?
                     .clone_boolean()?;
                     let first_right = arithmetic.len();
                     let right = visit(
                         right, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                        helpers,
                     )?
                     .clone_boolean()?;
                     let condition = if invert {
@@ -256,6 +384,7 @@ fn visit(
                 .map(|argument| {
                     visit(
                         argument, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                        helpers,
                     )
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -434,6 +563,7 @@ fn lower(
     view: Option<&ClauseGraphView<'_>>,
     clause: Option<&CheckedNodeId>,
     profiles: &mut std::collections::VecDeque<(String, Option<&'static str>)>,
+    helpers: &mut FunctionHelpers,
 ) -> Option<NativeTerm> {
     let operation = match identity {
         "filament.op.integer.div" => "div",
@@ -445,11 +575,11 @@ fn lower(
         return None;
     };
     let left = visit(
-        left, bindings, scope, arithmetic, overflow, view, clause, profiles,
+        left, bindings, scope, arithmetic, overflow, view, clause, profiles, helpers,
     )?
     .clone_integer()?;
     let right = visit(
-        right, bindings, scope, arithmetic, overflow, view, clause, profiles,
+        right, bindings, scope, arithmetic, overflow, view, clause, profiles, helpers,
     )?
     .clone_integer()?;
     let (a, a_low, a_high, _) = left;
@@ -565,6 +695,7 @@ mod tests {
             None,
             None,
             &mut profiles,
+            &mut FunctionHelpers::default(),
         )
         .expect("both divisions lower using their own occurrence profile") else {
             panic!("nested division returns an integer")

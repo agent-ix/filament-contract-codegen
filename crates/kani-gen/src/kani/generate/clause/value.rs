@@ -499,6 +499,14 @@ fn operator_refusal(root: &CheckedNodeId, refusal: ClauseRefusal) -> Unsupported
             reason,
             detail,
         },
+        ClauseRefusal::Function {
+            function_name,
+            reason,
+        } => UnsupportedObligation::V2ClauseFunctionNotSupported {
+            node_id: root.clone(),
+            function_name,
+            reason,
+        },
     }
 }
 

@@ -244,6 +244,69 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
     assert!(!source.contains("mod requires_0 {"));
 }
 
+#[test]
+fn a_state_postcondition_keeps_helpers_for_a_same_package_predicate_call() {
+    const UNDER_ONE_PREDICATE: &str =
+        "predicate UnderOne using v (x: Int[0, 100]): Boolean { x < 1 }\n";
+    let twin = Twin::with_withdraw_profile(
+        (0, 1000),
+        "amount >= 0",
+        "self.balance >= pre(self.balance) and UnderOne(amount)",
+        INVARIANT,
+    )
+    .with_model_profile_declaration(UNDER_ONE_PREDICATE);
+    let harness = postcondition_harness(&twin);
+    let source = &harness.rust.contents;
+
+    assert_eq!(harness.identity.requires.len(), 1);
+    assert_eq!(
+        source.matches("fn __fsl_function_UnderOne_").count(),
+        1,
+        "{source}"
+    );
+    assert!(
+        source.contains("__fsl_function_UnderOne_0"),
+        "the postcondition invokes its checked helper: {source}"
+    );
+}
+
+#[test]
+fn an_unadmitted_modulo_sibling_refuses_before_oracle_rendering() {
+    const UNDER_ONE_PREDICATE: &str =
+        "predicate UnderOne using v (x: Int[0, 100]): Boolean { x < 1 }\n";
+    let twin = Twin::with_withdraw_profile(
+        (0, 1000),
+        "amount mod 2 = 0",
+        "self.balance >= pre(self.balance) and UnderOne(amount)",
+        INVARIANT,
+    )
+    .with_model_profile_declaration(UNDER_ONE_PREDICATE);
+    let (outcome, post) = negotiate_postcondition(&twin);
+    let records = outcome.records();
+    assert!(matches!(
+        &records[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::V2ClauseOperatorNotSupported {
+                operation_identity,
+                ..
+            }
+        } if operation_identity == "filament.op.integer.mod"
+    ), "{:?}", records[0].disposition);
+    assert_eq!(records[1].kind, Some(ObligationKind::Postcondition));
+    assert!(matches!(
+        &records[1].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::V2ClauseSiblingRequiresNotRendered { .. }
+        }
+    ), "{:?}", records[1].disposition);
+    let KaniObligationOutcome::Emitted { v2_clause_harnesses, .. } = outcome else {
+        panic!("the request is emitted");
+    };
+    assert!(v2_clause_harnesses
+        .iter()
+        .all(|harness| harness.identity.clause != post));
+}
+
 #[trace("FR-038-AC-4", "TC-025")]
 #[test]
 fn an_intermediate_that_may_overflow_i128_is_typed_before_harness_emission() {

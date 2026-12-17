@@ -617,7 +617,8 @@ pub use kani::generate::outcome::{
     KaniObligationRequest, ModelMemberRangeReason, ObligationDisposition, ObligationItem,
     ObligationRecord, ObligationSubject, OptionNotLoweredReason, PathGuardRefusal,
     StateFrameLoweringRefusal, StateFrameRefusal, StateFrameRole, UnsupportedFrameEffect,
-    UnsupportedObligation, V2ClauseControlReason, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+    UnsupportedObligation, V2ClauseControlReason, V2ClauseFunctionRefusalReason,
+    MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
 };
 pub use kani::generate::rule_function::{OwnedRuleFunctionLink, RuleFunctionLink};
 pub use kani::identity::{

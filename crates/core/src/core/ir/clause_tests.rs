@@ -24,6 +24,7 @@ fn reader<'a, 'view>(
         package,
         nodes,
         self_id: Some(allowed[0].clone()),
+        current_node_id: None,
         result_id: None,
         allowed_parameters: allowed.iter().map(|id| (*id).clone()).collect(),
         inputs: BTreeSet::new(),
