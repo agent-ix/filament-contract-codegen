@@ -373,10 +373,8 @@ fn visit(
                         semantic_domain: None,
                         guard: "true".to_owned(),
                     });
-                    let (lower, upper) = crate::oracle::clause::conversion_range(
-                        (lower, upper),
-                        Some(target),
-                    );
+                    let (lower, upper) =
+                        crate::oracle::clause::conversion_range((lower, upper), Some(target));
                     Some(NativeTerm::Integer {
                         expression,
                         lower,
