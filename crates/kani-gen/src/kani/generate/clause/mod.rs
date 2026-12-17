@@ -28,18 +28,19 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
-            ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE, OptionLeaf, OptionShape, option_shape, read_clause, union_members,
+            option_shape, read_clause, union_members, ClauseCondition, ClauseGraphView,
+            ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape,
+            CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS, OPTION_PRESENT,
+            OPTION_VALUE,
         },
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver},
-        census::{ProofDependencyEdge, ProofExecutionState, dependency_readiness},
+        census::{dependency_readiness, ProofDependencyEdge, ProofExecutionState},
         generate::{
             outcome::{
-                KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
-                V2ClauseControlReason, node_label,
+                node_label, KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
+                V2ClauseControlReason,
             },
             record::{harness_path, record},
             render,
@@ -50,13 +51,14 @@ use crate::{
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarObligationArgument,
-            V2_INVARIANT_ASSERTION_MESSAGE, V2ClauseObligationClaim, V2ClauseObligationIdentity,
-            V2ClauseParameter, V2ClauseRead, V2ClauseSelection, V2ClauseStateField,
+            V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead,
+            V2ClauseSelection, V2ClauseStateField, V2_INVARIANT_ASSERTION_MESSAGE,
         },
     },
     oracle::clause::{
-        V2ClauseOracle, clause_operation_widths, generate_v2_clause_native_oracle,
+        clause_operation_widths, generate_v2_clause_native_oracle,
         generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
+        V2ClauseOracle,
     },
 };
 
@@ -3370,7 +3372,7 @@ fn native_term(
                                 *overflow = Some(identity.clone());
                                 return None;
                             };
-                            let corners = [corners.0.0, corners.0.1, corners.1.0, corners.1.1];
+                            let corners = [corners.0 .0, corners.0 .1, corners.1 .0, corners.1 .1];
                             (
                                 "*",
                                 "Multiply",
@@ -3800,7 +3802,7 @@ mod machine_integer_exact_agreement_tests {
         // The synthetic checked result domain narrows Add's capacity [1, 101] to [0, 100].
         // At amount 100 the source predicate itself is true, but the checked Add is refused.
         let source =
-            rendered_native_precondition("amount == 100 and (amount + 1 > 100)", |lowered| {
+            rendered_native_precondition("amount >= 100 and (amount + 1 > 100)", |lowered| {
                 let add = lowered
                     .arithmetic
                     .iter_mut()
@@ -3817,7 +3819,7 @@ mod machine_integer_exact_agreement_tests {
         );
 
         let omitted =
-            rendered_native_precondition("amount == 100 and (amount + 1 > 100)", |lowered| {
+            rendered_native_precondition("amount >= 100 and (amount + 1 > 100)", |lowered| {
                 lowered.arithmetic.clear()
             });
         let mutant_cover = rendered_cover_expression(&omitted);
@@ -3833,7 +3835,7 @@ mod machine_integer_exact_agreement_tests {
     fn rendered_cover_short_circuits_before_downstream_i128_overflow() {
         let near_upper = i128::MAX - 100;
         let source =
-            rendered_native_precondition("amount == 100 and (amount + 1 > 100)", |lowered| {
+            rendered_native_precondition("amount >= 100 and (amount + 1 > 100)", |lowered| {
                 let first_add = lowered
                     .arithmetic
                     .iter_mut()
@@ -3863,7 +3865,7 @@ mod machine_integer_exact_agreement_tests {
         );
 
         let unguarded =
-            rendered_native_precondition("amount == 100 and (amount + 1 > 100)", |lowered| {
+            rendered_native_precondition("amount >= 100 and (amount + 1 > 100)", |lowered| {
                 let first_add = lowered
                     .arithmetic
                     .iter_mut()
@@ -4313,7 +4315,7 @@ mod postcondition_signature_tests {
 
 #[cfg(test)]
 mod native_probe_tests {
-    use super::{NativeBinding, NativeTerm, escape_message_label, native_term};
+    use super::{escape_message_label, native_term, NativeBinding, NativeTerm};
     use crate::core::ir::clause::ClauseTerm;
     use ix_trace_rs::trace;
 
@@ -4393,8 +4395,8 @@ mod native_probe_tests {
 #[cfg(test)]
 mod state_postcondition_shape_tests {
     use super::{
-        MachineScalar, ResultParameter, ResultPostcondition, StateFieldDomains, StateParameter,
-        record_state_input, state_parameters, state_reads,
+        record_state_input, state_parameters, state_reads, MachineScalar, ResultParameter,
+        ResultPostcondition, StateFieldDomains, StateParameter,
     };
     use crate::core::ir::clause::{ClauseInput, ClauseInputSide, ClauseLeaf};
     use filament_contract_model::CheckedNodeId;
