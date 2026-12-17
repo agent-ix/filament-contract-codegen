@@ -244,7 +244,7 @@ fn check_traversals<T: SmallElement, const N: usize>(
     let target = ValueType::collection(exact.collection_type().clone());
     for mask in 0..1 << T::DOMAIN.len() {
         let predicate = |item: T| mask & (1 << item.rank()) != 0;
-        let query = |visit, result_type| {
+        let query = |visit, result_type: &ValueType| {
             exact_query(
                 exact,
                 result_type,
