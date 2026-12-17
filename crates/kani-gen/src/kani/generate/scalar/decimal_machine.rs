@@ -40,6 +40,8 @@ pub(crate) enum DecimalArithmeticRefusal {
     IntermediateNotRepresentable,
     /// Scale addition or the requested scale conversion is outside the supported scale domain.
     ScaleNotRepresentable,
+    /// The divisor is zero.
+    DivisionByZero,
     /// Exact rounding would discard a nonzero digit.
     InexactRounding,
 }
@@ -123,6 +125,95 @@ pub(crate) fn multiply(
         .checked_add(right.scale)
         .ok_or(DecimalArithmeticRefusal::ScaleNotRepresentable)?;
     Ok(DecimalResult { coefficient, scale })
+}
+
+/// Negate a value without changing its scale.
+pub(crate) fn negate(value: ScaledInteger) -> Result<DecimalResult, DecimalArithmeticRefusal> {
+    let coefficient = i128::from(value.coefficient)
+        .checked_neg()
+        .ok_or(DecimalArithmeticRefusal::IntermediateNotRepresentable)?;
+    Ok(DecimalResult {
+        coefficient,
+        scale: value.scale,
+    })
+}
+
+/// Divide two values and round the exact quotient to the explicitly selected result scale.
+///
+/// The result coefficient is `left / right * 10^target_scale`. Every scale lift and product is
+/// checked before division. A caller may use this only for a checked Decimal division whose
+/// result type supplies `target_scale` and `rounding`.
+pub(crate) fn divide(
+    left: ScaledInteger,
+    right: ScaledInteger,
+    target_scale: u32,
+    rounding: DecimalRounding,
+) -> Result<DecimalResult, DecimalArithmeticRefusal> {
+    if right.coefficient == 0 {
+        return Err(DecimalArithmeticRefusal::DivisionByZero);
+    }
+    let numerator_scale = right
+        .scale
+        .checked_add(target_scale)
+        .ok_or(DecimalArithmeticRefusal::ScaleNotRepresentable)?;
+    let numerator = i128::from(left.coefficient)
+        .checked_mul(power_of_ten(numerator_scale)?)
+        .ok_or(DecimalArithmeticRefusal::IntermediateNotRepresentable)?;
+    let denominator = i128::from(right.coefficient)
+        .checked_mul(power_of_ten(left.scale)?)
+        .ok_or(DecimalArithmeticRefusal::IntermediateNotRepresentable)?;
+    let coefficient = round_ratio(numerator, denominator, rounding)?;
+    Ok(DecimalResult {
+        coefficient,
+        scale: target_scale,
+    })
+}
+
+fn round_ratio(
+    numerator: i128,
+    denominator: i128,
+    rounding: DecimalRounding,
+) -> Result<i128, DecimalArithmeticRefusal> {
+    if denominator == 0 {
+        return Err(DecimalArithmeticRefusal::DivisionByZero);
+    }
+    let quotient = numerator
+        .checked_div(denominator)
+        .ok_or(DecimalArithmeticRefusal::IntermediateNotRepresentable)?;
+    let remainder = numerator
+        .checked_rem(denominator)
+        .ok_or(DecimalArithmeticRefusal::IntermediateNotRepresentable)?;
+    if remainder == 0 {
+        return Ok(quotient);
+    }
+    let sign = numerator.signum() * denominator.signum();
+    let rounded = match rounding {
+        DecimalRounding::Exact => return Err(DecimalArithmeticRefusal::InexactRounding),
+        DecimalRounding::TowardZero => Some(quotient),
+        DecimalRounding::TowardPositive if sign > 0 => quotient.checked_add(1),
+        DecimalRounding::TowardPositive => Some(quotient),
+        DecimalRounding::TowardNegative if sign < 0 => quotient.checked_sub(1),
+        DecimalRounding::TowardNegative => Some(quotient),
+        DecimalRounding::NearestEven | DecimalRounding::NearestAway => {
+            let twice_remainder = remainder
+                .unsigned_abs()
+                .checked_mul(2)
+                .ok_or(DecimalArithmeticRefusal::IntermediateNotRepresentable)?;
+            let denominator_magnitude = denominator.unsigned_abs();
+            match twice_remainder.cmp(&denominator_magnitude) {
+                Ordering::Less => Some(quotient),
+                Ordering::Greater => quotient.checked_add(sign),
+                Ordering::Equal
+                    if rounding == DecimalRounding::NearestEven && quotient % 2 == 0 =>
+                {
+                    Some(quotient)
+                }
+                Ordering::Equal => quotient.checked_add(sign),
+            }
+        }
+    }
+    .ok_or(DecimalArithmeticRefusal::IntermediateNotRepresentable)?;
+    Ok(rounded)
 }
 
 /// Convert a result to an explicitly requested scale under the supplied rounding rule.
@@ -248,6 +339,13 @@ mod tests {
                 scale: 4,
             })
         );
+        assert_eq!(
+            negate(cents(i64::MIN)),
+            Ok(DecimalResult {
+                coefficient: 9_223_372_036_854_775_808,
+                scale: 2,
+            })
+        );
     }
 
     #[trace("FR-051-AC-3", "TC-065")]
@@ -343,6 +441,58 @@ mod tests {
         );
         assert_eq!(
             round_to_scale(value, 2, DecimalRounding::Exact),
+            Err(DecimalArithmeticRefusal::InexactRounding)
+        );
+    }
+
+    #[trace("FR-051-AC-4", "TC-065")]
+    #[test]
+    fn decimal_division_rounds_the_exact_ratio_at_the_requested_scale() {
+        let cents = |coefficient| ScaledInteger {
+            coefficient,
+            scale: 2,
+        };
+        assert_eq!(
+            divide(cents(1), cents(2), 2, DecimalRounding::Exact),
+            Ok(DecimalResult {
+                coefficient: 50,
+                scale: 2,
+            })
+        );
+        assert_eq!(
+            divide(cents(1), cents(3), 2, DecimalRounding::NearestEven),
+            Ok(DecimalResult {
+                coefficient: 33,
+                scale: 2,
+            })
+        );
+        assert_eq!(
+            divide(cents(-1), cents(8), 2, DecimalRounding::NearestAway),
+            Ok(DecimalResult {
+                coefficient: -13,
+                scale: 2,
+            })
+        );
+        assert_eq!(
+            divide(cents(1), cents(8), 2, DecimalRounding::TowardPositive),
+            Ok(DecimalResult {
+                coefficient: 13,
+                scale: 2,
+            })
+        );
+        assert_eq!(
+            divide(cents(-1), cents(8), 2, DecimalRounding::TowardNegative),
+            Ok(DecimalResult {
+                coefficient: -13,
+                scale: 2,
+            })
+        );
+        assert_eq!(
+            divide(cents(1), cents(0), 2, DecimalRounding::NearestEven),
+            Err(DecimalArithmeticRefusal::DivisionByZero)
+        );
+        assert_eq!(
+            divide(cents(1), cents(3), 2, DecimalRounding::Exact),
             Err(DecimalArithmeticRefusal::InexactRounding)
         );
     }
