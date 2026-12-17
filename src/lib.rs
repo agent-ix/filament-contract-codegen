@@ -77,6 +77,9 @@ pub use filament_codegen_routed::routed;
 pub use routed::smt;
 // One caller-owned default parser context for this process entry point.
 
+/// Confined replay of a linked Rust function on a sealed user-source snapshot.
+pub use filament_codegen_function_runner as function_runner;
+
 /// Returns the explicit four-label invocation reference shared by test fixtures.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_invocation_ref() -> crate::replay::InvocationDocumentRef {
@@ -587,7 +590,8 @@ pub use crate::core::native_integer::{
 };
 pub use crate::core::source_map::{SourceProbe, SourceRegion};
 pub use crate::oracle::clause::{
-    derive_v2_clause_descriptor, derive_v2_clause_operation_widths, generate_v2_clause_claim_map,
+    derive_v2_clause_descriptor, derive_v2_clause_operation_features,
+    derive_v2_clause_operation_widths, generate_v2_clause_claim_map,
     generate_v2_clause_native_oracle, generate_v2_clause_oracle, interval_bits, ClauseOracleInput,
     ClauseOracleStateField, NativeClauseCapabilityReason, V2ClauseClaim, V2ClauseCoverageRegion,
     V2ClauseDescriptor, V2ClauseOracle, V2ClauseRefusal,
@@ -638,9 +642,10 @@ pub use kani::output::playback::{
     PlaybackRefusal, PlaybackRefusalCode, WitnessDecodeLimits,
 };
 pub use kani::tractability::{
-    ClauseFeatures, Decision, GenerationOptions, InputBound, IntegerRoute, NotTractable,
-    OperationWidth, RowVerdict, StaleNotTractable, TractabilityDecider, TractabilityLoadError,
-    TractabilityRow, TractabilityTable, VerusProof, WallSeconds, GENERATOR_VERSION, KERNEL_VERSION,
+    ClauseFeatures, Decision, GenerationOptions, InputBound, IntegerDivisionProfile, IntegerRoute,
+    NotTractable, OperationWidth, RowVerdict, StaleNotTractable, TractabilityDecider,
+    TractabilityLoadError, TractabilityRow, TractabilityTable, VerusProof, WallSeconds,
+    GENERATOR_VERSION, KERNEL_VERSION,
 };
 pub use publication::publish::{write_bundle_atomic, PublishedBundleIdentity};
 pub use replay::composite::{

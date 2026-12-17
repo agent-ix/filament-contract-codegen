@@ -192,6 +192,16 @@ pub fn derive_v2_clause_operation_widths(
     clause_operation_widths(node_id, &ClauseGraphView::new(package))
 }
 
+/// The propagated width and divisor shape of each clause operation, in descriptor order.
+/// Division-family operations carry `Some(true)` exactly when the lowered divisor range is a
+/// singleton; non-division operations carry `None`.
+pub fn derive_v2_clause_operation_features(
+    package: &CheckedPackageV2,
+    node_id: &CheckedNodeId,
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
+    clause_operation_features(node_id, &ClauseGraphView::new(package))
+}
+
 /// The smallest bit count `n` such that every value of `[lower, upper]` is representable in `n`
 /// bits: unsigned `bits(upper)` when `lower >= 0`, else two's complement signed.
 ///
@@ -220,6 +230,16 @@ pub fn clause_operation_widths(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
 ) -> Result<Vec<(String, Option<u32>)>, V2ClauseRefusal> {
+    Ok(clause_operation_features(node_id, nodes)?
+        .into_iter()
+        .map(|(identity, width, _, _)| (identity, width))
+        .collect())
+}
+
+pub fn clause_operation_features(
+    node_id: &CheckedNodeId,
+    nodes: &ClauseGraphView<'_>,
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
     let prepared = plan_clause(node_id, nodes)?;
     let mut ranges: Vec<Option<Interval>> = Vec::with_capacity(prepared.plan.len());
     let mut widths = Vec::new();
@@ -258,14 +278,19 @@ pub fn clause_operation_widths(
                         operands: EqualityOperandKind::Integer,
                         ..
                     }
-                    | ExactScalarOperation::IntegerArithmetic { .. } => operands
+                    | ExactScalarOperation::IntegerArithmetic { .. }
+                    | ExactScalarOperation::IntegerDivision { .. }
+                    | ExactScalarOperation::IntegerRemainder { .. }
+                    | ExactScalarOperation::IntegerModulo { .. } => operands
                         .iter()
                         .map(|operand| operand.map(|(lower, upper)| interval_bits(lower, upper)))
                         .try_fold(0, |widest: u32, bits| bits.map(|bits| widest.max(bits)))
                         .filter(|_| !operands.is_empty()),
                     _ => None,
                 };
-                widths.push((identity.clone(), width));
+                let divisor_constant = divisor_constant_feature(operation, &operands);
+                let division_profile = division_profile_feature(operation);
+                widths.push((identity.clone(), width, divisor_constant, division_profile));
                 match operation {
                     ExactScalarOperation::IntegerArithmetic { operator, domain } => {
                         image(*operator, &operands).map(|capacity| clip(capacity, domain))
@@ -277,6 +302,40 @@ pub fn clause_operation_widths(
         ranges.push(range);
     }
     Ok(widths)
+}
+
+/// Whether the lowered divisor interval of a division-family operation is a singleton.
+fn divisor_constant_feature(
+    operation: &ExactScalarOperation,
+    operands: &[Option<Interval>],
+) -> Option<bool> {
+    matches!(
+        operation,
+        ExactScalarOperation::IntegerDivision { .. }
+            | ExactScalarOperation::IntegerRemainder { .. }
+            | ExactScalarOperation::IntegerModulo { .. }
+    )
+    .then(|| {
+        operands
+            .get(1)
+            .copied()
+            .flatten()
+            .map(|(lower, upper)| lower == upper)
+    })
+    .flatten()
+}
+
+fn division_profile_feature(operation: &ExactScalarOperation) -> Option<&'static str> {
+    match operation {
+        ExactScalarOperation::IntegerDivision { profile, .. }
+        | ExactScalarOperation::IntegerRemainder { profile, .. } => Some(match profile {
+            filament_exact::DivisionProfile::Truncating => "truncating",
+            filament_exact::DivisionProfile::Floor => "floor",
+            filament_exact::DivisionProfile::Euclidean => "euclidean",
+        }),
+        ExactScalarOperation::IntegerModulo { .. } => Some("euclidean"),
+        _ => None,
+    }
 }
 
 /// The smallest interval holding every branch interval, or `None` when a branch has none.
@@ -1392,6 +1451,54 @@ mod tests {
     use ix_trace_rs::trace;
 
     use super::*;
+
+    #[trace("FR-056-AC-2", "TC-070")]
+    #[test]
+    fn division_shape_is_a_singleton_test_of_the_lowered_divisor_interval() {
+        let division = ExactScalarOperation::IntegerDivision {
+            profile: filament_exact::DivisionProfile::Floor,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        let remainder = ExactScalarOperation::IntegerRemainder {
+            profile: filament_exact::DivisionProfile::Floor,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        let modulo = ExactScalarOperation::IntegerModulo {
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        for operation in [&division, &remainder, &modulo] {
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), Some((8, 8))]),
+                Some(true)
+            );
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), Some((-2, 2))]),
+                Some(false)
+            );
+            assert_eq!(
+                divisor_constant_feature(operation, &[Some((0, 10)), None]),
+                None,
+                "an unknown lowered divisor interval carries no shape"
+            );
+        }
+        assert_eq!(division_profile_feature(&division), Some("floor"));
+        assert_eq!(division_profile_feature(&remainder), Some("floor"));
+        assert_eq!(division_profile_feature(&modulo), Some("euclidean"));
+        let addition = ExactScalarOperation::IntegerArithmetic {
+            operator: IntegerOperator::Add,
+            domain: filament_exact::IntegerDomain::Mathematical,
+        };
+        assert_eq!(
+            divisor_constant_feature(&addition, &[Some((0, 1)), Some((1, 1))]),
+            None,
+            "non-division operations carry no divisor feature"
+        );
+        assert_eq!(
+            division_profile_feature(&addition),
+            None,
+            "non-division operations carry no division profile"
+        );
+    }
 
     #[trace("FR-014-AC-54", "TC-024")]
     #[test]

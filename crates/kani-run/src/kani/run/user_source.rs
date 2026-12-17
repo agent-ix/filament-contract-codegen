@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Run a generated Kani harness in a private crate that depends on the copied user library.
 
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, sync::Arc};
 
 use filament_codegen_kani_gen::kani::{
     generate::{checked_rule::CheckedRuleHarness, outcome::KaniObligationOutcome},
@@ -55,6 +55,17 @@ pub struct KaniUserProofEvidence {
     pub user_source: SnapshotDigest,
     /// The ordinary bounded Kani launch evidence and outcome.
     pub execution: KaniExecutionEvidence,
+    /// The same sealed source owner, retained for a later concrete user-function replay.
+    user_snapshot: Arc<UserSourceSnapshot>,
+}
+
+impl KaniUserProofEvidence {
+    /// Borrow the exact sealed source snapshot used by this proof.
+    ///
+    /// The snapshot remains alive for as long as this evidence value is retained.
+    pub fn user_source_snapshot(&self) -> &UserSourceSnapshot {
+        &self.user_snapshot
+    }
 }
 
 /// Why the generated harness could not return user-proof evidence.
@@ -120,7 +131,7 @@ pub struct KaniInvariantProofEvidence {
     /// The operations that ran, in checked model order.
     pub operations: Vec<KaniInvariantOperationEvidence>,
     retained_failure: Option<RetainedPreservationFailure>,
-    user_source: UserSourceSnapshot,
+    user_source: Arc<UserSourceSnapshot>,
 }
 
 /// Prove one retained invariant item using the same staged user snapshot for every operation.
@@ -146,7 +157,7 @@ pub fn execute_kani_invariant_proof(
     }) {
         return Err(item_error());
     }
-    let user = UserSourceSnapshot::capture(request.manifest_path)?;
+    let user = Arc::new(UserSourceSnapshot::capture(request.manifest_path)?);
     let mut evidence = KaniInvariantProofEvidence {
         outcome: KaniRunOutcome::Verified,
         operation: None,
@@ -168,7 +179,7 @@ pub fn execute_kani_invariant_proof(
                 cancel: request.cancel,
                 home_directory: request.home_directory,
             },
-            &evidence.user_source,
+            Arc::clone(&evidence.user_source),
             execute_kani_obligation_library,
         )
         .map_err(|source| KaniUserProofError::InvariantOperation {
@@ -224,19 +235,19 @@ fn execute_with(
         &KaniExecutionRequest<'_>,
     ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal>,
 ) -> Result<KaniUserProofEvidence, KaniUserProofError> {
-    let user = UserSourceSnapshot::capture(request.manifest_path)?;
-    execute_snapshot(request, &user, execute)
+    let user = Arc::new(UserSourceSnapshot::capture(request.manifest_path)?);
+    execute_snapshot(request, user, execute)
 }
 
 fn execute_snapshot(
     request: &KaniUserProofRequest<'_>,
-    user: &UserSourceSnapshot,
+    user: Arc<UserSourceSnapshot>,
     execute: impl FnOnce(
         &KaniExecutionRequest<'_>,
     ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal>,
 ) -> Result<KaniUserProofEvidence, KaniUserProofError> {
     let proof = user.create_proof_tree()?;
-    prepare(proof.path(), user, &request.harness.view().rust.contents)?;
+    prepare(proof.path(), &user, &request.harness.view().rust.contents)?;
     let target = proof.path().join("target");
     fs::create_dir_all(&target)?;
     let launcher = create_confined_launcher(proof.path(), &target, &request.installation.launcher)?;
@@ -253,6 +264,7 @@ fn execute_snapshot(
     Ok(KaniUserProofEvidence {
         user_source: user.digest(),
         execution: outcome?,
+        user_snapshot: user,
     })
 }
 

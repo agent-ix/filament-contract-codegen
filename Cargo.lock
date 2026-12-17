@@ -835,6 +835,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "filament-codegen-function-runner"
+version = "0.1.2"
+dependencies = [
+ "filament-codegen-rule-function",
+ "filament-codegen-user-source",
+ "filament-exact",
+ "filament-process-runner",
+ "ix-trace-rs",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "thiserror",
+]
+
+[[package]]
 name = "filament-codegen-kani-gen"
 version = "0.1.2"
 dependencies = [
@@ -1113,6 +1128,7 @@ dependencies = [
  "filament-canonical",
  "filament-checked",
  "filament-codegen-core",
+ "filament-codegen-function-runner",
  "filament-codegen-kani-gen",
  "filament-codegen-kani-run",
  "filament-codegen-oracle",

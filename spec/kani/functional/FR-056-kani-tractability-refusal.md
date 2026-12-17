@@ -50,11 +50,15 @@ file, and each applies only to its own route. The file name and the constructor 
 historical `general_route` spelling; no rename is planned. Native-route rows measured in filament-exact
 (FR-409, TC-957 evidence) are copied into this table by the CG PR that consumes them. For integer
 `div`, `rem` and `mod`, the kernel's rows (IR-1541) are in the table: a `tractable` row at 8 bits and
-a `not_tractable` row at 16 bits per operation (FR-057).
+a `not_tractable` row at 16 bits per operation (FR-057). Those division-family rows also carry the
+measured divisor shape and law: `div` and `rem` use their division profile; `mod` is Euclidean.
+Four additional native truncating `div`/`rem` rows record IR-1436's hand-written `i32` and `i64`
+timeouts. Their generator version remains the version recorded by the measurement, so the current
+decider ignores them until matching generated evidence is available.
 
 The kernel's native float and rational rows (filament-exact #172, merged as 85034c5c; FR-405 and
 TC-953, FR-408 and TC-956) are in the table too, one row per harness of the records with `route`
-`native`, so the table holds 77 rows: 16 general-route and integer rows, 44 float rows, 14
+`native`, so the table holds 81 rows: 20 general-route and integer rows, 44 float rows, 14
 rational rows and 3 decimal rows (a `verus_proved` row is described below). A float row is one operation, width and rounding class (`NearestEven`, `Exact`, or
 directed and nearest-away together), its `max_operand_bits` the float width (32 or 64); the class and
 the kernel harness id are in its `provenance`, which the decider never reads. Of the 44, 32 are
@@ -159,7 +163,9 @@ Terms:
 
 The decider SHALL take one value, the clause features, and return `Run` or
 `Refuse { reason, evidence_row }`. The features SHALL be: the route, the ordered operation ids, each operation's
-width after range propagation, the input bounds, the collection bound (absent when the clause has
+width after range propagation, its optional `divisor_constant` value and optional division-law
+profile for division-family operations,
+the input bounds, the collection bound (absent when the clause has
 none) and the generator and kernel versions. The decider SHALL NOT read the clause body, the
 package or the filesystem.
 
@@ -168,7 +174,7 @@ package or the filesystem.
 The table SHALL be data with one row per measured probe: `operation_ids` (catalog ids; a record row
 whose subject is not a catalog operation may name the subject instead, and no clause carries that id, so
 it never selects),
-`route` (`general` or `native`), `max_operand_bits`, `collection_bound`, `verdict` (`tractable`, `not_tractable` or `verus_proved`), `wall_seconds` (a number on a `tractable` or `not_tractable` row; `null` exactly on a `verus_proved` row, whose key is still required),
+`route` (`general` or `native`), optional `divisor_constant` (`true` for a constant divisor, `false` for a variable divisor; absent matches either), optional `division_profile` (`truncating`, `floor` or `euclidean`; absent matches any profile), `max_operand_bits`, `collection_bound`, `verdict` (`tractable`, `not_tractable` or `verus_proved`), `wall_seconds` (a number on a `tractable` or `not_tractable` row; `null` exactly on a `verus_proved` row, whose key is still required),
 `peak_bytes` (`null` when the runner reported no peak), optionally a `provenance` text (a row copied from another repository's record names that record; it never selects a row), optionally the Kani, CBMC and solver versions the probe ran under (a row recorded without tool versions, as QSL-406 and EA-49 direct, loads, and a tool version never selects a row), and the generator and kernel version the probe
 ran against. A row MAY carry a `verus_proof` (`records`, `changes`, `theorems`, `proved`, `not_proved`,
 `assumes`, `run`; no other key), the Verus proof of the kernel's record for the row; it never changes the
@@ -184,7 +190,11 @@ field; there is no default route.
 The table decider SHALL refuse a clause when some operation id of the clause appears in a current
 row, whose `route` equals the clause's route, with verdict `not_tractable` whose `max_operand_bits` is less than or equal to that
 operation's width: a `not_tractable` row at `B` bits says the operation is intractable at `B` bits
-and wider. An operation whose width is unknown (no integer operand, or an operand interval beyond
+and wider. If `divisor_constant` is present on the row, it SHALL equal the operation's feature;
+absence of the feature on an operation does not match a shape-specific row. If `division_profile` is
+present on the row, it SHALL equal the operation's profile; an unknown profile does not match a
+profile-specific row. `div` and `rem` expose their admitted law, while `mod` exposes `euclidean`.
+An operation whose width is unknown (no integer operand, or an operand interval beyond
 `i128`) matches no row. A row is current when its generator and kernel version equal CG's. A stale row is
 ignored. A row for the other route is ignored: a `not_tractable` general-route row never refuses a
 native-route clause, and the reverse. The decider does not infer one route from the other. When several rows qualify, the decider SHALL report the one with the smallest
@@ -214,9 +224,9 @@ a matching stale scalar harness is refused as a whole before any member launches
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-056-AC-1 | The decider is one interface taking only the clause-feature value of the Behavior section and returning `Run` or `Refuse { reason, evidence_row }`. The table lookup is the only production decider and implements that interface; test-only deciders (FR-056-AC-12) are allowed. The interface's parameter type is the feature value alone, so a decider cannot receive the clause body, package or filesystem handle; this is checked by the compiler and by inspection of the interface signature. | Inspection |
-| FR-056-AC-2 | CG exposes the width of each operation after range propagation as a clause feature, equal to the width the clause oracle rendering already computes (v2.rs and oracle/clause/native.rs), for an integer chain `a * b + c` over `Int[0, 2^k]` bounds at three widths. CG also exposes the route of the negotiation as a clause feature, `general` for `IntegerRoute::General` and `native` for `IntegerRoute::Native`, for the same clause. Mutant: exposing the declared operand width instead of the propagated width fails at the multiply-then-add case; reporting a fixed route fails the route check. | Test |
-| FR-056-AC-3 | The table loads from a data file with the fields of the Behavior section; a row with an unknown verdict (the verdicts are `tractable`, `not_tractable` and `verus_proved`), a missing field, a missing or unknown `route` or a non-integer width fails the load naming the row index; an empty table loads and every clause runs. No per-operation code exists: adding a row for a new operation id changes a clause's decision with no source change. Mutant: skipping a malformed row fails the load check. | Test |
-| FR-056-AC-4 | A clause containing operation id O (accepted by the V2 clause path) at width W with a current `not_tractable` row for O at `max_operand_bits <= W` is refused as `V2ClauseNotTractable` with no harness. The refusal names the clause `node_id`, the operation id, the width, the route, the evidence row (its full fields) and the tool versions the row records, if any, with the generator and kernel versions. A supported sibling item of the same request is unaffected (FR-015-AC-23). A clause holding an operator the V2 path refuses is still `V2ClauseOperatorNotSupported`, not this refusal. Mutant: omitting the node, route, row or a recorded version, or reporting the refusal as `V2ClauseOperatorNotSupported`, fails. | Test |
+| FR-056-AC-2 | CG exposes the width of each operation after range propagation as a clause feature, equal to the width the clause oracle rendering already computes (v2.rs and oracle/clause/native.rs), for an integer chain `a * b + c` over `Int[0, 2^k]` bounds at three widths. For each division-family operation it also exposes `divisor_constant`, true exactly when the lowered divisor interval is a singleton, and its division profile: the admitted law for `div` and `rem`, Euclidean for `mod`. CG exposes the route of the negotiation as a clause feature, `general` for `IntegerRoute::General` and `native` for `IntegerRoute::Native`. Mutants: exposing the declared operand width instead of the propagated width, reversing the constant test, omitting or changing the profile, or reporting a fixed route fails. | Test |
+| FR-056-AC-3 | The table loads from a data file with the fields of the Behavior section; a row with an unknown verdict (the verdicts are `tractable`, `not_tractable` and `verus_proved`), a missing field, a missing or unknown `route` or a non-integer width fails the load naming the row index; an empty table loads and every clause runs. The optional `divisor_constant` row field accepts only a Boolean and `division_profile` only `truncating`, `floor` or `euclidean` when present. No per-operation refusal code exists: adding a row for a new operation id changes a clause's decision with no source change. Mutant: skipping a malformed row fails the load check. | Test |
+| FR-056-AC-4 | A clause containing operation id O (accepted by the V2 clause path) at width W with a current `not_tractable` row for O at `max_operand_bits <= W` is refused as `V2ClauseNotTractable` with no harness when optional `divisor_constant` and `division_profile` row features are absent or match the operation features. For a division-family operation, `divisor_constant` is true exactly when the lowered divisor interval is a singleton; `division_profile` is the admitted law for `div`/`rem` and `euclidean` for `mod`; non-division operations carry neither feature. A shape- or profile-specific row does not match an operation with an unknown feature. The refusal names the clause `node_id`, operation id, width, route, full evidence row and recorded tool versions, with generator and kernel versions. A supported sibling item is unaffected (FR-015-AC-23). Mutants: matching a constant-only or profile-specific row to a different shape or law, or omitting the node, route, row or a recorded version fails. | Test |
 | FR-056-AC-5 | The boundary is inclusive and per operation, in bits as defined in Terms: a row at `max_operand_bits = 64` refuses an operation over `Int[0, 2^64 - 1]` (64 bits) and over `Int[0, 2^64]` (65 bits), and does not refuse one over `Int[0, 2^32]` (33 bits); a `not_tractable` row for operation A does not refuse a clause holding only operation B; a clause holding A and B refuses on A. These cases hold the route fixed (a row and a clause on the same route). Mutant: strict `<`, a width counted without the sign bit, or matching any operation fails. | Test |
 | FR-056-AC-6 | A clause with no qualifying row is `Run`, and its generation output, harness bytes and identity record are byte-identical to the output with an empty table. A `tractable` row never refuses. Mutant: refusing on a `tractable` row, or changing the harness when the table is non-empty, fails. | Test |
 | FR-056-AC-7 | A row whose generator version or kernel version differs from CG's is ignored by the decider: a clause that a current copy of the row would refuse returns `Decision::Run`, and changing only the row's Kani version, CBMC version or solver version does not make it stale (nor does the route, which FR-056-AC-14 matches). The separate decided-run guard is specified by FR-056-AC-18. Mutant: ignoring the version check refuses the clause at the decider. | Test |
@@ -256,9 +266,12 @@ run-level refusal of the general-route scalar harness, `src/kani/terminal/tracta
 implemented and host-tested. The host test `tc_070_the_ac13_multiply_fixtures_split_on_the_row_bound`
 negotiates on both routes: the general-route row refuses the general clause and not the native one.
 FR-056-AC-15 also covers the shipped native float and rational rows (IR-260, IR-258, IR-854): the table
-loads 77 rows, and `tc_070_the_shipped_table_holds_the_kernel_native_float_and_rational_rows` checks
+loads 81 rows, and `tc_070_the_shipped_table_holds_the_kernel_native_float_and_rational_rows` checks
 the counts, the verdicts, the limits and that every row names its record, its harness and (for
-`not_tractable`) its owner. The rows are copied, not re-measured; no Kani run is part of this change. The Verus verdicts and the
+`not_tractable`) its owner. The four IR-1436 hand-written division records remain historical at
+generator 0.1.0, with truncating-profile and variable-divisor features; the exact table control checks
+all four rows and the profile-sensitive decision tests. The five generated division probes are
+prepared for separate titan runs, so current generated division verdicts are pending. The Verus verdicts and the
 three decimal rows (IR-1562) are checked by `tc_070_the_verus_verdicts_sit_on_exactly_the_rows_the_kernel_proves`,
 `tc_070_the_decimal_rows_state_the_proof_scope_and_never_refuse` and
 `tc_070_the_loader_rejects_rows_that_contradict_their_verdict`. The first two are tagged FR-056-AC-16 and the third FR-056-AC-17.

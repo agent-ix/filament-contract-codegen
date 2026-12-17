@@ -579,6 +579,11 @@ impl LoweredScalarClaim {
 
     /// Select the exact kernel native route from the full original operand intervals.
     pub(super) fn select_native_integer(&mut self) -> Result<(), UnsupportedObligation> {
+        // Division is rendered directly as checked plain-i128 arithmetic by `division::render`;
+        // the Exact native plan is not part of its user proof.
+        if self.operation.is_division() {
+            return Ok(());
+        }
         use crate::oracle::scalar::native::NativeDivision;
         let operator = match self.operation {
             ScalarOperation::Add => Ok(IntegerOperator::Add),
