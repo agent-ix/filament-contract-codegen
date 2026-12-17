@@ -924,6 +924,7 @@ fn lower_in(
             .ok_or(V2ClauseRefusal::Render)
     };
     let step = match term {
+        ClauseTerm::Enum { .. } => return Err(V2ClauseRefusal::UnsupportedCondition),
         ClauseTerm::Boolean(value) => Step {
             kind: ValueKind::Boolean,
             term: StepTerm::Boolean(*value),

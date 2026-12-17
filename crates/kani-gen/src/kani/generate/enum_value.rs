@@ -249,8 +249,6 @@ impl EnumDomain {
         left: &str,
         right: &str,
     ) -> Result<String, EnumValueViewRefusal> {
-        use crate::kani::abi::{scalar_limit_fields, SCALAR_HARNESS_LIMITS};
-
         let ordered = self.shape.is_ordered();
         if !ordered && operator.is_ordering() {
             return Err(EnumValueViewRefusal::UnorderedComparison);
@@ -262,29 +260,12 @@ impl EnumDomain {
         let count =
             u32::try_from(self.members.len()).map_err(|_| EnumValueViewRefusal::MissingMember)?;
         let operator = quote::format_ident!("{operator:?}");
-        let limits = scalar_limit_fields(&SCALAR_HARNESS_LIMITS).map(|(name, limit)| {
-            let field = quote::format_ident!("{name}");
-            quote::quote! { #field: #limit }
-        });
-        // Both operands have already been joined to this one exact domain.
-        Ok(quote::quote! {{
-            use ::filament_exact as enum_exact;
-            let left = enum_exact::NativeEnum::from_index(0, #ordered, (#left) as u32, #count)
-                .expect("the left enum rank belongs to the admitted declaration");
-            let right = enum_exact::NativeEnum::from_index(0, #ordered, (#right) as u32, #count)
-                .expect("the right enum rank belongs to the admitted declaration");
-            let mut meter = enum_exact::Meter::new(enum_exact::ScalarLimits { #(#limits,)* });
-            let outcome = enum_exact::compare_native_enum(
-                enum_exact::ComparisonOperator::#operator, &left, &right, &mut meter,
-            );
-            let comparison = match &outcome {
-                Ok(enum_exact::Outcome::Completed(value)) => *value,
-                _ => panic!("the admitted enum comparison did not complete"),
-            };
-            core::mem::forget(outcome);
-            core::mem::forget(meter);
-            comparison
-        }}
+        Ok(quote::quote! {
+            compare_admitted_enum_ranks(
+                ::filament_exact::ComparisonOperator::#operator, #ordered, #count,
+                (#left) as u32, (#right) as u32,
+            )
+        }
         .to_string())
     }
 
@@ -333,7 +314,7 @@ impl EnumDomain {
         Ok(quote::quote! {
             match #rank {
                 #(#arms,)*
-                _ => unreachable!("the enum rank is constrained to its admitted domain"),
+                _ => enum_rank_out_of_domain(),
             }
         }
         .to_string())
@@ -384,6 +365,41 @@ impl EnumDomain {
             },
         )
     }
+}
+
+pub(super) fn enum_comparison_helper() -> String {
+    use crate::kani::abi::{scalar_limit_fields, SCALAR_HARNESS_LIMITS};
+
+    let limits = scalar_limit_fields(&SCALAR_HARNESS_LIMITS).map(|(name, limit)| {
+        let field = quote::format_ident!("{name}");
+        quote::quote! { #field: #limit }
+    });
+    quote::quote! {
+        fn enum_rank_out_of_domain() -> ! {
+            panic!("the enum rank must be within its admitted domain")
+        }
+
+        fn compare_admitted_enum_ranks(
+            operator: ::filament_exact::ComparisonOperator,
+            ordered: bool, count: u32, left: u32, right: u32,
+        ) -> bool {
+            use ::filament_exact as enum_exact;
+            let left = enum_exact::NativeEnum::from_index(0, ordered, left, count)
+                .expect("the left enum rank belongs to the admitted declaration");
+            let right = enum_exact::NativeEnum::from_index(0, ordered, right, count)
+                .expect("the right enum rank belongs to the admitted declaration");
+            let mut meter = enum_exact::Meter::new(enum_exact::ScalarLimits { #(#limits,)* });
+            let outcome = enum_exact::compare_native_enum(operator, &left, &right, &mut meter);
+            let comparison = match &outcome {
+                Ok(enum_exact::Outcome::Completed(value)) => *value,
+                _ => panic!("the admitted enum comparison did not complete"),
+            };
+            core::mem::forget(outcome);
+            core::mem::forget(meter);
+            comparison
+        }
+    }
+    .to_string()
 }
 
 #[cfg(test)]

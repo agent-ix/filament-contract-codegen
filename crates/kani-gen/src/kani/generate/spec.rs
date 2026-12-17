@@ -566,6 +566,20 @@ impl HarnessSpec {
         self
     }
 
+    /// Construct a direct native rule using the fixed checked enum comparison helper.
+    pub(super) fn new_with_enum_comparisons(
+        label: String,
+        path: HarnessPath,
+        proof: ProofKind,
+        body: Vec<Statement>,
+        covers: Vec<Cover>,
+        unwind: u32,
+        solver: KaniSolver,
+    ) -> Result<Self, HarnessSpecError> {
+        Ok(Self::new_without_oracle(label, path, proof, body, covers, unwind, solver)?
+            .with_harness_helpers(super::enum_value::enum_comparison_helper()))
+    }
+
     fn new_with_call_count(
         label: String,
         path: HarnessPath,

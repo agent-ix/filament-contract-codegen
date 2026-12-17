@@ -589,6 +589,7 @@ fn lower_with_census<'a>(
                             name: &parameter.name,
                             leaf: leaf.clone(),
                             symbolic,
+                            enumeration: None,
                         })
                         .collect::<Vec<_>>();
                     native_term_with_view_and_helpers(
@@ -706,7 +707,7 @@ fn refuse_if_not_tractable(
     };
     refuse_clause_features(
         clause,
-        oracle,
+        &oracle.descriptor.inputs,
         widths
             .into_iter()
             .map(
@@ -730,7 +731,7 @@ fn refuse_if_not_tractable(
 
 fn refuse_clause_features(
     clause: &CheckedNodeId,
-    oracle: &V2ClauseOracle,
+    inputs: &[crate::oracle::clause::ClauseOracleInput],
     widths: Vec<OperationWidth>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
@@ -738,9 +739,7 @@ fn refuse_clause_features(
     let features = ClauseFeatures::new(
         route,
         widths,
-        oracle
-            .descriptor
-            .inputs
+        inputs
             .iter()
             .map(|input| InputBound {
                 lower: input.lower,
@@ -942,12 +941,14 @@ fn read_state_postcondition(
             name: &read.field_name,
             leaf: ClauseLeaf::Whole,
             symbolic: &read.pre,
+            enumeration: None,
         });
         bindings.push(NativeBinding {
             side: ClauseInputSide::Current,
             name: &read.field_name,
             leaf: ClauseLeaf::Whole,
             symbolic: &read.post,
+            enumeration: None,
         });
     }
     for parameter in &parameters {
@@ -959,6 +960,7 @@ fn read_state_postcondition(
             name,
             leaf: leaf.clone(),
             symbolic,
+            enumeration: None,
         }));
     }
     let independent_result = matches!(signature.result, Some(MachineScalar::Boolean))
@@ -975,6 +977,7 @@ fn read_state_postcondition(
                     name: &input.name,
                     leaf: input.leaf.clone(),
                     symbolic: "subject_result",
+                    enumeration: None,
                 }),
         );
     }
@@ -1097,6 +1100,7 @@ fn read_state_postcondition(
                 name: &input.name,
                 leaf: input.leaf.clone(),
                 symbolic,
+                enumeration: None,
             });
         }
         let mut sibling_arithmetic = Vec::new();
@@ -2098,6 +2102,7 @@ impl LoweredV2Clause {
                     side: input.side,
                     name: &input.name,
                     leaf: input.leaf.clone(),
+                    enumeration: None,
                     symbolic: if input.side == ClauseInputSide::Result {
                         "result_result"
                     } else {
@@ -3501,6 +3506,10 @@ enum NativeTerm {
         small_expression: Option<String>,
     },
     Boolean(String),
+    Enum {
+        expression: String,
+        domain: Box<super::enum_value::EnumDomain>,
+    },
 }
 
 #[derive(Default)]
@@ -3618,6 +3627,22 @@ fn select_native_vec(head: String, arms: Vec<(String, NativeTerm)>) -> Option<Na
             .collect::<Option<Vec<_>>>()?;
         return Some(NativeTerm::Boolean(compose(values, &patterns)));
     }
+    if let Some((_, NativeTerm::Enum { domain, .. })) = arms.first() {
+        let expressions = arms
+            .iter()
+            .map(|(_, value)| match value {
+                NativeTerm::Enum {
+                    expression,
+                    domain: arm_domain,
+                } if arm_domain == domain => Some(expression.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(NativeTerm::Enum {
+            expression: compose(expressions, &patterns),
+            domain: domain.clone(),
+        });
+    }
     let integers = arms
         .iter()
         .map(|(_, value)| value.clone_integer())
@@ -3647,7 +3672,7 @@ impl NativeTerm {
     fn boolean(self) -> Option<String> {
         match self {
             Self::Boolean(expression) => Some(expression),
-            Self::Integer { .. } => None,
+            Self::Integer { .. } | Self::Enum { .. } => None,
         }
     }
 }
@@ -3658,6 +3683,7 @@ struct NativeBinding<'a> {
     name: &'a str,
     leaf: ClauseLeaf,
     symbolic: &'a str,
+    enumeration: Option<&'a super::enum_value::EnumDomain>,
 }
 
 impl<'a> NativeBinding<'a> {
@@ -3667,6 +3693,7 @@ impl<'a> NativeBinding<'a> {
             name,
             leaf: ClauseLeaf::Whole,
             symbolic,
+            enumeration: None,
         }
     }
 }
@@ -4387,14 +4414,14 @@ impl NativeTerm {
                 upper,
                 small_expression,
             } => Some((expression.clone(), *lower, *upper, small_expression.clone())),
-            Self::Boolean(_) => None,
+            Self::Boolean(_) | Self::Enum { .. } => None,
         }
     }
 
     fn clone_boolean(&self) -> Option<String> {
         match self {
             Self::Boolean(expression) => Some(expression.clone()),
-            Self::Integer { .. } => None,
+            Self::Integer { .. } | Self::Enum { .. } => None,
         }
     }
 }

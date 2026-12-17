@@ -233,6 +233,7 @@ fn lower(
                 name: &input.name,
                 leaf: input.leaf.clone(),
                 symbolic,
+                enumeration: None,
             })
             .collect::<Vec<_>>();
         let mut arithmetic = Vec::new();

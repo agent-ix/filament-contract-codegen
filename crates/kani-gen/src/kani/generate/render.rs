@@ -282,10 +282,23 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
         }
     }
     source.push_str(&format!(
-        "        kani::cover!({}, {:?});\n    }}\n}}\n",
+        "        kani::cover!({}, {:?});\n    }}\n",
         spec.cover().condition.as_str(),
         spec.cover().message
     ));
+    if frame
+        .state_fields
+        .iter()
+        .any(|field| field.enumeration.is_some())
+        || frame
+            .arguments
+            .iter()
+            .any(|argument| matches!(argument.kind, FrameArgumentKind::Enum(_)))
+    {
+        source.push_str(&super::enum_value::enum_comparison_helper());
+        source.push('\n');
+    }
+    source.push_str("}\n");
     if source.len() > MAX_GENERATED_SOURCE_BYTES {
         return Err(UnsupportedObligation::ResourceLimitExceeded {
             bytes: source.len(),

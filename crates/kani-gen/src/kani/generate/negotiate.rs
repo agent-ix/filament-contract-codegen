@@ -1374,7 +1374,10 @@ fn dispatch_checked_rule<'a>(
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
-    let typed_values = if matches!(inputs, CheckedRuleInputs::Frame { .. }) {
+    let typed_values = if matches!(
+        inputs,
+        CheckedRuleInputs::Frame { .. } | CheckedRuleInputs::ValueClause { .. }
+    ) {
         // The frame planner selects the full receiver layout, including unused fields.
         Vec::new()
     } else {
@@ -1695,7 +1698,8 @@ fn classify_checked_value_clause<'a>(
         name: rule.package.name().into(),
         lock: rule.package.lock().clone(),
     };
-    state.outcome = match value::lower(lookup, source, declaration, decider, context, index)? {
+    state.outcome = match value::lower(lookup, source, declaration, rule, decider, context, index)?
+    {
         Ok(plan) => match plan.bind(rule.occurrence, package.clone(), obligation) {
             Ok(lowered) => Outcome::LoweredValueClause(Box::new(lowered)),
             Err(refusal) => Outcome::Unsupported(refusal),
