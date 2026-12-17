@@ -3231,12 +3231,6 @@ abstraction Bindings using link {
         let [harness] = v2_clause_harnesses.as_slice() else {
             panic!("expected one linked result harness: {records:?}");
         };
-        let crate::kani::identity::KaniAssumptionList::Entries(entries) = harness.assumption_list()
-        else {
-            panic!("linked postcondition exposes complete typed input domains");
-        };
-        assert!(!entries.is_empty());
-        assert!(harness.has_valid_provenance());
         let source = &harness.rust.contents;
         assert!(
             source.contains("i128::from(::filament_user_crate::Ledger::result(&mut linked_state))"),
@@ -3249,6 +3243,68 @@ abstraction Bindings using link {
             "{source}"
         );
         assert!(source.contains("subject <= 1000_i128"), "{source}");
+    }
+
+    #[test]
+    fn linked_result_postcondition_records_typed_assumptions() {
+        let twin = linked_twin::Twin::with_bounded_result_postcondition_condition(
+            "result >= 0 and self.balance >= 0",
+        );
+        let user = tempfile::tempdir().unwrap();
+        std::fs::create_dir(user.path().join("src")).unwrap();
+        std::fs::write(
+            user.path().join("Cargo.toml"),
+            "[package]\nname = \"linked-bank-assumptions\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user.path().join("src/lib.rs"),
+            "pub struct Ledger { pub cents: i16, pub audit: i16 }\nimpl Ledger { pub fn result(&mut self) -> i16 { 0 } }",
+        )
+        .unwrap();
+        let relation = r#"
+profile link = "filament.model.complete/v1";
+abstraction Bindings using link {
+    type Bank::Account to "Ledger" { balance to "cents"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Ledger::result" receiver "self" ();
+}
+"#;
+        let link = bound_link::link_for(&twin, "DepositResult", relation, user.path());
+        let (package, clause) = twin.emitted_package("DepositResult");
+        let claim = claim_for(&package, &clause);
+        let item = ObligationItem::V2Clause {
+            package: &package,
+            clause: &clause,
+            claim: &claim,
+            link: Some(link.as_link()),
+            dependencies: None,
+        };
+        let outcome = negotiate_kani_native_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                items: std::slice::from_ref(&item),
+                unwind: crate::kani::abi::KaniUnwind::Explicit(4),
+            },
+        )
+        .unwrap();
+        let KaniObligationOutcome::Emitted {
+            v2_clause_harnesses,
+            ..
+        } = outcome
+        else {
+            panic!("linked postcondition is emitted: {:?}", outcome.records());
+        };
+        let [harness] = v2_clause_harnesses.as_slice() else {
+            panic!("one linked postcondition harness is emitted");
+        };
+        let crate::kani::identity::KaniAssumptionList::Entries(entries) = harness.assumption_list()
+        else {
+            panic!("linked postcondition exposes complete typed input domains");
+        };
+        assert!(!entries.is_empty());
+        assert!(harness.has_valid_provenance());
     }
 
     /// A claim that matches `clause`: its true occurrence and kind, with the selected clause's own
