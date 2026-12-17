@@ -1052,7 +1052,7 @@ fn nested_imported_predicate_package(
 
 fn imported_predicate_kani_harness(
     condition: &str,
-    assertion_input: i64,
+    assertion_argument: &str,
 ) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
     let mut harness = imported_predicate_harness(condition);
     let helper = harness
@@ -1077,7 +1077,7 @@ fn imported_predicate_kani_harness(
     let mut contents = harness.rust.contents.clone();
     contents.insert_str(
         assertion_end,
-        &format!("\nassert!(__fsl_function_{helper}({assertion_input}_i128));"),
+        &format!("\nassert!(__fsl_function_{helper}({assertion_argument}));"),
     );
     let rust = filament_contract_codegen::core::artifact::Artifact::new(
         harness.rust.path.clone(),
@@ -1354,7 +1354,7 @@ fn tc_1456_imported_library_can_call_its_own_selected_dependency() {
 #[trace("FR-015-AC-190", "TC-025")]
 #[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
 fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
-    let (scratch, harness) = imported_predicate_kani_harness("lib::UnderOne(other)", 0);
+    let (scratch, harness) = imported_predicate_kani_harness("lib::UnderOne(other)", "0_i128");
     let run = run_installed(&scratch, &harness);
     assert_eq!(
         run.evidence.outcome,
@@ -1368,7 +1368,10 @@ fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
 #[trace("FR-015-AC-190", "TC-025")]
 #[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
 fn tc_1456_imported_predicate_wrong_case_is_falsified_through_kani() {
-    let (scratch, harness) = imported_predicate_kani_harness("lib::UnderOne(other)", 1);
+    let (scratch, harness) = imported_predicate_kani_harness(
+        "lib::UnderOne(other)",
+        "i128::from(parameter_other_current)",
+    );
     let run = run_installed(&scratch, &harness);
     assert!(
         matches!(run.evidence.outcome, KaniRunOutcome::Falsified { .. }),
