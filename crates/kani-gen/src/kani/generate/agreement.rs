@@ -90,7 +90,9 @@ mod tests {
     #[trace("FR-038-AC-4")]
     fn every_plain_rendering_has_one_proved_domain() {
         let mut keys = Keys::default();
-        keys.visit_file(&syn::parse_file(include_str!("machine.rs")).unwrap());
+        keys.visit_file(
+            &syn::parse_file(include_str!("../../../../core/src/core/machine.rs")).unwrap(),
+        );
         assert!(!keys.0.is_empty());
         let mut selectors = BTreeSet::new();
         for &(key, _, proof) in PROOFS {

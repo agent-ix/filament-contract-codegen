@@ -35,6 +35,53 @@ pub(super) enum DirectBody {
     Equality(EqualityOperatorKind),
 }
 
+/// Render the dormant, shape-specific Boolean body for a record or tuple.
+/// Callers may use this only after the record-level Exact proof gate is open.
+#[allow(
+    dead_code,
+    reason = "IR-264 keeps composite equality dormant until record-level Exact proof"
+)]
+fn composite_equality_body(
+    declaration_key: &str,
+    operator: EqualityOperatorKind,
+    fields: &[(bool, String)],
+) -> Result<String, OracleGenerationError> {
+    let comparisons = fields
+        .iter()
+        .enumerate()
+        .map(|(index, (optional, comparison))| {
+            let left = format!("left_field_{index}");
+            let right = format!("right_field_{index}");
+            let present = format!(
+                "(exact::FieldValue::Present({left}), exact::FieldValue::Present({right})) => {comparison}"
+            );
+            if *optional {
+                format!(
+                    "match (&left_slots[{index}], &right_slots[{index}]) {{ {present}, (exact::FieldValue::Absent, exact::FieldValue::Absent) | (exact::FieldValue::Null, exact::FieldValue::Null) => true, _ => false }}"
+                )
+            } else {
+                format!(
+                    "match (&left_slots[{index}], &right_slots[{index}]) {{ {present}, _ => false }}"
+                )
+            }
+        })
+        .collect::<Vec<_>>();
+    let conjunction = filament_codegen_core::core::machine::composite_equality_fields(&comparisons);
+    let verdict = match operator {
+        EqualityOperatorKind::Equal => conjunction,
+        EqualityOperatorKind::NotEqual => {
+            filament_codegen_core::core::machine::expression("boolean.not", &conjunction, "")
+                .ok_or(OracleGenerationError::InvalidPlanState)?
+        }
+    };
+    Ok(format!(
+        "let (Value::Composite(left), Value::Composite(right)) = (left, right) else {{ return Outcome::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedOperandKindUnsupported }}); }}; if left.declaration() != {declaration_key} || right.declaration() != {declaration_key} {{ return Outcome::Completed({}); }} let left_slots = left.slots(); let right_slots = right.slots(); if left_slots.len() != {} || right_slots.len() != {} {{ return Outcome::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch }}); }} Outcome::Completed({verdict})",
+        matches!(operator, EqualityOperatorKind::NotEqual),
+        fields.len(),
+        fields.len(),
+    ))
+}
+
 /// Resolve the callable declaration in the admitted graph before rendering a direct body.
 /// A body-expression ID alone is never a FSL callable key.
 #[cfg(test)]
@@ -551,6 +598,47 @@ mod tests {
         assert!(!source.contains("Location::at("));
         assert!(!source.contains("filament_contract_runtime"));
         assert!(!source.contains("rt::"));
+    }
+
+    #[test]
+    fn dormant_composite_body_preserves_identity_order_and_optional_states() {
+        let source = composite_equality_body(
+            "expected_key",
+            EqualityOperatorKind::Equal,
+            &[
+                (
+                    false,
+                    "proved_field_zero(left_field_0, right_field_0)".to_owned(),
+                ),
+                (
+                    true,
+                    "proved_field_one(left_field_1, right_field_1)".to_owned(),
+                ),
+            ],
+        )
+        .expect("fieldwise equality source");
+        assert!(source.contains("left.declaration() != expected_key"));
+        assert!(source.contains("right.declaration() != expected_key"));
+        assert!(source.contains("left_slots.len() != 2"));
+        assert!(source.contains("left_slots[0]"));
+        assert!(source.contains("left_slots[1]"));
+        assert!(source.contains("FieldValue::Absent, exact::FieldValue::Absent"));
+        assert!(source.contains("FieldValue::Null, exact::FieldValue::Null"));
+        assert!(source.contains("proved_field_zero(left_field_0, right_field_0)"));
+        assert!(source.contains("proved_field_one(left_field_1, right_field_1)"));
+        assert!(source.contains("&&"));
+        let not_equal = composite_equality_body(
+            "expected_key",
+            EqualityOperatorKind::NotEqual,
+            &[(
+                false,
+                "proved_field_zero(left_field_0, right_field_0)".to_owned(),
+            )],
+        )
+        .expect("fieldwise inequality source");
+        assert!(not_equal.contains("Outcome::Completed((!(true && match"));
+        assert!(not_equal.contains("proved_field_zero(left_field_0, right_field_0)"));
+        assert!(!not_equal.contains("proved_field_zero(left_field_0, right_field_0) !="));
     }
 
     /// FR-021-AC-42: the Kani build drives `body_{symbol}` directly, so each

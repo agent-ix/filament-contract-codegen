@@ -187,6 +187,8 @@ pub enum OracleGenerationError {
 pub enum KaniUnsupportedReason {
     /// The body is not a two-operand supported integer scalar operator or equality.
     BodyShape,
+    /// Composite equality has no fieldwise equality proof against Exact yet.
+    CompositeEqualityProofUnavailable,
     /// The function's qualified name does not have exactly one segment.
     QualifiedName,
     /// The function has no body index in the package's source order.

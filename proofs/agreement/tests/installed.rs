@@ -28,6 +28,10 @@ fn every_selector_names_a_generated_proof() {
         .iter()
         .map(|row| row.2)
         .chain(CONTROLS.iter().map(|row| row.1))
+        .chain([
+            table::COMPOSITE_EQUALITY_STEP,
+            table::COMPOSITE_EQUALITY_STEP_CONTROL,
+        ])
     {
         assert!(functions.remove(name), "missing or duplicate proof {name}");
     }
@@ -42,6 +46,10 @@ fn installed_agreement() {
         .iter()
         .map(|row| (row.2, false))
         .chain(CONTROLS.iter().map(|row| (row.1, true)))
+        .chain([
+            (table::COMPOSITE_EQUALITY_STEP, false),
+            (table::COMPOSITE_EQUALITY_STEP_CONTROL, true),
+        ])
     {
         eprintln!("Checking {name}");
         let output = std::process::Command::new(env!("CARGO"))

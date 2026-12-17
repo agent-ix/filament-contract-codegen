@@ -1,7 +1,9 @@
 use super::*;
 use crate::oracle::function::owner_path::CheckedFunctionErrorCode;
 use filament_codegen_core::core::fsl_replay::acquire_checked_closure;
-use filament_contract_model::{CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits};
+use filament_contract_model::{
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
+};
 use fsl_foundation::SourceIdentity;
 use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
 use fsl_replay_spine::spine::{compile::CompileUnit, DependencyInput};
@@ -497,6 +499,35 @@ fn an_unsupported_body_is_its_own_typed_refusal() {
             reason: KaniUnsupportedReason::BodyShape
         })
     ));
+}
+
+/// IR-264: a composite equality needs a record-level equivalence proof; the
+/// Boolean-And composition row alone must not enable a user-proof harness.
+#[trace("FR-021-AC-46", "TC-031")]
+#[test]
+fn composite_equality_is_refused_by_its_named_proof_capability() {
+    let fixture = Fixture::new(COMPOSITE);
+    assert!(matches!(
+        fixture.generate("eq"),
+        Err(OracleGenerationError::KaniUnsupportedBody {
+            reason: KaniUnsupportedReason::CompositeEqualityProofUnavailable
+        })
+    ));
+}
+
+#[trace("FR-021-AC-46", "TC-031")]
+#[test]
+fn composite_capability_scan_follows_type_wrappers_and_keeps_scalar_rows() {
+    let key = filament_exact::NodeKey::new(
+        "function-fixture",
+        vec![filament_exact::PathSegment::Text("Pair".to_owned())],
+        0,
+    )
+    .expect("fixture key");
+    let wrapped = filament_exact::ValueType::option(filament_exact::ValueType::Composite(key));
+    let integer = filament_exact::ValueType::Integer;
+    assert!(contains_composite_value_type(&wrapped));
+    assert!(!contains_composite_value_type(&integer));
 }
 
 /// FR-021-AC-46: the multi-segment name and missing source-index refusals are their own typed
