@@ -2,6 +2,10 @@
 //! Whole-object collection clause lowering from the canonical admitted graph.
 
 use super::enumeration::CollectionEnumSlots;
+mod expression;
+
+pub(super) use expression::has_collection_expression;
+
 use super::{
     aggregate_members, application_arguments, binding, parameter_name, resolve_collection_field,
     state_clause_parts, term_target, CollectionClaimRole, CollectionDomainRefusal,
@@ -11,6 +15,7 @@ use crate::kani::generate::{
     enum_value::{EnumDomain, EnumRustAdapter},
     typed_value::AdmittedTypedValue,
 };
+use crate::core::ir::checked_term::{bound_members, reference};
 use crate::kani::{
     generate::{
         outcome::CollectionUnsupportedReason,
@@ -36,6 +41,7 @@ struct ConditionBindings<'a> {
 }
 
 pub(super) struct LoweredOperation {
+    pub(super) clause: CheckedNodeId,
     pub(super) spec: CollectionOperationSpec,
     pub(super) obligation: fsl_package::ObligationIdentity,
     pub(super) link_refusal: Option<super::UnsupportedObligation>,
@@ -65,7 +71,8 @@ fn primitive(
 
 fn field_domain(
     member: &CheckedMemberType,
-) -> Result<(SymbolicBounds, Option<CollectionKindIdentity>), CollectionDomainRefusal> {
+    kinds: &mut Vec<CollectionKindIdentity>,
+) -> Result<SymbolicBounds, CollectionDomainRefusal> {
     let scalar = |member: &CheckedMemberType| match member {
         CheckedMemberType::Boolean => Ok(SymbolicBounds::Boolean),
         CheckedMemberType::IntRange { lower, upper } if lower <= upper => {
@@ -94,22 +101,21 @@ fn field_domain(
             let kind = match kind {
                 CheckedCollectionKind::Sequence => CollectionKindIdentity::Sequence,
                 CheckedCollectionKind::OrderedSet => CollectionKindIdentity::OrderedSet,
-                _ => return Err(refused(CollectionUnsupportedReason::UnsupportedObjectState)),
+                CheckedCollectionKind::Set => CollectionKindIdentity::Set,
+                CheckedCollectionKind::Bag => CollectionKindIdentity::Bag,
             };
-            Ok((
-                SymbolicBounds::Sequence {
-                    minimum_length: i64::try_from(*minimum).map_err(|_| {
-                        refused(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
-                    })?,
-                    maximum_length: i64::try_from(*maximum).map_err(|_| {
-                        refused(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
-                    })?,
-                    element: Box::new(scalar(element)?),
-                },
-                Some(kind),
-            ))
+            kinds.push(kind);
+            Ok(SymbolicBounds::Sequence {
+                minimum_length: i64::try_from(*minimum).map_err(|_| {
+                    refused(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+                })?,
+                maximum_length: i64::try_from(*maximum).map_err(|_| {
+                    refused(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+                })?,
+                element: Box::new(field_domain(element, kinds)?),
+            })
         }
-        _ => Ok((scalar(member)?, None)),
+        _ => scalar(member),
     }
 }
 
@@ -181,24 +187,36 @@ fn anchor(graph: &CollectionGraph<'_>, clause: &CheckedNodeId) -> Option<Checked
 pub(super) fn lower(
     graph: &CollectionGraph<'_>,
     clause: &CheckedNodeId,
-    selected: &CollectionFieldDomain,
+    selected: Option<&CollectionFieldDomain>,
     claim: &crate::kani::identity::V2ClauseObligationClaim,
     typed_values: &[AdmittedTypedValue],
 ) -> Result<LoweredOperation, CollectionDomainRefusal> {
     let failure = || refused(CollectionUnsupportedReason::UnsupportedClaimShape);
-    if matches!(
-        selected.predicate,
-        CollectionPredicateIdentity::IntegerIfAtMost { .. }
-    ) {
+    if selected.is_some_and(|field| {
+        matches!(
+            field.predicate,
+            CollectionPredicateIdentity::IntegerIfAtMost { .. }
+        )
+    }) {
         return Err(failure());
     }
     let node = graph.index.node(clause).ok_or_else(failure)?;
     let (kind, declared, body) = state_clause_parts(&graph.index, node).ok_or_else(failure)?;
     let anchor_id = anchor(graph, clause).ok_or_else(failure)?;
     let enums = CollectionEnumSlots::selected(typed_values);
+    let extended = has_collection_expression(graph, &body);
+    if selected.is_none() && !extended {
+        return Err(failure());
+    }
+    let Some(CheckedTerm::OperationAnchorBody(anchor)) = graph.package.term(&anchor_id) else {
+        return Err(failure());
+    };
+    let [receiver_type, _, _] =
+        bound_members(&anchor.members, ["context", "operation", "frame"]).ok_or_else(failure)?;
+    let receiver_type = reference(receiver_type).ok_or_else(failure)?;
     let fields = graph
         .package
-        .model_object_fields(&selected.declaration)
+        .model_object_fields(receiver_type)
         .map_err(|_| refused(CollectionUnsupportedReason::FieldNotAdmitted))?;
     let fields = fields
         .fields()
@@ -207,26 +225,38 @@ pub(super) fn lower(
         .map(|(index, field)| {
             let invalid_field = || refused(CollectionUnsupportedReason::UnsupportedObjectState);
             let member = field.member_type().ok_or_else(invalid_field)?;
-            let (bounds, collection_kind) = if let Some(domain) = enums.field(field.declaring_node_id(), field.name()) {
+            let mut kinds = Vec::new();
+            let bounds = if let Some(domain) = enums.field(field.declaring_node_id(), field.name()) {
                 if !matches!(member, CheckedMemberType::Variant(declaration) if declaration == domain.declaration()) {
                     return Err(invalid_field());
                 }
                 let (minimum, maximum) = domain.rank_bounds();
-                (SymbolicBounds::Integer { minimum, maximum }, None)
-            } else { field_domain(member)? };
+                SymbolicBounds::Integer { minimum, maximum }
+            } else {
+                let bounds = field_domain(member, &mut kinds)?;
+                if kinds.len() > 1 {
+                    return Err(invalid_field());
+                }
+                bounds
+            };
             Ok(CollectionObjectFieldIdentity {
                 declaring_node_id: field.declaring_node_id().clone(),
                 field_name: field.name().to_owned(),
                 slot: format!("field_{index}"),
                 bounds,
-                collection_kind,
+                collection_kind: kinds.first().copied(),
+                nested_kinds: kinds.get(1..).unwrap_or_default().to_vec(),
             })
         })
         .collect::<Result<Vec<_>, CollectionDomainRefusal>>()?;
-    let selected_field = fields
-        .iter()
-        .position(|field| field.field_name == selected.field_name)
-        .ok_or_else(|| refused(CollectionUnsupportedReason::FieldNotAdmitted))?;
+    let selected_field = selected
+        .map(|selected| {
+            fields
+                .iter()
+                .position(|field| field.field_name == selected.field_name)
+                .ok_or_else(|| refused(CollectionUnsupportedReason::FieldNotAdmitted))
+        })
+        .transpose()?;
     let mut parameters = Vec::new();
     let mut result = None;
     for term in declared.iter().skip(1) {
@@ -256,7 +286,7 @@ pub(super) fn lower(
             parameters.push(value);
         }
     }
-    let primary = condition(
+    let primary = lower_condition(
         graph,
         clause,
         &body,
@@ -267,14 +297,13 @@ pub(super) fn lower(
             enums: &enums,
         },
         "state",
-        &mut 256usize,
-    )
-    .ok_or_else(failure)?;
+        extended,
+    )?;
     let identity = CollectionOperationIdentity {
-        quantifier_id: selected.quantifier.clone(),
-        projection_id: selected.projection.clone(),
-        predicate_id: selected.predicate_id.clone(),
-        predicate: selected.predicate.clone(),
+        quantifier_id: selected.map(|field| field.quantifier.clone()),
+        projection_id: selected.map(|field| field.projection.clone()),
+        predicate_id: selected.map(|field| field.predicate_id.clone()),
+        predicate: selected.map(|field| field.predicate.clone()),
         anchor_id: anchor_id.clone(),
         fields,
         selected_field,
@@ -301,7 +330,7 @@ pub(super) fn lower(
             else {
                 continue;
             };
-            let condition = condition(
+            let condition = lower_condition(
                 graph,
                 &sibling.node_id,
                 &body,
@@ -312,9 +341,9 @@ pub(super) fn lower(
                     enums: &spec.enums,
                 },
                 "pre",
-                &mut 256usize,
+                has_collection_expression(graph, &body),
             )
-            .ok_or_else(|| {
+            .map_err(|_| {
                 refused(
                     CollectionUnsupportedReason::UnsupportedSiblingPrecondition {
                         precondition: sibling.node_id.clone(),
@@ -326,10 +355,26 @@ pub(super) fn lower(
         }
     }
     Ok(LoweredOperation {
+        clause: clause.clone(),
         spec,
         obligation: claim.obligation.clone(),
         link_refusal: None,
     })
+}
+
+fn lower_condition(
+    graph: &CollectionGraph<'_>,
+    clause: &CheckedNodeId,
+    body: &CheckedNodeId,
+    context: &ConditionBindings<'_>,
+    state: &'static str,
+    extended: bool,
+) -> Result<CollectionOperationConditionIdentity, CollectionDomainRefusal> {
+    if extended {
+        return expression::lower(graph, clause, body, context, state);
+    }
+    condition(graph, clause, body, context, state, &mut 256)
+        .ok_or_else(|| refused(CollectionUnsupportedReason::UnsupportedClaimShape))
 }
 
 pub(super) fn first_quantifier<'a>(
@@ -787,6 +832,40 @@ pub(super) fn validate(
         .map_err(|_| failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness))?;
     let mut bytes = 0u64;
     let mut capacity_failure = None;
+    for condition in std::iter::once(&operation.spec.identity.condition)
+        .chain(&operation.spec.identity.precondition_bodies)
+    {
+        if let CollectionOperationConditionIdentity::Expression {
+            node_id,
+            maximum_iterations,
+            value_slots,
+            ..
+        } = condition
+        {
+            let required = maximum_iterations.checked_add(1).ok_or_else(|| {
+                failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+            })?;
+            if request
+                .unwind
+                .explicit_bound()
+                .is_some_and(|bound| required > u64::from(bound))
+            {
+                return Err(UnsupportedObligation::CollectionClaimNotRendered {
+                    node_id: node_id.clone(),
+                    reason: CollectionUnsupportedReason::UnwindBelowCollectionBound {
+                        required,
+                        supplied: request.unwind.explicit_bound().unwrap_or(0),
+                    },
+                });
+            }
+            bytes = value_slots
+                .checked_mul(value_bytes)
+                .and_then(|value| bytes.checked_add(value))
+                .ok_or_else(|| {
+                    failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+                })?;
+        }
+    }
     for field in &operation.spec.identity.fields {
         let storage = match &field.bounds {
             SymbolicBounds::Sequence {
@@ -823,7 +902,9 @@ pub(super) fn validate(
                     ),
                     _ => return Err(failure(CollectionUnsupportedReason::UnsupportedObjectState)),
                 };
-                if field.collection_kind == Some(CollectionKindIdentity::OrderedSet)
+                if field
+                    .collection_kind
+                    .is_some_and(CollectionKindIdentity::is_unique)
                     && capacity_failure.is_none()
                 {
                     capacity_failure =

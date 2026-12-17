@@ -66,7 +66,7 @@ fn user_source_proof_package_compiles_with_colliding_names() {
     let original = user_tree();
     let user = UserSourceSnapshot::capture(&original.path().join("Cargo.toml")).unwrap();
     let proof = user.create_proof_tree().unwrap();
-    prepare(proof.path(), &user, PROOF_RUST).unwrap();
+    prepare(proof.path(), &user, PROOF_RUST, true).unwrap();
     assert_eq!(
         fs::read(proof.path().join("Cargo.lock")).unwrap(),
         USER_LOCK
@@ -76,9 +76,10 @@ fn user_source_proof_package_compiles_with_colliding_names() {
         PROOF_RUST
     );
     let proof_manifest = fs::read_to_string(proof.path().join("Cargo.toml")).unwrap();
-    assert!(proof_manifest.contains(
-        "filament-exact = { git = 'https://github.com/agent-ix/filament-exact', rev = 'cef38817ed962811b37cb3805fce602f2c75533d' }"
-    ));
+    assert!(proof_manifest.contains(&format!(
+        "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}"
+    )));
+    assert_eq!(proof_manifest.matches("filament-exact =").count(), 1);
     assert_eq!(user.edition(), "2024");
 
     // Only the absolute external path can compile the const assertion with these colliding names.

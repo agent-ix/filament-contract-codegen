@@ -130,8 +130,11 @@ pub(super) fn lower(
     let mut overflow = None;
     let mut helpers = FunctionHelpers::default();
     helpers.source.insert(
-        "enum_comparisons".to_owned(),
-        super::super::enum_value::enum_comparison_helper(),
+        (clause.package.to_string(), clause.clone()),
+        (
+            "enum_comparisons".to_owned(),
+            super::super::enum_value::enum_comparison_helper(),
+        ),
     );
     let expectation = native_term_with_view_and_helpers(
         &condition.term,

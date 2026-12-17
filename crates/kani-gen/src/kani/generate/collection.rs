@@ -6,7 +6,10 @@
 
 pub(super) mod enumeration;
 mod link;
+mod native;
 mod operation;
+
+pub use native::render_native_collection_agreement_operations;
 
 use filament_contract_model::{
     ApplicationOperator, CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedNodeTag,
@@ -100,7 +103,7 @@ pub enum CollectionDomainRefusal {
 pub(super) struct LoweredCollectionClaim {
     pub(super) dependencies: ProofDependencySnapshot,
     pub(super) package: ContractSourceV1,
-    pub(super) field: CollectionFieldDomain,
+    pub(super) field: Option<CollectionFieldDomain>,
     operation: Option<operation::LoweredOperation>,
 }
 
@@ -299,7 +302,7 @@ pub(super) fn lower_collection_claim(
             name: graph.package.name().into(),
             lock: graph.package.lock().clone(),
         },
-        field,
+        field: Some(field),
         operation: None,
     })
 }
@@ -326,10 +329,20 @@ pub(super) fn lower_collection_operation(
         StateClauseKind::Postcondition => CollectionClaimRole::Postcondition,
         _ => return Err(CollectionDomainRefusal::UnsupportedShape),
     };
-    let quantifier = operation::first_quantifier(graph, &body)
-        .ok_or(CollectionDomainRefusal::UnsupportedShape)?;
-    let field = resolve_collection_field(graph.package, &graph.index, clause_id, quantifier, role)?;
-    let operation = operation::lower(graph, clause_id, &field, obligation, typed_values)?;
+    let field = if operation::has_collection_expression(graph, &body) {
+        None
+    } else {
+        let quantifier = operation::first_quantifier(graph, &body)
+            .ok_or(CollectionDomainRefusal::UnsupportedShape)?;
+        Some(resolve_collection_field(
+            graph.package,
+            &graph.index,
+            clause_id,
+            quantifier,
+            role,
+        )?)
+    };
+    let operation = operation::lower(graph, clause_id, field.as_ref(), obligation, typed_values)?;
     Ok(LoweredCollectionClaim {
         dependencies: ProofDependencySnapshot::default(),
         package: ContractSourceV1 {
@@ -409,7 +422,10 @@ fn prepare_collection(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredCollectionClaim,
 ) -> Result<(HarnessSpec, CollectionObligationIdentity), UnsupportedObligation> {
-    let field = &lowered.field;
+    let field = lowered
+        .field
+        .as_ref()
+        .ok_or(UnsupportedObligation::RenderFailed)?;
     let subject_path = lowered
         .operation
         .as_ref()
@@ -646,8 +662,7 @@ pub(super) fn render_collection_operation(
         .operation
         .as_ref()
         .ok_or(UnsupportedObligation::RenderFailed)?;
-    operation::validate(request, operation, &lowered.field.function)?;
-    let (spec, collection) = prepare_collection(request, lowered)?;
+    operation::validate(request, operation, &operation.clause)?;
     if let Some(refusal) = &operation.link_refusal {
         return Err(refusal.clone());
     }
@@ -658,8 +673,38 @@ pub(super) fn render_collection_operation(
         .as_ref()
         .map_or("", |method| method.function.as_str())
         .to_owned();
-    let spec = spec.into_collection_operation(operation_spec)?;
-    let rust = render_collection_artifact(&spec, &collection)?;
+    let (spec, rust, collection) = if lowered.field.is_some() {
+        let (spec, collection) = prepare_collection(request, lowered)?;
+        let spec = spec.into_collection_operation(operation_spec)?;
+        let rust = render_collection_artifact(&spec, &collection)?;
+        (spec, rust, Some(collection))
+    } else {
+        let digest = collection_symbol_digest(&(
+            &lowered.package,
+            super::outcome::node_label(&operation.clause).to_string(),
+            &subject_path,
+            context,
+            request.unwind,
+            request.ceilings,
+        ))?;
+        let (module, harness) = collection_harness_symbols(&digest);
+        let spec = HarnessSpec::new_collection_operation(
+            harness_path(&module, &harness)?,
+            operation_spec,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?;
+        let mut rust = render::render(&spec)?;
+        let subjects = [
+            crate::core::provenance::node_subject(&operation.clause),
+            crate::core::provenance::node_subject(&context.anchor_id),
+        ];
+        rust.contents = crate::core::provenance::with_rust_header(
+            rust.contents,
+            subjects.iter().map(String::as_str),
+        );
+        (spec, rust, None)
+    };
     let assertion = crate::kani::identity::collection_precondition_totality_assertion();
     let lines = rust
         .contents
@@ -686,7 +731,7 @@ pub(super) fn render_collection_operation(
         typed_values: operation.spec.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
-        clause: collection.function_id.clone(),
+        clause: operation.clause.clone(),
         collection_precondition: totality_assertion_line.map(|totality_assertion_line| {
             CollectionPreconditionIdentity {
                 collection,
@@ -1260,6 +1305,9 @@ fn collection_element_type(
     let expected_form = match kind {
         CollectionKindIdentity::Sequence => "sequence",
         CollectionKindIdentity::OrderedSet => "ordered_set",
+        CollectionKindIdentity::Set | CollectionKindIdentity::Bag => {
+            return Err(CollectionDomainRefusal::UnsupportedFieldType);
+        }
     };
     let type_node = graph
         .node(&collection.semantic_type)
@@ -1593,8 +1641,8 @@ pub mod tests {
     #[test]
     fn capacity_refusal_follows_existing_representation_unwind_and_memory_refusals() {
         let mut claim = base_claim();
-        claim.field.kind = CollectionKindIdentity::OrderedSet;
-        claim.field.element = CollectionElementDomain::Integer {
+        claim.field.as_mut().unwrap().kind = CollectionKindIdentity::OrderedSet;
+        claim.field.as_mut().unwrap().element = CollectionElementDomain::Integer {
             minimum: 0,
             maximum: 1,
         };
@@ -1620,7 +1668,7 @@ pub mod tests {
                 ..
             })
         ));
-        claim.field.element = CollectionElementDomain::Integer {
+        claim.field.as_mut().unwrap().element = CollectionElementDomain::Integer {
             minimum: i128::from(i64::MAX) + 1,
             maximum: i128::from(i64::MAX) + 1,
         };
@@ -1816,7 +1864,7 @@ pub mod tests {
             dependencies: ProofDependencySnapshot::default(),
             package: package("package-a"),
             operation: None,
-            field: CollectionFieldDomain {
+            field: Some(CollectionFieldDomain {
                 function: node("function"),
                 quantifier: node("quantifier"),
                 declaration: node("declaration"),
@@ -1833,7 +1881,7 @@ pub mod tests {
                 quantifier_operation: "filament.op.collection.forall".to_owned(),
                 predicate: CollectionPredicateIdentity::IntegerGreaterOrEqual { threshold: 0 },
                 predicate_id: node("predicate"),
-            },
+            }),
         }
     }
 
@@ -1880,40 +1928,49 @@ pub mod tests {
             ("package lock", |c| {
                 c.package.lock.edition.definition.identity = "other-edition".into()
             }),
-            ("function", |c| c.field.function = node("other-function")),
+            ("function", |c| {
+                c.field.as_mut().unwrap().function = node("other-function")
+            }),
             ("quantifier", |c| {
-                c.field.quantifier = node("other-quantifier")
+                c.field.as_mut().unwrap().quantifier = node("other-quantifier")
             }),
             ("declaration", |c| {
-                c.field.declaration = node("other-declaration")
+                c.field.as_mut().unwrap().declaration = node("other-declaration")
             }),
-            ("field name", |c| c.field.field_name = "other".into()),
+            ("field name", |c| {
+                c.field.as_mut().unwrap().field_name = "other".into()
+            }),
             ("projection", |c| {
-                c.field.projection = node("other-projection")
+                c.field.as_mut().unwrap().projection = node("other-projection")
             }),
-            ("minimum length", |c| c.field.minimum_length = 1),
-            ("maximum length", |c| c.field.maximum_length = 4),
+            ("minimum length", |c| {
+                c.field.as_mut().unwrap().minimum_length = 1
+            }),
+            ("maximum length", |c| {
+                c.field.as_mut().unwrap().maximum_length = 4
+            }),
             ("collection kind", |c| {
-                c.field.kind = CollectionKindIdentity::OrderedSet
+                c.field.as_mut().unwrap().kind = CollectionKindIdentity::OrderedSet
             }),
             ("element domain", |c| {
-                c.field.element = CollectionElementDomain::Integer {
+                c.field.as_mut().unwrap().element = CollectionElementDomain::Integer {
                     minimum: 0,
                     maximum: 10,
                 }
             }),
             ("element type", |c| {
-                c.field.element_type = node("other-element")
+                c.field.as_mut().unwrap().element_type = node("other-element")
             }),
             ("quantifier operation", |c| {
-                c.field.quantifier_operation = "filament.op.collection.exists".into()
+                c.field.as_mut().unwrap().quantifier_operation =
+                    "filament.op.collection.exists".into()
             }),
             ("predicate", |c| {
-                c.field.predicate =
+                c.field.as_mut().unwrap().predicate =
                     CollectionPredicateIdentity::IntegerGreaterOrEqual { threshold: 1 }
             }),
             ("predicate id", |c| {
-                c.field.predicate_id = node("other-predicate")
+                c.field.as_mut().unwrap().predicate_id = node("other-predicate")
             }),
         ];
         for (name, change) in claim_changes {
@@ -1988,7 +2045,7 @@ pub mod tests {
     #[test]
     fn rendering_refuses_an_unrepresentable_element_domain_without_a_harness() {
         let mut claim = base_claim();
-        claim.field.element = CollectionElementDomain::Integer {
+        claim.field.as_mut().unwrap().element = CollectionElementDomain::Integer {
             minimum: 0,
             maximum: i128::from(i64::MAX) + 1,
         };
@@ -2005,7 +2062,7 @@ pub mod tests {
             Err(UnsupportedObligation::CollectionClaimNotRendered {
                 node_id,
                 reason: CollectionUnsupportedReason::DomainNotRepresentableInI64,
-            }) if node_id == claim.field.quantifier
+            }) if node_id == claim.field.as_mut().unwrap().quantifier
         ));
     }
 

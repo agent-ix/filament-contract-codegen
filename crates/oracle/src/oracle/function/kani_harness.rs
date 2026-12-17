@@ -16,7 +16,8 @@ use ix_trace_rs::implements;
 mod inputs;
 pub use inputs::{
     KaniBodyResources, KaniFunctionRequest, KaniFunctionSource, KaniHarnessInputRefusal,
-    KaniLibraryDivision, KaniLibraryInput, KaniReaderDependency, KaniReaderEvidence, KaniSourceUnit,
+    KaniLibraryDivision, KaniLibraryInput, KaniReaderDependency, KaniReaderEvidence,
+    KaniSourceUnit,
 };
 
 use super::kani_descriptor::{node_key, value_type};
@@ -74,6 +75,51 @@ fn equality_operator(identity: &str) -> Option<EqualityOperatorKind> {
 
 fn unsupported(reason: KaniUnsupportedReason) -> OracleGenerationError {
     OracleGenerationError::KaniUnsupportedBody { reason }
+}
+
+fn has_composite_equality_operand(
+    selection: &fsl_replay_engine::application::CallableSelection,
+) -> bool {
+    selection
+        .signature()
+        .parameters()
+        .iter()
+        .any(contains_composite_value_type)
+}
+
+fn contains_composite_value_type(value_type: &filament_exact::ValueType) -> bool {
+    let mut pending = vec![value_type];
+    while let Some(value_type) = pending.pop() {
+        match value_type {
+            filament_exact::ValueType::Composite(_) => return true,
+            filament_exact::ValueType::Option(payload) => pending.push(payload),
+            filament_exact::ValueType::Collection(collection) => pending.push(collection.element()),
+            filament_exact::ValueType::Map(map) => {
+                pending.push(map.key());
+                pending.push(map.values());
+            }
+            filament_exact::ValueType::Boolean
+            | filament_exact::ValueType::Integer
+            | filament_exact::ValueType::Int(_)
+            | filament_exact::ValueType::Rational(_)
+            | filament_exact::ValueType::Decimal(_)
+            | filament_exact::ValueType::Float(_)
+            | filament_exact::ValueType::Quantity(_)
+            | filament_exact::ValueType::BoundedQuantity(_)
+            | filament_exact::ValueType::Text(_)
+            | filament_exact::ValueType::String
+            | filament_exact::ValueType::Bytes
+            | filament_exact::ValueType::JsonObject
+            | filament_exact::ValueType::ClockReference
+            | filament_exact::ValueType::Uuid
+            | filament_exact::ValueType::Timestamp
+            | filament_exact::ValueType::Enum(_)
+            | filament_exact::ValueType::Reference(_)
+            | filament_exact::ValueType::Population(_)
+            | filament_exact::ValueType::CarriedQuantity(_) => {}
+        }
+    }
+    false
 }
 
 /// Classify the selected function's body from the reader's admitted graph alone.
@@ -292,6 +338,11 @@ pub fn generate_kani_function_harness(
         return Err(OracleGenerationError::KaniNestedCallBody {
             function: request.function.clone(),
         });
+    }
+    if matches!(body, SelectedBody::Equality(_)) && has_composite_equality_operand(&selection) {
+        return Err(unsupported(
+            KaniUnsupportedReason::CompositeEqualityProofUnavailable,
+        ));
     }
     let owner =
         checked_function_declarations(package, &acquired, &selection).map_err(owner_path)?;

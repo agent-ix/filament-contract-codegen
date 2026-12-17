@@ -284,8 +284,13 @@ impl<'a> KaniExecutableHarness<'a> {
                         }
                     }));
                     arguments
-                } else if let Some(marker) = &harness.identity.collection_precondition {
-                    collection_arguments(&marker.collection)
+                } else if let Some(collection) = harness
+                    .identity
+                    .collection_precondition
+                    .as_ref()
+                    .and_then(|marker| marker.collection.as_ref())
+                {
+                    collection_arguments(collection)
                 } else {
                     harness
                         .identity

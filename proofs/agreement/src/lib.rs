@@ -17,6 +17,21 @@ fn meter() -> filament_exact::Meter {
         projection_bytes: u64::MAX,
     })
 }
+fn composite_meter() -> filament_exact::Meter {
+    filament_exact::Meter::new(filament_exact::ScalarLimits {
+        integer_bits: 64,
+        decimal_digits: 64,
+        scale_expansion: 64,
+        text_input_bytes: 64,
+        text_scalars: 64,
+        normalized_scalars: 64,
+        unit_edges: 64,
+        value_occurrences: 64,
+        work_units: 64,
+        result_units: 64,
+        projection_bytes: 64,
+    })
+}
 fn bounds() -> (i128, i128, NativeIntegerInterval) {
     let lo: i128 = kani::any();
     let hi: i128 = kani::any();

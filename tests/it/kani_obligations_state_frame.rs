@@ -9646,6 +9646,7 @@ fn v2_unsupported_clause_operator_names_exact_identity_without_suppressing_sibli
             ObligationDisposition::Unsupported {
                 reason: UnsupportedObligation::V2ClauseOperatorNotSupported {
                     node_id: node_id.clone(),
+                    operator_node_id: None,
                     operation_identity: operation_identity.to_owned(),
                 }
             }

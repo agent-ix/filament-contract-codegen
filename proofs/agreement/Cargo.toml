@@ -7,6 +7,9 @@ publish = false
 [dependencies]
 filament-exact.workspace = true
 
+[build-dependencies]
+filament-codegen-core = { path = "../../crates/core" }
+
 [dev-dependencies]
 ix-trace-rs.workspace = true
 syn = { version = "2.0.119", features = ["full"] }

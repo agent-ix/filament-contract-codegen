@@ -27,11 +27,38 @@ fn main() {
         let body = obligation(op, *domain, &wrong);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
     }
+
+    let composed = machine::composite_equality_step("prefix_eq", "field_eq");
+    for (name, expression) in [
+        (table::COMPOSITE_EQUALITY_STEP, composed),
+        (
+            table::COMPOSITE_EQUALITY_STEP_CONTROL,
+            "prefix_eq".to_owned(),
+        ),
+    ] {
+        let body = composite_equality_step_obligation(&expression);
+        source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
+    }
+
     std::fs::write(
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("proofs.rs"),
         source,
     )
     .unwrap();
+}
+
+fn composite_equality_step_obligation(expression: &str) -> String {
+    format!(
+        r#"
+        let prefix_eq: bool = kani::any();
+        let field_eq: bool = kani::any();
+        truth(
+            evaluate_boolean(BooleanConnective::And(prefix_eq, field_eq), &mut composite_meter()),
+            {expression},
+            false,
+        );
+        "#
+    )
 }
 
 fn obligation(op: &str, domain: Domain, expr: &str) -> String {
@@ -118,7 +145,9 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
                         "integer.ge" => "GreaterOrEqual",
                         _ => panic!("no comparison reference for {op}"),
                     };
-                    format!("evaluate_native_integer_ordering(OrderingOperator::{kind},left,right,&mut meter())")
+                    format!(
+                        "evaluate_native_integer_ordering(OrderingOperator::{kind},left,right,&mut meter())"
+                    )
                 }
             };
             let invert = op == "integer.ne";
