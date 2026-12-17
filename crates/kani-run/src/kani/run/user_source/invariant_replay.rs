@@ -131,12 +131,15 @@ pub fn prepare_kani_invariant_playback<'a>(
     {
         return Err(KaniInvariantReplayError::NotPreservationFailure);
     }
-    if playback.entries.len() != link.inputs.len() {
+    let Some(((marker, bytes), entries)) = playback.entries.split_last() else {
+        return Err(KaniInvariantReplayError::InputLayout);
+    };
+    if marker.boolean != Some(true) || bytes.as_slice() != [1] || entries.len() != link.inputs.len()
+    {
         return Err(KaniInvariantReplayError::InputLayout);
     }
-    let inputs = playback
-        .entries
-        .into_iter()
+    let inputs = entries
+        .iter()
         .zip(&link.inputs)
         .map(|((display, bytes), slot)| {
             let invalid = KaniInvariantReplayError::InputLayout;
@@ -148,6 +151,7 @@ pub fn prepare_kani_invariant_playback<'a>(
                 },
                 KaniPrimitiveType::I64 => {
                     let bytes: [u8; 8] = bytes
+                        .as_slice()
                         .try_into()
                         .map_err(|_| KaniInvariantReplayError::InputLayout)?;
                     let value = i64::from_le_bytes(bytes);

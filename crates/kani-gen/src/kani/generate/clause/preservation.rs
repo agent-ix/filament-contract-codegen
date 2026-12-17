@@ -229,11 +229,15 @@ fn lower(
             condition: expression(predicate(node, true)?)?,
         });
     }
-    body.push(binding(
-        "admitted_pre_state",
-        Init::Expression(expression("true")?),
-        false,
-    ));
+    // Kani deduplicates playback by its concrete draws. Give the reached cover and the
+    // falsifying assertion different draws, including when they choose the same model state.
+    // This independent Boolean leaves every admitted state in the assertion's domain.
+    body.push(Statement::Input {
+        name: "check_preservation".to_owned(),
+        ty: KaniPrimitiveType::Boolean,
+        domain: (0, 1),
+        then: Vec::new(),
+    });
     body.push(Statement::CoverHere);
     body.push(binding(
         "subject_result",
@@ -243,7 +247,10 @@ fn lower(
     let operation_label = super::escape_message_label(operation.name());
     let assertion = format!("{V2_INVARIANT_ASSERTION_MESSAGE} for operation {operation_label}");
     body.push(Statement::Assert {
-        condition: expression(predicate(&lowered.node_id, false)?)?,
+        condition: expression(format!(
+            "!check_preservation || ({})",
+            predicate(&lowered.node_id, false)?
+        ))?,
         message: assertion.clone(),
     });
     linked.post_fields(&mut body, &[])?;
@@ -290,7 +297,7 @@ fn lower(
             },
             body,
             cover: Cover {
-                condition: expression("admitted_pre_state")?,
+                condition: expression("!check_preservation")?,
                 message: format!("admitted pre-state is reachable for operation {operation_label}"),
             },
             arguments,
