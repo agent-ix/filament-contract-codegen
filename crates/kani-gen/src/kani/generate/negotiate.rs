@@ -1747,12 +1747,15 @@ fn classify_graph(
 ) -> Result<ItemState, KaniObligationError> {
     let package = lookup.package;
     admit_rule_terms(context, index, "traverse Kani graph", package, clause)?;
-    let outcome = match lower_graph(package, clause, occurrence, path) {
+    let outcome = match lower_graph(package, clause, occurrence, path, |form| {
+        context.charge(index, form)
+    }) {
         Ok(lowered) => Outcome::LoweredGraph(Box::new(lowered)),
         Err(GraphRefusal::RequiresBound(bound)) => Outcome::RequiresBound(bound),
         Err(GraphRefusal::Unsupported(reason)) => {
             Outcome::Unsupported(graph_refusal(clause, occurrence, path, reason))
         }
+        Err(GraphRefusal::Stopped(stop)) => return Err(KaniObligationError::Stopped(stop)),
     };
     Ok(ItemState {
         kind: graph_kind(package, clause),
@@ -3221,7 +3224,7 @@ abstraction Bindings using link {
 
     // IR-276 AC-5 work control: no unrelated requirement trace is invented.
     #[test]
-    #[ix_trace_rs::trace("TC-025", "FR-015-AC-177")]
+    #[trace("TC-025", "FR-015-AC-177")]
     fn checked_rule_collection_stops_while_building_its_index() {
         use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
         use filament_exact::Cancel;
