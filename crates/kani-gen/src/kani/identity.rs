@@ -704,6 +704,25 @@ impl KaniV2ClauseObligationHarness {
         )
     }
 
+    /// Re-seal a generated clause harness with a deliberately smaller unwind for an integration
+    /// control. This test-support-only hook keeps the execution identity, both Kani option vectors
+    /// and the generator provenance seal in agreement.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn with_unwind_for_test(mut self, unwind: u32) -> Self {
+        let set_unwind = |options: &mut Vec<String>| {
+            let position = options
+                .windows(2)
+                .position(|pair| pair[0] == "--unwind")
+                .expect("a generated clause harness has an explicit unwind option");
+            options[position + 1] = unwind.to_string();
+        };
+        self.identity.unwind = crate::kani::abi::KaniUnwind::Explicit(unwind);
+        set_unwind(&mut self.identity.options);
+        set_unwind(&mut self.identity.witness_options);
+        Self::generated(self.identity, self.obligation, self.rust, self.record)
+    }
+
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn generated_for_test(

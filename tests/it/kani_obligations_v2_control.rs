@@ -1287,44 +1287,14 @@ const MUTUALLY_RECURSIVE_PREDICATES: &str = concat!(
 );
 
 fn recursive_function_harness() -> KaniV2ClauseObligationHarness {
-    recursive_function_harness_with_unwind(3)
-}
-
-fn recursive_function_harness_with_unwind(unwind: u32) -> KaniV2ClauseObligationHarness {
     let twin = Twin::with_bounded_other_precondition_condition("countdown(3)")
         .with_model_profile_declaration(RECURSIVE_PREDICATE_SMALL);
     let (package, clause) = twin.emitted_package("OtherBelowLimit");
-    let claim = crate::common::v2_claim::claim_for(&package, &clause);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &claim,
-        link: None,
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: ceilings(),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
-        },
-    )
-    .expect("bounded recursion lowers with its exact bound");
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        records,
-        ..
-    } = outcome
-    else {
-        panic!("bounded recursion is emitted");
-    };
-    assert_eq!(records.len(), 1);
-    assert_eq!(v2_clause_harnesses.len(), 1);
-    v2_clause_harnesses
-        .into_iter()
-        .next()
-        .expect("the one generated clause harness")
+    negotiate_package(&package, &clause).expect("bounded recursion lowers with its exact bound")
+}
+
+fn recursive_function_harness_with_unwind(unwind: u32) -> KaniV2ClauseObligationHarness {
+    recursive_function_harness().with_unwind_for_test(unwind)
 }
 
 fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObligationHarness {
