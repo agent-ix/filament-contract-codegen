@@ -775,6 +775,7 @@ fn render_proof(
         clause: occurrence.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        preservation_operation: None,
         value_clause: Some(ValueClauseScope {
             declaration: plan.declaration.clone(),
             occurrence: occurrence.clone(),

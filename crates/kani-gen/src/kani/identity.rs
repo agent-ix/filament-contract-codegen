@@ -238,6 +238,9 @@ pub struct V2ClauseObligationIdentity {
     /// Whole admitted object state and typed operation ABI for a collection clause.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_operation: Option<CollectionOperationIdentity>,
+    /// Bound operation checked by this invariant preservation harness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preservation_operation: Option<InvariantPreservationOperation>,
     /// Selected expression and parameter population for a value-clause proof.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_clause: Option<ValueClauseScope>,
@@ -316,6 +319,20 @@ pub struct V2ClauseOptionLeaf {
     pub draw: String,
     /// Active payload domain when the option is present.
     pub domain: SymbolicBounds,
+}
+
+/// Checked operation identity within a retained invariant item.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvariantPreservationOperation {
+    /// Operation name in checked model order.
+    pub name: String,
+    /// Checked node of its operation frame.
+    pub frame: CheckedNodeId,
+    /// Structural operation anchor used in preservation replay.
+    pub anchor: fsl_foundation::node_wire::WireNodeId,
+    /// The literal assertion that identifies the selected invariant's counterexample.
+    pub assertion: String,
 }
 
 /// The scope of an exhaustive checked value-clause proof.
@@ -588,6 +605,7 @@ pub struct KaniV2ClauseObligationHarness {
     generated_obligation: ObligationIdentity,
     generated_rust: Artifact,
     generated_record: Artifact,
+    preservation_link: Option<InvariantPreservationLink>,
 }
 
 impl KaniV2ClauseObligationHarness {
@@ -603,11 +621,22 @@ impl KaniV2ClauseObligationHarness {
             generated_obligation: obligation.clone(),
             generated_rust: rust.clone(),
             generated_record: record.clone(),
+            preservation_link: None,
             identity,
             obligation,
             rust,
             record,
         }
+    }
+
+    pub(crate) fn with_preservation_link(mut self, link: InvariantPreservationLink) -> Self {
+        self.preservation_link = Some(link);
+        self
+    }
+
+    /// The retained call and draw layout for a bound preservation harness.
+    pub fn preservation_link(&self) -> Option<&InvariantPreservationLink> {
+        self.preservation_link.as_ref()
     }
 
     /// Whether public fields retain their generator-owned values.
@@ -617,6 +646,32 @@ impl KaniV2ClauseObligationHarness {
             && self.rust == self.generated_rust
             && self.record == self.generated_record
     }
+}
+
+/// Exact operation implementation and concrete-input layout retained for owner replay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvariantPreservationLink {
+    /// Implementation resolved while generating this operation's proof.
+    pub resolved: std::sync::Arc<filament_codegen_rule_function::ResolvedPreservationFunction>,
+    /// Concrete inputs in the generated harness's draw order.
+    pub inputs: Vec<InvariantPreservationInput>,
+}
+
+/// Model identity and admitted machine domain of one preservation input draw.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvariantPreservationInput {
+    /// Receiver field or operation parameter name.
+    pub name: String,
+    /// Record field when this is one slot of an aggregate parameter.
+    pub field: Option<String>,
+    /// Whether this draw is a receiver field.
+    pub receiver: bool,
+    /// Kani primitive draw ABI.
+    pub primitive: KaniPrimitiveType,
+    /// Whether the linked input is a Boolean, including Boolean slots drawn over 0..=1.
+    pub boolean: bool,
+    /// Inclusive admitted bounds.
+    pub bounds: (i64, i64),
 }
 
 /// One symbolic scalar argument of a rendered harness. Integer claims use checked `i64`

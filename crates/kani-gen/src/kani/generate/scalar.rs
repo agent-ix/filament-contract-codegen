@@ -697,6 +697,9 @@ mod native_selection_tests {
             assert!(claim.oracle_source.contains("nx::NativeIntegerPlan::new"));
             assert!(claim
                 .oracle_source
+                .contains("nx::evaluate_native_integer_non_division"));
+            assert!(!claim
+                .oracle_source
                 .contains("nx::evaluate_native_integer_arithmetic"));
         }
     }

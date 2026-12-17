@@ -6,7 +6,7 @@
 //! planned. The `kani` lane
 //! (`#[ignore]`, run one at a time by `make kani`) runs the installed Kani through CG's runner at
 //! unwind 8, the two-phase run of FR-017-AC-63, and replays each invariant counterexample through
-//! FSL. Peak memory is the `memory.peak` of the cgroup scope the test runs in.
+//! FSL. The declared memory ceiling matches the enclosing ix-build process-tree cap.
 
 use std::{path::PathBuf, time::Instant};
 
@@ -26,13 +26,13 @@ use super::kani_obligations_state_frame::native_twin::Twin;
 use super::kani_obligations_v2_clause_controls::{subject_module, ScratchCrate};
 
 const UNWIND: u32 = 8;
-const CAP_BYTES: u64 = 24 * 1024 * 1024 * 1024;
+const CAP_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const INVARIANT_COVER: &str = "the V2 invariant's admitted state domain is reachable";
 const POSTCONDITION_COVER: &str =
     "the V2 postcondition is evaluated on an admitted state and parameters";
 const PRECONDITION_COVER: &str = "the V2 precondition is satisfiable within admitted input bounds";
 
-/// The ceilings of the installed runs: the 24 GiB cgroup of the record and 30 minutes.
+/// The ceilings of the installed runs: the 16 GiB process-tree cap and 30 minutes.
 const CEILINGS: ProofCeilings = ProofCeilings {
     memory_bytes: std::num::NonZeroU64::new(CAP_BYTES).unwrap(),
     wall_clock: std::time::Duration::from_secs(30 * 60),
@@ -549,7 +549,8 @@ fn run_with_subject(
 }
 
 /// The one `kani::cover!` of the harness, which Kani attributes to the line of `message` in the
-/// compiled source, is `Satisfied`.
+/// compiled source, is `Satisfied`. `run_with_subject` prepends one crate-alias line before the
+/// harness source, so account for that line when checking Kani's location.
 fn named_cover_satisfied(
     evidence: &KaniExecutionEvidence,
     harness: &KaniV2ClauseObligationHarness,
@@ -560,7 +561,7 @@ fn named_cover_satisfied(
         .contents
         .lines()
         .position(|line| line.contains("kani::cover!") && line.contains(message))
-        .map(|index| u32::try_from(index + 1).expect("line number"));
+        .map(|index| u32::try_from(index + 2).expect("compiled source line number"));
     assert!(line.is_some(), "the harness covers `{message}`");
     let covers = evidence
         .checks
@@ -572,8 +573,8 @@ fn named_cover_satisfied(
     covers[0].status == KaniCheckStatus::Satisfied
 }
 
-/// The run uses the named 24 GiB ceiling. The test does not attribute the shared host-group
-/// `memory.peak` to this Kani process; process-tree measurement belongs to the launcher.
+/// `memory.peak` on the shared cgroup is cumulative, not per-run evidence. The enclosing ix-build
+/// lease enforces and records the process-tree ceiling; this assertion checks the requested cap.
 fn assert_ceiling(evidence: &KaniExecutionEvidence) {
     assert_eq!(evidence.ceilings.memory_bytes.get(), CAP_BYTES);
 }

@@ -98,6 +98,17 @@ pub(super) struct HarnessView<'a> {
 }
 
 impl<'a> KaniExecutableHarness<'a> {
+    pub(super) fn preservation_assertion(self) -> Option<&'a str> {
+        let Self::V2Clause(harness) = self else {
+            return None;
+        };
+        harness
+            .identity
+            .preservation_operation
+            .as_ref()
+            .map(|operation| operation.assertion.as_str())
+    }
+
     pub(super) fn collection_precondition(
         self,
     ) -> Option<&'a crate::kani::identity::CollectionPreconditionIdentity> {

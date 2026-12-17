@@ -82,18 +82,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    compare_checked_node_ids, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
-    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError, CheckedTraversalFootprint,
-    ContractPackageV1, ContractSourceV1, StateClauseKind,
+    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
+    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
+    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
 
 use super::{
     checked_rule::{
-        CheckedClauseInputs, CheckedRuleHarnessIndex, CheckedRuleInputs, CheckedRuleKind,
-        CheckedRuleRecord, SelectedCheckedRule,
+        CheckedClauseInputs, CheckedInvariantInputs, CheckedRuleHarnessIndex, CheckedRuleInputs,
+        CheckedRuleKind, CheckedRuleRecord, SelectedCheckedRule,
     },
     context::GenerationContext,
 };
@@ -121,9 +121,10 @@ use crate::{
     kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
     kani::generate::outcome::{
         state_frame_disposition, CollectionUnsupportedReason, InvalidObligationItem,
-        KaniObligationError, KaniObligationOutcome, KaniObligationRequest, ObligationDisposition,
-        ObligationItem, ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
-        UnsupportedObligation, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+        InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
+        KaniObligationRequest, ObligationDisposition, ObligationItem, ObligationRecord,
+        ObligationSubject, StateFrameRefusal, StateFrameRole, UnsupportedObligation,
+        MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
     },
     kani::generate::scalar::{
         derive_domain, lower_scalar_claim, render_scalar, scalar_stem, unsatisfiable,
@@ -626,6 +627,37 @@ fn negotiate_integer_policy(
                         Err(reason) => ObligationDisposition::Unsupported { reason },
                     }
                 }
+                Outcome::LoweredInvariant(lowered) => {
+                    let start = v2_clause_harnesses.len();
+                    let mut rendered = Vec::with_capacity(lowered.len());
+                    let mut refusal = None;
+                    for clause in &lowered {
+                        match render_v2_clause_with_context(context, index, request, clause)? {
+                            Ok(harness) => rendered.push(harness),
+                            Err(reason) => {
+                                refusal = Some(reason);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(reason) = refusal {
+                        ObligationDisposition::Unsupported { reason }
+                    } else if rendered.is_empty() {
+                        ObligationDisposition::Unsupported {
+                            reason: UnsupportedObligation::RenderFailed,
+                        }
+                    } else {
+                        let harness_symbols = rendered
+                            .iter()
+                            .map(|harness| harness.identity.harness_symbol.clone())
+                            .collect();
+                        let end = start + rendered.len();
+                        v2_clause_harnesses.extend(rendered);
+                        checked_harness =
+                            Some(CheckedRuleHarnessIndex::InvariantClauses { start, end });
+                        ObligationDisposition::SupportedInvariant { harness_symbols }
+                    }
+                }
                 Outcome::LoweredGraph(lowered) => {
                     match render_graph_with_context(context, index, request, &lowered)? {
                         Ok(harness) => {
@@ -804,6 +836,7 @@ fn clause_selection<'a>(
             rule,
             inputs:
                 CheckedRuleInputs::Condition(_)
+                | CheckedRuleInputs::Invariant(_)
                 | CheckedRuleInputs::Record(_)
                 | CheckedRuleInputs::CollectionOperation(_),
         } => Some((rule.package, &rule.occurrence.node_id)),
@@ -1003,6 +1036,8 @@ enum Outcome {
     LoweredCollectionOperation(Box<LoweredCollectionClaim>),
     LoweredGraph(Box<LoweredGraph>),
     LoweredV2Clause(Box<LoweredV2Clause>),
+    /// One retained invariant item that fans out to one harness per checked operation.
+    LoweredInvariant(Vec<LoweredV2Clause>),
     LoweredValueClause(Box<value::LoweredValueClause>),
     /// A `StateFrame` item that yielded its harness.
     StateFrame(Box<StateFrameHarness>),
@@ -1049,6 +1084,7 @@ impl Outcome {
             | Self::LoweredCollectionOperation(_)
             | Self::LoweredGraph(_)
             | Self::LoweredV2Clause(_)
+            | Self::LoweredInvariant(_)
             | Self::LoweredValueClause(_)
             | Self::StateFrame(_)
             | Self::RequiresBound(_)
@@ -1096,6 +1132,23 @@ impl Outcome {
                         supported_without_harness(harness.identity.harness_symbol.as_str())
                     }
                     Err(reason) => ObligationDisposition::Unsupported { reason },
+                }
+            }
+            Self::LoweredInvariant(lowered) => {
+                if lowered.is_empty() {
+                    return Ok(ObligationDisposition::Unsupported {
+                        reason: UnsupportedObligation::RenderFailed,
+                    });
+                }
+                let mut symbols = Vec::new();
+                for clause in lowered {
+                    match render_v2_clause_with_context(context, index, request, &clause)? {
+                        Ok(harness) => symbols.push(harness.identity.harness_symbol),
+                        Err(reason) => return Ok(ObligationDisposition::Unsupported { reason }),
+                    }
+                }
+                ObligationDisposition::SupportedInvariant {
+                    harness_symbols: symbols,
                 }
             }
             Self::StateFrame(harness) => ObligationDisposition::Supported {
@@ -1332,10 +1385,11 @@ fn dispatch_checked_rule<'a>(
                 index,
             );
         }
-        (CheckedRuleKind::Invariant | CheckedRuleKind::Unsupported, _) => {
+        (CheckedRuleKind::Unsupported, _) => {
             return Ok(refuse_checked_rule(rule));
         }
-        (CheckedRuleKind::Condition, CheckedRuleInputs::Condition(_))
+        (CheckedRuleKind::Invariant, CheckedRuleInputs::Invariant(_))
+        | (CheckedRuleKind::Condition, CheckedRuleInputs::Condition(_))
         | (CheckedRuleKind::Frame, CheckedRuleInputs::Frame { .. })
         | (CheckedRuleKind::Record, CheckedRuleInputs::Record(_))
         | (
@@ -1362,7 +1416,8 @@ fn dispatch_checked_rule<'a>(
             | CheckedRuleKind::Frame
             | CheckedRuleKind::Record
             | CheckedRuleKind::Collection
-            | CheckedRuleKind::Graph,
+            | CheckedRuleKind::Graph
+            | CheckedRuleKind::Invariant,
             _,
         ) => return Ok(refuse_checked_rule(rule)),
     };
@@ -1484,6 +1539,7 @@ fn lower_checked_rule<'a>(
     let operation = match inputs {
         CheckedRuleInputs::ValueClause { .. } => return Ok(refuse_checked_rule(rule)),
         CheckedRuleInputs::Condition(_) => "lower checked Kani condition",
+        CheckedRuleInputs::Invariant(_) => "lower checked Kani invariant",
         CheckedRuleInputs::Frame { .. } => "lower checked Kani frame",
         CheckedRuleInputs::Record(_) => "lower checked Kani record",
         CheckedRuleInputs::Collection { .. } | CheckedRuleInputs::CollectionOperation(_) => {
@@ -1504,6 +1560,9 @@ fn lower_checked_rule<'a>(
             )
         };
     match inputs {
+        CheckedRuleInputs::Invariant(inputs) => {
+            lower_invariant_checked_rule(rule, inputs, lookup, route, decider, context, index)
+        }
         CheckedRuleInputs::ValueClause { .. } => Ok(refuse_checked_rule(rule)),
         CheckedRuleInputs::Condition(inputs) => {
             lower_clause(lookup, inputs, ClauseGenerator::Condition)
@@ -1561,6 +1620,247 @@ fn lower_checked_rule<'a>(
                 index,
             )
         }
+    }
+}
+
+#[implements("FR-015-AC-179")]
+fn lower_invariant_checked_rule<'a>(
+    rule: SelectedCheckedRule<'a>,
+    inputs: CheckedInvariantInputs<'a>,
+    lookup: &mut CheckedLookup<'a>,
+    route: IntegerRoute,
+    decider: &dyn TractabilityDecider,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
+    let clause = &rule.occurrence.node_id;
+    if inputs.claim.record.occurrence != *rule.occurrence {
+        return Ok(refuse_checked_rule(rule));
+    }
+    let Some(state_clause) = rule.package.term(clause) else {
+        return Ok(refuse_checked_rule(rule));
+    };
+    let Some([_, anchor, _]) = crate::core::ir::checked_term::application(
+        state_clause,
+        ApplicationOperator::StateClause,
+        "filament.op.state.clause",
+    ) else {
+        return Ok(refuse_checked_rule(rule));
+    };
+    let Some(context_node) = crate::core::ir::checked_term::reference(anchor) else {
+        return Ok(refuse_checked_rule(rule));
+    };
+    let census = context
+        .model_operations(index, rule.package, context_node)
+        .map_err(KaniObligationError::Stopped)?;
+    let census = match census {
+        Ok(census) => census,
+        Err(_) => return Ok(refuse_checked_rule(rule)),
+    };
+    let mut by_name = BTreeMap::new();
+    for entry in inputs.operations {
+        context
+            .charge(index, "join Kani invariant operation link")
+            .map_err(KaniObligationError::Stopped)?;
+        let Some(name) = super::rule_function::operation_name(entry.link) else {
+            return Ok(refuse_invariant_operation_link(
+                rule,
+                "operation frame".to_owned(),
+                InvariantOperationLinkReason::WrongFrame,
+            ));
+        };
+        if by_name.insert(name.clone(), entry).is_some() {
+            return Ok(refuse_invariant_operation_link(
+                rule,
+                name,
+                InvariantOperationLinkReason::Duplicate,
+            ));
+        }
+        if !census
+            .operations()
+            .iter()
+            .any(|operation| operation.name() == name)
+        {
+            return Ok(refuse_invariant_operation_link(
+                rule,
+                name,
+                InvariantOperationLinkReason::Foreign,
+            ));
+        }
+        if rule.package.structural_key(entry.operation).is_none()
+            || !entry
+                .link
+                .operation_package_matches(rule.package, entry.operation)
+            || !entry
+                .link
+                .operation_context_matches(rule.package, context_node)
+        {
+            return Ok(refuse_invariant_operation_link(
+                rule,
+                name,
+                InvariantOperationLinkReason::Foreign,
+            ));
+        }
+        if !entry
+            .link
+            .operation_frame_matches(rule.package, entry.operation)
+        {
+            return Ok(refuse_invariant_operation_link(
+                rule,
+                name,
+                InvariantOperationLinkReason::WrongFrame,
+            ));
+        }
+    }
+    for operation in census.operations() {
+        if !by_name.contains_key(operation.name()) {
+            return Ok(refuse_invariant_operation_link(
+                rule,
+                operation.name().to_owned(),
+                InvariantOperationLinkReason::Missing,
+            ));
+        }
+    }
+    let mut state = classify_v2_clause(
+        lookup,
+        clause,
+        CheckedClauseInputs {
+            claim: inputs.claim,
+            link: None,
+            dependencies: inputs.dependencies,
+        },
+        route,
+        decider,
+        ClauseGenerator::Condition,
+        context,
+        index,
+    )?;
+    let Outcome::LoweredV2Clause(base) = &mut state.outcome else {
+        return Ok(state);
+    };
+    if state.kind != Some(ObligationKind::Invariant) {
+        return Ok(refuse_checked_rule(rule));
+    }
+    let view = lookup.clause(context, index)?;
+    if route == IntegerRoute::Native {
+        if let Err(reason) = base.select_native_integer(view) {
+            state.outcome = Outcome::Unsupported(reason);
+            return Ok(state);
+        }
+    }
+    let mut lowered = Vec::new();
+    for (position, operation) in census.operations().iter().enumerate() {
+        let entry = *by_name[operation.name()];
+        let selected = preservation_clauses(
+            view,
+            context_node,
+            entry.operation,
+            operation.name(),
+            context,
+            index,
+        )?;
+        match base.preserve_operation(view, operation, entry, selected, context, index)? {
+            Ok(mut proof) => {
+                proof.module_symbol = format!("{}_op_{position}", base.module_symbol);
+                proof.harness_symbol = format!("preserve_operation_{position}");
+                lowered.push(proof);
+            }
+            Err(reason) => {
+                state.outcome = Outcome::Unsupported(reason);
+                return Ok(state);
+            }
+        }
+    }
+    state.outcome = Outcome::LoweredInvariant(lowered);
+    Ok(state)
+}
+
+fn preservation_clauses<'a>(
+    view: &ClauseGraphView<'a>,
+    object: &CheckedNodeId,
+    operation_frame: &CheckedNodeId,
+    operation_name: &str,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<super::clause::preservation::PreservationClauses<'a>, KaniObligationError> {
+    let package = view.package();
+    let form = "select checked invariant operation clauses";
+    let mut clauses = super::clause::preservation::PreservationClauses {
+        invariants: Vec::new(),
+        preconditions: Vec::new(),
+    };
+    use crate::core::ir::checked_term::{bound_members, literal, reference};
+    for node in &package.resolved_graph().nodes {
+        context
+            .charge(index, form)
+            .map_err(KaniObligationError::Stopped)?;
+        let Some(CheckedTerm::Application {
+            operation,
+            arguments,
+            ..
+        }) = package.term(&node.node_id)
+        else {
+            continue;
+        };
+        let Some(kind) = operation.state_clause_kind().ok().flatten() else {
+            continue;
+        };
+        let Some(anchor) = arguments.get(1).and_then(reference) else {
+            continue;
+        };
+        if kind == StateClauseKind::Invariant {
+            if anchor == object {
+                admit_rule_terms(context, index, form, package, &node.node_id)?;
+                clauses.invariants.push(&node.node_id);
+            }
+            continue;
+        }
+        let Some(CheckedTerm::OperationAnchorBody(body)) = package.term(anchor) else {
+            continue;
+        };
+        let Some([owner, name, frame]) =
+            bound_members(&body.members, ["context", "operation", "frame"])
+        else {
+            continue;
+        };
+        if reference(owner) != Some(object) || body.execution_point.is_some() {
+            continue;
+        }
+        if kind == StateClauseKind::Precondition
+            && reference(frame) == Some(operation_frame)
+            && literal(name, filament_contract_model::LiteralKind::Text) == Some(operation_name)
+        {
+            admit_rule_terms(context, index, form, package, &node.node_id)?;
+            clauses.preconditions.push(&node.node_id);
+        }
+    }
+    Ok(clauses)
+}
+
+fn refuse_invariant_operation_link(
+    rule: SelectedCheckedRule<'_>,
+    operation: String,
+    reason: InvariantOperationLinkReason,
+) -> ItemState {
+    let package = ContractSourceV1 {
+        name: rule.package.name().into(),
+        lock: rule.package.lock().clone(),
+    };
+    ItemState {
+        kind: Some(ObligationKind::Invariant),
+        subject: ObligationSubject::CheckedNode {
+            node_id: rule.occurrence.node_id.clone(),
+            source_map: Vec::new(),
+        },
+        identity: Some(ItemIdentity::V2Clause {
+            package,
+            occurrence: rule.occurrence.clone(),
+        }),
+        outcome: Outcome::Unsupported(UnsupportedObligation::InvariantOperationLink {
+            invariant: rule.name.to_owned(),
+            operation,
+            reason,
+        }),
     }
 }
 
@@ -1740,6 +2040,7 @@ fn classify_v2_clause<'a>(
     };
     let selection = match &outcome {
         Outcome::LoweredV2Clause(lowered) => Some(lowered.selection()),
+        Outcome::LoweredInvariant(lowered) => lowered.first().map(LoweredV2Clause::selection),
         Outcome::LoweredCollectionOperation(lowered) => lowered
             .operation_selection()
             .map(Ok)
@@ -2179,6 +2480,7 @@ pub fn classify_scalar_form<'a>(
         | Outcome::LoweredCollection(_)
         | Outcome::LoweredCollectionOperation(_)
         | Outcome::LoweredV2Clause(_)
+        | Outcome::LoweredInvariant(_)
         | Outcome::LoweredValueClause(_)
         | Outcome::LoweredGraph(_)
         | Outcome::StateFrame(_)
