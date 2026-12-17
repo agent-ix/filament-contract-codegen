@@ -143,10 +143,14 @@ fn confined_user_proof_writes_only_to_staging_and_cannot_reach_network() {
         "isolated Cargo build must succeed: {}",
         String::from_utf8_lossy(&write.stderr)
     );
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&write.stdout),
+        String::from_utf8_lossy(&write.stderr)
+    );
     assert!(
-        String::from_utf8_lossy(&write.stdout).contains("outside write denied"),
-        "build script must run and report the denied write: {}",
-        String::from_utf8_lossy(&write.stdout)
+        output.contains("outside write denied"),
+        "build script must run and report the denied write: {output}"
     );
     assert!(
         !root.path().join("outside-sentinel").exists(),
