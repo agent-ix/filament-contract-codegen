@@ -8545,6 +8545,10 @@ abstraction Bindings using links {
             );
         };
         assert_eq!(harnesses.len(), 2);
+        assert_ne!(
+            harnesses[0].identity.module_symbol,
+            harnesses[1].identity.module_symbol
+        );
         assert!(harnesses
             .iter()
             .all(|harness| harness.obligation == fixture.claim.obligation));

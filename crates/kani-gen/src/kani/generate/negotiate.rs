@@ -1627,6 +1627,7 @@ fn lower_invariant_checked_rule<'a>(
         )?;
         match base.preserve_operation(view, operation, entry, selected, context, index)? {
             Ok(mut proof) => {
+                proof.module_symbol = format!("{}_op_{position}", base.module_symbol);
                 proof.harness_symbol = format!("preserve_operation_{position}");
                 lowered.push(proof);
             }
