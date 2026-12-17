@@ -1345,7 +1345,7 @@ impl Reader<'_, '_> {
                             arguments,
                         })
                     }
-                    "filament.op.integer.div" if self.self_id.is_none() => {
+                    "filament.op.integer.div" => {
                         let [dividend, divisor] = args.as_slice() else {
                             return None;
                         };
