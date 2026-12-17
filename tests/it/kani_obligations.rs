@@ -401,8 +401,7 @@ fn boolean_implies_scalar_with_unwind(
     filament_contract_codegen::Artifact,
 ) {
     let package = package::derivation_package().admit();
-    let node = package
-        .fixture_ids_for(&package)
+    let node = package::fixture_ids_for(&package)
         .resolve(&code_id(package::DERIVE_BOOLEAN_SHORT_CIRCUIT));
     let (mut harnesses, manifest, _) =
         boolean_implies_scalars_with_unwind_from(package, std::slice::from_ref(&node), unwind);
@@ -544,7 +543,7 @@ fn tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left() {
 #[trace("FR-833-AC-29")]
 #[test]
 #[ignore = "real Kani: run one selected harness at a time through ix-build"]
-fn default_unwind_verifies_loop_free_rule_and_marks_unbounded_user_loop_inconclusive() {
+fn default_unwind_verifies_loop_free_rule() {
     use filament_contract_codegen::kani::abi::KaniUnwind;
 
     let (harness, manifest) = boolean_implies_scalar_with_unwind(KaniUnwind::ToolchainDefault);
@@ -556,8 +555,16 @@ fn default_unwind_verifies_loop_free_rule_and_marks_unbounded_user_loop_inconclu
     let verified = run_scalar_under_real_kani("toolchain-default-loop-free", &harness, &manifest);
     assert_eq!(verified.outcome, KaniRunOutcome::Verified, "{verified:?}");
     assert_eq!(verified.unwind, KaniUnwind::ToolchainDefault);
+}
 
-    let mut looping = harness;
+#[trace("FR-833-AC-29")]
+#[test]
+#[ignore = "real Kani: short wall-clock control, run serially through ix-build"]
+fn default_unwind_user_loop_times_out_inconclusive() {
+    use filament_contract_codegen::kani::abi::KaniUnwind;
+
+    let (base, manifest) = boolean_implies_scalar_with_unwind(KaniUnwind::ToolchainDefault);
+    let mut looping = base;
     let source_call =
         "let subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);";
     assert!(looping.rust.contents.contains(source_call));
@@ -566,20 +573,21 @@ fn default_unwind_verifies_loop_free_rule_and_marks_unbounded_user_loop_inconclu
         looping.rust.contents.replace(source_call, "let subject = crate::unbounded_user_function();")
     );
     looping.identity.ceilings.wall_clock = Duration::from_secs(30);
-    let inconclusive = run_scalar_under_real_kani("toolchain-default-unbounded-loop", &looping, &manifest);
+    let timed_out = run_scalar_under_real_kani("toolchain-default-unbounded-loop", &looping, &manifest);
     assert_eq!(
-        inconclusive.outcome,
+        timed_out.outcome,
         KaniRunOutcome::Inconclusive {
-            reason: KaniInconclusiveReason::UnwindBoundExhausted
+            reason: KaniInconclusiveReason::TimedOut
         },
-        "{inconclusive:?}"
+        "the configured wall-clock limit must stop the unbounded user loop: {timed_out:?}"
     );
-    assert!(inconclusive.checks.iter().any(|check| {
-        check.class == filament_contract_codegen::KaniCheckClass::Unwind
-            && check.status == filament_contract_codegen::KaniCheckStatus::Failure
+    assert!(timed_out.exit_code.is_none(), "timed process has no exit code");
+    assert_eq!(timed_out.ceilings.wall_clock, Duration::from_secs(30));
+    assert_eq!(timed_out.unwind, KaniUnwind::ToolchainDefault);
+    assert!(!timed_out.arguments.iter().any(|argument| {
+        argument == "--unwind" || argument == "--default-unwind"
     }));
-    assert_ne!(inconclusive.outcome, KaniRunOutcome::Verified);
-    assert_eq!(inconclusive.unwind, KaniUnwind::ToolchainDefault);
+    assert_ne!(timed_out.outcome, KaniRunOutcome::Verified);
 }
 
 pub(super) fn assert_implication_false_left_playback(counterexample: &str) {

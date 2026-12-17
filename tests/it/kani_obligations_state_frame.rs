@@ -2408,7 +2408,7 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
     ] {
         let (package, clause) = twin.emitted_package(clause_name);
         let claim = crate::common::v2_claim::claim_for(&package, &clause);
-        let generated = |unwind, method: &str| {
+        let generated = |unwind: u32, method: &str| {
             let link = (kind == ObligationKind::Postcondition)
                 .then(|| capture_recipe::frame_link(&twin, clause_name, "deposit", method));
             let item = ObligationItem::V2Clause {
@@ -2421,7 +2421,7 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
             let request = KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: std::slice::from_ref(&item),
-                unwind,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             };
             let outcome = if kind == ObligationKind::Precondition {
                 negotiate_kani_obligations(
@@ -5191,7 +5191,7 @@ fn tc_025_a_state_frame_request_is_refused_whole_for_the_requests_own_faults() {
                     KANI_TIMEOUT,
                 ),
                 items,
-                unwind,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             },
         )
         .expect_err("the request is refused")
@@ -8295,13 +8295,13 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
         link: None,
         dependencies: None,
     }];
-    let generate = |unwind| {
+    let generate = |unwind: u32| {
         let outcome = negotiate_kani_native_obligations(
             crate::generation_context::generation_context!(),
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &items,
-                unwind,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             },
         )
         .unwrap();
@@ -8323,7 +8323,10 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
     let repeated = generate(3);
     assert_eq!(first.rust.contents, repeated.rust.contents);
     assert_eq!(first.record.contents, repeated.record.contents);
-    assert_ne!(first.record.contents, generate(4).record.contents);
+    assert_ne!(
+        first.record.contents,
+        generate(4).record.contents
+    );
     assert!(first.rust.contents.contains(&oracle.source));
     assert_eq!(
         first.identity.native_integer_selection,

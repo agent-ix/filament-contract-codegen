@@ -151,7 +151,7 @@ fn generate(
     let request = KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: std::slice::from_ref(&item),
-        unwind,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
     };
     if fixture.kind == ObligationKind::Precondition {
         negotiate_kani_obligations(crate::generation_context::generation_context!(), &request)
