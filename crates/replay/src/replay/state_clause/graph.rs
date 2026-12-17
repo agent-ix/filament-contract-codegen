@@ -619,6 +619,7 @@ impl StateClauseReplay {
         };
         Ok(Self {
             wire,
+            model_packages,
             packet,
             replay_limits: run.replay_limits,
         })

@@ -26,12 +26,11 @@ fn replayed(
         post,
     ))
     .expect("the replay is built");
-    let limits = replay.replay_limits();
     let mut carried = None;
     let result = replay
-        .replay_through(|wire, envelope| {
+        .replay_through(|wire, packages, envelope, limits| {
             carried = envelope.family_payload().witness.clone();
-            replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits)
+            replay_state_clause(wire, packages, envelope, limits)
         })
         .expect("the replay settles");
     let ReplayResult::Witness(arm) = result.result() else {

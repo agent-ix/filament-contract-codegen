@@ -165,8 +165,6 @@ pub enum SpineReplayError {
     Transcript(MalformedTranscript),
     /// The FSL executor refused the request before settling a verdict.
     Refused(Box<ReplayRefusal>),
-    /// FCD package documents were refused before replay.
-    ModelIntake(Box<fsl_semantics_model::model::normalize::ModelRefusal>),
     /// A witness-sourced request settled on the input arm.
     WrongArm,
     /// An input-sourced function evaluation returned no Boolean value.
@@ -208,7 +206,6 @@ impl fmt::Display for SpineReplayError {
             }
             Self::Transcript(cause) => write!(f, "the witness transcript is not admitted: {cause}"),
             Self::Refused(refusal) => write!(f, "the replay was refused: {refusal}"),
-            Self::ModelIntake(cause) => write!(f, "model package intake was refused: {cause:?}"),
             Self::WrongArm => f.write_str("a witness-sourced request settled on the input arm"),
             Self::NoInputValue => f.write_str("the FSL input evaluation returned no Boolean value"),
             Self::PackageIdentity => {
@@ -1068,7 +1065,11 @@ impl ReplayPackage {
         })?;
         let model_packages =
             crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
-                .map_err(|cause| SpineReplayError::ModelIntake(Box::new(cause)))?;
+                .map_err(|cause| {
+                    SpineReplayError::Refused(Box::new(ReplayRefusal::DomainPackages(Box::new(
+                        cause,
+                    ))))
+                })?;
         Ok(FunctionReplayRequest {
             wire,
             model_packages,
@@ -1848,7 +1849,6 @@ impl<'a> From<&'a SpineReplayError> for ReplaySettlement<'a> {
             SpineReplayError::NoInputValue => Self::CgDefect,
             SpineReplayError::PackageIdentity => Self::CgDefect,
             SpineReplayError::Refused(refusal) => Self::Refused(refusal),
-            SpineReplayError::ModelIntake(_) => Self::CgDefect,
         }
     }
 }

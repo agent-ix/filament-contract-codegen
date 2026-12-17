@@ -48,6 +48,8 @@ impl FunctionReplayRequest {
 pub struct FrameReplayRequest {
     /// The exact request admitted and built by Codegen.
     pub(crate) wire: ReplayRequestWire,
+    /// The normalized model packages used to admit the request documents.
+    pub(crate) model_packages: ModelPackageInput,
     /// The typed witness envelope tied to the selected frame claim.
     pub(crate) envelope: WitnessEnvelope<FrameCounterexample>,
     /// The replay bounds selected by the proving run.
@@ -62,11 +64,18 @@ impl FrameReplayRequest {
         self,
     ) -> (
         ReplayRequestWire,
+        ModelPackageInput,
         WitnessEnvelope<FrameCounterexample>,
         ReplayLimits,
         Vec<crate::kani::identity::StateUnrangedField>,
     ) {
-        (self.wire, self.envelope, self.replay_limits, self.unranged)
+        (
+            self.wire,
+            self.model_packages,
+            self.envelope,
+            self.replay_limits,
+            self.unranged,
+        )
     }
 }
 
@@ -74,6 +83,8 @@ impl FrameReplayRequest {
 pub struct StateClauseReplayRequest {
     /// The exact request admitted and built by Codegen.
     pub(crate) wire: ReplayRequestWire,
+    /// The normalized model packages admitted with the request.
+    pub(crate) model_packages: ModelPackageInput,
     /// The typed witness envelope tied to the selected clause claim.
     pub(crate) envelope: WitnessEnvelope<StateClauseCounterexample>,
     /// The replay bounds selected by the proving run.
@@ -86,10 +97,16 @@ impl StateClauseReplayRequest {
         self,
     ) -> (
         ReplayRequestWire,
+        ModelPackageInput,
         WitnessEnvelope<StateClauseCounterexample>,
         ReplayLimits,
     ) {
-        (self.wire, self.envelope, self.replay_limits)
+        (
+            self.wire,
+            self.model_packages,
+            self.envelope,
+            self.replay_limits,
+        )
     }
 }
 
@@ -111,7 +128,7 @@ pub enum ReplayE9Result {
 #[implements("FR-029-AC-16")]
 pub fn replay_settlement(result: &Result<ReplayE9Result, ReplayRefusal>) -> ReplaySettlement<'_> {
     match result {
-        Ok(ReplayE9Result::Function(result)) => function_settlement(result.as_ref()),
+        Ok(ReplayE9Result::Function(result)) => ReplaySettlement::from(result.as_ref()),
         Ok(ReplayE9Result::Frame(result)) => ReplaySettlement::from(result.as_ref()),
         Ok(ReplayE9Result::StateClause(result)) => ReplaySettlement::from(result.as_ref()),
         Err(refusal) => ReplaySettlement::Refused(refusal),
@@ -121,6 +138,12 @@ pub fn replay_settlement(result: &Result<ReplayE9Result, ReplayRefusal>) -> Repl
 #[cfg(test)]
 mod tests {
     use super::*;
+    use filament_exact::ScalarLimits;
+    use filament_semantic_value::catalog::Category;
+    use fsl_replay_base::result::{
+        DisagreementCause, EvaluatedValue, ReplayResultVerdict, WitnessArmResult, WitnessCheck,
+        WitnessFailure,
+    };
 
     /// FR-029's adapter preserves FSL's refusal value for the caller's C-09 pairing.
     #[trace("FR-029-AC-16", "TC-035")]
@@ -137,44 +160,79 @@ mod tests {
             _ => panic!("the typed refusal must remain a refusal"),
         }
     }
-}
 
-fn function_settlement(result: &ReplayResult) -> ReplaySettlement<'static> {
-    match result {
-        ReplayResult::Witness(arm) => {
-            match (arm.settlement(), arm.category(), arm.disagreement()) {
-                (
-                    fsl_replay_base::result::WitnessSettlement::ReproducedWithEvaluatedWitness,
-                    filament_semantic_value::catalog::Category::Violation,
-                    _,
-                ) => ReplaySettlement::Reproduced,
-                (
-                    fsl_replay_base::result::WitnessSettlement::Inconclusive,
-                    _,
-                    Some(fsl_replay_base::result::DisagreementCause::Verdicts { proved, replayed }),
-                ) => ReplaySettlement::Disagreement(
-                    fsl_replay_base::result::DisagreementCause::Verdicts {
-                        proved: *proved,
-                        replayed: *replayed,
-                    },
-                ),
-                (
-                    fsl_replay_base::result::WitnessSettlement::Inconclusive,
-                    _,
-                    Some(fsl_replay_base::result::DisagreementCause::NoValue { proved, replayed }),
-                ) => ReplaySettlement::Disagreement(
-                    fsl_replay_base::result::DisagreementCause::NoValue {
-                        proved: *proved,
-                        replayed: *replayed,
-                    },
-                ),
-                _ => ReplaySettlement::CgDefect,
+    /// A real FSL witness disagreement remains parity inconclusive through the public adapter.
+    #[trace("FR-029-AC-8", "FR-029-AC-16", "TC-035")]
+    #[test]
+    fn witness_disagreement_settlement_preserves_the_owned_cause() {
+        let verdict = ReplayResultVerdict::from_category(Category::Violation);
+        let disagreement = WitnessArmResult::settle(
+            verdict,
+            verdict,
+            Category::Violation,
+            Some(EvaluatedValue::Boolean(false)),
+            WitnessCheck::Disagrees {
+                given: None,
+                derived: None,
+                failure: WitnessFailure::Mismatch,
+            },
+            Vec::new(),
+            unlimited_limits(),
+        );
+        let original = ReplayResult::Witness(disagreement);
+        let result = Ok(ReplayE9Result::Function(Box::new(original)));
+
+        match replay_settlement(&result) {
+            ReplaySettlement::Disagreement(DisagreementCause::Witness {
+                proved,
+                replayed,
+                given,
+                derived,
+                failure,
+            }) => {
+                assert_eq!(proved, verdict);
+                assert_eq!(replayed, verdict);
+                assert!(given.is_none());
+                assert!(derived.is_none());
+                assert_eq!(failure, WitnessFailure::Mismatch);
             }
+            _ => panic!("the witness disagreement must remain typed and inconclusive"),
         }
-        ReplayResult::Input(_)
-        | ReplayResult::ObservedTemporal(_)
-        | ReplayResult::ModelGraph(_)
-        | ReplayResult::ProtocolAnalysis(_)
-        | ReplayResult::Hybrid(_) => ReplaySettlement::CgDefect,
+    }
+
+    #[trace("FR-029-AC-8", "FR-029-AC-16", "TC-035")]
+    #[test]
+    fn successful_function_result_settles_as_reproduced() {
+        let result = ReplayResult::Witness(WitnessArmResult::settle(
+            ReplayResultVerdict::from_category(Category::Violation),
+            ReplayResultVerdict::from_category(Category::Violation),
+            Category::Violation,
+            Some(EvaluatedValue::Boolean(false)),
+            WitnessCheck::Agrees(None),
+            Vec::new(),
+            unlimited_limits(),
+        ));
+        let result = Ok(ReplayE9Result::Function(Box::new(result)));
+        assert!(matches!(
+            replay_settlement(&result),
+            ReplaySettlement::Reproduced
+        ));
+    }
+
+    fn unlimited_limits() -> ScalarLimits {
+        let max = u64::MAX;
+        ScalarLimits {
+            integer_bits: max,
+            decimal_digits: max,
+            scale_expansion: max,
+            text_input_bytes: max,
+            text_scalars: max,
+            normalized_scalars: max,
+            unit_edges: max,
+            value_occurrences: max,
+            work_units: max,
+            result_units: max,
+            projection_bytes: max,
+        }
     }
 }

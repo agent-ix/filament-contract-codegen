@@ -47,10 +47,11 @@ use filament_contract_codegen::{
     KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, ModuleSymbol,
     ObligationDisposition, ObligationItem, ObligationKind, ObligationRecord, PreStateFault,
     ProofDependencyKind, ProofDependencyRequest, ProofDependencyState, ProofExecutionState,
-    ProofReadiness, ScopeMember, SelectedTargetMember, StateComparison, StateFieldDomain,
-    StateFrameHarness, StateFrameIdentity, StateFrameLoweringRefusal, StateFrameObligations,
-    StateFrameProperty, StateFrameRefusal, StateFrameRequest, StateFrameRole,
-    UnsupportedFrameEffect, UnsupportedObligation, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+    ProofReadiness, ReplayE9Result, ReplaySettlement, ScopeMember, SelectedTargetMember,
+    StateComparison, StateFieldDomain, StateFrameHarness, StateFrameIdentity,
+    StateFrameLoweringRefusal, StateFrameObligations, StateFrameProperty, StateFrameRefusal,
+    StateFrameRequest, StateFrameRole, UnsupportedFrameEffect, UnsupportedObligation,
+    MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
 };
 use filament_contract_codegen::{HarnessSymbol, StateFrameRecordError};
 use filament_contract_model::{
@@ -4859,7 +4860,7 @@ fn tc_025_the_frame_replay_envelope_names_the_payloads_frame_and_occurrence() {
 /// through `FrameReplay::replay`, whose implementation calls `fsl_replay::replay_frame`.
 #[trace("TC-035", "FR-024-AC-6", "FR-024-AC-41")]
 #[test]
-fn tc_035_frame_packet_reaches_fsl_with_call_site_identities() {
+fn ir492_tc_035_public_frame_request_settles_as_reproduced() {
     let twin = Twin::new();
     let site = twin.operation_site("deposit").expect("operation site");
     let invocation = twin.invocation("account", (5, 0), (6, 1));
@@ -4889,8 +4890,15 @@ fn tc_035_frame_packet_reaches_fsl_with_call_site_identities() {
         replay.packet.occurrence_key.as_ref(),
         Some(&site.frame_occurrence)
     );
-    let result = replay.replay().expect("FSL admits the frame envelope");
-    assert!(matches!(result.result(), ReplayResult::Witness(_)));
+    let (wire, model_packages, envelope, limits, _unranged) = replay
+        .prepare_e9()
+        .expect("Codegen prepares the public frame request")
+        .into_parts();
+    let result = fsl_replay::replay_frame(wire, &model_packages, &envelope, limits)
+        .expect("Driver's FSL call admits the frame envelope");
+    let outcome = Ok(ReplayE9Result::Frame(Box::new(result)));
+    let settlement = filament_contract_codegen::replay_settlement(&outcome);
+    assert!(matches!(settlement, ReplaySettlement::Reproduced));
 }
 
 /// The driver-supplied typed target, including its declaring owner, is the value sent to FSL.

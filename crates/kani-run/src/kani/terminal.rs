@@ -87,43 +87,33 @@ impl<'a> From<&'a CallSiteRefusal> for ReplaySettlement<'a> {
 impl<'a> From<&'a StateClauseReplayResult> for ReplaySettlement<'a> {
     #[implements("FR-029-AC-16")]
     fn from(result: &'a StateClauseReplayResult) -> Self {
-        match result.result() {
+        Self::from(result.result())
+    }
+}
+
+impl<'a> From<&'a FrameReplayResult> for ReplaySettlement<'a> {
+    #[implements("FR-029-AC-16")]
+    fn from(result: &'a FrameReplayResult) -> Self {
+        Self::from(result.result())
+    }
+}
+
+impl<'a> From<&'a ReplayResult> for ReplaySettlement<'a> {
+    #[implements("FR-029-AC-8", "FR-029-AC-16")]
+    fn from(result: &'a ReplayResult) -> Self {
+        match result {
             ReplayResult::Witness(arm) => {
                 match (arm.settlement(), arm.category(), arm.disagreement()) {
                     (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation, _) => {
                         Self::Reproduced
                     }
-                    (
-                        WitnessSettlement::Inconclusive,
-                        _,
-                        Some(DisagreementCause::Verdicts { proved, replayed }),
-                    ) => Self::Disagreement(DisagreementCause::Verdicts {
-                        proved: *proved,
-                        replayed: *replayed,
-                    }),
-                    (
-                        WitnessSettlement::Inconclusive,
-                        _,
-                        Some(DisagreementCause::NoValue { proved, replayed }),
-                    ) => Self::Disagreement(DisagreementCause::NoValue {
-                        proved: *proved,
-                        replayed: *replayed,
-                    }),
-                    (
-                        WitnessSettlement::Inconclusive,
-                        _,
-                        Some(
-                            DisagreementCause::Witness { .. }
-                            | DisagreementCause::HybridTrace(_)
-                            | DisagreementCause::Failure { .. },
-                        ),
-                    ) => Self::CgDefect,
+                    (WitnessSettlement::Inconclusive, _, Some(cause)) => {
+                        Self::Disagreement(preserve_disagreement(cause))
+                    }
                     (WitnessSettlement::Inconclusive, _, None)
                     | (WitnessSettlement::ReproducedWithEvaluatedWitness, _, _) => Self::CgDefect,
                 }
             }
-            // The envelope is on the witness arm, so the result is: an input-arm result is not
-            // one this adapter asked for.
             ReplayResult::Input(_)
             | ReplayResult::ObservedTemporal(_)
             | ReplayResult::ModelGraph(_)
@@ -133,49 +123,38 @@ impl<'a> From<&'a StateClauseReplayResult> for ReplaySettlement<'a> {
     }
 }
 
-impl<'a> From<&'a FrameReplayResult> for ReplaySettlement<'a> {
-    #[implements("FR-029-AC-16")]
-    fn from(result: &'a FrameReplayResult) -> Self {
-        match result.result() {
-            ReplayResult::Witness(arm) => {
-                match (arm.settlement(), arm.category(), arm.disagreement()) {
-                    (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation, _) => {
-                        Self::Reproduced
-                    }
-                    (
-                        WitnessSettlement::Inconclusive,
-                        _,
-                        Some(DisagreementCause::Verdicts { proved, replayed }),
-                    ) => Self::Disagreement(DisagreementCause::Verdicts {
-                        proved: *proved,
-                        replayed: *replayed,
-                    }),
-                    (
-                        WitnessSettlement::Inconclusive,
-                        _,
-                        Some(DisagreementCause::NoValue { proved, replayed }),
-                    ) => Self::Disagreement(DisagreementCause::NoValue {
-                        proved: *proved,
-                        replayed: *replayed,
-                    }),
-                    (
-                        WitnessSettlement::Inconclusive,
-                        _,
-                        Some(
-                            DisagreementCause::Witness { .. }
-                            | DisagreementCause::HybridTrace(_)
-                            | DisagreementCause::Failure { .. },
-                        ),
-                    ) => Self::CgDefect,
-                    (WitnessSettlement::Inconclusive, _, None)
-                    | (WitnessSettlement::ReproducedWithEvaluatedWitness, _, _) => Self::CgDefect,
-                }
-            }
-            ReplayResult::Input(_)
-            | ReplayResult::ObservedTemporal(_)
-            | ReplayResult::ModelGraph(_)
-            | ReplayResult::ProtocolAnalysis(_)
-            | ReplayResult::Hybrid(_) => Self::CgDefect,
+fn preserve_disagreement(cause: &DisagreementCause) -> DisagreementCause {
+    match cause {
+        DisagreementCause::Failure {
+            expected,
+            recomputed,
+        } => DisagreementCause::Failure {
+            expected: expected.clone(),
+            recomputed: recomputed.clone(),
+        },
+        DisagreementCause::Verdicts { proved, replayed } => DisagreementCause::Verdicts {
+            proved: *proved,
+            replayed: *replayed,
+        },
+        DisagreementCause::NoValue { proved, replayed } => DisagreementCause::NoValue {
+            proved: *proved,
+            replayed: *replayed,
+        },
+        DisagreementCause::Witness {
+            proved,
+            replayed,
+            given,
+            derived,
+            failure,
+        } => DisagreementCause::Witness {
+            proved: *proved,
+            replayed: *replayed,
+            given: given.clone(),
+            derived: derived.clone(),
+            failure: failure.clone(),
+        },
+        DisagreementCause::HybridTrace(disagreement) => {
+            DisagreementCause::HybridTrace(disagreement.clone())
         }
     }
 }
@@ -546,6 +525,31 @@ impl KaniExecutionEvidence {
         .map_err(TerminalPairError::InvalidCancellation)?;
         let terminal = ir_outcome_terminal_value(&outcome, None)?;
         Ok(Some((outcome, terminal)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-029-AC-16", "TC-035")]
+    #[test]
+    fn model_package_refusal_retains_the_replay_refused_terminal_category() {
+        let refusal = ReplayRefusal::DomainPackages(Box::new(
+            fsl_semantics_model::model::normalize::ModelRefusal::type_mismatch(
+                "observed".to_owned(),
+                "declared".to_owned(),
+            ),
+        ));
+        let expected_code = refusal.code();
+        let terminal = settled(ReplaySettlement::Refused(&refusal));
+        assert_eq!(terminal.category(), Category::Inconclusive);
+        assert!(matches!(
+            terminal,
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(code))
+                if code == expected_code
+        ));
     }
 }
 

@@ -11,10 +11,11 @@ use std::collections::BTreeMap;
 
 use filament_contract_codegen::{
     parse_assertion_playback, replay_counterexample, replay_counterexample_through,
-    replay_falsification, DependencyLock, DependencyLockError, EvidenceFailureCause,
-    FunctionPacketError, HarnessSymbol, KaniBindingRole, KaniIntegerBounds, KaniObligationIdentity,
-    KaniPrimitiveType, KaniSolver, LockedSource, ModuleSymbol, ObligationBinding, ObligationKind,
-    Playback, ReplayInputs, ReplayPackage, ReplayPackageError, ReplayParameter, ReplayVerdict,
+    replay_falsification, replay_settlement, run_terminal_value, DependencyLock,
+    DependencyLockError, EvidenceFailureCause, FunctionPacketError, HarnessSymbol, KaniBindingRole,
+    KaniIntegerBounds, KaniObligationIdentity, KaniPrimitiveType, KaniSolver, LockedSource,
+    ModuleSymbol, ObligationBinding, ObligationKind, Playback, ReplayE9Result, ReplayInputs,
+    ReplayPackage, ReplayPackageError, ReplayParameter, ReplaySettlement, ReplayVerdict,
     SpineReplayError, WitnessDecodeLimits,
 };
 use filament_contract_model::{
@@ -1010,17 +1011,75 @@ fn playback(harness: &KaniObligationIdentity, amount: i64, balance: i64) -> Stri
 /// A counterexample in domain that the violating twin falsifies is a reproduced violation.
 #[trace("FR-016-AC-3", "TC-026")]
 #[test]
-fn tc_026_an_in_domain_counterexample_the_twin_falsifies_is_reproduced() {
+fn ir492_tc_026_public_function_request_settles_as_reproduced() {
     let harness = spine_identity();
-    let package = compile_native_twin(&native_source(VIOLATING_TWIN), FUNCTION);
-    let verdict = replay_counterexample(
-        &harness,
-        &typed_playback(&playback(&harness, 1, 5)),
-        &package,
+    let package = ReplayPackage::new(inputs(&native_source(VIOLATING_TWIN), Vec::new()), FUNCTION)
+        .expect("the native twin compiles")
+        .with_kani_identity(&harness)
+        .expect("the retained proof identity binds the twin");
+    let prepared = package
+        .prepare_counterexample(&harness, &typed_playback(&playback(&harness, 1, 5)))
+        .expect("Codegen prepares the public function request");
+    let (wire, packages, limits, _envelope) = prepared.into_parts();
+    assert!(
+        wire.observation
+            .as_ref()
+            .is_some_and(|identity| !identity.authority.is_empty() && !identity.identity.is_empty()),
+        "the prepared function request retains its selected observation: {:?}",
+        wire.observation
+    );
+    let request = fsl_replay::decode_replay_request(wire, limits);
+    let result = fsl_replay::replay(fsl_replay::ReplayJob::new(
+        request,
+        &packages,
+        limits,
         &mut output_owner(),
-    )
-    .expect("the replay settles");
-    assert!(matches!(verdict, ReplayVerdict::Reproduced));
+    ))
+    .expect("Driver's FSL call reproduces the counterexample");
+    let outcome = Ok(ReplayE9Result::Function(Box::new(result)));
+    let settlement = replay_settlement(&outcome);
+    assert!(matches!(
+        settlement,
+        filament_contract_codegen::ReplaySettlement::Reproduced
+    ));
+}
+
+#[trace("FR-029-AC-16", "TC-035")]
+#[test]
+fn ir492_tc_035_function_model_intake_refusal_keeps_the_replay_refused_terminal_category() {
+    let harness = spine_identity();
+    let mut run = inputs(&native_source(VIOLATING_TWIN), Vec::new());
+    run.function_observation
+        .as_mut()
+        .expect("the function invocation is present")
+        .invocation_document = b"not a model document".to_vec();
+    let package = ReplayPackage::new(run, FUNCTION)
+        .expect("the native twin compiles")
+        .with_kani_identity(&harness)
+        .expect("the retained proof identity binds the twin");
+    let error = match package
+        .prepare_counterexample(&harness, &typed_playback(&playback(&harness, 1, 5)))
+    {
+        Ok(_) => panic!("model intake refuses the invalid caller document"),
+        Err(error) => error,
+    };
+    let SpineReplayError::Refused(refusal) = &error else {
+        panic!("model intake remains an FSL typed refusal: {error:?}");
+    };
+    let fsl_replay::ReplayRefusal::DomainPackages(_) = refusal.as_ref() else {
+        panic!("the original model intake refusal remains DomainPackages");
+    };
+    let code = refusal.code();
+    let evidence = crate::terminal_map::synthetic_evidence(crate::terminal_map::falsified(), 0);
+    let terminal = run_terminal_value(&evidence, Some(ReplaySettlement::from(&error)))
+        .expect("the falsified run and typed refusal pair");
+    assert_eq!(terminal.category(), Category::Inconclusive);
+    assert!(matches!(
+        terminal,
+        fsl_replay::TerminalValue::Inconclusive(
+            fsl_replay::InconclusiveCause::ReplayRefused(actual)
+        ) if actual == code
+    ));
 }
 
 #[trace("TC-026", "FR-016-AC-6")]

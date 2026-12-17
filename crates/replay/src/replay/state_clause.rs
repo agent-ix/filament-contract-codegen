@@ -482,6 +482,8 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
 pub struct StateClauseReplay {
     /// The request supplying the package reference, byte provision and limits.
     pub wire: ReplayRequestWire,
+    /// The normalized model packages admitted with the request.
+    model_packages: ModelPackageInput,
     /// The envelope's members. `clause_node` and `occurrence_key` are the `ClauseSite`'s.
     pub packet: WitnessPacket<StateClauseCounterexample>,
     /// The caller's configured replay reader bound.
@@ -491,13 +493,13 @@ pub struct StateClauseReplay {
 /// State-clause request context while Driver performs the separating-witness derivation.
 pub struct StateClauseReplayPreparation {
     /// The exact request admitted and built by Codegen.
-    pub wire: ReplayRequestWire,
+    wire: ReplayRequestWire,
     /// The typed packet that supplied the initial envelope.
-    pub packet: WitnessPacket<StateClauseCounterexample>,
+    packet: WitnessPacket<StateClauseCounterexample>,
     /// The normalized domain packages needed by witness derivation.
-    pub model_packages: ModelPackageInput,
+    model_packages: ModelPackageInput,
     /// The admitted initial envelope supplied to FSL's derivation call.
-    pub envelope: WitnessEnvelope<StateClauseCounterexample>,
+    envelope: WitnessEnvelope<StateClauseCounterexample>,
     replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
 
@@ -529,6 +531,7 @@ impl StateClauseReplayPreparation {
             .map_err(StateClauseReplayError::Envelope)?;
         Ok(StateClauseReplayRequest {
             wire: self.wire,
+            model_packages: self.model_packages,
             envelope,
             replay_limits: self.replay_limits,
         })
@@ -817,6 +820,7 @@ impl StateClauseReplay {
         };
         Ok(Self {
             wire,
+            model_packages,
             packet,
             replay_limits: run.replay_limits,
         })
@@ -832,13 +836,10 @@ impl StateClauseReplay {
     pub fn prepare_e9(self) -> Result<StateClauseReplayPreparation, StateClauseReplayError> {
         let envelope = WitnessEnvelope::reconstruct(self.packet.clone(), self.replay_limits)
             .map_err(StateClauseReplayError::Envelope)?;
-        let model_packages =
-            crate::replay::intake::package_input(self.wire.documents.iter().map(Vec::as_slice))
-                .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
         Ok(StateClauseReplayPreparation {
             wire: self.wire,
             packet: self.packet,
-            model_packages,
+            model_packages: self.model_packages,
             envelope,
             replay_limits: self.replay_limits,
         })
@@ -847,12 +848,8 @@ impl StateClauseReplay {
     /// Test-only executor retained for integration fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
-        let replay_limits = self.replay_limits;
-        self.replay_through(move |wire, envelope| {
-            let packages =
-                crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
-                    .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
-            replay_state_clause(wire, &packages, envelope, replay_limits)
+        self.replay_through(move |wire, packages, envelope, replay_limits| {
+            replay_state_clause(wire, packages, envelope, replay_limits)
         })
     }
 
@@ -862,15 +859,17 @@ impl StateClauseReplay {
         self,
         executor: impl FnOnce(
             ReplayRequestWire,
+            &ModelPackageInput,
             &WitnessEnvelope<StateClauseCounterexample>,
+            fsl_replay_base::bounds::ReplayLimits,
         ) -> Result<StateClauseReplayResult, ReplayRefusal>,
     ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
         let preparation = self.prepare_e9()?;
         let (wire, packages, envelope, limits) = preparation.derivation_parts();
         let derived = derive_state_clause_witness(wire.clone(), packages, envelope, limits);
         let request = preparation.with_derived_witness(derived)?;
-        let (wire, envelope, _) = request.into_parts();
-        executor(wire, &envelope)
+        let (wire, packages, envelope, limits) = request.into_parts();
+        executor(wire, &packages, &envelope, limits)
             .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
     }
 }

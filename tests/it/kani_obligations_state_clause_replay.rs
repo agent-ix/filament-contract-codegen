@@ -13,10 +13,11 @@
 use std::cell::RefCell;
 
 use filament_contract_codegen::{
-    parse_state_clause_falsification, run_terminal_value, DocumentLabel, KaniRunOutcome,
-    OperationDeclaration, StateClauseHarnessMember, StateClauseModelFieldsCause,
-    StateClausePlaybackError, StateClauseReplay, StateClauseReplayError, StateClauseReplayInputs,
-    StateComparison, StateFrameIdentity, StateFrameProperty, StateObjectAddress,
+    parse_state_clause_falsification, replay_settlement, run_terminal_value, DocumentLabel,
+    KaniRunOutcome, OperationDeclaration, ReplayE9Result, ReplaySettlement,
+    StateClauseHarnessMember, StateClauseModelFieldsCause, StateClausePlaybackError,
+    StateClauseReplay, StateClauseReplayError, StateClauseReplayInputs, StateComparison,
+    StateFrameIdentity, StateFrameProperty, StateObjectAddress,
 };
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
@@ -459,7 +460,7 @@ fn state_clause_kani_playback_adapter_refuses_wrong_evidence() {
 /// order and both inclusive ranges from the admitted model declaration's accessor.
 #[trace("FR-024-AC-31", "FR-024-AC-33")]
 #[test]
-fn tc_035_emitted_model_fields_bind_replay_before_playback() {
+fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package(BALANCE);
     let input = twin.state_clause_inputs(&package, &clause, BALANCE, (5, 7), (4, 7));
@@ -477,11 +478,21 @@ fn tc_035_emitted_model_fields_bind_replay_before_playback() {
             &FiniteBound::integer_range(Integer::from(lower), Integer::from(upper)).expect("range")
         );
     }
-    let result = replay.replay().expect("the debit replays");
-    assert_eq!(
-        witness_arm(&result).settlement(),
-        WitnessSettlement::ReproducedWithEvaluatedWitness
-    );
+    let preparation = replay
+        .prepare_e9()
+        .expect("Codegen prepares the public postcondition request");
+    let (wire, packages, envelope, limits) = preparation.derivation_parts();
+    let derived = fsl_replay::derive_state_clause_witness(wire.clone(), packages, envelope, limits);
+    let request = preparation
+        .with_derived_witness(derived)
+        .expect("the checked state-clause pair finalizes");
+    let (wire, packages, envelope, limits) = request.into_parts();
+    let result = fsl_replay::replay_state_clause(wire, &packages, &envelope, limits)
+        .expect("Driver's FSL call reproduces the postcondition");
+    assert!(matches!(
+        replay_settlement(&Ok(ReplayE9Result::StateClause(Box::new(result)))),
+        ReplaySettlement::Reproduced
+    ));
     let respecting = StateClauseReplay::new(twin.state_clause_inputs(
         &package,
         &clause,
@@ -616,7 +627,7 @@ fn tc_035_replay_returns_the_direct_result_and_replay_through_returns_the_execut
     let expected_package = replay.wire.package.clone();
     let sentinel = direct(built(&twin, &fixture, BALANCE, RESPECTING.0, RESPECTING.1));
     let returned = replay
-        .replay_through(|wire: ReplayRequestWire, envelope| {
+        .replay_through(|wire: ReplayRequestWire, _packages, envelope, _limits| {
             *seen.borrow_mut() = Some((
                 wire.package.clone(),
                 envelope
@@ -665,7 +676,7 @@ fn tc_035_missing_packet_members_stop_before_replay() {
             let mut replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
             replay.packet.$member = None;
             let mut calls = 0;
-            let result = replay.replay_through(|_, _| {
+            let result = replay.replay_through(|_, _, _, _| {
                 calls += 1;
                 panic!("a missing packet member reached the executor")
             });
@@ -684,7 +695,7 @@ fn tc_035_missing_packet_members_stop_before_replay() {
         let mut replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
         replay.packet.replay_target = ReplayTargetMembers::default();
         let mut calls = 0;
-        let result = replay.replay_through(|_, _| {
+        let result = replay.replay_through(|_, _, _, _| {
             calls += 1;
             panic!("a missing replay target reached the executor")
         });
@@ -719,16 +730,11 @@ fn tc_035_missing_packet_members_stop_before_replay() {
         family_payload: _,
     } = &replay.packet;
     assert!(matches!(replay.packet.trace_position, Some(None)));
-    let limits = replay.replay_limits();
     let mut calls = 0;
     replay
-        .replay_through(|wire, envelope| {
+        .replay_through(|wire, packages, envelope, limits| {
             calls += 1;
-            let packages = fsl_model_intake::package_input_from_documents(
-                wire.documents.iter().map(Vec::as_slice),
-            )
-            .expect("the replay retains its selected model document");
-            replay_state_clause(wire, &packages, envelope, limits)
+            replay_state_clause(wire, packages, envelope, limits)
         })
         .expect("present trace position with no value is admitted");
     assert_eq!(calls, 1);
@@ -742,7 +748,7 @@ fn tc_035_conflicting_replay_targets_stop_before_replay() {
     let mut replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
     replay.packet.replay_target.function = replay.packet.replay_target.state_clause.clone();
     let mut calls = 0;
-    let result = replay.replay_through(|_, _| {
+    let result = replay.replay_through(|_, _, _, _| {
         calls += 1;
         panic!("a conflicting target reached the executor")
     });

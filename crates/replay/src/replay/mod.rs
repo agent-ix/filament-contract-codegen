@@ -10,7 +10,6 @@ pub use filament_codegen_core::core::fsl_replay::*;
 
 #[cfg(test)]
 mod facade_boundary_tests {
-    use ix_trace_rs::trace;
     use std::{fs, path::Path};
 
     fn assert_no_facade_reference_outside_replay(directory: &Path, root: &Path) {
@@ -43,61 +42,11 @@ mod facade_boundary_tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         assert_no_facade_reference_outside_replay(&root, &root);
     }
-
-    #[test]
-    #[trace("FR-024-AC-79", "FR-015-AC-33", "FR-024-AC-11")]
-    fn e9_entry_calls_are_confined_to_test_support_helpers() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/replay");
-        let gated = "#[cfg(any(test, feature = \"test-support\"))]";
-        let cases = [
-            (
-                "function.rs",
-                "fn replay_with_intake(",
-                "replay(fsl_replay::ReplayJob::new(",
-            ),
-            (
-                "function.rs",
-                "pub fn replay_counterexample(",
-                "replay(fsl_replay::ReplayJob::new(",
-            ),
-            (
-                "frame.rs",
-                "pub fn replay(self)",
-                "fsl_replay::replay_frame(",
-            ),
-            (
-                "state_clause.rs",
-                "pub fn replay(self)",
-                "replay_state_clause(",
-            ),
-            (
-                "state_clause.rs",
-                "pub fn replay_through(",
-                "derive_state_clause_witness(",
-            ),
-            (
-                "retained_frame.rs",
-                "pub fn replay_retained_frame(",
-                "fsl_replay::replay_frame(",
-            ),
-        ];
-
-        for (file, helper, call) in cases {
-            let source = fs::read_to_string(root.join(file)).expect("read replay source");
-            let helper_at = source
-                .find(helper)
-                .unwrap_or_else(|| panic!("missing test helper {helper} in {file}"));
-            let gate_at = source[..helper_at]
-                .rfind(gated)
-                .unwrap_or_else(|| panic!("E9 helper {helper} in {file} is not test gated"));
-            let call_at = source[helper_at..]
-                .find(call)
-                .map(|offset| helper_at + offset)
-                .unwrap_or_else(|| panic!("missing E9 call {call} in {file}"));
-            assert!(gate_at < helper_at && helper_at < call_at);
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "e9_source_guard.rs"]
+mod e9_source_guard;
 
 // Binding of FSL composite reports to their retained sent claim.
 // Implements: FR-033-AC-9, FR-029-AC-28
