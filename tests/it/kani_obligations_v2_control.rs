@@ -42,14 +42,44 @@ pub(crate) fn negotiate_twin(
     twin: &Twin,
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    negotiate_package(&package, &clause)
+    let link = result_clause_link(twin);
+    negotiate_package_with_link(&package, &clause, link.as_link())
+}
+
+fn result_clause_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
+        twin,
+        "BalanceNeverDrops",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
+}
+"#,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    )
 }
 
 pub(crate) fn negotiate_package(
     package: &CheckedPackageV2,
     clause: &CheckedNodeId,
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
-    negotiate_packages(&[(package, clause)])
+    negotiate_packages_with_links(&[(package, clause)], &[None])
+        .remove(0)
+        .map(|harness| harness.expect("a single item emits its harness"))
+}
+
+fn negotiate_package_with_link(
+    package: &CheckedPackageV2,
+    clause: &CheckedNodeId,
+    link: filament_contract_codegen::RuleFunctionLink<'_>,
+) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
+    negotiate_packages_with_links(&[(package, clause)], &[Some(link)])
         .remove(0)
         .map(|harness| harness.expect("a single item emits its harness"))
 }
@@ -59,6 +89,15 @@ pub(crate) fn negotiate_package(
 pub(crate) fn negotiate_packages(
     items: &[(&CheckedPackageV2, &CheckedNodeId)],
 ) -> Vec<Result<Option<KaniV2ClauseObligationHarness>, UnsupportedObligation>> {
+    let links = vec![None; items.len()];
+    negotiate_packages_with_links(items, &links)
+}
+
+fn negotiate_packages_with_links<'a>(
+    items: &[(&'a CheckedPackageV2, &'a CheckedNodeId)],
+    links: &[Option<filament_contract_codegen::RuleFunctionLink<'a>>],
+) -> Vec<Result<Option<KaniV2ClauseObligationHarness>, UnsupportedObligation>> {
+    assert_eq!(items.len(), links.len(), "one optional link per item");
     let claims: Vec<_> = items
         .iter()
         .map(|(package, clause)| crate::common::v2_claim::claim_for(package, clause))
@@ -66,13 +105,16 @@ pub(crate) fn negotiate_packages(
     let requests: Vec<_> = items
         .iter()
         .zip(&claims)
-        .map(|((package, clause), claim)| ObligationItem::V2Clause {
-            package,
-            clause,
-            claim,
-            link: None,
-            dependencies: None,
-        })
+        .zip(links)
+        .map(
+            |(((package, clause), claim), link)| ObligationItem::V2Clause {
+                package,
+                clause,
+                claim,
+                link: *link,
+                dependencies: None,
+            },
+        )
         .collect();
     let outcome = negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
@@ -191,7 +233,10 @@ pub(crate) fn rewrite_nodes(
     (*constructed, resolved.ids.resolve(&clause))
 }
 
-fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
+fn renamed_let_package(
+    condition: &str,
+    replacement: &str,
+) -> (Twin, CheckedPackageV2, CheckedNodeId) {
     let twin = Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(999);
     let mut changes = 0;
     let (package, clause) = rewrite_nodes(&twin, "BalanceNeverDrops", |_, _, _, node| {
@@ -215,6 +260,18 @@ fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
         changes, 2,
         "the let and its parameter declaration were renamed"
     );
+    (twin, package, clause)
+}
+
+fn renamed_let_harness(condition: &str, replacement: &str) -> KaniV2ClauseObligationHarness {
+    let (twin, package, clause) = renamed_let_package(condition, replacement);
+    let link = result_clause_link(&twin);
+    negotiate_package_with_link(&package, &clause, link.as_link())
+        .expect("the admitted lexical scope lowers")
+}
+
+fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
+    let (_, package, clause) = renamed_let_package(condition, replacement);
     let oracle = filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
         .expect("the admitted lexical scope lowers");
     let result = |value| {
@@ -256,14 +313,36 @@ fn constructed_harness(condition: &str, maximum: i64) -> KaniV2ClauseObligationH
     let twin =
         Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(maximum);
     let (package, clause) = bounded_addition(&twin);
-    negotiate_package(&package, &clause).expect("the constructed clause lowers")
+    let link = result_clause_link(&twin);
+    negotiate_package_with_link(&package, &clause, link.as_link())
+        .expect("the constructed clause lowers")
+}
+
+fn constructed_native_source(condition: &str, maximum: i64) -> String {
+    let twin =
+        Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(maximum);
+    let (package, clause) = bounded_addition(&twin);
+    filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
+        .expect("the constructed clause has a native oracle")
+        .source
 }
 
 // ---- default lane: the generated source and the typed refusals -----------------------------
 
 fn oracle_of(condition: &str) -> String {
-    let harness = negotiate_condition(condition).expect("the control clause lowers");
-    harness.rust.contents.clone()
+    let twin = Twin::with_bounded_amount_implication_condition(condition);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
+        .expect("the control clause lowers")
+        .source
+}
+
+fn obligation_source(condition: &str) -> String {
+    negotiate_condition(condition)
+        .expect("the linked control clause lowers")
+        .rust
+        .contents
+        .clone()
 }
 
 #[trace("FR-015-AC-154", "FR-015-AC-164", "FR-025-AC-19", "TC-025")]
@@ -967,7 +1046,7 @@ fn tc_025_a_let_renders_a_native_binding_and_a_substituted_expectation() {
     let source = oracle_of(LET);
     assert!(source.contains("let bound_0 = value_3("), "{source}");
     assert!(source.contains("value_6(parameter_amount, result_result, &bound_0, meter)"));
-    let expected = expectation_of(&source);
+    let expected = expectation_of(&obligation_source(LET));
     assert!(expected.contains("(i128 :: from (parameter_amount_current) + 1_i128) <= 1000_i128"));
     assert!(
         !expected.contains("bound_"),
@@ -981,7 +1060,7 @@ fn tc_025_an_if_renders_a_native_if_and_a_selecting_expectation() {
     let source = oracle_of(IF);
     assert!(source.contains("if value_"), "{source}");
     assert!(source.contains("} else {"));
-    let expected = expectation_of(&source);
+    let expected = expectation_of(&obligation_source(IF));
     assert!(expected.contains("match (i128 :: from (parameter_amount_current) < 500_i128)"));
     assert!(expected.contains("true =>") && expected.contains("false =>"));
 }
@@ -1030,8 +1109,9 @@ fn optional_binding() -> Twin {
 #[trace("FR-015-AC-160", "FR-015-AC-167", "TC-025")]
 #[test]
 fn tc_025_a_let_binding_a_non_native_value_is_a_typed_control_refusal_and_spares_a_sibling() {
-    let (sibling_package, sibling_clause) =
-        Twin::with_bounded_amount_implication_condition(LET).emitted_package("BalanceNeverDrops");
+    let sibling_twin = Twin::with_bounded_amount_implication_condition(LET);
+    let (sibling_package, sibling_clause) = sibling_twin.emitted_package("BalanceNeverDrops");
+    let sibling_link = result_clause_link(&sibling_twin);
     for (family, twin) in [
         (
             "text",
@@ -1040,8 +1120,11 @@ fn tc_025_a_let_binding_a_non_native_value_is_a_typed_control_refusal_and_spares
         ("option", optional_binding()),
     ] {
         let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-        let mut outcomes =
-            negotiate_packages(&[(&package, &clause), (&sibling_package, &sibling_clause)]);
+        let links = [None, Some(sibling_link.as_link())];
+        let mut outcomes = negotiate_packages_with_links(
+            &[(&package, &clause), (&sibling_package, &sibling_clause)],
+            &links,
+        );
         let sibling = outcomes
             .remove(1)
             .expect("the supported sibling is unaffected");
@@ -1133,8 +1216,66 @@ fn kani_crate(
     subject_body: &str,
 ) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
     let harness = negotiate_condition(condition).expect("the control clause lowers");
-    let lib = format!("{}{}", harness.rust.contents, subject_module(subject_body));
-    (ScratchCrate::new(label, &lib, None), harness)
+    let scratch = kani_crate_for_harness(label, &harness, subject_body);
+    (scratch, harness)
+}
+
+fn kani_crate_for_harness(
+    label: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    subject_body: &str,
+) -> ScratchCrate {
+    kani_crate_for_harness_with_account(
+        label,
+        harness,
+        subject_body,
+        super::kani_obligations_v2_clause_controls::linked_account_module().to_owned(),
+    )
+}
+
+fn kani_crate_for_renamed_let_harness(
+    label: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    subject_body: &str,
+) -> ScratchCrate {
+    kani_crate_for_harness_with_account(
+        label,
+        harness,
+        subject_body,
+        linked_account_module_with_balance_maximum(999),
+    )
+}
+
+fn kani_crate_for_harness_with_account(
+    label: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    subject_body: &str,
+    account_module: String,
+) -> ScratchCrate {
+    let lib = format!(
+        "{}{}{}",
+        harness.rust.contents,
+        account_module,
+        subject_module(subject_body)
+    );
+    ScratchCrate::new(label, &lib, None)
+}
+
+/// This AC-170/173 fixture uses the same inclusive balance maximum admitted by the constructed
+/// package; the generic clause-control account fixture retains its separate 1000 cap.
+fn linked_account_module_with_balance_maximum(maximum: i64) -> String {
+    format!(
+        r#"
+extern crate self as filament_user_crate;
+pub struct Account {{ pub balance: i64, pub audit: i64 }}
+impl Account {{
+    pub fn deposit_by_amount_result(&mut self, amount: i64) -> bool {{
+        self.balance = self.balance.saturating_add(amount).min({maximum});
+        crate::subject::check(amount)
+    }}
+}}
+"#
+    )
 }
 
 const ORDERED_FUNCTION: &str = "function before_pair using v(left: Int[0, 1000], right: Int[0, 1000]): Boolean pure { left < right }\n";
@@ -1968,6 +2109,42 @@ fn assert_falsified_at(label: &str, condition: &str, subject_body: &str, input: 
     assert_eq!(values, vec![input]);
 }
 
+fn assert_verified_renamed_let(
+    label: &str,
+    condition: &str,
+    replacement: &str,
+    subject_body: &str,
+) {
+    let harness = renamed_let_harness(condition, replacement);
+    let scratch = kani_crate_for_renamed_let_harness(label, &harness, subject_body);
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(run.evidence.proof_phase.is_none());
+    assert!(run
+        .evidence
+        .checks
+        .iter()
+        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+}
+
+fn assert_falsified_renamed_let_at(
+    label: &str,
+    condition: &str,
+    replacement: &str,
+    subject_body: &str,
+    input: i64,
+) {
+    let harness = renamed_let_harness(condition, replacement);
+    let scratch = kani_crate_for_renamed_let_harness(label, &harness, subject_body);
+    let run = run_installed(&scratch, &harness);
+    let values = assert_two_phase_falsified(
+        &run,
+        &harness,
+        "the produced V2 result agrees with the machine-integer clause",
+    );
+    assert_eq!(values, vec![input]);
+}
+
 #[trace("FR-015-AC-182", "TC-025")]
 #[test]
 fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
@@ -2207,6 +2384,57 @@ fn tc_025_installed_nested_mutant_is_falsified_at_500() {
     assert_falsified_at("ir1447-nested-mutant", NESTED, IF_MUTANT, 500);
 }
 
+#[trace("FR-015-AC-170", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_parameter_shadow_healthy_verifies() {
+    assert_verified_renamed_let(
+        // Keep the original long crate label as a regression control for Kani output names.
+        "ir1546-parameter-shadow-healthy",
+        "result = (let renamed = amount + 2 in renamed <= 1000)",
+        "amount",
+        "amount + 2 <= 1000",
+    );
+}
+
+#[trace("FR-015-AC-170", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_parameter_shadow_mutant_is_falsified_at_999() {
+    assert_falsified_renamed_let_at(
+        "ir1546-p-m",
+        "result = (let renamed = amount + 2 in renamed <= 1000)",
+        "amount",
+        "amount <= 1000",
+        999,
+    );
+}
+
+#[trace("FR-015-AC-173", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_nested_shadow_healthy_verifies() {
+    assert_verified_renamed_let(
+        "ir1546-n-h",
+        "result = (let outer = amount + 1 in (let renamed = outer + 1 in renamed <= 1000))",
+        "outer",
+        "amount + 2 <= 1000",
+    );
+}
+
+#[trace("FR-015-AC-173", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_nested_shadow_mutant_is_falsified_at_999() {
+    assert_falsified_renamed_let_at(
+        "ir1546-n-m",
+        "result = (let outer = amount + 1 in (let renamed = outer + 1 in renamed <= 1000))",
+        "outer",
+        "amount + 1 <= 1000",
+        999,
+    );
+}
+
 // ---- lazy branches and strict initializers (FR-015-AC-168, AC-169, AC-172) -----------------
 
 const LAZY: &str = "result = ((if amount < 1000 then amount else amount + 1000) >= 0)";
@@ -2280,7 +2508,7 @@ fn kani_crate_from(label: &str, rust: &str, subject_body: &str) -> ScratchCrate 
 
 fn stop_of_oracle_at(label: &str, rust: &str, amount: i64) -> String {
     let test = format!(
-        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX }});\n        let outcome = oracle_clause(&nx::NativeInteger::new({amount}_i128), projection_bytes: u64::MAX, true, &mut meter);\n        println!(\"STOP {{outcome:?}}\");\n    }}\n}}\n"
+        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX }});\n        let outcome = oracle_clause(&nx::NativeInteger::new({amount}_i128), true, &mut meter);\n        println!(\"STOP {{outcome:?}}\");\n    }}\n}}\n"
     );
     let scratch = ScratchCrate::new(label, &format!("{rust}{test}"), None);
     let (success, output) = scratch.host_test("stop_probe::stop_at");
@@ -2295,12 +2523,14 @@ fn stop_of_oracle_at(label: &str, rust: &str, amount: i64) -> String {
 #[trace("FR-015-AC-168", "TC-025")]
 #[test]
 fn tc_025_the_oracle_evaluates_only_the_selected_branch() {
-    let harness = constructed_harness(LAZY, 999);
-    let source = &harness.rust.contents;
+    let source = constructed_native_source(LAZY, 999);
     // At amount 0 the else branch `amount + 1000` is never selected: the oracle returns `Ok(true)`.
-    assert_eq!(stop_of_oracle_at("ir1447-lazy-host", source, 0), "Ok(true)");
+    assert_eq!(
+        stop_of_oracle_at("ir1447-lazy-host", &source, 0),
+        "Ok(true)"
+    );
     // The eager mutant evaluates `amount + 1000` outside Int[0, 999] on every draw.
-    let eager = eager_branches(source);
+    let eager = eager_branches(&source);
     assert_eq!(
         stop_of_oracle_at("ir1447-eager-host", &eager, 0),
         "Err(IntegerOutOfDomain)"
@@ -2310,17 +2540,16 @@ fn tc_025_the_oracle_evaluates_only_the_selected_branch() {
 #[trace("FR-015-AC-169", "TC-025")]
 #[test]
 fn tc_025_a_selected_refusing_branch_stops_the_oracle_and_is_not_assumed_away() {
-    let harness = constructed_harness(SELECTED, 1000);
-    let source = &harness.rust.contents;
+    let source = constructed_native_source(SELECTED, 1000);
     assert_eq!(
-        stop_of_oracle_at("ir1447-selected-host", source, 1000),
+        stop_of_oracle_at("ir1447-selected-host", &source, 1000),
         "Err(IntegerOutOfDomain)"
     );
     // The `false`-mapping mutant is told apart only by this recorded stop.
     assert_eq!(
         stop_of_oracle_at(
             "ir1447-selected-false-host",
-            &refusal_as_false(source),
+            &refusal_as_false(&source),
             1000
         ),
         "Ok(false)"
@@ -2330,14 +2559,13 @@ fn tc_025_a_selected_refusing_branch_stops_the_oracle_and_is_not_assumed_away() 
 #[trace("FR-015-AC-172", "TC-025")]
 #[test]
 fn tc_025_an_unread_let_initializer_is_still_evaluated_once() {
-    let harness = constructed_harness(UNREAD, 1000);
-    let source = &harness.rust.contents;
+    let source = constructed_native_source(UNREAD, 1000);
     assert_eq!(
-        stop_of_oracle_at("ir1447-unread-host", source, 1000),
+        stop_of_oracle_at("ir1447-unread-host", &source, 1000),
         "Err(IntegerOutOfDomain)"
     );
     assert_eq!(
-        stop_of_oracle_at("ir1447-unread-skip-host", &skip_initializer(source), 1000),
+        stop_of_oracle_at("ir1447-unread-skip-host", &skip_initializer(&source), 1000),
         "Ok(true)"
     );
 }

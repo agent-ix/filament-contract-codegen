@@ -45,12 +45,27 @@ The mutant is a source-authored clause recompiled by FSL, because the runner nee
 source byte for byte. The collection `if` is emitted by the FSL pinned in `Cargo.lock`
 (`be88cde3`); no pin moved.
 
-## Not run (PARTIAL)
+## Constructed-package shadowing controls (AC-170 and AC-173)
 
-The shadowing criteria (AC-170 and AC-173) have strict-admitted constructed packages. The renamed
-parameter and nested binder controls each run the generated native oracle at `amount = 999` and
-distinguish the inner value from the shadowed value (r20453). These packages have no source-issued
-linked subject invocation, so the installed Kani shadowing verdicts remain open.
+FSL source still refuses these shadowed binder spellings. The controls therefore use constructed
+packages: start with the emitted package, rename both a `let` binder and its checked reference,
+then pass the result through the strict package reader. The reader admits the constructed package,
+and the linked subject keeps the original FSL operation. This is evidence for the constructed
+package route, not an accepted FSL source example. AC-170 shadows the operation parameter with the
+`let` binder; AC-173 shadows an enclosing `let` binder with the nested binder. The paired mutant
+reads the outer value in place of the inner binding. Each run uses the same inclusive amount range
+through 999.
+
+| Criterion | Control | Receipt | Result |
+| --- | --- | --- | --- |
+| FR-015-AC-170 | Renamed parameter, healthy subject | Titan r21379 (qualified predecessor) | Verified |
+| FR-015-AC-170 | Renamed parameter, outer-parameter mutant | Titan r21418 at `a5a65b80` | Falsified at the machine-integer clause check; playback amount 999 |
+| FR-015-AC-173 | Nested shadow, healthy subject | Titan r21450 at `a5a65b80` | Verified |
+| FR-015-AC-173 | Nested shadow, outer-binding mutant | Titan r21456 at `a5a65b80` | Falsified at the machine-integer clause check; playback amount 999 |
+
+The AC-170 healthy run r21379 remains qualified as predecessor evidence: the only later change was
+the shared assertion helper's comparison of the runner-applied memory ceiling. It changed no
+fixture, generated harness, or Kani launch behavior.
 
 ## Linked case and refusal evidence
 
