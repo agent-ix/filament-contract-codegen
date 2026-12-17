@@ -593,7 +593,10 @@ pub use crate::oracle::clause::{
     V2ClauseDescriptor, V2ClauseOracle, V2ClauseRefusal,
 };
 pub use core::canonical::DigestError;
-pub use kani::generate::checked_rule::{CheckedRuleKind, SelectedCheckedRule};
+pub use kani::generate::checked_rule::{
+    CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, CheckedRuleRecord,
+    SelectedCheckedRule,
+};
 pub use kani::generate::context::GenerationContext;
 pub use kani::generate::frame::{
     generate_state_frame_obligations, StateFrameObligations, StateFrameRequest,

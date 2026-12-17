@@ -1498,6 +1498,7 @@ mod tests {
                 node_id: node_id(),
                 source_map: Vec::new(),
             },
+            checked_rule: None,
             disposition: ObligationDisposition::InvalidRequest {
                 reason: InvalidObligationItem::UnknownNode,
             },

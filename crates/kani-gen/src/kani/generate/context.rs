@@ -32,10 +32,14 @@ impl<'a> GenerationContext<'a> {
     ) -> Result<(), CheckedTraversalBudgetError> {
         self.traversal().charge(CheckedTraversalCharge::Work {
             units: 1,
-            locus: NativeJoinLocus {
-                source: NativeJoinLocusSource::PreparationOutput(index),
-                form,
-            },
+            locus: Self::locus(index, form),
         })
+    }
+
+    pub(super) fn locus(index: usize, form: &'static str) -> NativeJoinLocus {
+        NativeJoinLocus {
+            source: NativeJoinLocusSource::PreparationOutput(index),
+            form,
+        }
     }
 }

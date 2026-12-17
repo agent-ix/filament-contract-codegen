@@ -12,7 +12,10 @@ use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
 
 use super::{
-    checked_rule::{CheckedRuleKind, SelectedCheckedRule},
+    checked_rule::{
+        CheckedRuleHarness, CheckedRuleHarnessIndex, CheckedRuleInputs, CheckedRuleKind,
+        CheckedRuleRecord, SelectedCheckedRule,
+    },
     rule_function::RuleFunctionLink,
 };
 
@@ -128,8 +131,15 @@ impl StateFrameRole {
 /// One item to negotiate.
 #[derive(Clone, Copy, Debug)]
 pub enum ObligationItem<'a> {
-    /// One rule selected by family and by exact occurrence in a checked package.
+    /// A checked selection without bound inputs for a generator.
     CheckedRule(SelectedCheckedRule<'a>),
+    /// A checked selection together with the inputs for its generator.
+    BoundCheckedRule {
+        /// The rule selected by family and exact occurrence in a checked package.
+        rule: SelectedCheckedRule<'a>,
+        /// The bound inputs that must agree with the selected family.
+        inputs: CheckedRuleInputs<'a>,
+    },
     /// A bounded state-method request, optionally selecting a separate state constraint.
     ConstrainedMethod {
         /// Exact admitted selections, complete state/census and implementation bindings.
@@ -227,6 +237,11 @@ pub struct KaniObligationRequest<'a> {
 pub enum KaniObligationError {
     /// Generation stopped at the caller's original traversal denial or cancellation.
     Stopped(CheckedTraversalBudgetError),
+    /// The exact checked-node comparison could not allocate its traversal stack.
+    CheckedSelectionAllocation {
+        /// Bytes in the failed allocation request.
+        requested: usize,
+    },
     /// The request names no items.
     EmptyRequest,
     /// The request names more than [`MAX_OBLIGATION_ITEMS`] items.
@@ -959,6 +974,9 @@ pub struct ObligationRecord {
     pub kind: Option<ObligationKind>,
     /// The IR item.
     pub subject: ObligationSubject,
+    /// Exact selection for an item sent through the checked-rule dispatcher.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_rule: Option<CheckedRuleRecord>,
     /// Outcome.
     pub disposition: ObligationDisposition,
 }
@@ -997,6 +1015,50 @@ impl KaniObligationOutcome {
     pub fn records(&self) -> &[ObligationRecord] {
         match self {
             Self::Emitted { records, .. } | Self::Rejected { records } => records,
+        }
+    }
+
+    /// Borrow the original harness emitted for this request position.
+    #[must_use]
+    #[implements("FR-015-AC-175")]
+    pub fn checked_rule_harness(&self, request_index: usize) -> Option<CheckedRuleHarness<'_>> {
+        let Self::Emitted {
+            records,
+            state_frame_harnesses,
+            v2_clause_harnesses,
+            collection_harnesses,
+            graph_harnesses,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let rule = records.get(request_index)?.checked_rule.as_ref()?;
+        match rule.harness? {
+            CheckedRuleHarnessIndex::Clause(index) => {
+                let harness = v2_clause_harnesses.get(index)?;
+                match rule.kind {
+                    CheckedRuleKind::Condition => Some(CheckedRuleHarness::Condition(harness)),
+                    CheckedRuleKind::Record => Some(CheckedRuleHarness::Record(harness)),
+                    CheckedRuleKind::Frame
+                    | CheckedRuleKind::Collection
+                    | CheckedRuleKind::Graph
+                    | CheckedRuleKind::Invariant
+                    | CheckedRuleKind::Unsupported => None,
+                }
+            }
+            CheckedRuleHarnessIndex::Frame(index) => state_frame_harnesses
+                .get(index)
+                .map(CheckedRuleHarness::Frame),
+            CheckedRuleHarnessIndex::Collection(index) => collection_harnesses
+                .get(index)
+                .map(CheckedRuleHarness::Collection),
+            CheckedRuleHarnessIndex::CollectionOperation(index) => v2_clause_harnesses
+                .get(index)
+                .map(CheckedRuleHarness::CollectionOperation),
+            CheckedRuleHarnessIndex::Graph(index) => {
+                graph_harnesses.get(index).map(CheckedRuleHarness::Graph)
+            }
         }
     }
 }
