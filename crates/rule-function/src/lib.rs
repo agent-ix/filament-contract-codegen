@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use fsl_package::BoundItem;
 use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
+use ix_trace_rs::implements;
 use syn::{spanned::Spanned, Field, Fields, ImplItem, Item, ItemImpl, ItemStruct, Type};
 
 /// Inclusive integer range from an admitted model declaration.
@@ -122,6 +123,7 @@ pub struct ResolveError {
 ///
 /// `user_crate` is the absolute path of the crate root source file. This function consumes
 /// the FSL `BoundItem` export as the sole source of link spellings.
+#[implements("FR-059-AC-2", "FR-059-AC-3", "FSpec-FR-350-AC-8")]
 pub fn resolve(
     bound: &BoundItem,
     user_crate: &Path,

@@ -994,6 +994,7 @@ dependencies = [
 name = "filament-codegen-rule-function"
 version = "0.1.0"
 dependencies = [
+ "filament-codegen-core",
  "fsl-package",
  "fsl-semantics",
  "quote",
