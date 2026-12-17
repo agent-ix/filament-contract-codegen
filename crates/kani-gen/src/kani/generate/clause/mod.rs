@@ -5215,12 +5215,22 @@ mod machine_integer_exact_agreement_tests {
         let [clause] = <[CheckedNodeId; 1]>::try_from(clauses)
             .expect("one selected precondition with checked division");
         let view = ClauseGraphView::new(&package);
-        let expected_locus = integer_division_locus(
-            &read_clause(&clause, &view).unwrap_or_else(|error| {
-                panic!("the checked precondition clause reads: {error:?}")
-            }).term,
-        )
-        .expect("the checked division node is retained");
+        let clause_node = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| node.node_id == clause)
+            .expect("the selected checked node exists");
+        let condition = read_clause(&clause, &view).unwrap_or_else(|| {
+            panic!(
+                "the selected node reads as a V2 clause: id={clause:?}, tag={:?}, form={:?}, term={:?}",
+                clause_node.node_tag,
+                clause_node.semantic_form,
+                package.term(&clause),
+            )
+        });
+        let expected_locus = integer_division_locus(&condition.term)
+            .expect("the checked division node is retained");
         let claim = V2ClauseObligationClaim {
             obligation: crate::kani::test_support::fixture_obligation(),
             record: V2ClauseObligationRecord {
