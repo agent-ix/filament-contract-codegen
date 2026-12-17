@@ -63,50 +63,58 @@ impl PrivateTree {
             .map_err(|error| SnapshotError::io(root, "cannot seal root", error))
     }
 
-    /// Compare the exact regular-file paths and bytes with the given entries.
-    #[implements("FR-017-AC-48")]
-    pub fn verify_files(&self, expected: &[(String, Vec<u8>)]) -> Result<(), SnapshotError> {
-        let mut paths: std::collections::BTreeMap<_, _> = expected
-            .iter()
-            .map(|(path, bytes)| (Path::new(path), bytes))
-            .collect();
-        let changed = |path: &Path| {
-            SnapshotError::new(
-                SnapshotCode::Changed,
-                path,
-                "staged file set or bytes changed",
-            )
-        };
-        walk(self.path(), false, |path, entry| {
-            if let Entry::File(file) = entry {
-                let bytes = paths.remove(path).ok_or_else(|| changed(path))?;
-                let mut actual = Vec::new();
-                file.take(bytes.len() as u64 + 1)
-                    .read_to_end(&mut actual)
-                    .map_err(|error| SnapshotError::io(path, "cannot verify file", error))?;
-                if &actual != bytes {
-                    return Err(changed(path));
-                }
-            }
-            Ok(())
-        })?;
-        if let Some((missing, _)) = paths.first_key_value() {
-            return Err(changed(missing));
-        }
-        Ok(())
-    }
-
     /// Reopen the staged directories for deletion and run the supplied removal operation.
     pub fn cleanup_with(&self, remove: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
         make_removable(self.path());
         remove(self.path())
     }
+
+    /// Delete the staged tree early, reporting any removal failure.
+    pub fn cleanup(&self) -> io::Result<()> {
+        self.cleanup_with(|path| fs::remove_dir_all(path))
+    }
 }
 
 impl Drop for PrivateTree {
     fn drop(&mut self) {
-        let _ = self.cleanup_with(|path| fs::remove_dir_all(path));
+        let _ = self.cleanup();
     }
+}
+
+/// Compare the exact regular-file paths and bytes of a staged tree to the retained entries.
+#[implements("FR-017-AC-48")]
+pub fn verify_files(root: &Path, expected: &[(String, Vec<u8>)]) -> Result<(), SnapshotError> {
+    let mut paths: std::collections::BTreeMap<_, _> = expected
+        .iter()
+        .map(|(path, bytes)| (Path::new(path), bytes))
+        .collect();
+    let changed = |path: &Path| {
+        SnapshotError::new(
+            SnapshotCode::Changed,
+            path,
+            "staged file set or bytes changed",
+        )
+    };
+    if paths.len() != expected.len() {
+        return Err(changed(root));
+    }
+    walk(root, false, |path, entry| {
+        if let Entry::File(file) = entry {
+            let bytes = paths.remove(path).ok_or_else(|| changed(path))?;
+            let mut actual = Vec::new();
+            file.take(bytes.len() as u64 + 1)
+                .read_to_end(&mut actual)
+                .map_err(|error| SnapshotError::io(path, "cannot verify file", error))?;
+            if &actual != bytes {
+                return Err(changed(path));
+            }
+        }
+        Ok(())
+    })?;
+    if let Some((missing, _)) = paths.first_key_value() {
+        return Err(changed(missing));
+    }
+    Ok(())
 }
 
 fn make_removable(path: &Path) {
@@ -140,12 +148,13 @@ pub(crate) fn walk(
     let directory = open(root, read_flags() | OFlags::DIRECTORY, Mode::empty())
         .map(File::from)
         .map_err(|error| SnapshotError::io(root, "cannot open tree root", error))?;
+    let mut entries = 0;
     walk_directory(
         &directory,
         Path::new(""),
         0,
         skip_outputs,
-        &mut 0,
+        &mut entries,
         &mut visit,
     )
 }

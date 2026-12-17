@@ -15,7 +15,7 @@ use std::{
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
 
-pub use tree::PrivateTree;
+pub use tree::{verify_files, PrivateTree};
 
 use manifest::LibraryPackage;
 use tree::{walk, Entry, MAX_BYTES};
@@ -81,7 +81,7 @@ impl SnapshotCode {
 
 /// A staging or integrity refusal with the relevant path and underlying filesystem error.
 #[derive(Debug, thiserror::Error)]
-#[error("{} at {}: {detail}", code.as_str(), path.display())]
+#[error("{} at {}: {detail}", .code.as_str(), .path.display())]
 pub struct SnapshotError {
     /// Stable machine-readable reason.
     pub code: SnapshotCode,
@@ -112,7 +112,12 @@ impl SnapshotError {
     }
 }
 
-/// SHA-256 of the staged paths and file data, with a stable digest input framing.
+/// SHA-256 of the staged paths and file data.
+///
+/// The input starts with `filament-user-source-v1` followed by a NUL. Entries follow in raw
+/// relative path byte order. Each entry contributes its eight-byte big-endian path length,
+/// its path bytes and a kind byte (`0` for a directory, `1` for a regular file). A regular
+/// file adds its eight-byte big-endian length and the SHA-256 digest of its exact bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SnapshotDigest([u8; 32]);
 
@@ -176,6 +181,15 @@ impl UserSourceSnapshot {
     /// Private location of the sealed package, valid for the lifetime of this owner.
     pub fn directory(&self) -> &Path {
         self.tree.path()
+    }
+
+    /// Create private writable staging beside the snapshot for an isolated proof package.
+    pub fn create_proof_tree(&self) -> Result<PrivateTree, SnapshotError> {
+        let directory = self.directory();
+        let parent = directory.parent().ok_or_else(|| {
+            SnapshotError::new(SnapshotCode::Io, directory, "staging has no parent")
+        })?;
+        PrivateTree::create_in(parent)
     }
 
     /// Cargo package name used to declare a renamed dependency on this snapshot.
