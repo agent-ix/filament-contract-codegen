@@ -90,7 +90,7 @@ fn direct_outcome_guarded(code: u32, guard: Option<u32>) -> KaniObligationOutcom
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            unwind: 1,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
         },
     )
     .expect("FR-015 accepts the request")
@@ -366,7 +366,7 @@ impl Scenario {
             &GenerationContexts {
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    unwind: 1,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
                     requirement_records: &records,
                 }),
             },
@@ -938,7 +938,7 @@ fn not_applicable_items_with_records_are_refused() {
             &GenerationContexts {
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    unwind: 1,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
                     requirement_records: &records,
                 }),
             },
@@ -990,7 +990,7 @@ fn not_applicable_items_with_records_are_refused() {
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                unwind: 1,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
                 requirement_records: &records,
             }),
         },
@@ -1793,7 +1793,7 @@ fn a_guard_inside_the_closure_but_not_a_requested_root_is_not_lowered() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            unwind: 1,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
         },
     )
     .expect("FR-015 accepts the request") else {
@@ -1884,7 +1884,7 @@ pub(crate) fn ac35_native_harness(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
                 requirement_records: &records,
             }),
         },

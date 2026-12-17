@@ -1694,7 +1694,7 @@ mod tests {
                 float_scalar: None,
                 division_scalar: None,
                 solver: KaniSolver::Cadical,
-                unwind: 1,
+                unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(1),
                 options: Vec::new(),
                 witness_options: Vec::new(),
             },

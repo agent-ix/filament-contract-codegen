@@ -106,7 +106,7 @@ fn probe_harness(op: ProbeOp, bits: u32) -> KaniV2ClauseObligationHarness {
                 link: None,
                 dependencies: None,
             }],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
         &GenerationOptions {
             tractability_table: Some(table),
@@ -283,7 +283,7 @@ fn native_probe_harness(op: NativeOp, bits: u32) -> KaniV2ClauseObligationHarnes
                 link: None,
                 dependencies: None,
             }],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
         &GenerationOptions {
             tractability_table: Some(table),

@@ -2001,7 +2001,7 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            unwind: 8,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
         assert!(matches!(
             render_collection(&request, &claim),
@@ -2023,7 +2023,7 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            unwind: 8,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
         let harness =
             render_collection(&request, &base_claim()).expect("the base collection renders");

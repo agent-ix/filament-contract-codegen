@@ -79,7 +79,7 @@ pub(crate) fn negotiate_packages(
         &KaniObligationRequest {
             ceilings: ceilings(),
             items: &requests,
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the clauses negotiate");

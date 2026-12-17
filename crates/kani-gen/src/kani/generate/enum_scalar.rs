@@ -834,7 +834,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 memory_bytes: std::num::NonZeroU64::new(1 << 30).unwrap(),
                 wall_clock: std::time::Duration::from_secs(60),
             },
-            unwind: 1,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(1),
             requirement_occurrence: None,
             has_path_condition: false,
             ordinal: 0,

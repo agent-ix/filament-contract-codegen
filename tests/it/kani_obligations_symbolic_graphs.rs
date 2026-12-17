@@ -542,7 +542,7 @@ fn locations_refuse_without_a_harness_and_never_cross_clauses() {
         &KaniObligationRequest {
             ceilings: ceilings(),
             items: &[item],
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap() else {
@@ -622,7 +622,7 @@ fn checked_rule_graph_retains_the_selected_argument_path() {
         &KaniObligationRequest {
             ceilings: ceilings(),
             items: &items,
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("funded checked graph rules");
@@ -744,7 +744,7 @@ fn imported_operation_graph_claim_missing_path_is_located_first() {
         &KaniObligationRequest {
             ceilings: ceilings(),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("valid graph request");
@@ -962,7 +962,7 @@ fn a_domain_beyond_the_unwind_or_the_memory_ceiling_refuses_without_reducing_it(
                 wall_clock: Duration::from_secs(60),
             },
             items: &[item],
-            unwind: 64,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(64),
         },
     )
     .unwrap() else {
@@ -1001,7 +1001,7 @@ fn dispositions_at(
         &KaniObligationRequest {
             ceilings: ceilings(),
             items: &items,
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap()
@@ -1413,7 +1413,7 @@ fn one_node_under_two_clauses_is_two_items_with_different_identities() {
         &KaniObligationRequest {
             ceilings: ceilings(),
             items: &items,
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap()
@@ -1451,7 +1451,7 @@ fn one_node_under_two_clauses_is_two_items_with_different_identities() {
         &KaniObligationRequest {
             ceilings: ceilings(),
             items: &repeated,
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap() else {

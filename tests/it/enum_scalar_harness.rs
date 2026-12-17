@@ -75,7 +75,7 @@ impl Corpus {
             context: with_context.then(|| self.compiled.context()),
             node_id: &self.node(function),
             ceilings,
-            unwind: 1,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
             requirement_occurrence: None,
             has_path_condition: false,
             ordinal: 0,
@@ -209,7 +209,7 @@ impl Corpus {
         let contexts = filament_contract_codegen::GenerationContexts {
             kani: Some(filament_contract_codegen::KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                unwind: 1,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
                 requirement_records: &records,
             }),
         };

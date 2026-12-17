@@ -330,7 +330,7 @@ fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() 
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .unwrap();

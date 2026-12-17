@@ -105,7 +105,7 @@ pub(super) fn linked_harness_with_parameters(
                 std::time::Duration::from_secs(30 * 60),
             ),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .unwrap();
@@ -211,7 +211,7 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
                 std::time::Duration::from_secs(30 * 60),
             ),
             items: &[item],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the bounded option result parameter is native eligible");
@@ -959,7 +959,7 @@ fn tc_068_an_option_of_a_native_integer_requires_the_payload_bound() {
                 link: None,
                 dependencies: None,
             }],
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .expect("the admitted clause settles");
@@ -1017,7 +1017,7 @@ fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
                 std::time::Duration::from_secs(30 * 60),
             ),
             items: &items,
-            unwind: 3,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
     )
     .unwrap();

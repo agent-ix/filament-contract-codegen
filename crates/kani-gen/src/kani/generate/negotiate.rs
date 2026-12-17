@@ -2901,7 +2901,7 @@ abstraction Bindings using link {
                 &KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items: &items,
-                    unwind: 4,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(4),
                 },
             )
             .unwrap()
@@ -2988,7 +2988,7 @@ abstraction Bindings using link {
                 &KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items: std::slice::from_ref(&item),
-                    unwind: 4,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(4),
                 },
             )
             .unwrap()
@@ -3091,7 +3091,7 @@ abstraction Bindings using link {
             &KaniObligationRequest {
                 ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                 items: std::slice::from_ref(&probe),
-                unwind: 8,
+                unwind: crate::kani::abi::KaniUnwind::Explicit(8),
             },
         );
         if let Ok(outcome) = outcome {
@@ -3141,7 +3141,7 @@ abstraction Bindings using link {
             &KaniObligationRequest {
                 ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                 items: &items,
-                unwind: 8,
+                unwind: crate::kani::abi::KaniUnwind::Explicit(8),
             },
         )
         .expect("admitted request");
@@ -3202,7 +3202,7 @@ abstraction Bindings using link {
                     &KaniObligationRequest {
                         ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                         items: &ordered,
-                        unwind: 8,
+                        unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                     },
                 )
                 .expect("admitted request");
@@ -3338,7 +3338,7 @@ abstraction Bindings using link {
                 &KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items,
-                    unwind: 8,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                 },
             )
             .unwrap()
@@ -3485,7 +3485,7 @@ abstraction Bindings using link {
                 let request = KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items: &items,
-                    unwind: 8,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                 };
                 request_lookup_work::take();
                 request_lookup_work::take_clause_views();
@@ -3684,7 +3684,7 @@ abstraction Bindings using link {
         let request = KaniObligationRequest {
             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
             items: &items,
-            unwind: 8,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
         let result =
             negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
@@ -3733,7 +3733,7 @@ abstraction Bindings using link {
                     &KaniObligationRequest {
                         ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                         items,
-                        unwind: 8,
+                        unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                     },
                 )
                 .expect("valid request receives supported and typed-refused records")
@@ -3864,7 +3864,7 @@ abstraction Bindings using link {
                 &KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items,
-                    unwind: 8,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                 },
             )
             .unwrap()

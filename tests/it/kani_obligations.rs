@@ -63,7 +63,7 @@ fn request<'a>(items: &'a [ObligationItem<'a>], _subject_path: &str) -> KaniObli
     KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(REAL_KANI_TIMEOUT),
         items,
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     }
 }
 

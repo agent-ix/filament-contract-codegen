@@ -90,7 +90,7 @@ fn fixture_of(
                 link: None,
                 dependencies: None,
             }],
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
     )
     .expect("a well-formed request");
@@ -928,7 +928,7 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
                     "deposit_debiting_within_range",
                 )
                 .as_link(),
-                unwind: 4,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             },
             crate::common::state_frame_identities::roles(),
         )
@@ -1567,7 +1567,7 @@ fn tc_035_a_different_obligation_identity_is_refused_before_the_harness_members(
                 "deposit_debiting_within_range",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         crate::common::state_frame_identities::roles(),
     )

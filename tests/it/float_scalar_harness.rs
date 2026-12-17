@@ -133,7 +133,7 @@ impl Corpus {
             source: &self.package,
             node_id: node,
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            unwind: 2,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2),
             requirement_occurrence: None,
             has_path_condition: guarded,
             ordinal: 0,

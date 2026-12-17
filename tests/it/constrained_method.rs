@@ -722,7 +722,7 @@ fn a_standalone_collection_constraint_remains_unsupported_without_a_harness() {
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {
             ceilings: proof_ceilings(),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
             items: &items,
         },
     )

@@ -1915,7 +1915,7 @@ mod tests {
         let request = KaniObligationRequest {
             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
             items: &[],
-            unwind: 2,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(2),
         };
         for oracle_source in [
             " ".repeat(MAX_GENERATED_SOURCE_BYTES),
