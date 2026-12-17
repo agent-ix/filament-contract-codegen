@@ -775,7 +775,7 @@ impl KaniV2ClauseObligationHarness {
         for marker in &mut self.stop_assertion_markers {
             marker.locus = Some(locus.clone());
             marker.harness_path = Some(harness_path.clone());
-            marker.draw_count = Some(draw_count);
+            marker.draw_count = draw_count;
         }
         self.generated_stop_assertion_markers = self.stop_assertion_markers.clone();
         self
