@@ -9,7 +9,9 @@
 #![allow(clippy::result_large_err)]
 
 use filament_contract_codegen::{
-    KaniRunOutcome, KaniV2ClauseObligationHarness, OptionNotLoweredReason, UnsupportedObligation,
+    negotiate_kani_native_obligations, KaniObligationOutcome, KaniObligationRequest,
+    KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationItem, OptionNotLoweredReason,
+    UnsupportedObligation,
 };
 use ix_trace_rs::trace;
 
@@ -105,6 +107,49 @@ fn tc_068_an_option_is_drawn_as_a_presence_bool_and_a_native_i64() {
     // The mutant renders the value in an enum arm that carries it.
     let mutant = format!("{harness_module}\nenum Slot {{\n    Absent,\n    Present(i64),\n}}\n");
     assert!(carries_a_value_in_an_enum_arm(&mutant));
+}
+
+/// A native result-parameter harness flattens an option into the presence and payload values and
+/// keeps the payload read guarded by presence.
+#[trace("FR-054-AC-1", "FR-054-AC-2", "FR-054-AC-4", "TC-068")]
+#[test]
+fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload() {
+    let twin = option_twin(GUARDED);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        dependencies: None,
+    };
+    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            std::time::Duration::from_secs(30 * 60),
+        ),
+        items: &[item],
+        subject_path: "crate::subject::check",
+        unwind: 3,
+    })
+    .expect("the bounded option result parameter is native eligible");
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        ..
+    } = outcome
+    else {
+        panic!("the native option result parameter emits a harness");
+    };
+    let [harness] = v2_clause_harnesses.as_slice() else {
+        panic!("one native option result harness");
+    };
+    let source = &harness.rust.contents;
+    assert!(source.contains("parameter_amount_present_current: bool = kani::any()"));
+    assert!(source.contains("parameter_amount_value_current: i64 = kani::any()"));
+    assert!(source.contains(
+        "crate::subject::check(parameter_amount_present_current, parameter_amount_value_current)"
+    ));
+    assert!(source.contains("!parameter_amount_present_current"));
+    assert!(!source.contains("filament_exact"));
+    assert!(!source.contains("nx::NativeInteger"));
 }
 
 /// The host stand-in for the `kani` crate: `any` yields the bytes `concrete_playback_run` queued

@@ -584,6 +584,30 @@ fn tc_025_real_kani_reports_the_impossible_profile_precondition_as_cover_unsatis
     assert_ceiling(&evidence);
 }
 
+/// The wide predicate is true only at amount 100, where `amount + 1` leaves its declared
+/// interval. That refusal must keep the precondition cover unsatisfied.
+#[trace("FR-015-AC-126", "FR-015-AC-129", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_real_kani_does_not_cover_a_true_wide_predicate_with_refused_arithmetic() {
+    let twin = profile((0, 100), "amount >= 100 and amount + 1 > 100", INVARIANT);
+    let harness = harness_of(&twin, "CanAfford");
+    let evidence = run("ir1669-pre-refused-wide-true", &harness);
+    assert_eq!(
+        evidence.outcome,
+        KaniRunOutcome::CoverUnsatisfied {
+            satisfied: 0,
+            total: 1
+        }
+    );
+    assert!(!named_cover_satisfied(
+        &evidence,
+        &harness,
+        PRECONDITION_COVER
+    ));
+    assert_ceiling(&evidence);
+}
+
 #[trace("FR-015-AC-126", "FR-015-AC-129", "TC-025")]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]

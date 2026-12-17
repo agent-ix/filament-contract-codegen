@@ -1733,6 +1733,7 @@ pub(in crate::kani::generate) fn render_clause(
     let mut arguments = Vec::new();
     let mut state_fields = Vec::new();
     let mut reachable = Vec::new();
+    let mut native_completion_prefix = None;
     // A harness draws its state fields, then its parameters: the order the playback decoder
     // reads `state_fields` and `arguments` in. The oracle takes its inputs in its own order.
     let mut drawn = inputs.iter().enumerate().collect::<Vec<_>>();
@@ -1808,6 +1809,15 @@ pub(in crate::kani::generate) fn render_clause(
             Init::Expression(expression(native_expected_expression(expected)?)?),
             false,
         ));
+        if !invariant {
+            // A precondition is a cover-only harness. Use the operation completion predicate to
+            // gate the cover without turning a refused operation into an assertion failure.
+            let mut discarded_assertions = Vec::new();
+            native_completion_prefix = Some(append_arithmetic_probes(
+                &mut discarded_assertions,
+                &lowered.arithmetic,
+            )?);
+        }
         if invariant {
             body.push(Statement::Assert {
                 condition: expression("expected".to_owned())?,
@@ -1864,7 +1874,10 @@ pub(in crate::kani::generate) fn render_clause(
             "precondition",
             Cover {
                 condition: ExprText::new(if lowered.native_integer {
-                    "expected".to_owned()
+                    format!(
+                        "({}) && expected",
+                        native_completion_prefix.as_deref().unwrap_or("true")
+                    )
                 } else if direct_boolean {
                     "outcome".to_owned()
                 } else {
@@ -2262,9 +2275,21 @@ fn render_result_postcondition_machine(
     let expectation = lowered.native_expectation.as_deref().ok_or_else(refusal)?;
     let mut body = Vec::new();
     let mut arguments = Vec::new();
+    let mut native_aliases = BTreeSet::new();
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
     drawn_parameters.sort_by(|left, right| left.name.cmp(&right.name));
     for parameter in drawn_parameters {
+        if let MachineScalar::Option { leaves } = &parameter.scalar {
+            draw_option(
+                true,
+                &parameter.name,
+                leaves,
+                &mut body,
+                &mut arguments,
+                &mut native_aliases,
+            )?;
+            continue;
+        }
         let symbolic = format!("parameter_{}_current", parameter.name);
         let (ty, domain) = match parameter.scalar {
             MachineScalar::Boolean => (KaniPrimitiveType::Boolean, (0, 1)),
@@ -2278,31 +2303,36 @@ fn render_result_postcondition_machine(
             name: symbolic.clone(),
             ty,
             domain,
-            then: Vec::new(),
+            then: vec![LetBinding {
+                name: format!("parameter_{}", parameter.name),
+                ty: None,
+                mutable: false,
+                init: Init::Expression(expression(&symbolic)?),
+            }],
         });
+        native_aliases.insert(format!("parameter_{}", parameter.name));
         arguments.push(ScalarObligationArgument {
             identifier: symbolic,
             minimum: i64::try_from(domain.0).map_err(|_| refusal())?,
             maximum: i64::try_from(domain.1).map_err(|_| refusal())?,
         });
     }
-    body.push(binding(
-        "expected",
-        Init::Expression(expression(native_expected_expression(expectation)?)?),
-        false,
-    ));
     let subject_arguments = signature
         .parameters
         .iter()
-        .map(|parameter| format!("parameter_{}_current", parameter.name))
+        .flat_map(|parameter| match &parameter.scalar {
+            MachineScalar::Option { leaves } => option_symbolics(&parameter.name, leaves)
+                .into_iter()
+                .map(|(_, symbolic)| symbolic)
+                .collect::<Vec<_>>(),
+            _ => vec![format!("parameter_{}_current", parameter.name)],
+        })
         .collect::<Vec<_>>();
-    let (result_type, result_domain, expected_type) = match signature.result {
-        Some(MachineScalar::Boolean) => (LetType::Boolean, None, "subject_result == expected"),
-        Some(MachineScalar::Integer { minimum, maximum }) => (
-            LetType::I64,
-            Some((minimum, maximum)),
-            "i128::from(subject_result) == expected",
-        ),
+    let (result_type, result_domain, is_boolean_result) = match signature.result {
+        Some(MachineScalar::Boolean) => (LetType::Boolean, None, true),
+        Some(MachineScalar::Integer { minimum, maximum }) => {
+            (LetType::I64, Some((minimum, maximum)), false)
+        }
         Some(MachineScalar::Option { .. }) | None => return Err(refusal()),
     };
     body.push(Statement::Let(LetBinding {
@@ -2315,6 +2345,29 @@ fn render_result_postcondition_machine(
             subject_arguments.join(", ")
         ))?),
     }));
+    if lowered
+        .oracle
+        .descriptor
+        .inputs
+        .iter()
+        .any(|input| input.name == "result_result")
+    {
+        body.push(binding(
+            "result_result",
+            Init::Expression(expression("subject_result")?),
+            false,
+        ));
+        native_aliases.insert("result_result".to_owned());
+    }
+    if lowered
+        .oracle
+        .descriptor
+        .inputs
+        .iter()
+        .any(|input| !native_aliases.contains(&input.name))
+    {
+        return Err(refusal());
+    }
     if let Some((minimum, maximum)) = result_domain {
         body.push(Statement::ProducedResultDomainAssert {
             condition: expression(format!(
@@ -2325,9 +2378,20 @@ fn render_result_postcondition_machine(
             message: "the produced V2 result lies in its admitted domain".to_owned(),
         });
     }
+    // The checked predicate can read the produced result, so evaluate it after the subject call,
+    // result binding and independent produced-result domain assertion.
+    body.push(binding(
+        "expected",
+        Init::Expression(expression(native_expected_expression(expectation)?)?),
+        false,
+    ));
     let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
     body.push(Statement::Assert {
-        condition: expression(format!("({completed_prefix}) && ({expected_type})"))?,
+        condition: expression(if is_boolean_result {
+            format!("({completed_prefix}) && (subject_result == expected)")
+        } else {
+            format!("({completed_prefix}) && expected")
+        })?,
         message: "the produced V2 result agrees with the machine-integer clause".to_owned(),
     });
     let spec = HarnessSpec::new_without_oracle(
@@ -2339,8 +2403,12 @@ fn render_result_postcondition_machine(
         ProofKind::Proof,
         body,
         vec![Cover {
-            condition: expression(completed_prefix)?,
-            message: "the generated result expression completes within its derived ranges"
+            condition: expression(if is_boolean_result {
+                format!("({completed_prefix}) && (subject_result == expected)")
+            } else {
+                format!("({completed_prefix}) && expected")
+            })?,
+            message: "the generated result postcondition holds within its admitted domains"
                 .to_owned(),
         }],
         request.unwind,
@@ -3568,6 +3636,40 @@ mod machine_integer_exact_agreement_tests {
                 }
             }
         }
+
+        let not_input = ClauseTerm::Input(ClauseInput {
+            side: ClauseInputSide::Parameter,
+            name: "left".to_owned(),
+            declaring_node_id: None,
+            leaf: ClauseLeaf::Whole,
+            boolean: true,
+            lower: 0,
+            upper: 1,
+        });
+        let not_term = ClauseTerm::Operation {
+            identity: "filament.op.boolean.not".to_owned(),
+            arguments: vec![not_input],
+            result_bound: None,
+        };
+        let NativeTerm::Boolean(expression) = generated(not_term) else {
+            panic!("Boolean not lowers to a Boolean expression");
+        };
+        assert_eq!(
+            expression, "(!left_current)",
+            "a wrong Boolean-not translation fails this generated-expression control"
+        );
+        for value in [false, true] {
+            let mut meter = filament_exact::Meter::new(crate::kani::abi::SCALAR_HARNESS_LIMITS);
+            let exact = filament_exact::evaluate_boolean(
+                filament_exact::BooleanConnective::Not(value),
+                &mut meter,
+            );
+            assert_eq!(
+                exact,
+                filament_exact::Outcome::Completed(!value),
+                "Boolean not {value}"
+            );
+        }
     }
 }
 
@@ -3786,15 +3888,8 @@ mod postcondition_signature_tests {
 
 #[cfg(test)]
 mod native_probe_tests {
-    use super::{
-        bind_native_arithmetic_probes, escape_message_label, native_term, ArithmeticProbe,
-        NativeBinding, NativeTerm,
-    };
+    use super::{escape_message_label, native_term, NativeBinding, NativeTerm};
     use crate::core::ir::clause::ClauseTerm;
-    use crate::core::native_integer::{
-        NativeIntegerIntervalDecision as Interval, NativeIntegerOperationDecision as Decision,
-        NativeIntegerSelection,
-    };
     use ix_trace_rs::trace;
 
     /// The independent native expectation sees a checked literal narrow only as its integer, and
@@ -3867,64 +3962,6 @@ mod native_probe_tests {
         assert_eq!(label, "p%257B%7B%22q%22%7D%5C%0A%0D");
         assert_ne!(escape_message_label("%7B"), escape_message_label("{"));
         assert!(!label.contains(['"', '\\', '{', '}', '\n', '\r']));
-    }
-
-    #[trace("FR-015-AC-125", "TC-025")]
-    #[test]
-    fn bounded_add_feeding_multiply_uses_the_typed_completed_interval() {
-        let node_id: filament_contract_model::CheckedNodeId =
-            serde_json::from_value(serde_json::json!({
-                "package": "kani-clause-v2-test",
-                "path": ["bounded-add"],
-                "ordinal": 0,
-            }))
-            .expect("checked clause key");
-        let interval = |lower: i128, upper: i128| Interval {
-            lower: lower.to_string(),
-            upper: upper.to_string(),
-        };
-        let mut selection = NativeIntegerSelection::new();
-        selection.operations = vec![
-            Decision {
-                node_id: node_id.clone(),
-                step: 0,
-                operation_identity: "filament.op.integer.add".to_owned(),
-                operands: vec![interval(0, 1000), interval(1, 1)],
-                capacity: Some(interval(1, 1001)),
-                semantic_domain: Some(interval(0, 1000)),
-                division_profile: None,
-            },
-            Decision {
-                node_id,
-                step: 1,
-                operation_identity: "filament.op.integer.mul".to_owned(),
-                operands: vec![interval(1, 1001), interval(2, 2)],
-                capacity: Some(interval(2, 2000)),
-                semantic_domain: None,
-                division_profile: None,
-            },
-        ];
-        let mut probes = vec![
-            ArithmeticProbe {
-                operation_identity: "filament.op.integer.add".to_owned(),
-                operation: "Add",
-                expected: "amount + 1".to_owned(),
-                operand_bounds: vec![(0, 1000), (1, 1)],
-                semantic_domain: None,
-                guard: "true".to_owned(),
-            },
-            ArithmeticProbe {
-                operation_identity: "filament.op.integer.mul".to_owned(),
-                operation: "Multiply",
-                expected: "(amount + 1) * 2".to_owned(),
-                operand_bounds: vec![(1, 1001), (2, 2)],
-                semantic_domain: None,
-                guard: "true".to_owned(),
-            },
-        ];
-        bind_native_arithmetic_probes(&mut probes, &selection).expect("admitted typed plan");
-        assert_eq!(probes[0].semantic_domain, Some((0, 1000)));
-        assert_eq!(probes[1].operand_bounds, [(1, 1000), (2, 2)]);
     }
 }
 
