@@ -598,7 +598,9 @@ fn tc_025_real_kani_does_not_cover_a_true_wide_predicate_with_refused_arithmetic
         KaniRunOutcome::CoverUnsatisfied {
             satisfied: 0,
             total: 1
-        }
+        },
+        "operation decision: {:#?}",
+        harness.identity.native_integer_selection
     );
     assert!(!named_cover_satisfied(
         &evidence,
