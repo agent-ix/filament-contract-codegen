@@ -73,6 +73,7 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     dependencies: Vec<ProofDependencyEdge>,
     pub(super) package: ContractSourceV1,
     pub(super) node_id: CheckedNodeId,
+    pub(super) undefined_locus: Option<CheckedNodeId>,
     kind: ObligationKind,
     oracle: V2ClauseOracle,
     native_integer: bool,
@@ -409,6 +410,7 @@ fn lower_with_census<'a>(
         None => {}
     }
     let condition = read_clause(clause, view).ok_or_else(refusal)?;
+    let undefined_locus = integer_division_locus(&condition.term);
     if let Some(operation_identity) = unsupported_clause_operator(&condition.term) {
         return Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
             node_id: clause.clone(),
@@ -670,6 +672,7 @@ fn lower_with_census<'a>(
         dependencies: Vec::new(),
         package: package_identity,
         node_id: clause.clone(),
+        undefined_locus,
         kind,
         oracle,
         native_integer: false,
@@ -2435,12 +2438,18 @@ impl LoweredV2Clause {
         &mut self,
         view: &ClauseGraphView<'_>,
     ) -> Result<(), UnsupportedObligation> {
+        let condition = read_clause(&self.node_id, view).ok_or_else(|| {
+            UnsupportedObligation::V2ClauseConditionNotRendered {
+                node_id: self.node_id.clone(),
+            }
+        })?;
+        if integer_division_locus(&condition.term).is_some() {
+            // The exact clause oracle retains division's checked-law semantics, including the
+            // Undefined result for a zero divisor. Keep this expression on that route instead of
+            // refusing it because the independent native expression lowering lacks division.
+            return Ok(());
+        }
         if self.native_expectation.is_none() {
-            let condition = read_clause(&self.node_id, view).ok_or_else(|| {
-                UnsupportedObligation::V2ClauseConditionNotRendered {
-                    node_id: self.node_id.clone(),
-                }
-            })?;
             let bindings = condition
                 .inputs
                 .iter()
@@ -2769,9 +2778,16 @@ pub(in crate::kani::generate) fn render_clause(
                     ),
                 });
             }
+            let where_clause = lowered
+                .undefined_locus
+                .as_ref()
+                .map(|node| format!(" at checked division {:?}", node))
+                .unwrap_or_default();
             body.push(Statement::Assert {
                 condition: ExprText::new(format!("!({undefined})"))?,
-                message: "undefined-evaluation: the V2 precondition is undefined".to_owned(),
+                message: format!(
+                    "undefined-evaluation: the V2 precondition is undefined{where_clause}"
+                ),
             });
         }
         if invariant {
@@ -4161,6 +4177,44 @@ fn native_term_with_view_and_helpers(
     division::native_term(
         term, bindings, scope, arithmetic, overflow, view, clause, helpers,
     )
+}
+
+fn integer_division_locus(term: &ClauseTerm) -> Option<CheckedNodeId> {
+    match term {
+        ClauseTerm::IntegerDivision {
+            node_id,
+            dividend,
+            divisor,
+            ..
+        } => node_id
+            .clone()
+            .or_else(|| integer_division_locus(dividend))
+            .or_else(|| integer_division_locus(divisor)),
+        ClauseTerm::Operation { arguments, .. } => {
+            arguments.iter().find_map(integer_division_locus)
+        }
+        ClauseTerm::FunctionCall {
+            body, arguments, ..
+        } => integer_division_locus(body).or_else(|| {
+            arguments.iter().find_map(integer_division_locus)
+        }),
+        ClauseTerm::Let { value, body, .. } => {
+            integer_division_locus(value).or_else(|| integer_division_locus(body))
+        }
+        ClauseTerm::If {
+            condition,
+            then,
+            other,
+        } => integer_division_locus(condition)
+            .or_else(|| integer_division_locus(then))
+            .or_else(|| integer_division_locus(other)),
+        ClauseTerm::Case { arms, .. } => arms.iter().find_map(integer_division_locus),
+        ClauseTerm::Boolean(_)
+        | ClauseTerm::Integer(_)
+        | ClauseTerm::Input(_)
+        | ClauseTerm::OptionValue { .. }
+        | ClauseTerm::Binder { .. } => None,
+    }
 }
 #[cfg(test)]
 mod machine_integer_exact_agreement_tests {

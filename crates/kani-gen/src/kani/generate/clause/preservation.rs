@@ -393,6 +393,7 @@ fn lower(
         dependencies: lowered.dependencies.clone(),
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
+        undefined_locus: None,
         kind: ObligationKind::Invariant,
         oracle: lowered.oracle.clone(),
         native_integer: true,
