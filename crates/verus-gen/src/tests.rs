@@ -537,6 +537,27 @@ fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
     let pre = occurrence(&package, "CanAfford");
     let post_bindings = bindings(&package, &post);
     let pre_bindings = bindings(&package, &pre);
+    let parameter_range = filament_codegen_rule_function::IntegerRange {
+        lower: 0,
+        upper: 100,
+    };
+    let resolved = filament_codegen_rule_function::resolve(
+        &post_bindings,
+        &root,
+        &filament_codegen_rule_function::RangeFacts {
+            fields: [("balance".to_owned(), parameter_range)].into(),
+            parameters: [("amount".to_owned(), parameter_range)].into(),
+            assumed: vec![parameter_range],
+        },
+    )
+    .expect("the checked bank link resolves directly for the shared resolver consumer");
+    assert_eq!(resolved.parameters.len(), 1);
+    assert_eq!(resolved.parameters[0].model_name, "amount");
+    assert_eq!(resolved.parameters[0].rust_name, "amount");
+    assert_eq!(resolved.parameters[0].rust_type, "i64");
+    assert_eq!(resolved.parameters[0].rust_width, 64);
+    assert_eq!(resolved.parameters[0].model_range, Some(parameter_range));
+    assert_eq!(resolved.assumed_ranges, [parameter_range]);
     let artifact = generate_verus_operation_contract(
         post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
         &mut Allowance::new(None),
@@ -1018,6 +1039,42 @@ fn preserves_export_field_target_and_exact_representation_refusals() {
         if model == "example/config-version" && field == "versionNumber"
         && locus.start() as usize > source.find("post VersionAdvances").unwrap())
     );
+
+    fs::write(
+        &root,
+        implementation("false").replace("number: i64", "wrong_name: i64"),
+    )
+    .unwrap();
+    let error = filament_codegen_rule_function::resolve(
+        &full,
+        &root,
+        &filament_codegen_rule_function::RangeFacts::default(),
+    )
+    .expect_err("the resolver identifies a missing bound Rust field");
+    assert_eq!(
+        error.code,
+        filament_codegen_rule_function::ResolveCode::InvalidField
+    );
+    assert_eq!(error.element, "number");
+    assert!(error.to_string().contains("number"));
+
+    fs::write(
+        &root,
+        implementation("false").replace("fn attempt_update", "fn different"),
+    )
+    .unwrap();
+    let error = filament_codegen_rule_function::resolve(
+        &full,
+        &root,
+        &filament_codegen_rule_function::RangeFacts::default(),
+    )
+    .expect_err("the resolver identifies the missing linked function");
+    assert_eq!(
+        error.code,
+        filament_codegen_rule_function::ResolveCode::InvalidFunction
+    );
+    assert_eq!(error.element, "store::Version::attempt_update");
+    assert!(error.to_string().contains("store::Version::attempt_update"));
 
     for original in [
         implementation("false").replace("number: i64", "wrong_name: i64"),
