@@ -76,6 +76,30 @@ pub enum KaniPreservationFailure {
     UndefinedConstraint(InvariantPreservationConstraint),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PreservationFailureKind {
+    OperationRefutation,
+    UndefinedConstraint,
+}
+
+fn classify_preservation_failure(
+    playback: &crate::kani::output::playback::Playback<'_>,
+    operation: &InvariantPreservationOperation,
+    constraint: Option<&InvariantPreservationConstraint>,
+) -> Option<PreservationFailureKind> {
+    if playback.matches_generated_assertion_message(&operation.assertion)
+        || playback.matches_generated_postcondition(&operation.assertion)
+    {
+        Some(PreservationFailureKind::OperationRefutation)
+    } else if constraint.is_some_and(|constraint| {
+        playback.matches_generated_assertion_message(&constraint.undefined_assertion)
+    }) {
+        Some(PreservationFailureKind::UndefinedConstraint)
+    } else {
+        None
+    }
+}
+
 /// Why a preservation failure cannot provide inputs for owner replay.
 #[derive(Debug, thiserror::Error)]
 pub enum KaniInvariantReplayError {
@@ -141,21 +165,19 @@ pub fn prepare_kani_invariant_playback<'a>(
     if playback.harness != format!("{}::{}", identity.module_symbol, identity.harness_symbol) {
         return Err(KaniInvariantReplayError::ItemMismatch);
     }
-    let failure = if playback.matches_generated_assertion_message(&operation.assertion)
-        || playback.matches_generated_postcondition(&operation.assertion)
-    {
-        KaniPreservationFailure::OperationRefutation
-    } else if let Some(constraint) =
-        identity
-            .preservation_constraint
-            .as_ref()
-            .filter(|constraint| {
-                playback.matches_generated_assertion_message(&constraint.undefined_assertion)
-            })
-    {
-        KaniPreservationFailure::UndefinedConstraint(constraint.clone())
-    } else {
-        return Err(KaniInvariantReplayError::NotPreservationFailure);
+    let constraint = identity.preservation_constraint.as_ref();
+    let failure = match classify_preservation_failure(&playback, operation, constraint) {
+        Some(PreservationFailureKind::OperationRefutation) => {
+            KaniPreservationFailure::OperationRefutation
+        }
+        Some(PreservationFailureKind::UndefinedConstraint) => {
+            KaniPreservationFailure::UndefinedConstraint(
+                constraint
+                    .expect("undefined constraint classification requires its identity")
+                    .clone(),
+            )
+        }
+        None => return Err(KaniInvariantReplayError::NotPreservationFailure),
     };
     let entries = match &failure {
         KaniPreservationFailure::OperationRefutation => {
@@ -218,4 +240,61 @@ pub fn prepare_kani_invariant_playback<'a>(
         user_source: &proof.user_source,
         inputs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undefined_constraint_assertion_is_classified_before_invocation() {
+        let operation = InvariantPreservationOperation {
+            name: "deposit".to_owned(),
+            frame: filament_contract_model::CheckedNodeId {
+                package: "bank".into(),
+                path: vec![filament_contract_model::CheckedNodePathSegment::Name(
+                    "frame".into(),
+                )],
+                ordinal: 0,
+            },
+            anchor: fsl_foundation::node_wire::WireNodeId(
+                filament_exact::NodeKey::new(
+                    "bank",
+                    vec![filament_exact::PathSegment::Text("anchor".to_owned())],
+                    0,
+                )
+                .expect("a node key"),
+            ),
+            assertion: "generated-preservation-failure".to_owned(),
+        };
+        let constraint = InvariantPreservationConstraint {
+            node: filament_contract_model::CheckedNodeId {
+                package: "bank".into(),
+                path: vec![filament_contract_model::CheckedNodePathSegment::Name(
+                    "constraint".into(),
+                )],
+                ordinal: 0,
+            },
+            occurrence: filament_contract_model::CheckedOccurrence {
+                role: filament_contract_model::CheckedOccurrenceRole::Claim,
+                ordinal: 0,
+            },
+            undefined_assertion: "generated-constraint-undefined".to_owned(),
+        };
+        let playback = crate::kani::output::playback::Playback {
+            source_len: 0,
+            harness: "module::proof",
+            check_text: "",
+            check_clause: ": \"\"generated-constraint-undefined\"\"\n",
+            entries: Vec::new(),
+        };
+        assert_eq!(
+            classify_preservation_failure(&playback, &operation, Some(&constraint)),
+            Some(PreservationFailureKind::UndefinedConstraint)
+        );
+        assert_eq!(
+            classify_preservation_failure(&playback, &operation, None),
+            None
+        );
+    }
 }

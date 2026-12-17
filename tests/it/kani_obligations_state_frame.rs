@@ -8546,6 +8546,53 @@ abstraction Bindings using links {
             .expect("preservation negotiation completes")
         }
 
+        fn generate_selected_constraints(
+            &self,
+            links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
+            constraints: &[(CheckedNodeId, CheckedOccurrence)],
+        ) -> KaniObligationOutcome {
+            let operations = links
+                .iter()
+                .map(|(frame, link)| CheckedInvariantOperationLink {
+                    operation: frame,
+                    link: link.as_link(),
+                })
+                .collect::<Vec<_>>();
+            let rule = SelectedCheckedRule {
+                package: &self.package,
+                occurrence: &self.claim.record.occurrence,
+                name: "NonNegative",
+                kind: CheckedRuleKind::Invariant,
+            };
+            let items = constraints
+                .iter()
+                .map(|(node, occurrence)| {
+                    rule.with_inputs(CheckedRuleInputs::Invariant(CheckedInvariantInputs {
+                        claim: &self.claim,
+                        operations: &operations,
+                        constraint: Some(
+                            filament_contract_codegen::kani::generate::checked_rule::CheckedStateConstraint {
+                                node,
+                                occurrence,
+                            },
+                        ),
+                        dependencies: None,
+                    }))
+                })
+                .collect::<Vec<_>>();
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                        KANI_TIMEOUT,
+                    ),
+                    items: &items,
+                    unwind: 4,
+                },
+            )
+            .expect("multiple selected preservation constraints negotiate")
+        }
+
         fn run(
             &self,
             generated: &KaniObligationOutcome,
@@ -8725,6 +8772,7 @@ abstraction Bindings using links {
             .rust
             .contents
             .contains(&constraint.undefined_assertion));
+        assert!(transfer.rust.contents.contains("linked_state.balance"));
         assert!(matches!(
             &generated.records()[0].subject,
             filament_contract_codegen::kani::generate::outcome::ObligationSubject::CheckedNode { source_map, .. }
@@ -8842,6 +8890,65 @@ abstraction Bindings using links {
         };
         assert_eq!(preservation_identity(&first), occurrences[0]);
         assert_eq!(preservation_identity(&second), occurrences[1]);
+
+        let selected_pair = fixture.generate_selected_constraints(
+            &links,
+            &[
+                (constraint_node.clone(), occurrences[0].clone()),
+                (constraint_node.clone(), occurrences[1].clone()),
+            ],
+        );
+        let Some(CheckedRuleHarness::Invariant(first_harnesses)) =
+            selected_pair.checked_rule_harness(0)
+        else {
+            panic!("first distinct selection should be emitted");
+        };
+        let Some(CheckedRuleHarness::Invariant(second_harnesses)) =
+            selected_pair.checked_rule_harness(1)
+        else {
+            panic!("second distinct selection should be emitted");
+        };
+        assert!(matches!(
+            selected_pair.records()[0].disposition,
+            ObligationDisposition::SupportedInvariant { .. }
+        ));
+        assert!(matches!(
+            selected_pair.records()[1].disposition,
+            ObligationDisposition::SupportedInvariant { .. }
+        ));
+        let symbol_pair = |harnesses: &[filament_contract_codegen::kani::identity::KaniV2ClauseObligationHarness]| {
+            let transfer = harnesses
+                .iter()
+                .find(|harness| {
+                    harness
+                        .identity
+                        .preservation_operation
+                        .as_ref()
+                        .is_some_and(|op| op.name == "transfer")
+                })
+                .expect("transfer preservation harness");
+            (
+                transfer.identity.module_symbol.clone(),
+                transfer.identity.harness_symbol.clone(),
+            )
+        };
+        assert_ne!(symbol_pair(first_harnesses), symbol_pair(second_harnesses));
+
+        let mut wrong_role = occurrences[0].clone();
+        wrong_role.role = filament_contract_model::CheckedOccurrenceRole::Declaration;
+        let wrong_role = fixture.generate_selected(
+            &links,
+            Some((constraint_node.clone(), wrong_role)),
+        );
+        assert!(matches!(
+            &wrong_role.records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::InvariantConstraintSelection {
+                    reason: filament_contract_codegen::kani::generate::outcome::InvariantConstraintSelectionReason::WrongRole,
+                    ..
+                }
+            }
+        ));
 
         let mut missing = occurrences[0].clone();
         missing.ordinal = missing.ordinal.saturating_add(100);

@@ -1026,6 +1026,7 @@ enum ItemIdentity {
     V2Clause {
         package: ContractSourceV1,
         occurrence: RequirementOccurrence,
+        selected_constraint: Option<(CheckedNodeId, CheckedOccurrence)>,
     },
 }
 
@@ -1514,6 +1515,7 @@ fn classify_checked_value_clause<'a>(
     state.identity = Some(ItemIdentity::V2Clause {
         package,
         occurrence: rule.occurrence.clone(),
+        selected_constraint: None,
     });
     Ok(state)
 }
@@ -1627,6 +1629,9 @@ fn lower_invariant_checked_rule<'a>(
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let clause = &rule.occurrence.node_id;
+    let selected_identity = inputs
+        .constraint
+        .map(|selected| (selected.node.clone(), selected.occurrence.clone()));
     if inputs.claim.record.occurrence != *rule.occurrence {
         return Ok(refuse_checked_rule(rule));
     }
@@ -1653,6 +1658,7 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_constraint(
                 rule,
                 selected.node,
+                Some(selected),
                 InvariantConstraintSelectionReason::MissingNode,
             ));
         };
@@ -1660,21 +1666,13 @@ fn lower_invariant_checked_rule<'a>(
             .get(1)
             .and_then(crate::core::ir::checked_term::reference)
             == Some(context_node);
-        let point_is_current = arguments
-            .get(1)
-            .and_then(crate::core::ir::checked_term::reference)
-            .and_then(|anchor| rule.package.term(anchor))
-            .and_then(|term| match term {
-                CheckedTerm::OperationAnchorBody(body) => Some(body.execution_point.is_none()),
-                _ => Some(true),
-            })
-            .unwrap_or(true);
         if constraint_operation.state_clause_kind().ok().flatten()
             != Some(StateClauseKind::Constraint)
         {
             return Ok(refuse_invariant_constraint(
                 rule,
                 selected.node,
+                Some(selected),
                 InvariantConstraintSelectionReason::WrongKind,
             ));
         }
@@ -1682,13 +1680,23 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_constraint(
                 rule,
                 selected.node,
+                Some(selected),
                 InvariantConstraintSelectionReason::WrongContext,
             ));
         }
-        if !point_is_current {
+        if selected.occurrence.role != filament_contract_model::CheckedOccurrenceRole::Claim {
             return Ok(refuse_invariant_constraint(
                 rule,
                 selected.node,
+                Some(selected),
+                InvariantConstraintSelectionReason::WrongRole,
+            ));
+        }
+        if constraint_operation.execution_point().is_some() {
+            return Ok(refuse_invariant_constraint(
+                rule,
+                selected.node,
+                Some(selected),
                 InvariantConstraintSelectionReason::WrongExecutionPoint,
             ));
         }
@@ -1703,6 +1711,7 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_constraint(
                 rule,
                 selected.node,
+                Some(selected),
                 InvariantConstraintSelectionReason::MissingOccurrence,
             ));
         };
@@ -1726,6 +1735,7 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_operation_link(
                 rule,
                 "operation frame".to_owned(),
+                selected_identity.clone(),
                 InvariantOperationLinkReason::WrongFrame,
             ));
         };
@@ -1733,6 +1743,7 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_operation_link(
                 rule,
                 name,
+                selected_identity.clone(),
                 InvariantOperationLinkReason::Duplicate,
             ));
         }
@@ -1744,6 +1755,7 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_operation_link(
                 rule,
                 name,
+                selected_identity.clone(),
                 InvariantOperationLinkReason::Foreign,
             ));
         }
@@ -1758,6 +1770,7 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_operation_link(
                 rule,
                 name,
+                selected_identity.clone(),
                 InvariantOperationLinkReason::Foreign,
             ));
         }
@@ -1768,6 +1781,7 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_operation_link(
                 rule,
                 name,
+                selected_identity.clone(),
                 InvariantOperationLinkReason::WrongFrame,
             ));
         }
@@ -1777,6 +1791,7 @@ fn lower_invariant_checked_rule<'a>(
             return Ok(refuse_invariant_operation_link(
                 rule,
                 operation.name().to_owned(),
+                selected_identity.clone(),
                 InvariantOperationLinkReason::Missing,
             ));
         }
@@ -1795,6 +1810,13 @@ fn lower_invariant_checked_rule<'a>(
         context,
         index,
     )?;
+    if let Some(ItemIdentity::V2Clause {
+        selected_constraint,
+        ..
+    }) = &mut state.identity
+    {
+        *selected_constraint = selected_identity.clone();
+    }
     let Outcome::LoweredV2Clause(base) = &mut state.outcome else {
         return Ok(state);
     };
@@ -1822,8 +1844,28 @@ fn lower_invariant_checked_rule<'a>(
         )?;
         match base.preserve_operation(view, operation, entry, selected, context, index)? {
             Ok(mut proof) => {
-                proof.module_symbol = format!("{}_op_{position}", base.module_symbol);
-                proof.harness_symbol = format!("preserve_operation_{position}");
+                let selected_suffix = selected_identity
+                    .as_ref()
+                    .map(|(node, occurrence)| {
+                        constraint_identity_suffix(rule.package, node, occurrence)
+                    })
+                    .transpose();
+                let selected_suffix = match selected_suffix {
+                    Ok(suffix) => suffix,
+                    Err(reason) => {
+                        state.outcome = Outcome::Unsupported(reason);
+                        return Ok(state);
+                    }
+                };
+                let module_base = selected_suffix
+                    .as_ref()
+                    .map(|suffix| format!("{}_constraint_{suffix}", base.module_symbol))
+                    .unwrap_or_else(|| base.module_symbol.clone());
+                proof.module_symbol = format!("{module_base}_op_{position}");
+                proof.harness_symbol = selected_suffix
+                    .as_ref()
+                    .map(|suffix| format!("preserve_operation_{suffix}_{position}"))
+                    .unwrap_or_else(|| format!("preserve_operation_{position}"));
                 if position == 0 {
                     if let Some(source) = &constraint_source {
                         let ObligationSubject::CheckedNode { source_map, .. } = &mut state.subject;
@@ -1909,6 +1951,7 @@ fn preservation_clauses<'a>(
 fn refuse_invariant_operation_link(
     rule: SelectedCheckedRule<'_>,
     operation: String,
+    selected_constraint: Option<(CheckedNodeId, CheckedOccurrence)>,
     reason: InvariantOperationLinkReason,
 ) -> ItemState {
     let package = ContractSourceV1 {
@@ -1924,6 +1967,7 @@ fn refuse_invariant_operation_link(
         identity: Some(ItemIdentity::V2Clause {
             package,
             occurrence: rule.occurrence.clone(),
+            selected_constraint,
         }),
         outcome: Outcome::Unsupported(UnsupportedObligation::InvariantOperationLink {
             invariant: rule.name.to_owned(),
@@ -1936,6 +1980,7 @@ fn refuse_invariant_operation_link(
 fn refuse_invariant_constraint(
     rule: SelectedCheckedRule<'_>,
     node_id: &CheckedNodeId,
+    selected: Option<super::checked_rule::CheckedStateConstraint<'_>>,
     reason: InvariantConstraintSelectionReason,
 ) -> ItemState {
     let package = ContractSourceV1 {
@@ -1951,6 +1996,8 @@ fn refuse_invariant_constraint(
         identity: Some(ItemIdentity::V2Clause {
             package,
             occurrence: rule.occurrence.clone(),
+            selected_constraint: selected
+                .map(|selected| (selected.node.clone(), selected.occurrence.clone())),
         }),
         outcome: Outcome::Unsupported(UnsupportedObligation::InvariantConstraintSelection {
             invariant: rule.name.to_owned(),
@@ -1958,6 +2005,27 @@ fn refuse_invariant_constraint(
             reason,
         }),
     }
+}
+
+fn constraint_identity_suffix(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+    occurrence: &CheckedOccurrence,
+) -> Result<String, UnsupportedObligation> {
+    let owner = ContractSourceV1 {
+        name: package.name().into(),
+        lock: package.lock().clone(),
+    };
+    let preimage = crate::core::canonical::preimage_value(&(
+        owner,
+        node,
+        occurrence.role.as_wire(),
+        occurrence.ordinal,
+    ))
+    .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    let digest = crate::core::canonical::content_digest(&preimage)
+        .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn checked_occurrence_source<'a>(
@@ -2250,6 +2318,7 @@ fn classify_v2_clause<'a>(
                 lock: package.lock().clone(),
             },
             occurrence: claim.record.occurrence.clone(),
+            selected_constraint: None,
         }),
         outcome,
     })

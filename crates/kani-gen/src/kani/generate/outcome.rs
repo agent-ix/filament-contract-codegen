@@ -845,6 +845,8 @@ pub enum InvariantConstraintSelectionReason {
     WrongContext,
     /// The constraint names an execution point other than the current state.
     WrongExecutionPoint,
+    /// The selected node is not admitted as a claim occurrence.
+    WrongRole,
     /// The exact selected source occurrence is absent from the package source map.
     MissingOccurrence,
 }

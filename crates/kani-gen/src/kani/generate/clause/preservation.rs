@@ -188,6 +188,10 @@ fn lower(
                 return Err(refuse(node));
             }
             let value = match input.side {
+                // The one preservation harness is universally quantified over its symbolic
+                // receiver. Binding current-state terms only through that receiver therefore
+                // applies the selected constraint to every possible object of this type. A
+                // term needing a different object cannot be resolved by this link and refuses.
                 ClauseInputSide::Current => input
                     .declaring_node_id
                     .as_ref()

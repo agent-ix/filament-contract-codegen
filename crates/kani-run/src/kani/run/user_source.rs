@@ -187,14 +187,9 @@ pub fn execute_kani_invariant_proof(
             outcome,
             KaniRunOutcome::Falsified { .. } | KaniRunOutcome::Cancelled { .. }
         );
-        if stop || (evidence.operation.is_none() && *outcome != KaniRunOutcome::Verified) {
+        if stop {
             evidence.operation = Some(operation.clone());
-            evidence.outcome = match outcome {
-                KaniRunOutcome::CoverUnsatisfied { .. } => KaniRunOutcome::Inconclusive {
-                    reason: KaniInconclusiveReason::VacuousProof,
-                },
-                outcome => outcome.clone(),
-            };
+            evidence.outcome = outcome.clone();
         }
         evidence.operations.push(KaniInvariantOperationEvidence {
             operation: operation.clone(),
@@ -204,7 +199,58 @@ pub fn execute_kani_invariant_proof(
             break;
         }
     }
+    if evidence.operation.is_none() {
+        let outcomes = evidence
+            .operations
+            .iter()
+            .map(|entry| entry.proof.execution.outcome.clone())
+            .collect::<Vec<_>>();
+        let (operation_index, outcome) = aggregate_invariant_operation_outcomes(&outcomes);
+        evidence.operation =
+            operation_index.map(|index| evidence.operations[index].operation.clone());
+        evidence.outcome = outcome;
+    }
     Ok(evidence)
+}
+
+fn aggregate_invariant_operation_outcomes(
+    outcomes: &[KaniRunOutcome],
+) -> (Option<usize>, KaniRunOutcome) {
+    if let Some((index, outcome)) = outcomes.iter().enumerate().find(|(_, outcome)| {
+        matches!(
+            outcome,
+            KaniRunOutcome::Falsified { .. } | KaniRunOutcome::Cancelled { .. }
+        )
+    }) {
+        return (Some(index), outcome.clone());
+    }
+    if let Some((index, outcome)) = outcomes.iter().enumerate().find(|(_, outcome)| {
+        !matches!(
+            outcome,
+            KaniRunOutcome::Verified | KaniRunOutcome::CoverUnsatisfied { .. }
+        )
+    }) {
+        return (Some(index), outcome.clone());
+    }
+    if outcomes
+        .iter()
+        .any(|outcome| *outcome == KaniRunOutcome::Verified)
+    {
+        return (None, KaniRunOutcome::Verified);
+    }
+    if let Some((index, _)) = outcomes
+        .iter()
+        .enumerate()
+        .find(|(_, outcome)| matches!(outcome, KaniRunOutcome::CoverUnsatisfied { .. }))
+    {
+        return (
+            Some(index),
+            KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::VacuousProof,
+            },
+        );
+    }
+    (None, KaniRunOutcome::Verified)
 }
 
 /// Prove a generated harness from a private package with a dependency on the copied user library.
