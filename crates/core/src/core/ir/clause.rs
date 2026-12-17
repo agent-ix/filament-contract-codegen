@@ -369,6 +369,18 @@ pub fn integer_bound(package: &CheckedPackageV2, id: &CheckedNodeId) -> Option<(
     Some((number("min")?, number("max")?))
 }
 
+/// The inclusive coefficient bounds of a `decimal_range` node.
+pub fn decimal_bound(package: &CheckedPackageV2, id: &CheckedNodeId) -> Option<(i128, i128)> {
+    let CheckedTerm::Aggregate { members, .. } = package.term(id)? else {
+        return None;
+    };
+    let decimal = super::scalar_bounds::read_decimal_range(members)?;
+    Some((
+        decimal.lower().to_string().parse().ok()?,
+        decimal.upper().to_string().parse().ok()?,
+    ))
+}
+
 /// Control identities the clause readers lower.
 pub const CONTROL_LET: &str = "filament.op.control.let";
 pub const CONTROL_IF: &str = "filament.op.control.if";
@@ -1047,10 +1059,14 @@ impl Reader<'_, '_> {
 
     fn bound(&self, id: &CheckedNodeId) -> Option<(i128, i128)> {
         let node = self.node(id)?;
-        if &*node.node_tag != "bounded_domain" || &*node.semantic_form != "integer_range" {
+        if &*node.node_tag != "bounded_domain" {
             return None;
         }
-        integer_bound(self.package, id)
+        match &*node.semantic_form {
+            "integer_range" => integer_bound(self.package, id),
+            "decimal_range" => decimal_bound(self.package, id),
+            _ => None,
+        }
     }
 
     fn enum_member(&self, declaration: &CheckedNodeId, value: &CheckedTerm) -> Option<ClauseTerm> {
@@ -1535,6 +1551,11 @@ impl Reader<'_, '_> {
         let (boolean, lower, upper, enumeration) = match field.member_type()? {
             CheckedMemberType::Boolean => (true, 0, 1, None),
             CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper, None),
+            CheckedMemberType::DecimalRange {
+                coefficient_min,
+                coefficient_max,
+                ..
+            } => (false, *coefficient_min, *coefficient_max, None),
             CheckedMemberType::Variant(declaration) => (
                 false,
                 0,
