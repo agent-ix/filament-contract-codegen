@@ -766,9 +766,12 @@ impl KaniV2ClauseObligationHarness {
         locus: CheckedNodeId,
         harness_path: String,
     ) -> Self {
-        let draw_count = self.identity.arguments.len()
-            + self.identity.boolean_draws.len()
-            + self.identity.state_fields.len();
+        let draw_count = self
+            .identity
+            .arguments
+            .len()
+            .checked_add(self.identity.boolean_draws.len())
+            .and_then(|count| count.checked_add(self.identity.state_fields.len()));
         for marker in &mut self.stop_assertion_markers {
             marker.locus = Some(locus.clone());
             marker.harness_path = Some(harness_path.clone());
@@ -835,6 +838,7 @@ impl KaniV2ClauseObligationHarness {
                 marker.locus.is_some()
                     && marker.harness_path.is_some()
                     && marker.generation_facts.is_some()
+                    && marker.draw_count.is_some()
             })
     }
 }
