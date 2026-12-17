@@ -2,6 +2,7 @@
 //! Decode every whole-object symbolic draw in the generated operation ABI order.
 
 use super::{decode_falsification, DecodeFailure};
+use crate::core::typed_value::{TypedValueKindIdentity, TypedValueSlot};
 use crate::kani::{
     abi::{KaniBindingRole, KaniPrimitiveType},
     identity::{
@@ -156,6 +157,7 @@ pub(super) fn decode(
     identity: &V2ClauseObligationIdentity,
     playback: &Playback<'_>,
     limits: WitnessDecodeLimits,
+    package: Option<&filament_contract_model::CheckedPackageV2>,
 ) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
     let context = identity.collection_operation.as_ref().ok_or_else(|| {
         DecodeFailure::new(
@@ -187,6 +189,11 @@ pub(super) fn decode(
     let mut result = Vec::new();
     for field in &context.fields {
         let name = format!("self.{}", field.field_name);
+        let selected = |slot: &TypedValueSlot| {
+            matches!(slot,
+            TypedValueSlot::Field { declaration, name }
+                if declaration == &field.declaring_node_id && name == &field.field_name)
+        };
         let kinds = field
             .collection_kind
             .into_iter()
@@ -194,13 +201,29 @@ pub(super) fn decode(
             .collect::<Vec<_>>();
         result.push((
             name.clone(),
-            active_value(&mut cursor, &name, &field.bounds, &kinds)?,
+            active_value(
+                identity,
+                package,
+                selected,
+                &mut cursor,
+                &name,
+                &field.bounds,
+                &kinds,
+            )?,
         ));
     }
-    for parameter in &context.parameters {
+    for (position, parameter) in context.parameters.iter().enumerate() {
+        let selected = |slot: &TypedValueSlot| {
+            matches!(slot,
+            TypedValueSlot::Parameter { position: index, name, .. }
+                if *index as usize == position && name == &parameter.name)
+        };
         result.push((
             parameter.name.clone(),
             active_value(
+                identity,
+                package,
+                selected,
                 &mut cursor,
                 &parameter.name,
                 &scalar_domain(&parameter.domain),
@@ -212,11 +235,54 @@ pub(super) fn decode(
 }
 
 fn active_value<'a>(
+    identity: &V2ClauseObligationIdentity,
+    package: Option<&filament_contract_model::CheckedPackageV2>,
+    selected: impl Fn(&TypedValueSlot) -> bool,
     decoded: &mut impl Iterator<Item = &'a (String, WitnessValue)>,
     name: &str,
     bounds: &SymbolicBounds,
     kinds: &[CollectionKindIdentity],
 ) -> Result<WitnessValue, DecodeFailure> {
-    value(decoded, name, bounds, kinds, true)?
-        .ok_or_else(|| DecodeFailure::new("cg_witness_out_of_domain", name, "whole object input"))
+    let value = value(decoded, name, bounds, kinds, true)?
+        .ok_or_else(|| DecodeFailure::new("cg_witness_out_of_domain", name, "whole object input"))?;
+    typed_value(identity, package, selected, name, value)
+}
+
+fn typed_value(
+    identity: &V2ClauseObligationIdentity,
+    package: Option<&filament_contract_model::CheckedPackageV2>,
+    selected: impl Fn(&TypedValueSlot) -> bool,
+    name: &str,
+    value: WitnessValue,
+) -> Result<WitnessValue, DecodeFailure> {
+    let Some(TypedValueKindIdentity::Enum(domain)) = identity
+        .typed_values
+        .iter()
+        .find(|value| selected(&value.selection.slot))
+        .map(|value| &value.kind)
+    else {
+        return Ok(value);
+    };
+    let mismatch = || {
+        DecodeFailure::new(
+            "cg_witness_typed_value_identity_mismatch",
+            name,
+            "whole object input",
+        )
+    };
+    let WitnessValue::Integer(rank) = value else {
+        return Err(mismatch());
+    };
+    let member = usize::try_from(rank)
+        .ok()
+        .and_then(|rank| domain.member_map.get(rank))
+        .ok_or_else(mismatch)?;
+    let declaration = package
+        .and_then(|package| package.structural_key(&domain.declaration))
+        .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+        .ok_or_else(mismatch)?;
+    Ok(WitnessValue::Enum {
+        declaration,
+        member: member.member_key.clone(),
+    })
 }

@@ -64,6 +64,13 @@ pub enum ClauseTerm {
     Boolean(bool),
     Integer(String),
     Input(ClauseInput),
+    /// A member of an exact selected enum, as an input or a declared constant.
+    Enum {
+        /// The selected checked enum declaration.
+        declaration: CheckedNodeId,
+        /// The rank source.
+        rank: ClauseEnumRank,
+    },
     Operation {
         identity: String,
         arguments: Vec<ClauseTerm>,
@@ -128,6 +135,15 @@ pub enum ClauseTerm {
         payloads: Vec<Vec<ClauseInput>>,
         arms: Vec<ClauseCaseArm>,
     },
+}
+
+/// The original source of a finite rank in a typed clause.
+#[derive(Clone, Debug)]
+pub enum ClauseEnumRank {
+    /// A direct field, parameter or result.
+    Input(ClauseInput),
+    /// The declaration-order rank of a checked enum literal.
+    Member(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -1093,6 +1109,7 @@ struct Reader<'a, 'view> {
     self_id: Option<CheckedNodeId>,
     result_id: Option<CheckedNodeId>,
     allowed_parameters: BTreeSet<CheckedNodeId>,
+    enums: &'view BTreeMap<CheckedNodeId, filament_exact::EnumShape>,
     inputs: BTreeSet<ClauseInput>,
     visiting: BTreeSet<(String, CheckedNodeId)>,
     visits: usize,
@@ -1131,7 +1148,12 @@ impl Reader<'_, '_> {
                         == Some(CheckedNodeKind::ScalarType(
                             filament_contract_model::ScalarTypeForm::Boolean,
                         ));
-                    let bound = if boolean {
+                    let enumeration = self.enums.get(&node.semantic_type).map(|enumeration| {
+                        (node.semantic_type.clone(), enumeration.variants().count())
+                    });
+                    let bound = if let Some((_, count)) = &enumeration {
+                        (0, i128::try_from(*count).ok()?.checked_sub(1)?)
+                    } else if boolean {
                         (0, 1)
                     } else {
                         self.bound(&node.semantic_type)?
@@ -1158,9 +1180,25 @@ impl Reader<'_, '_> {
                     };
                     self.inputs.insert(input.clone());
                     self.visiting.remove(&visit_key);
-                    return Some(ClauseTerm::Input(input));
+                    return Some(if let Some((declaration, _)) = enumeration {
+                        ClauseTerm::Enum {
+                            declaration,
+                            rank: ClauseEnumRank::Input(input),
+                        }
+                    } else {
+                        ClauseTerm::Input(input)
+                    });
                 }
                 let body = self.package.term(&id)?.clone();
+                if self.nodes.kind(&id)
+                    == Some(CheckedNodeKind::Value(
+                        filament_contract_model::ValueForm::EnumValue,
+                    ))
+                {
+                    let result = self.enum_member(&node.semantic_type, &body);
+                    self.visiting.remove(&visit_key);
+                    return result;
+                }
                 let result_bound = self.bound(&node.semantic_type);
                 let previous = self.current_node_id.replace(id.clone());
                 let result = self.term_with_bound(&body, side, result_bound);
@@ -1176,6 +1214,22 @@ impl Reader<'_, '_> {
         function_bound(self.package, self.nodes, id)
     }
 
+    fn enum_member(&self, declaration: &CheckedNodeId, value: &CheckedTerm) -> Option<ClauseTerm> {
+        let shape = self.enums.get(declaration)?;
+        let CheckedTerm::Literal { type_id, value, .. } = value else {
+            return None;
+        };
+        if type_id != declaration {
+            return None;
+        }
+        let case = value.as_str()?;
+        let member = shape.variants().find(|member| member.case() == case)?;
+        Some(ClauseTerm::Enum {
+            declaration: declaration.clone(),
+            rank: ClauseEnumRank::Member(shape.rank(member)?),
+        })
+    }
+
     fn term_with_bound(
         &mut self,
         value: &CheckedTerm,
@@ -1183,6 +1237,9 @@ impl Reader<'_, '_> {
         result_bound: Option<(i128, i128)>,
     ) -> Option<ClauseTerm> {
         match value {
+            CheckedTerm::Literal { type_id, .. } if self.enums.contains_key(type_id) => {
+                self.enum_member(type_id, value)
+            }
             CheckedTerm::Literal {
                 value_kind, value, ..
             } => match value_kind {
@@ -1313,6 +1370,7 @@ impl Reader<'_, '_> {
                             function_package,
                             self.nodes,
                             &callable.parameters,
+                            self.enums,
                         )?;
                         let parameters = callable
                             .parameters
@@ -1746,9 +1804,17 @@ impl Reader<'_, '_> {
         }
         let fields = self.package.model_object_fields(declaration).ok()?;
         let field = fields.field(name)?;
-        let (boolean, lower, upper) = match field.member_type()? {
-            CheckedMemberType::Boolean => (true, 0, 1),
-            CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper),
+        let (boolean, lower, upper, enumeration) = match field.member_type()? {
+            CheckedMemberType::Boolean => (true, 0, 1, None),
+            CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper, None),
+            CheckedMemberType::Variant(declaration) => (
+                false,
+                0,
+                i128::try_from(self.enums.get(declaration)?.variants().count())
+                    .ok()?
+                    .checked_sub(1)?,
+                Some(declaration.clone()),
+            ),
             _ => return None,
         };
         let input = ClauseInput {
@@ -1761,7 +1827,13 @@ impl Reader<'_, '_> {
             upper,
         };
         self.inputs.insert(input.clone());
-        Some(ClauseTerm::Input(input))
+        Some(match enumeration {
+            Some(declaration) => ClauseTerm::Enum {
+                declaration,
+                rank: ClauseEnumRank::Input(input),
+            },
+            None => ClauseTerm::Input(input),
+        })
     }
 
     fn term_body(&self, value: &CheckedTerm) -> Option<CheckedTerm> {
@@ -1857,6 +1929,15 @@ pub fn union_payload_scalar(
 }
 
 pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<ClauseCondition> {
+    read_clause_with_enums(id, nodes, &BTreeMap::new())
+}
+
+/// Read a clause with independently admitted enum declarations in direct scalar positions.
+pub fn read_clause_with_enums(
+    id: &CheckedNodeId,
+    nodes: &ClauseGraphView<'_>,
+    enums: &BTreeMap<CheckedNodeId, filament_exact::EnumShape>,
+) -> Option<ClauseCondition> {
     let package = nodes.package();
     let clause = nodes.node(id)?;
     if &*clause.node_tag != "state" || &*clause.semantic_form != "state_clause" {
@@ -1896,6 +1977,7 @@ pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<Cl
         Some(self_id),
         result_id,
         allowed_parameters,
+        enums,
     )
 }
 
@@ -1906,7 +1988,31 @@ pub fn read_value_clause(
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
 ) -> Option<ClauseCondition> {
-    read_value_clause_in(root, nodes.package(), nodes, parameters)
+    read_value_clause_in_identity(
+        root,
+        nodes.package().name(),
+        nodes.package(),
+        nodes,
+        parameters,
+        &BTreeMap::new(),
+    )
+}
+
+/// Read a pure value clause with independently admitted enum parameter declarations.
+pub fn read_value_clause_with_enums(
+    root: &CheckedNodeId,
+    nodes: &ClauseGraphView<'_>,
+    parameters: &[CheckedNodeId],
+    enums: &BTreeMap<CheckedNodeId, filament_exact::EnumShape>,
+) -> Option<ClauseCondition> {
+    read_value_clause_in_identity(
+        root,
+        nodes.package().name(),
+        nodes.package(),
+        nodes,
+        parameters,
+        enums,
+    )
 }
 
 /// Read a Boolean body from a function's exact admitted package.
@@ -1916,7 +2022,14 @@ pub fn read_value_clause_in(
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
 ) -> Option<ClauseCondition> {
-    read_value_clause_in_identity(root, package.name(), package, nodes, parameters)
+    read_value_clause_in_identity(
+        root,
+        package.name(),
+        package,
+        nodes,
+        parameters,
+        &BTreeMap::new(),
+    )
 }
 
 /// Read a Boolean body with the exact lock identity by which its package was selected.
@@ -1926,6 +2039,7 @@ fn read_value_clause_in_identity(
     package: &CheckedPackageV2,
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
+    enums: &BTreeMap<CheckedNodeId, filament_exact::EnumShape>,
 ) -> Option<ClauseCondition> {
     let condition = CheckedTerm::Reference {
         target: root.clone(),
@@ -1938,6 +2052,7 @@ fn read_value_clause_in_identity(
         None,
         None,
         parameters.iter().cloned().collect(),
+        enums,
     )
 }
 
@@ -1949,6 +2064,7 @@ fn read_condition(
     self_id: Option<CheckedNodeId>,
     result_id: Option<CheckedNodeId>,
     allowed_parameters: BTreeSet<CheckedNodeId>,
+    enums: &BTreeMap<CheckedNodeId, filament_exact::EnumShape>,
 ) -> Option<ClauseCondition> {
     let mut reader = Reader {
         package,
@@ -1957,6 +2073,7 @@ fn read_condition(
         self_id,
         result_id,
         allowed_parameters,
+        enums,
         inputs: BTreeSet::new(),
         visiting: BTreeSet::new(),
         visits: 0,

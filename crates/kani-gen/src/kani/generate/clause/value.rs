@@ -10,8 +10,8 @@ use crate::{
         canonical::{content_digest, preimage_value},
         ir::checked_term::reference,
         ir::clause::{
-            integer_bound, read_value_clause, union_members, ClauseGraphView, ClauseInput,
-            ClauseInputSide, ClauseLeaf, ClauseTerm,
+            integer_bound, read_value_clause, read_value_clause_with_enums, union_members,
+            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
         },
         requirement::RequirementOccurrence,
     },
@@ -19,6 +19,7 @@ use crate::{
         abi::{KaniPrimitiveType, KaniSolver, SCALAR_HARNESS_LIMITS},
         census::{dependency_readiness, ProofExecutionState},
         generate::{
+            checked_rule::SelectedCheckedRule,
             context::GenerationContext,
             outcome::{
                 InvalidObligationItem, KaniObligationError, KaniObligationRequest,
@@ -27,6 +28,11 @@ use crate::{
             record::{harness_path, record},
             render,
             spec::{Argument, Cover, HarnessSpec, Init, LetBinding, ProofKind, Statement},
+            typed_value::{
+                admit_typed_value, selected_views_work, validate_selected_views,
+                AdmittedTypedValue, AdmittedTypedValueKind, TypedValueIdentity,
+                TypedValueKindIdentity, TypedValueSlot, TypedValueViewRefusal,
+            },
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarIntegerRepresentation,
@@ -36,14 +42,15 @@ use crate::{
         tractability::{IntegerDivisionProfile, IntegerRoute, OperationWidth, TractabilityDecider},
     },
     oracle::clause::{
-        generate_native_value_clause_oracle, interval_bits, V2ClauseOracle, V2ClauseRefusal,
+        generate_native_value_clause_oracle, interval_bits, ClauseOracleInput, V2ClauseOracle,
+        V2ClauseRefusal,
     },
 };
 use filament_contract_model::{
     BoundedDomainForm, CheckedBindingNameKind, CheckedBodyLocationOrigin, CheckedCallable,
-    CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
-    CheckedTraversalFootprint, ContractSourceV1, ScalarTypeForm,
+    CheckedMemberType, CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole,
+    CheckedPackageV2, CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm,
+    CheckedTraversalBudgetError, CheckedTraversalFootprint, ContractSourceV1, ScalarTypeForm,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -55,7 +62,9 @@ const HARNESS: &str = "prove_value_clause";
 
 pub(in crate::kani::generate) struct ValueClausePlan {
     declaration: CheckedNodeId,
-    oracle: V2ClauseOracle,
+    oracle: Option<V2ClauseOracle>,
+    inputs: Vec<ClauseOracleInput>,
+    typed_values: Vec<TypedValueIdentity>,
     metered: bool,
     machine_expression: Option<String>,
     arithmetic: Vec<ArithmeticProbe>,
@@ -570,7 +579,9 @@ fn plan(
     };
     Ok(ValueClausePlan {
         declaration: declaration.clone(),
-        oracle,
+        inputs: oracle.descriptor.inputs.clone(),
+        oracle: Some(oracle),
+        typed_values: Vec::new(),
         metered,
         machine_expression,
         arithmetic,
@@ -600,6 +611,7 @@ pub(in crate::kani::generate) fn lower(
     lookup: &PackageLookup<'_>,
     source: &CheckedSourceMapEntry,
     selected_declaration: &CheckedNodeId,
+    selected_rule: SelectedCheckedRule<'_>,
     decider: &dyn TractabilityDecider,
     context: &mut GenerationContext<'_>,
     index: usize,
@@ -620,18 +632,77 @@ pub(in crate::kani::generate) fn lower(
             InvalidObligationItem::ValueClauseCallableMismatch,
         )));
     }
-    Ok(plan(&lookup.view, &declaration, root, &callable.parameters)
+    context
+        .work(
+            index,
+            "authenticate selected typed value-clause views",
+            selected_views_work(selected_rule.typed_values),
+        )
+        .map_err(KaniObligationError::Stopped)?;
+    let values = match typed_value_parameters(
+        &lookup.view,
+        selected_rule,
+        &declaration,
+        &callable.parameters,
+    ) {
+        Ok(values) => values,
+        Err(reason) => {
+            return Ok(Err(ValueClauseRefusal::Unsupported(
+                UnsupportedObligation::TypedValueView {
+                    name: selected_rule.name.to_owned(),
+                    occurrence: Box::new(selected_rule.occurrence.clone()),
+                    reason,
+                },
+            )))
+        }
+    };
+    let planned = if values
+        .iter()
+        .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Enum(_)))
+    {
+        plan_enum_clause(
+            &lookup.view,
+            &declaration,
+            root,
+            &callable.parameters,
+            &values,
+        )
+    } else {
+        plan(&lookup.view, &declaration, root, &callable.parameters)
+    };
+    Ok(planned
         .and_then(|plan| {
-            let operations =
-                selected_operation_widths(plan.oracle.native_integer_selection.as_ref());
+            let operations = match &plan.oracle {
+                Some(oracle) => selected_operation_widths(oracle.native_integer_selection.as_ref()),
+                None => plan
+                    .arithmetic
+                    .iter()
+                    .filter_map(|probe| {
+                        let bits = probe
+                            .operand_bounds
+                            .iter()
+                            .map(|(lower, upper)| interval_bits(*lower, *upper))
+                            .max()?;
+                        Some(OperationWidth {
+                            operation_id: probe.operation_identity.clone(),
+                            bits: Some(bits),
+                            divisor_constant: None,
+                            division_profile: None,
+                        })
+                    })
+                    .collect(),
+            };
             refuse_clause_features(
                 root,
-                &plan.oracle,
+                &plan.inputs,
                 operations,
                 IntegerRoute::Native,
                 decider,
             )?;
-            Ok(plan)
+            Ok(ValueClausePlan {
+                typed_values: values.iter().map(AdmittedTypedValue::identity).collect(),
+                ..plan
+            })
         })
         .map_err(ValueClauseRefusal::Unsupported))
 }
@@ -660,15 +731,157 @@ impl ValueClausePlan {
     }
 }
 
+fn typed_value_parameters(
+    view: &ClauseGraphView<'_>,
+    rule: SelectedCheckedRule<'_>,
+    declaration: &CheckedNodeId,
+    parameters: &[CheckedNodeId],
+) -> Result<Vec<AdmittedTypedValue>, TypedValueViewRefusal> {
+    let package = view.package();
+    validate_selected_views(rule.typed_values, package, rule.occurrence)?;
+    let mut selected = Vec::new();
+    for (position, parameter) in parameters.iter().enumerate() {
+        let parameter_type = &view
+            .node(parameter)
+            .ok_or(TypedValueViewRefusal::SlotMismatch)?
+            .semantic_type;
+        let name = package
+            .parameter_declaration(parameter)
+            .map_err(|_| TypedValueViewRefusal::SlotMismatch)?
+            .name
+            .to_string();
+        let enum_parameter = matches!(package.term(parameter_type), Some(CheckedTerm::NominalBody(body)) if body.enum_details().is_some())
+            || package
+                .model_variant_body(parameter_type)
+                .is_some_and(|body| body.family() == "enum");
+        let slot = TypedValueSlot::Parameter {
+            operation: declaration.clone(),
+            position: u32::try_from(position).map_err(|_| TypedValueViewRefusal::SlotMismatch)?,
+            name,
+        };
+        if !enum_parameter
+            && !rule
+                .typed_values
+                .iter()
+                .any(|view| view.selection.slot == slot)
+        {
+            continue;
+        }
+        let member = if enum_parameter {
+            CheckedMemberType::Variant(parameter_type.clone())
+        } else if view.kind(parameter_type)
+            == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
+        {
+            CheckedMemberType::Boolean
+        } else if let Some((lower, upper)) = integer_bound(package, parameter_type) {
+            CheckedMemberType::IntRange { lower, upper }
+        } else {
+            return Err(TypedValueViewRefusal::KindNotLowered);
+        };
+        selected.push(admit_typed_value(
+            rule.typed_values,
+            package,
+            rule.occurrence,
+            &slot,
+            &member,
+        )?);
+    }
+    if selected.len() != rule.typed_values.len() {
+        return Err(TypedValueViewRefusal::SlotMismatch);
+    }
+    Ok(selected)
+}
+
+#[implements("FR-015-AC-181", "FR-015-AC-189")]
+fn plan_enum_clause(
+    view: &ClauseGraphView<'_>,
+    declaration: &CheckedNodeId,
+    root: &CheckedNodeId,
+    parameters: &[CheckedNodeId],
+    values: &[AdmittedTypedValue],
+) -> Result<ValueClausePlan, UnsupportedObligation> {
+    let enums = values
+        .iter()
+        .filter_map(|value| match (value.slot(), value.kind()) {
+            (TypedValueSlot::Parameter { name, .. }, AdmittedTypedValueKind::Enum(domain)) => {
+                Some((name.as_str(), domain.as_ref()))
+            }
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    let shapes = enums
+        .values()
+        .map(|domain| (domain.declaration().clone(), domain.shape().clone()))
+        .collect();
+    let condition = read_value_clause_with_enums(root, view, parameters, &shapes)
+        .ok_or_else(|| not_rendered(root))?;
+    let mut unions = BTreeMap::new();
+    let mut inputs = Vec::new();
+    for (index, parameter) in parameters.iter().enumerate() {
+        let name = view
+            .package()
+            .parameter_declaration(parameter)
+            .map_err(|_| not_rendered(root))?
+            .name
+            .to_string();
+        let (boolean, lower, upper) = if let Some(domain) = enums.get(name.as_str()) {
+            let (minimum, maximum) = domain.rank_bounds();
+            (false, i128::from(minimum), i128::from(maximum))
+        } else {
+            let input = parameter_input(view, root, parameter, &mut unions)?;
+            (input.boolean, input.lower, input.upper)
+        };
+        inputs.push(ClauseOracleInput {
+            name: format!("parameter_{index}"),
+            declared_name: name,
+            state_field: None,
+            boolean,
+            lower,
+            upper,
+        });
+    }
+    let bindings = inputs
+        .iter()
+        .map(|input| NativeBinding {
+            enumeration: enums.get(input.declared_name.as_str()).copied(),
+            ..NativeBinding::parameter(&input.declared_name, &input.name)
+        })
+        .collect::<Vec<_>>();
+    let mut arithmetic = Vec::new();
+    let machine_expression =
+        native_term(&condition.term, &bindings, &[], &mut arithmetic, &mut None)
+            .and_then(NativeTerm::boolean)
+            .ok_or_else(|| not_rendered(root))?;
+    Ok(ValueClausePlan {
+        declaration: declaration.clone(),
+        inputs,
+        oracle: None,
+        metered: false,
+        machine_expression: Some(machine_expression),
+        arithmetic,
+        union_members: unions,
+        typed_values: Vec::new(),
+    })
+}
+
 pub(in crate::kani::generate) fn render_with_context(
     context: &mut GenerationContext<'_>,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredValueClause,
 ) -> Result<Result<KaniV2ClauseObligationHarness, UnsupportedObligation>, KaniObligationError> {
-    let units = lowered.plan.oracle.source.len().div_ceil(256)
-        + lowered.plan.oracle.descriptor.inputs.len()
-        + lowered.plan.arithmetic.len();
+    let source_size = lowered.plan.oracle.as_ref().map_or_else(
+        || {
+            lowered
+                .plan
+                .machine_expression
+                .as_ref()
+                .map_or(0, String::len)
+        },
+        |oracle| oracle.source.len(),
+    );
+    let units =
+        source_size.div_ceil(256) + lowered.plan.inputs.len() + lowered.plan.arithmetic.len();
     context
         .work(index, "render value-clause proof", units as u128)
         .map_err(KaniObligationError::Stopped)?;
@@ -695,7 +908,7 @@ fn render_proof(
     let mut arguments = Vec::new();
     let mut oracle_arguments = Vec::new();
     let mut reachable = Vec::new();
-    for input in &plan.oracle.descriptor.inputs {
+    for input in &plan.inputs {
         let minimum =
             i64::try_from(input.lower).map_err(|_| UnsupportedObligation::RenderFailed)?;
         let maximum =
@@ -803,11 +1016,31 @@ fn render_proof(
         })?,
         message: "the value clause's admitted parameter population is reachable".to_owned(),
     }];
-    let spec = if use_oracle {
+    let has_enum = plan.typed_values.iter().any(|value| {
+        matches!(
+            &value.kind,
+            crate::kani::generate::typed_value::TypedValueKindIdentity::Enum(_),
+        )
+    });
+    let spec = if has_enum {
+        HarnessSpec::new_with_enum_comparisons(
+            SCOPE.to_owned(),
+            path,
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    } else if use_oracle {
         HarnessSpec::new(
             SCOPE.to_owned(),
             path,
-            plan.oracle.source.clone(),
+            plan.oracle
+                .as_ref()
+                .ok_or(UnsupportedObligation::RenderFailed)?
+                .source
+                .clone(),
             ProofKind::Proof,
             body,
             covers,
@@ -826,12 +1059,37 @@ fn render_proof(
         )?
     };
     let rust = render::render(&spec)?;
+    let argument_groups = plan
+        .typed_values
+        .iter()
+        .filter(|value| matches!(value.kind, TypedValueKindIdentity::Enum(_)))
+        .map(|value| {
+            let slot = &value.selection.slot;
+            let TypedValueSlot::Parameter { name, .. } = slot else {
+                return Err(UnsupportedObligation::RenderFailed);
+            };
+            let draw = plan
+                .inputs
+                .iter()
+                .find(|input| &input.declared_name == name)
+                .map(|input| input.name.clone())
+                .ok_or(UnsupportedObligation::RenderFailed)?;
+            Ok(crate::kani::identity::V2ClauseArgumentGroup::Enum {
+                slot: slot.clone(),
+                draw,
+            })
+        })
+        .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
     let identity = V2ClauseObligationIdentity {
         dependencies: Vec::new(),
         readiness: dependency_readiness(&[]),
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: ScalarIntegerRepresentation::Native,
-        native_integer_selection: plan.oracle.native_integer_selection.clone(),
+        native_integer_selection: plan
+            .oracle
+            .as_ref()
+            .and_then(|oracle| oracle.native_integer_selection.clone()),
+        typed_values: plan.typed_values.clone(),
         ceilings: request.ceilings,
         package: package.clone(),
         clause: occurrence.node_id.clone(),
@@ -856,8 +1114,16 @@ fn render_proof(
         .to_owned(),
         subject_path: String::new(),
         arguments,
-        argument_groups: Vec::new(),
-        boolean_draws: Vec::new(),
+        argument_groups,
+        boolean_draws: if has_enum {
+            plan.inputs
+                .iter()
+                .filter(|input| input.boolean)
+                .map(|input| input.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        },
         state_fields: Vec::new(),
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),

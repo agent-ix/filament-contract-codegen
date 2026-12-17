@@ -85,6 +85,13 @@ impl LoweredCollectionClaim {
             fields: identity
                 .fields
                 .iter()
+                .filter(|field| {
+                    operation
+                        .spec
+                        .enums
+                        .field(&field.declaring_node_id, &field.field_name)
+                        .is_none()
+                })
                 .filter_map(|field| match field.bounds {
                     SymbolicBounds::Integer { minimum, maximum } => Some((
                         field.field_name.clone(),
@@ -99,6 +106,7 @@ impl LoweredCollectionClaim {
             parameters: identity
                 .parameters
                 .iter()
+                .filter(|parameter| operation.spec.enums.parameter(&parameter.name).is_none())
                 .filter_map(|parameter| match parameter.domain {
                     CollectionElementIdentity::Integer { minimum, maximum } => Some((
                         parameter.name.clone(),
@@ -114,7 +122,12 @@ impl LoweredCollectionClaim {
         };
         let wrap = |source| UnsupportedObligation::RuleFunction { source };
         let resolved = link
-            .resolve_for_occurrence(package, &claim.record.occurrence, &facts)
+            .resolve_for_occurrence_with_enums(
+                package,
+                &claim.record.occurrence,
+                &facts,
+                &operation.spec.enums.abi_facts(),
+            )
             .map_err(wrap)?;
         check_declaring_object(package, checked_operation.declaring_node_id(), &resolved)
             .map_err(wrap)?;
@@ -138,6 +151,20 @@ impl LoweredCollectionClaim {
                     .iter()
                     .find(|rust| rust.model_name == field.field_name)
                     .ok_or_else(|| refuse(ResolveCode::InvalidField, &field.field_name))?;
+                if operation
+                    .spec
+                    .enums
+                    .field(&field.declaring_node_id, &field.field_name)
+                    .is_some()
+                {
+                    return Ok((
+                        rust.rust_name.clone(),
+                        CollectionRustType::Enum(format!(
+                            "::filament_user_crate::{}",
+                            rust.rust_type
+                        )),
+                    ));
+                }
                 let kind = match (&field.bounds, rust.rust_type.as_str(), rust.rust_width) {
                     (_, "filament_exact::Value", _) => CollectionRustType::ExactValue,
                     (SymbolicBounds::Boolean, "bool", _) => CollectionRustType::Boolean,
@@ -166,6 +193,15 @@ impl LoweredCollectionClaim {
                     .iter()
                     .find(|parameter| parameter.name == rust.model_name)
                     .ok_or_else(|| refuse(ResolveCode::InvalidFunction, &rust.model_name))?;
+                if operation.spec.enums.parameter(&parameter.name).is_some() {
+                    return Ok((
+                        parameter.binding.clone(),
+                        CollectionRustType::Enum(format!(
+                            "::filament_user_crate::{}",
+                            rust.rust_type
+                        )),
+                    ));
+                }
                 let valid = match parameter.domain {
                     CollectionElementIdentity::Boolean => rust.rust_type == "bool",
                     CollectionElementIdentity::Integer { .. } => rust
@@ -176,13 +212,21 @@ impl LoweredCollectionClaim {
                 if !valid {
                     return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
                 }
-                Ok((parameter.binding.clone(), rust.rust_width))
+                Ok((
+                    parameter.binding.clone(),
+                    rust.rust_width
+                        .map_or(CollectionRustType::Boolean, CollectionRustType::Integer),
+                ))
             })
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
+        let mut enum_result = None;
         match (
             identity.result.as_ref().map(|result| &result.domain),
             resolved.return_type.as_deref(),
         ) {
+            (Some(_), Some(rust_type)) if operation.spec.enums.result().is_some() => {
+                enum_result = Some(format!("::filament_user_crate::{rust_type}"));
+            }
             (None, None) | (Some(CollectionElementIdentity::Boolean), Some("bool")) => {}
             (
                 Some(CollectionElementIdentity::Integer { .. }),
@@ -195,6 +239,7 @@ impl LoweredCollectionClaim {
             function: crate_path(&resolved.function),
             fields,
             parameters,
+            enum_result,
         });
         Ok(())
     }

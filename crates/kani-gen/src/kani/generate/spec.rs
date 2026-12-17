@@ -291,6 +291,8 @@ pub(super) struct CollectionSpec {
 #[derive(Clone, Debug)]
 pub(super) struct CollectionOperationSpec {
     pub(super) identity: crate::kani::identity::CollectionOperationIdentity,
+    pub(super) typed_values: Vec<crate::core::typed_value::TypedValueIdentity>,
+    pub(super) enums: super::collection::enumeration::CollectionEnumSlots,
     pub(super) postcondition: bool,
     pub(super) method: Option<CollectionMethod>,
 }
@@ -300,14 +302,16 @@ pub(super) struct CollectionMethod {
     pub(super) receiver: String,
     pub(super) function: String,
     pub(super) fields: Vec<(String, CollectionRustType)>,
-    pub(super) parameters: Vec<(String, Option<u32>)>,
+    pub(super) parameters: Vec<(String, CollectionRustType)>,
+    pub(super) enum_result: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum CollectionRustType {
     Boolean,
     Integer(u32),
     ExactValue,
+    Enum(String),
 }
 
 #[derive(Clone, Debug)]
@@ -316,6 +320,7 @@ pub(super) struct FrameSpec {
     pub(super) state_path: String,
     pub(super) subject_path: String,
     pub(super) state_fields: Vec<FrameField>,
+    pub(super) arguments: Vec<FrameArgument>,
     pub(super) domains: Vec<crate::kani::identity::StateFieldDomain>,
     pub(super) assertion: FrameAssertion,
 }
@@ -324,6 +329,30 @@ pub(super) struct FrameSpec {
 pub(super) struct FrameField {
     pub(super) name: String,
     pub(super) width: u32,
+    pub(super) enumeration: Option<FrameEnumField>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FrameEnumField {
+    pub(super) domain: super::enum_value::EnumDomain,
+    pub(super) rust_type: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FrameArgument {
+    pub(super) rust_position: usize,
+    pub(super) kind: FrameArgumentKind,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum FrameArgumentKind {
+    Boolean,
+    Integer {
+        minimum: i64,
+        maximum: i64,
+        width: u32,
+    },
+    Enum(FrameEnumField),
 }
 
 #[derive(Clone, Debug)]
@@ -556,6 +585,22 @@ impl HarnessSpec {
             }
         }
         self
+    }
+
+    /// Construct a direct native rule using the fixed checked enum comparison helper.
+    pub(super) fn new_with_enum_comparisons(
+        label: String,
+        path: HarnessPath,
+        proof: ProofKind,
+        body: Vec<Statement>,
+        covers: Vec<Cover>,
+        unwind: impl Into<KaniUnwind>,
+        solver: KaniSolver,
+    ) -> Result<Self, HarnessSpecError> {
+        Ok(
+            Self::new_without_oracle(label, path, proof, body, covers, unwind, solver)?
+                .with_harness_helpers(super::enum_value::enum_comparison_helper()),
+        )
     }
 
     fn new_with_call_count(

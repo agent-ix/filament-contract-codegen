@@ -3,7 +3,10 @@
 
 //! Resolves an admitted FSL rule binding to its concrete Rust function.
 
+mod enum_abi;
 mod source;
+
+pub use enum_abi::{validate as validate_rust_enum, RustEnumRefusal};
 
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
@@ -35,6 +38,17 @@ pub struct RangeFacts {
     pub assumed: Vec<IntegerRange>,
     /// Whether the caller validates a checked nominal enum layout for this linked clause.
     pub nominal_union_abi: bool,
+}
+
+/// Exact mapped unit variants of each already-admitted enum slot.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EnumAbiFacts {
+    /// Receiver fields by checked model name.
+    pub fields: BTreeMap<String, Vec<String>>,
+    /// Parameters by checked model name.
+    pub parameters: BTreeMap<String, Vec<String>>,
+    /// The operation's modeled success value, if it is an admitted enum.
+    pub result: Option<Vec<String>>,
 }
 
 /// A Rust field selected by the FSL object's binding.
@@ -167,6 +181,8 @@ pub enum ResolveCode {
     UnsupportedParameterAbi,
     /// The ABI cannot carry the operation's result.
     UnsupportedResultAbi,
+    /// A selected enum slot is incompatible with its linked Rust declaration.
+    InvalidEnumAbi,
     /// A bound field did not resolve to a supported signed integer field.
     InvalidField,
     /// The link does not belong to the requested clause or operation.
@@ -221,6 +237,7 @@ pub fn resolve(
         ranges,
         true,
         false,
+        None,
     )
     .map(|selection| selection.function)
 }
@@ -237,6 +254,7 @@ pub fn resolve_in_crate(
         ranges,
         false,
         false,
+        None,
     )
     .map(|selection| selection.function)
 }
@@ -262,6 +280,27 @@ pub fn resolve_in_crate_for_preservation(
         ranges,
         false,
         true,
+        None,
+    )
+}
+
+/// Resolve a linked operation with the exact expected variants of its admitted enum slots.
+/// Non-enum slots retain the ordinary linked ABI checks.
+#[implements("FR-015-AC-181")]
+pub fn resolve_in_crate_with_enum_abi(
+    bound: &BoundItem,
+    user_crate: &Path,
+    ranges: &RangeFacts,
+    enums: &EnumAbiFacts,
+    allow_fallible: bool,
+) -> Result<ResolvedPreservationFunction, ResolveError> {
+    resolve_source(
+        bound,
+        LibrarySource::from_crate(user_crate)?,
+        ranges,
+        false,
+        allow_fallible,
+        Some(enums),
     )
 }
 
@@ -271,6 +310,7 @@ fn resolve_source(
     ranges: &RangeFacts,
     verus_profile: bool,
     allow_fallible: bool,
+    enums: Option<&EnumAbiFacts>,
 ) -> Result<ResolvedPreservationFunction, ResolveError> {
     let fail = |code, element: &str| source::error(code, element);
     let frames: Vec<_> = bound
@@ -389,10 +429,15 @@ fn resolve_source(
         .and_then(|ty| result_payloads(ty, items));
     let success_ty = result.map(|(success, _)| success);
     let error_type = result.map(|(_, error)| error.to_token_stream_string());
-    let return_type = match success_ty.or(return_ty) {
-        None => None,
-        Some(Type::Tuple(unit)) if !verus_profile && unit.elems.is_empty() => None,
-        Some(ty) if verus_profile => {
+    let enum_result = enums.and_then(|enums| enums.result.as_deref());
+    let return_type = match (success_ty.or(return_ty), enum_result) {
+        (Some(ty), Some(expected)) => Some(enum_abi::resolve(
+            &library, modules, ty, expected, "result",
+        )?),
+        (None, Some(_)) => return Err(fail(ResolveCode::InvalidEnumAbi, "result")),
+        (None, None) => None,
+        (Some(Type::Tuple(unit)), None) if !verus_profile && unit.elems.is_empty() => None,
+        (Some(ty), None) if verus_profile => {
             if !plain_type_path(ty)
                 .and_then(syn::Path::get_ident)
                 .is_some_and(|name| name == "bool" && !can_shadow_type(items, name))
@@ -401,7 +446,7 @@ fn resolve_source(
             }
             Some(ty.to_token_stream_string())
         }
-        Some(ty) => {
+        (Some(ty), None) => {
             if let Some(union) = ranges
                 .nominal_union_abi
                 .then(|| enum_abi(ty, items, modules))
@@ -411,10 +456,8 @@ fn resolve_source(
                 return_union = Some(union);
                 Some(spelling)
             } else {
-                let (spelling, _, aggregate) =
-                    method_abi(ty, false, items, modules).ok_or_else(|| {
-                        fail(ResolveCode::UnsupportedResultAbi, frame.function.as_str())
-                    })?;
+                let (spelling, _, aggregate) = method_abi(ty, false, items, modules)
+                    .ok_or_else(|| fail(ResolveCode::UnsupportedResultAbi, frame.function.as_str()))?;
                 if aggregate
                     .as_ref()
                     .is_some_and(|shape| shape.passing != AggregatePassing::Value)
@@ -445,8 +488,15 @@ fn resolve_source(
         {
             return Err(fail(ResolveCode::InvalidField, rust_name));
         }
-        let (rust_type, rust_width) = abi_type(&field.ty, verus_profile, items)
-            .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
+        let (rust_type, rust_width) =
+            match enums.and_then(|enums| enums.fields.get(model_name.as_str())) {
+                Some(expected) => (
+                    enum_abi::resolve(&library, modules, &field.ty, expected, rust_name)?,
+                    None,
+                ),
+                None => abi_type(&field.ty, verus_profile, items)
+                    .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?,
+            };
         fields.push(ResolvedField {
             model_name: model_name.as_str().to_owned(),
             rust_name: rust_name.to_owned(),
@@ -463,16 +513,26 @@ fn resolve_source(
             syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some((index, argument)),
             _ => None,
         }).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
+        let enum_expected = enums.and_then(|enums| enums.parameters.get(name.as_str()));
         let union = (!verus_profile && ranges.nominal_union_abi)
             .then(|| enum_abi(&argument.ty, items, modules)).flatten();
-        let (rust_type, rust_width, aggregate) = union.as_ref()
-            .map(|_| (argument.ty.to_token_stream_string(), None, None))
-            .or_else(|| parameter_abi(&argument.ty, verus_profile, items, modules))
-            .ok_or_else(|| if verus_profile {
-                fail(ResolveCode::InvalidFunction, spelling)
-            } else {
-                fail(ResolveCode::UnsupportedParameterAbi, name.as_str())
-            })?;
+        let (rust_type, rust_width, aggregate) = if let Some(expected) = enum_expected {
+            (
+                enum_abi::resolve(&library, modules, &argument.ty, expected, name.as_str())?,
+                None,
+                None,
+            )
+        } else if union.is_some() {
+            (argument.ty.to_token_stream_string(), None, None)
+        } else {
+            parameter_abi(&argument.ty, verus_profile, items, modules).ok_or_else(|| {
+                if verus_profile {
+                    fail(ResolveCode::InvalidFunction, spelling)
+                } else {
+                    fail(ResolveCode::UnsupportedParameterAbi, name.as_str())
+                }
+            })?
+        };
         Ok(ResolvedParameter {
             model_name: name.as_str().to_owned(),
             rust_name: spelling.to_owned(),

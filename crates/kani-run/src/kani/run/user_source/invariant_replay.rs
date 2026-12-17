@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Prepare a retained invariant operation witness for the shared user-function runner.
 
+use filament_codegen_core::core::typed_value::{TypedValueIdentity, TypedValueKindIdentity};
 use filament_codegen_kani_gen::kani::{
     abi::KaniPrimitiveType,
     generate::{checked_rule::CheckedRuleHarness, outcome::KaniObligationOutcome},
@@ -10,6 +11,7 @@ use filament_codegen_kani_gen::kani::{
     },
 };
 use filament_codegen_user_source::UserSourceSnapshot;
+use filament_contract_model::CheckedNodeId;
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -34,6 +36,15 @@ pub enum KaniPreservationInputValue {
     Boolean(bool),
     /// An integer widened exactly from its machine draw.
     Integer(i128),
+    /// One selected enum member and its linked Rust unit variant.
+    Enum {
+        /// Exact checked enum declaration.
+        declaration: CheckedNodeId,
+        /// FSL member name in that declaration.
+        member: String,
+        /// The linked public Rust unit variant used for this member.
+        rust_variant: String,
+    },
 }
 
 /// The concrete value of one retained draw, in the originating rule's names.
@@ -117,6 +128,9 @@ pub enum KaniInvariantReplayError {
     /// The recorded arguments do not fit the exact bounded operation input layout.
     #[error("invariant playback does not match the generated input layout")]
     InputLayout,
+    /// The selected typed views differ from the retained proof.
+    #[error("invariant playback does not match the selected typed value views")]
+    TypedValueIdentityMismatch,
 }
 
 /// Prepare the failed preservation witness from the original item and obligation.
@@ -130,6 +144,25 @@ pub fn prepare_kani_invariant_playback<'a>(
     obligation: &ObligationIdentity,
     proof: &'a KaniInvariantProofEvidence,
     limits: WitnessDecodeLimits,
+) -> Result<PreparedInvariantPlayback<'a>, KaniInvariantReplayError> {
+    prepare_kani_invariant_playback_with_typed_values(
+        generated,
+        item_index,
+        obligation,
+        proof,
+        limits,
+        &[],
+    )
+}
+
+/// Prepare invariant playback with the exact independently selected typed value views.
+pub fn prepare_kani_invariant_playback_with_typed_values<'a>(
+    generated: &KaniObligationOutcome,
+    item_index: usize,
+    obligation: &ObligationIdentity,
+    proof: &'a KaniInvariantProofEvidence,
+    limits: WitnessDecodeLimits,
+    selected_values: &[TypedValueIdentity],
 ) -> Result<PreparedInvariantPlayback<'a>, KaniInvariantReplayError> {
     let retained = proof
         .retained_failure
@@ -148,6 +181,9 @@ pub fn prepare_kani_invariant_playback<'a>(
         return Err(KaniInvariantReplayError::ItemMismatch);
     }
     let identity = &retained.harness.identity;
+    if selected_values != identity.typed_values {
+        return Err(KaniInvariantReplayError::TypedValueIdentityMismatch);
+    }
     let operation = identity
         .preservation_operation
         .as_ref()
@@ -227,10 +263,27 @@ pub fn prepare_kani_invariant_playback<'a>(
                 field: slot.field.clone(),
                 receiver: slot.receiver,
                 object: slot.object,
-                value: if slot.boolean {
-                    KaniPreservationInputValue::Boolean(value != 0)
-                } else {
-                    KaniPreservationInputValue::Integer(value.into())
+                value: match &slot.enum_slot {
+                    Some(selection) => {
+                        let Some(TypedValueKindIdentity::Enum(domain)) = selected_values
+                            .iter()
+                            .find(|value| &value.selection.slot == selection)
+                            .map(|value| &value.kind)
+                        else {
+                            return Err(invalid);
+                        };
+                        let member = usize::try_from(value)
+                            .ok()
+                            .and_then(|rank| domain.member_map.get(rank))
+                            .ok_or(invalid)?;
+                        KaniPreservationInputValue::Enum {
+                            declaration: domain.declaration.clone(),
+                            member: member.member_key.clone(),
+                            rust_variant: member.rust_variant.clone(),
+                        }
+                    }
+                    None if slot.boolean => KaniPreservationInputValue::Boolean(value != 0),
+                    None => KaniPreservationInputValue::Integer(value.into()),
                 },
             })
         })

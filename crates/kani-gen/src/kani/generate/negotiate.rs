@@ -82,9 +82,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
-    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
+    compare_checked_node_ids, ApplicationOperator, CheckedMemberType, CheckedMemberTypeView,
+    CheckedModelFieldReadError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
+    CheckedOccurrence, CheckedOperationParameter, CheckedPackageV2,
+    CheckedReferenceTraversalError, CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm,
+    CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalCharge,
     CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
@@ -96,6 +98,10 @@ use super::{
         CheckedRuleKind, CheckedRuleRecord, SelectedCheckedRule,
     },
     context::GenerationContext,
+    typed_value::{
+        admit_typed_value, selected_views_work, validate_selected_views, AdmittedTypedValue,
+        AdmittedTypedValueKind, InvariantSide, TypedValueSlot, TypedValueViewRefusal,
+    },
 };
 
 use crate::{
@@ -114,9 +120,8 @@ use crate::{
     },
     kani::generate::collection::{
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
-        preconditions_by_anchor, render_collection_operation_with_context,
-        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
-        LoweredCollectionClaim,
+        render_collection_operation_with_context, render_collection_with_context,
+        CollectionDomainRefusal, CollectionGraph, LoweredCollectionClaim,
     },
     kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
     kani::generate::outcome::{
@@ -132,6 +137,7 @@ use crate::{
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
+        V2ClauseObligationClaim, V2ClauseRead,
     },
     kani::tractability::{GenerationOptions, IntegerRoute, TractabilityDecider, TractabilityTable},
     oracle::checked_graph::CheckedGraph,
@@ -845,22 +851,56 @@ fn clause_selection<'a>(
     }
 }
 
-pub(in crate::kani::generate) fn same_anchor_preconditions(
+#[implements("FR-015-AC-189")]
+pub(in crate::kani::generate) fn same_anchor_preconditions_with_context(
     package: &CheckedPackageV2,
     postcondition: &CheckedNodeId,
-) -> Vec<CheckedNodeId> {
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Vec<CheckedNodeId>, KaniObligationError> {
     let Some(CheckedTerm::Application { arguments, .. }) = package.term(postcondition) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(CheckedTerm::Reference { target: anchor }) = arguments.get(1) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    preconditions_by_anchor(package)
-        .get(anchor)
-        .into_iter()
-        .flatten()
-        .map(|node| node.node_id.clone())
-        .collect()
+    let mut siblings = Vec::new();
+    for node in &package.resolved_graph().nodes {
+        context
+            .work(
+                index,
+                "scan admitted package for same-anchor Kani preconditions",
+                1 + node.node_id.path.len() as u128,
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        let Some(CheckedTerm::Application { operation, arguments, .. }) = package.term(&node.node_id)
+        else {
+            continue;
+        };
+        if operation.state_clause_kind().ok().flatten() != Some(StateClauseKind::Precondition)
+            || !matches!(arguments.get(1), Some(CheckedTerm::Reference { target }) if target == anchor)
+        {
+            continue;
+        }
+        context
+            .index_entry(
+                index,
+                "retain admitted same-anchor Kani precondition",
+                CheckedTraversalFootprint {
+                    logical_units: 1,
+                    owned_bytes: std::mem::size_of::<CheckedNodeId>() as u128
+                        + node.node_id.path.len() as u128,
+                },
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        siblings
+            .try_reserve_exact(1)
+            .map_err(|_| KaniObligationError::CheckedSelectionAllocation {
+                requested: std::mem::size_of::<CheckedNodeId>() + node.node_id.path.len(),
+            })?;
+        siblings.push(node.node_id.clone());
+    }
+    Ok(siblings)
 }
 
 fn refuse_unrendered_postcondition_siblings(
@@ -881,17 +921,10 @@ fn refuse_unrendered_postcondition_siblings(
             Outcome::LoweredCollectionOperation(_) => (false, false),
             _ => continue,
         };
-        context
-            .work(
-                index,
-                "read Kani sibling preconditions",
-                package.resolved_graph().nodes.len() as u128,
-            )
-            .map_err(KaniObligationError::Stopped)?;
         let mut missing = None;
         let mut unsupported = None;
         let mut requires_not_rendered = None;
-        for sibling in same_anchor_preconditions(package, clause) {
+        for sibling in same_anchor_preconditions_with_context(package, clause, context, index)? {
             let sibling_index = request.items.iter().position(|candidate| {
                 clause_selection(candidate)
                     .is_some_and(|(other, node)| std::ptr::eq(package, other) && node == &sibling)
@@ -1332,6 +1365,7 @@ fn classify<'a>(
             route,
             decider,
             ClauseGenerator::Existing,
+            &[],
             context,
             index,
         )?,
@@ -1399,6 +1433,7 @@ fn classify<'a>(
             },
             role,
             obligation,
+            None,
             checked_lookup(checked_lookups, package, context, index)?,
             context,
             index,
@@ -1406,7 +1441,13 @@ fn classify<'a>(
     })
 }
 
-#[implements("FR-015-AC-175", "FR-015-AC-176", "FR-015-AC-177")]
+#[implements(
+    "FR-015-AC-175",
+    "FR-015-AC-176",
+    "FR-015-AC-177",
+    "FR-015-AC-181",
+    "FR-015-AC-189"
+)]
 fn dispatch_checked_rule<'a>(
     rule: SelectedCheckedRule<'a>,
     inputs: CheckedRuleInputs<'a>,
@@ -1417,6 +1458,33 @@ fn dispatch_checked_rule<'a>(
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
+    let typed_values = if matches!(
+        inputs,
+        CheckedRuleInputs::Frame { .. } | CheckedRuleInputs::ValueClause { .. }
+    ) {
+        // The frame planner selects the full receiver layout, including unused fields.
+        Vec::new()
+    } else {
+        match admit_selected_rule_values(rule, inputs, request, context, index)? {
+            Ok(values) => values,
+            Err(reason) => return Ok(refuse_typed_value(rule, reason)),
+        }
+    };
+    if !matches!(
+        rule.kind,
+        CheckedRuleKind::Condition
+            | CheckedRuleKind::Record
+            | CheckedRuleKind::Invariant
+            | CheckedRuleKind::Collection
+    ) && typed_values
+        .iter()
+        .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Enum(_)))
+    {
+        return Ok(refuse_typed_value(
+            rule,
+            TypedValueViewRefusal::KindNotLowered,
+        ));
+    }
     let state = match (rule.kind, inputs) {
         (
             CheckedRuleKind::ValueClause,
@@ -1452,7 +1520,15 @@ fn dispatch_checked_rule<'a>(
             };
             let lookup = checked_lookup(checked_lookups, rule.package, context, index)?;
             let mut state = lower_checked_rule(
-                rule, inputs, request, lookup, route, decider, context, index,
+                rule,
+                inputs,
+                request,
+                lookup,
+                route,
+                decider,
+                &typed_values,
+                context,
+                index,
             )?;
             let mut source_map = vec![source.clone()];
             if rule.kind == CheckedRuleKind::Invariant {
@@ -1461,6 +1537,12 @@ fn dispatch_checked_rule<'a>(
                     ..
                 } = &state.subject;
                 source_map.extend(additional.iter().cloned());
+            }
+            if let Outcome::LoweredV2Clause(lowered) = &mut state.outcome {
+                lowered.typed_values = typed_values
+                    .iter()
+                    .map(AdmittedTypedValue::identity)
+                    .collect();
             }
             state.subject = ObligationSubject::CheckedNode {
                 node_id: rule.occurrence.node_id.clone(),
@@ -1480,6 +1562,1037 @@ fn dispatch_checked_rule<'a>(
         ) => return Ok(refuse_checked_rule(rule)),
     };
     Ok(state)
+}
+
+fn refuse_typed_value(rule: SelectedCheckedRule<'_>, reason: TypedValueViewRefusal) -> ItemState {
+    let mut state = refuse_checked_rule(rule);
+    state.outcome = Outcome::Unsupported(UnsupportedObligation::TypedValueView {
+        name: rule.name.to_owned(),
+        occurrence: Box::new(rule.occurrence.clone()),
+        reason,
+    });
+    state
+}
+
+#[implements("FR-025-AC-20", "FR-049-AC-12")]
+fn admit_selected_rule_values(
+    rule: SelectedCheckedRule<'_>,
+    inputs: CheckedRuleInputs<'_>,
+    request: &KaniObligationRequest<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<Vec<AdmittedTypedValue>, TypedValueViewRefusal>, KaniObligationError> {
+    let required = required_clause_enum_slots(rule, inputs, request, context, index)?;
+    if !rule.typed_values.is_empty() {
+        context
+            .work(
+                index,
+                "authenticate selected typed value views",
+                selected_views_work(rule.typed_values),
+            )
+            .map_err(KaniObligationError::Stopped)?;
+    }
+    if let Err(reason) = validate_selected_views(rule.typed_values, rule.package, rule.occurrence) {
+        return Ok(Err(reason));
+    }
+    let mut admitted = Vec::new();
+    for (slot, member) in required {
+        match admit_typed_value(
+            rule.typed_values,
+            rule.package,
+            rule.occurrence,
+            &slot,
+            &member,
+        ) {
+            Ok(value) => admitted.push(value),
+            Err(reason) => return Ok(Err(reason)),
+        }
+    }
+    for view in rule.typed_values {
+        let slot = &view.selection.slot;
+        if admitted.iter().any(|value| value.slot() == slot) {
+            continue;
+        }
+        let Some(member) = selected_rule_member(rule, inputs, request, slot, context, index)?
+        else {
+            return Ok(Err(TypedValueViewRefusal::SlotMismatch));
+        };
+        match admit_typed_value(
+            rule.typed_values,
+            rule.package,
+            rule.occurrence,
+            slot,
+            &member,
+        ) {
+            Ok(value) => admitted.push(value),
+            Err(reason) => return Ok(Err(reason)),
+        }
+    }
+    Ok(Ok(admitted))
+}
+
+#[implements("FR-038-AC-670")]
+fn selected_model_field_member(
+    package: &CheckedPackageV2,
+    declaration: &CheckedNodeId,
+    name: &str,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Option<CheckedMemberType>, KaniObligationError> {
+    let locus = GenerationContext::locus(index, "select Kani typed model field");
+    let read_member = |member: Option<filament_contract_model::CheckedMemberTypeReader<'_>>,
+                       context: &mut GenerationContext<'_>|
+     -> Result<Option<CheckedMemberType>, KaniObligationError> {
+        let Some(member) = member else {
+            return Ok(None);
+        };
+        let member = member
+            .read(&mut context.traversal(), locus)
+            .map_err(KaniObligationError::Stopped)?;
+        Ok(match member {
+            CheckedMemberTypeView::Variant(declaration) => {
+                Some(CheckedMemberType::Variant(declaration.clone()))
+            }
+            CheckedMemberTypeView::Boolean => Some(CheckedMemberType::Boolean),
+            CheckedMemberTypeView::IntRange { lower, upper } => {
+                Some(CheckedMemberType::IntRange { lower, upper })
+            }
+            _ => None,
+        })
+    };
+    let comparison = |error| match error {
+        CheckedNodeComparisonError::Budget(stop) => KaniObligationError::Stopped(stop),
+        CheckedNodeComparisonError::Allocation { requested, .. } => {
+            KaniObligationError::CheckedSelectionAllocation { requested }
+        }
+    };
+    let read_error = |error| match error {
+        CheckedModelFieldReadError::Budget(stop)
+        | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)) => {
+            Some(KaniObligationError::Stopped(stop))
+        }
+        CheckedModelFieldReadError::Allocation { requested }
+        | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Allocation {
+            requested,
+            ..
+        }) => Some(KaniObligationError::CheckedSelectionAllocation { requested }),
+        CheckedModelFieldReadError::Object(_) | CheckedModelFieldReadError::Record(_) => None,
+    };
+
+    let object_fields =
+        package.model_object_fields_with_budget(declaration, &mut context.traversal(), locus);
+    match object_fields {
+        Ok(fields) => {
+            for field in fields.fields() {
+                context
+                    .work(
+                        index,
+                        "scan Kani typed object fields",
+                        1 + u128::try_from(field.name().len()).unwrap_or(u128::MAX),
+                    )
+                    .map_err(KaniObligationError::Stopped)?;
+                let owner = compare_checked_node_ids(
+                    field.declaring_node_id(),
+                    declaration,
+                    &mut context.traversal(),
+                    locus,
+                )
+                .map_err(&comparison)?;
+                if owner.is_eq() && field.name() == name {
+                    return read_member(field.member_type(), context);
+                }
+            }
+            Ok(None)
+        }
+        Err(CheckedModelFieldReadError::Object(
+            filament_contract_model::CheckedModelFieldsError::NotModelObjectType,
+        )) => {
+            let fields = match package.model_record_fields_with_budget(
+                declaration,
+                &mut context.traversal(),
+                locus,
+            ) {
+                Ok(fields) => fields,
+                Err(error) => {
+                    return match error {
+                        CheckedModelFieldReadError::Budget(stop)
+                        | CheckedModelFieldReadError::Compare(
+                            CheckedNodeComparisonError::Budget(stop),
+                        ) => Err(KaniObligationError::Stopped(stop)),
+                        CheckedModelFieldReadError::Allocation { requested }
+                        | CheckedModelFieldReadError::Compare(
+                            CheckedNodeComparisonError::Allocation { requested, .. },
+                        ) => Err(KaniObligationError::CheckedSelectionAllocation { requested }),
+                        _ => Ok(None),
+                    }
+                }
+            };
+            for field in fields.fields() {
+                context
+                    .work(
+                        index,
+                        "scan Kani typed record fields",
+                        1 + u128::try_from(field.name().len()).unwrap_or(u128::MAX),
+                    )
+                    .map_err(KaniObligationError::Stopped)?;
+                if field.name() == name && !field.optional() {
+                    return read_member(field.member_type(), context);
+                }
+            }
+            Ok(None)
+        }
+        Err(error) => match read_error(error) {
+            Some(error) => Err(error),
+            None => Ok(None),
+        },
+    }
+}
+
+fn item_clause_claim<'p>(
+    item: &ObligationItem<'p>,
+) -> Option<(
+    &'p CheckedPackageV2,
+    &'p CheckedNodeId,
+    &'p V2ClauseObligationClaim,
+)> {
+    match item {
+        ObligationItem::BoundCheckedRule {
+            rule,
+            inputs:
+                CheckedRuleInputs::Condition(inputs)
+                | CheckedRuleInputs::Record(inputs)
+                | CheckedRuleInputs::CollectionOperation(inputs),
+        } => Some((rule.package, &rule.occurrence.node_id, inputs.claim)),
+        ObligationItem::V2Clause {
+            package,
+            clause,
+            claim,
+            ..
+        } => Some((package, clause, claim)),
+        _ => None,
+    }
+}
+
+#[implements("FR-049-AC-12")]
+fn same_anchor_sibling_reads(
+    rule: SelectedCheckedRule<'_>,
+    request: &KaniObligationRequest<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Vec<V2ClauseRead>, KaniObligationError> {
+    let siblings = same_anchor_preconditions_with_context(
+        rule.package,
+        &rule.occurrence.node_id,
+        context,
+        index,
+    )?;
+    let mut reads = Vec::new();
+    for sibling in &siblings {
+        context
+            .charge(index, "select Kani typed sibling precondition")
+            .map_err(KaniObligationError::Stopped)?;
+        for item in request.items {
+            context
+                .charge(index, "search Kani sibling claim for typed view")
+                .map_err(KaniObligationError::Stopped)?;
+            let Some((package, clause, claim)) = item_clause_claim(item) else {
+                continue;
+            };
+            if !std::ptr::eq(package, rule.package)
+                || clause != sibling
+                || claim.record.occurrence.node_id != *sibling
+            {
+                continue;
+            }
+            for read in &claim.record.state_reads {
+                context
+                    .work(
+                        index,
+                        "read Kani sibling state selections for typed view",
+                        1 + read.field_name.len() as u128
+                            + read.declaring_node_id.path.len() as u128,
+                    )
+                    .map_err(KaniObligationError::Stopped)?;
+                context
+                    .index_entry(
+                        index,
+                        "retain Kani sibling state selection for typed view",
+                        CheckedTraversalFootprint {
+                            logical_units: 1,
+                            owned_bytes: std::mem::size_of::<V2ClauseRead>() as u128
+                                + read.field_name.len() as u128
+                                + read.declaring_node_id.path.len() as u128,
+                        },
+                    )
+                    .map_err(KaniObligationError::Stopped)?;
+                if !reads.iter().any(|prior: &V2ClauseRead| {
+                    prior.declaring_node_id == read.declaring_node_id
+                        && prior.field_name == read.field_name
+                        && prior.element == read.element
+                }) {
+                    reads.push(read.clone());
+                }
+            }
+        }
+    }
+    Ok(reads)
+}
+
+fn rule_references_result(
+    rule: SelectedCheckedRule<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<bool, KaniObligationError> {
+    let form = "find selected Kani result input";
+    let locus = GenerationContext::locus(index, form);
+    let mut pending = vec![rule.occurrence.node_id.clone()];
+    let mut seen = BTreeSet::new();
+    context
+        .index_entry(
+            index,
+            form,
+            CheckedTraversalFootprint {
+                logical_units: 1,
+                owned_bytes: std::mem::size_of::<CheckedNodeId>() as u128,
+            },
+        )
+        .map_err(KaniObligationError::Stopped)?;
+    while let Some(node) = pending.pop() {
+        context
+            .charge(index, form)
+            .map_err(KaniObligationError::Stopped)?;
+        if !seen.insert(node.clone()) {
+            continue;
+        }
+        context
+            .work(index, form, node.path.len() as u128 + 1)
+            .map_err(KaniObligationError::Stopped)?;
+        if rule
+            .package
+            .parameter_declaration(&node)
+            .is_ok_and(|parameter| parameter.name.as_ref() == "result")
+        {
+            return Ok(true);
+        }
+        let Some(term) = rule.package.term(&node) else {
+            continue;
+        };
+        term.visit_reference_targets_with_budget(
+            &mut context.traversal(),
+            locus,
+            |target, meter| {
+                meter.charge(CheckedTraversalCharge::Storage {
+                    footprint: CheckedTraversalFootprint {
+                        logical_units: 1,
+                        owned_bytes: std::mem::size_of::<CheckedNodeId>() as u128,
+                    },
+                    locus,
+                })?;
+                pending.push(target.clone());
+                Ok(())
+            },
+        )
+        .map_err(|error| match error {
+            CheckedReferenceTraversalError::Budget(stop) => KaniObligationError::Stopped(stop),
+            CheckedReferenceTraversalError::Allocation { requested } => {
+                KaniObligationError::CheckedSelectionAllocation { requested }
+            }
+        })?;
+    }
+    Ok(false)
+}
+
+fn push_required_enum_field(
+    rule: SelectedCheckedRule<'_>,
+    read: &V2ClauseRead,
+    required: &mut Vec<(TypedValueSlot, CheckedMemberType)>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<(), KaniObligationError> {
+    if read.element.is_some() {
+        return Ok(());
+    }
+    let Some(member) = selected_model_field_member(
+        rule.package,
+        &read.declaring_node_id,
+        &read.field_name,
+        context,
+        index,
+    )?
+    else {
+        return Ok(());
+    };
+    if matches!(member, CheckedMemberType::Variant(_)) {
+        let slot = TypedValueSlot::Field {
+            declaration: read.declaring_node_id.clone(),
+            name: read.field_name.clone(),
+        };
+        if !required.iter().any(|(prior, _)| prior == &slot) {
+            required.push((slot, member));
+        }
+    }
+    Ok(())
+}
+
+#[implements("FR-025-AC-20", "FR-049-AC-12")]
+fn required_clause_enum_slots(
+    rule: SelectedCheckedRule<'_>,
+    inputs: CheckedRuleInputs<'_>,
+    request: &KaniObligationRequest<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Vec<(TypedValueSlot, CheckedMemberType)>, KaniObligationError> {
+    let claim = match inputs {
+        CheckedRuleInputs::Condition(checked)
+        | CheckedRuleInputs::Record(checked)
+        | CheckedRuleInputs::CollectionOperation(checked) => checked.claim,
+        CheckedRuleInputs::Invariant(checked) => checked.claim,
+        _ => return Ok(Vec::new()),
+    };
+    if claim.record.occurrence != *rule.occurrence {
+        return Ok(Vec::new());
+    }
+    let mut required = Vec::new();
+    if let CheckedRuleInputs::Invariant(invariant) = inputs {
+        for read in &claim.record.state_reads {
+            context
+                .work(
+                    index,
+                    "read selected Kani invariant fields for typed views",
+                    1 + read.field_name.len() as u128 + read.declaring_node_id.path.len() as u128,
+                )
+                .map_err(KaniObligationError::Stopped)?;
+            if read.element.is_some() {
+                continue;
+            }
+            let Some(member) = selected_model_field_member(
+                rule.package,
+                &read.declaring_node_id,
+                &read.field_name,
+                context,
+                index,
+            )?
+            else {
+                continue;
+            };
+            if !matches!(member, CheckedMemberType::Variant(_)) {
+                continue;
+            }
+            for operation in invariant.operations {
+                let Some(anchor_key) = operation.link.operation_anchor() else {
+                    continue;
+                };
+                let mut anchor_node = None;
+                for node in &rule.package.resolved_graph().nodes {
+                    context
+                        .work(
+                            index,
+                            "resolve linked Kani invariant operation anchor",
+                            1 + node.node_id.path.len() as u128,
+                        )
+                        .map_err(KaniObligationError::Stopped)?;
+                    let key = rule
+                        .package
+                        .structural_key(&node.node_id)
+                        .and_then(|key| fsl_package::wire_id::structural_key(key).ok());
+                    if key.as_ref() == Some(&anchor_key) {
+                        context
+                            .index_entry(
+                                index,
+                                "retain linked Kani invariant operation anchor",
+                                CheckedTraversalFootprint {
+                                    logical_units: 1,
+                                    owned_bytes: std::mem::size_of::<CheckedNodeId>() as u128
+                                        + node.node_id.path.len() as u128,
+                                },
+                            )
+                            .map_err(KaniObligationError::Stopped)?;
+                        anchor_node = Some(node.node_id.clone());
+                        break;
+                    }
+                }
+                let Some(anchor_node) = anchor_node else {
+                    continue;
+                };
+                for side in [InvariantSide::Pre, InvariantSide::Post] {
+                    let slot = TypedValueSlot::InvariantField {
+                        operation: anchor_node.clone(),
+                        declaration: read.declaring_node_id.clone(),
+                        side,
+                        name: read.field_name.clone(),
+                    };
+                    if !required.iter().any(|(prior, _)| prior == &slot) {
+                        context
+                            .index_entry(
+                                index,
+                                "retain operation-bound Kani invariant enum view",
+                                CheckedTraversalFootprint {
+                                    logical_units: 1,
+                                    owned_bytes: std::mem::size_of::<TypedValueSlot>() as u128
+                                        + read.field_name.len() as u128
+                                        + read.declaring_node_id.path.len() as u128
+                                        + operation.operation.path.len() as u128,
+                                },
+                            )
+                            .map_err(KaniObligationError::Stopped)?;
+                        required.push((slot, member.clone()));
+                    }
+                }
+            }
+        }
+    } else {
+        for read in &claim.record.state_reads {
+            context
+                .work(
+                    index,
+                    "read selected Kani state fields for typed views",
+                    1 + read.field_name.len() as u128 + read.declaring_node_id.path.len() as u128,
+                )
+                .map_err(KaniObligationError::Stopped)?;
+            push_required_enum_field(rule, read, &mut required, context, index)?;
+        }
+        for read in same_anchor_sibling_reads(rule, request, context, index)? {
+            push_required_enum_field(rule, &read, &mut required, context, index)?;
+        }
+    }
+
+    if let Some((receiver, operation_name, frame)) =
+        selected_clause_operation(rule, context, index)?
+    {
+        let census = context
+            .model_operations(index, rule.package, &receiver)
+            .map_err(KaniObligationError::Stopped)?;
+        if let Ok(census) = census {
+            if let Some(operation) = census
+                .operations()
+                .iter()
+                .find(|operation| operation.name() == operation_name)
+            {
+                let nullary_union_case_parameters = nullary_union_case_parameters(
+                    rule.package,
+                    &rule.occurrence.node_id,
+                    operation.parameters(),
+                    context,
+                    index,
+                )?;
+                for parameter in &claim.record.parameters {
+                    context
+                        .work(
+                            index,
+                            "match selected Kani parameters for typed views",
+                            1 + parameter.name.len() as u128,
+                        )
+                        .map_err(KaniObligationError::Stopped)?;
+                    if let Some((position, selected)) = operation
+                        .parameters()
+                        .iter()
+                        .enumerate()
+                        .find(|(_, candidate)| candidate.name() == parameter.name)
+                    {
+                        let slot_exists = rule.typed_values.iter().any(|view| {
+                            matches!(
+                                &view.selection.slot,
+                                TypedValueSlot::Parameter { operation, position: slot_position, name }
+                                    if operation == &frame
+                                        && *slot_position as usize == position
+                                        && name == selected.name()
+                            )
+                        });
+                        let needs_view =
+                            matches!(selected.member_type(), Some(CheckedMemberType::Variant(_)))
+                                && !slot_exists
+                                && !nullary_union_case_parameters.contains(selected.name());
+                        if needs_view {
+                            required.push((
+                                TypedValueSlot::Parameter {
+                                    operation: frame.clone(),
+                                    position: match u32::try_from(position) {
+                                        Ok(position) => position,
+                                        Err(_) => continue,
+                                    },
+                                    name: selected.name().to_owned(),
+                                },
+                                selected.member_type().unwrap().clone(),
+                            ));
+                        }
+                    }
+                }
+                if operation
+                    .result()
+                    .flatten()
+                    .is_some_and(|member| matches!(member, CheckedMemberType::Variant(_)))
+                    && rule_references_result(rule, context, index)?
+                {
+                    required.push((
+                        TypedValueSlot::Result {
+                            operation: frame.clone(),
+                        },
+                        operation.result().flatten().unwrap().clone(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(required)
+}
+
+/// Whether the exact selected operation parameter is the scrutinee of a checked nullary-union
+/// case. This bounded scan uses the caller's ledger; a failed or truncated scan requires the
+/// ordinary typed view instead of silently granting the exemption.
+#[implements("FR-015-AC-189")]
+fn nullary_union_case_parameters(
+    package: &CheckedPackageV2,
+    clause: &CheckedNodeId,
+    operation_parameters: &[CheckedOperationParameter<'_>],
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<BTreeSet<String>, KaniObligationError> {
+    use crate::core::ir::checked_term::{application, reference};
+
+    let Some([CheckedTerm::Aggregate { members, .. }, _, condition]) =
+        package.term(clause).and_then(|term| {
+            application(
+                term,
+                ApplicationOperator::StateClause,
+                "filament.op.state.clause",
+            )
+        })
+    else {
+        return Ok(BTreeSet::new());
+    };
+    let mut candidates = BTreeMap::<CheckedNodeId, String>::new();
+    for selected in operation_parameters {
+        let Some(CheckedMemberType::Variant(declaration)) = selected.member_type() else {
+            continue;
+        };
+        if !is_nullary_union(package, &declaration, context, index)? {
+            continue;
+        }
+        context
+            .work(
+                index,
+                "select Kani parameter declaration for case scan",
+                members.len() as u128 + selected.name().len() as u128,
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        if let Some(parameter_id) = members.iter().filter_map(reference).find(|id| {
+            package
+                .parameter_declaration(id)
+                .is_ok_and(|parameter| parameter.name.as_ref() == selected.name())
+        }) {
+            context
+                .index_entry(
+                    index,
+                    "retain selected Kani parameter case identity",
+                    CheckedTraversalFootprint {
+                        logical_units: 1,
+                        owned_bytes: std::mem::size_of::<(CheckedNodeId, String)>() as u128
+                            + parameter_id.path.len() as u128
+                            + selected.name().len() as u128,
+                    },
+                )
+                .map_err(KaniObligationError::Stopped)?;
+            candidates.insert(parameter_id.clone(), selected.name().to_owned());
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut pending = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut found = BTreeSet::new();
+    context
+        .index_entry(
+            index,
+            "retain selected Kani parameter case scan root",
+            CheckedTraversalFootprint {
+                logical_units: 1,
+                owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+            },
+        )
+        .map_err(KaniObligationError::Stopped)?;
+    pending.push(condition);
+    let mut visits = 0usize;
+    while let Some(term) = pending.pop() {
+        visits = visits.saturating_add(1);
+        if visits > crate::core::ir::clause::MAX_CONDITION_TERMS {
+            return Ok(BTreeSet::new());
+        }
+        context
+            .charge(index, "scan selected Kani parameter case")
+            .map_err(KaniObligationError::Stopped)?;
+        match term {
+            CheckedTerm::Application {
+                operation,
+                arguments,
+                ..
+            } => {
+                let selected_case = operation.identity() == Some("filament.op.control.case")
+                    && arguments.first().is_some_and(
+                        |scrutinee| matches!(scrutinee, CheckedTerm::Reference { target } if candidates.contains_key(target)),
+                    );
+                if selected_case {
+                    if let Some(CheckedTerm::Reference { target }) = arguments.first() {
+                        if let Some(name) = candidates.get(target) {
+                            context
+                                .index_entry(
+                                    index,
+                                    "retain selected Kani parameter case result",
+                                    CheckedTraversalFootprint {
+                                        logical_units: 1,
+                                        owned_bytes: std::mem::size_of::<String>() as u128
+                                            + name.len() as u128,
+                                    },
+                                )
+                                .map_err(KaniObligationError::Stopped)?;
+                            found.insert(name.clone());
+                        }
+                    }
+                }
+                for argument in arguments.iter().rev() {
+                    context
+                        .index_entry(
+                            index,
+                            "retain selected Kani parameter case operand",
+                            CheckedTraversalFootprint {
+                                logical_units: 1,
+                                owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+                            },
+                        )
+                        .map_err(KaniObligationError::Stopped)?;
+                    pending.push(argument);
+                }
+            }
+            CheckedTerm::Aggregate { members, .. } => {
+                for member in members.iter().rev() {
+                    context
+                        .index_entry(
+                            index,
+                            "retain selected Kani parameter case member",
+                            CheckedTraversalFootprint {
+                                logical_units: 1,
+                                owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+                            },
+                        )
+                        .map_err(KaniObligationError::Stopped)?;
+                    pending.push(member);
+                }
+            }
+            CheckedTerm::Binding { value, .. } => {
+                context
+                    .index_entry(
+                        index,
+                        "retain selected Kani parameter case binding",
+                        CheckedTraversalFootprint {
+                            logical_units: 1,
+                            owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+                        },
+                    )
+                    .map_err(KaniObligationError::Stopped)?;
+                pending.push(value);
+            }
+            CheckedTerm::Reference { target } => {
+                context
+                    .index_entry(
+                        index,
+                        "retain selected Kani parameter case identity",
+                        CheckedTraversalFootprint {
+                            logical_units: 1,
+                            owned_bytes: std::mem::size_of::<CheckedNodeId>() as u128
+                                + target.path.len() as u128,
+                        },
+                    )
+                    .map_err(KaniObligationError::Stopped)?;
+                if seen.insert(target) {
+                    if let Some(target_term) = package.term(target) {
+                        context
+                            .index_entry(
+                                index,
+                                "retain selected Kani parameter case target",
+                                CheckedTraversalFootprint {
+                                    logical_units: 1,
+                                    owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+                                },
+                            )
+                            .map_err(KaniObligationError::Stopped)?;
+                        pending.push(target_term);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+fn is_nullary_union(
+    package: &CheckedPackageV2,
+    declaration: &CheckedNodeId,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<bool, KaniObligationError> {
+    use filament_contract_model::{CheckedNodeKind, CompositeTypeForm};
+
+    if package.node_kind(declaration)
+        == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Union))
+    {
+        let Some(CheckedTerm::Aggregate { members, .. }) = package.term(declaration) else {
+            return Ok(false);
+        };
+        context
+            .work(
+                index,
+                "inspect selected Kani nullary union declaration",
+                1 + members.len() as u128,
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        return Ok(members.iter().all(|member| {
+            let CheckedTerm::Binding { value, .. } = member else {
+                return false;
+            };
+            matches!(value.as_ref(), CheckedTerm::Aggregate { members, .. } if members.is_empty())
+        }));
+    }
+    let Some(body) = package.model_variant_body(declaration) else {
+        return Ok(false);
+    };
+    let cases = body.cases().len();
+    context
+        .work(
+            index,
+            "inspect selected Kani nullary union declaration",
+            1 + cases as u128,
+        )
+        .map_err(KaniObligationError::Stopped)?;
+    Ok(body.family() == "union" && body.cases().all(|case| case.arity() == 0))
+}
+
+fn selected_clause_operation(
+    rule: SelectedCheckedRule<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Option<(CheckedNodeId, String, CheckedNodeId)>, KaniObligationError> {
+    use crate::core::ir::checked_term::{application, bound_members, literal, reference};
+    use filament_contract_model::LiteralKind;
+
+    context
+        .charge(index, "select Kani typed clause operation")
+        .map_err(KaniObligationError::Stopped)?;
+    let Some(CheckedTerm::Application { .. }) = rule.package.term(&rule.occurrence.node_id) else {
+        return Ok(None);
+    };
+    let Some([_, anchor, _]) = rule
+        .package
+        .term(&rule.occurrence.node_id)
+        .and_then(|term| {
+            application(
+                term,
+                ApplicationOperator::StateClause,
+                "filament.op.state.clause",
+            )
+        })
+    else {
+        return Ok(None);
+    };
+    let Some(CheckedTerm::OperationAnchorBody(body)) =
+        reference(anchor).and_then(|node| rule.package.term(node))
+    else {
+        return Ok(None);
+    };
+    let Some([receiver, operation_name, frame]) =
+        bound_members(&body.members, ["context", "operation", "frame"])
+    else {
+        return Ok(None);
+    };
+    let (Some(receiver), Some(operation_name), Some(frame)) = (
+        reference(receiver),
+        literal(operation_name, LiteralKind::Text),
+        reference(frame),
+    ) else {
+        return Ok(None);
+    };
+    context
+        .work(
+            index,
+            "retain selected Kani clause operation identity",
+            receiver.path.len() as u128
+                + operation_name.len() as u128
+                + frame.path.len() as u128
+                + 1,
+        )
+        .map_err(KaniObligationError::Stopped)?;
+    Ok(Some((
+        receiver.clone(),
+        operation_name.to_owned(),
+        frame.clone(),
+    )))
+}
+
+fn selected_rule_member(
+    rule: SelectedCheckedRule<'_>,
+    inputs: CheckedRuleInputs<'_>,
+    request: &KaniObligationRequest<'_>,
+    slot: &TypedValueSlot,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Option<CheckedMemberType>, KaniObligationError> {
+    use crate::core::ir::checked_term::{application, bound_members, literal, reference};
+    use filament_contract_model::LiteralKind;
+
+    let claim = match inputs {
+        CheckedRuleInputs::Condition(checked)
+        | CheckedRuleInputs::Record(checked)
+        | CheckedRuleInputs::CollectionOperation(checked) => checked.claim,
+        CheckedRuleInputs::Invariant(checked) => checked.claim,
+        _ => return Ok(None),
+    };
+    if claim.record.occurrence != *rule.occurrence {
+        return Ok(None);
+    }
+    let package = rule.package;
+    if let CheckedRuleInputs::Invariant(invariant) = inputs {
+        let Some([_, anchor, _]) = package.term(&rule.occurrence.node_id).and_then(|term| {
+            application(
+                term,
+                ApplicationOperator::StateClause,
+                "filament.op.state.clause",
+            )
+        }) else {
+            return Ok(None);
+        };
+        let Some(authority) = reference(anchor) else {
+            return Ok(None);
+        };
+        let operation_anchor = match slot {
+            TypedValueSlot::Parameter { operation, .. }
+            | TypedValueSlot::InvariantField { operation, .. } => operation,
+            _ => return Ok(None),
+        };
+        let Some(entry) = invariant.operations.iter().find(|entry| {
+            entry
+                .link
+                .operation_anchor_matches(package, operation_anchor)
+        }) else {
+            return Ok(None);
+        };
+        if !entry
+            .link
+            .operation_package_matches(package, entry.operation)
+            || !entry.link.operation_context_matches(package, authority)
+            || !entry.link.operation_frame_matches(package, entry.operation)
+        {
+            return Ok(None);
+        }
+        return match slot {
+            TypedValueSlot::Parameter { position, name, .. } => {
+                let Some(operation_name) = super::rule_function::operation_name(entry.link) else {
+                    return Ok(None);
+                };
+                let census = context
+                    .model_operations(index, package, authority)
+                    .map_err(KaniObligationError::Stopped)?;
+                Ok(census.ok().and_then(|census| {
+                    let operation = census
+                        .operations()
+                        .iter()
+                        .find(|op| op.name() == operation_name)?;
+                    operation
+                        .parameters()
+                        .get(*position as usize)
+                        .filter(|parameter| parameter.name() == name)?
+                        .member_type()
+                        .cloned()
+                }))
+            }
+            TypedValueSlot::InvariantField {
+                declaration, name, ..
+            } if claim.record.state_reads.iter().any(|read| {
+                &read.declaring_node_id == declaration
+                    && &read.field_name == name
+                    && read.element.is_none()
+            }) =>
+            {
+                selected_model_field_member(package, authority, name, context, index)
+            }
+            _ => Ok(None),
+        };
+    }
+    if let TypedValueSlot::Field { declaration, name } = slot {
+        let selected_here = claim.record.state_reads.iter().any(|read| {
+            &read.declaring_node_id == declaration
+                && &read.field_name == name
+                && read.element.is_none()
+        });
+        let mut selected_in_sibling = false;
+        if !selected_here {
+            for read in same_anchor_sibling_reads(rule, request, context, index)? {
+                selected_in_sibling |= &read.declaring_node_id == declaration
+                    && &read.field_name == name
+                    && read.element.is_none();
+            }
+        }
+        if !selected_here && !selected_in_sibling {
+            return Ok(None);
+        }
+        return selected_model_field_member(package, declaration, name, context, index);
+    }
+    let expected_frame = match slot {
+        TypedValueSlot::Parameter { operation, .. } | TypedValueSlot::Result { operation } => {
+            operation
+        }
+        TypedValueSlot::Field { .. } | TypedValueSlot::InvariantField { .. } => return Ok(None),
+    };
+    let Some(state_clause) = package.term(&rule.occurrence.node_id) else {
+        return Ok(None);
+    };
+    let Some([_, anchor, _]) = application(
+        state_clause,
+        ApplicationOperator::StateClause,
+        "filament.op.state.clause",
+    ) else {
+        return Ok(None);
+    };
+    let Some(CheckedTerm::OperationAnchorBody(anchor)) =
+        reference(anchor).and_then(|node| package.term(node))
+    else {
+        return Ok(None);
+    };
+    let Some([receiver, operation_name, frame]) =
+        bound_members(&anchor.members, ["context", "operation", "frame"])
+    else {
+        return Ok(None);
+    };
+    let (Some(receiver), Some(operation_name)) = (
+        reference(receiver),
+        literal(operation_name, LiteralKind::Text),
+    ) else {
+        return Ok(None);
+    };
+    if reference(frame) != Some(expected_frame) {
+        return Ok(None);
+    }
+    let census = context
+        .model_operations(index, package, receiver)
+        .map_err(KaniObligationError::Stopped)?;
+    let Ok(census) = census else {
+        return Ok(None);
+    };
+    let Some(operation) = census
+        .operations()
+        .iter()
+        .find(|operation| operation.name() == operation_name)
+    else {
+        return Ok(None);
+    };
+    Ok(match slot {
+        TypedValueSlot::Parameter { position, name, .. } => operation
+            .parameters()
+            .get(*position as usize)
+            .filter(|parameter| parameter.name() == name)
+            .and_then(|parameter| parameter.member_type().cloned()),
+        TypedValueSlot::Result { .. } => operation.result().flatten().cloned(),
+        _ => None,
+    })
 }
 
 fn checked_rule_source<'a>(
@@ -1553,7 +2666,8 @@ fn classify_checked_value_clause<'a>(
         name: rule.package.name().into(),
         lock: rule.package.lock().clone(),
     };
-    state.outcome = match value::lower(lookup, source, declaration, decider, context, index)? {
+    state.outcome = match value::lower(lookup, source, declaration, rule, decider, context, index)?
+    {
         Ok(plan) => match plan.bind(rule.occurrence, package.clone(), obligation) {
             Ok(lowered) => Outcome::LoweredValueClause(Box::new(lowered)),
             Err(refusal) => Outcome::Unsupported(refusal),
@@ -1576,6 +2690,7 @@ fn lower_checked_rule<'a>(
     lookup: &mut CheckedLookup<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
+    typed_values: &[AdmittedTypedValue],
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
@@ -1600,13 +2715,28 @@ fn lower_checked_rule<'a>(
                 return Ok(refuse_checked_rule(rule));
             }
             classify_v2_clause(
-                lookup, clause, inputs, route, decider, generator, context, index,
+                lookup,
+                clause,
+                inputs,
+                route,
+                decider,
+                generator,
+                typed_values,
+                context,
+                index,
             )
         };
     match inputs {
-        CheckedRuleInputs::Invariant(inputs) => {
-            lower_invariant_checked_rule(rule, inputs, lookup, route, decider, context, index)
-        }
+        CheckedRuleInputs::Invariant(inputs) => lower_invariant_checked_rule(
+            rule,
+            inputs,
+            lookup,
+            route,
+            decider,
+            typed_values,
+            context,
+            index,
+        ),
         CheckedRuleInputs::ValueClause { .. } => Ok(refuse_checked_rule(rule)),
         CheckedRuleInputs::Condition(inputs) => {
             lower_clause(lookup, inputs, ClauseGenerator::Condition)
@@ -1635,8 +2765,7 @@ fn lower_checked_rule<'a>(
                 .package
                 .structural_key(clause)
                 .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
-            if node.as_ref() != Some(obligation.node())
-                || node.as_ref() != Some(link.bound.item.node())
+            if node.as_ref() != Some(link.bound.item.node())
                 || origin.role().as_str() != rule.occurrence.role.as_wire()
                 || origin.ordinal() != rule.occurrence.ordinal
             {
@@ -1659,6 +2788,7 @@ fn lower_checked_rule<'a>(
                 },
                 StateFrameRole::Frame,
                 obligation,
+                Some(rule),
                 lookup,
                 context,
                 index,
@@ -1674,6 +2804,7 @@ fn lower_invariant_checked_rule<'a>(
     lookup: &mut CheckedLookup<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
+    typed_values: &[AdmittedTypedValue],
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
@@ -1683,6 +2814,34 @@ fn lower_invariant_checked_rule<'a>(
         .map(|selected| (selected.node.clone(), selected.occurrence.clone()));
     if inputs.claim.record.occurrence != *rule.occurrence {
         return Ok(refuse_checked_rule(rule));
+    }
+    for value in typed_values {
+        let TypedValueSlot::InvariantField {
+            operation,
+            declaration,
+            side,
+            name,
+        } = value.slot()
+        else {
+            continue;
+        };
+        let opposite = match side {
+            InvariantSide::Pre => InvariantSide::Post,
+            InvariantSide::Post => InvariantSide::Pre,
+        };
+        let Some(other) = typed_values.iter().find(|other| matches!(
+            other.slot(),
+            TypedValueSlot::InvariantField { operation: frame, declaration: owner, side: other_side, name: field }
+                if frame == operation && owner == declaration && *other_side == opposite && field == name
+        )) else {
+            return Ok(refuse_typed_value(rule, TypedValueViewRefusal::MissingView));
+        };
+        if value.kind() != other.kind() {
+            return Ok(refuse_typed_value(
+                rule,
+                TypedValueViewRefusal::KindMismatch,
+            ));
+        }
     }
     let Some(state_clause) = rule.package.term(clause) else {
         return Ok(refuse_checked_rule(rule));
@@ -1856,6 +3015,7 @@ fn lower_invariant_checked_rule<'a>(
         route,
         decider,
         ClauseGenerator::Condition,
+        typed_values,
         context,
         index,
     )?;
@@ -1891,7 +3051,15 @@ fn lower_invariant_checked_rule<'a>(
             context,
             index,
         )?;
-        match base.preserve_operation(view, operation, entry, selected, context, index)? {
+        match base.preserve_operation(
+            view,
+            operation,
+            entry,
+            selected,
+            typed_values,
+            context,
+            index,
+        )? {
             Ok(mut proof) => {
                 let selected_suffix = selected_identity
                     .as_ref()
@@ -2229,6 +3397,7 @@ fn classify_v2_clause<'a>(
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
     generator: ClauseGenerator,
+    typed_values: &[AdmittedTypedValue],
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
@@ -2293,6 +3462,7 @@ fn classify_v2_clause<'a>(
                         lookup.collection(context, index)?,
                         clause,
                         claim,
+                        typed_values,
                     ) {
                         Ok(lowered) => Outcome::LoweredCollectionOperation(Box::new(lowered)),
                         Err(refusal) => collection_domain_refusal(clause, refusal, None),
@@ -2308,11 +3478,25 @@ fn classify_v2_clause<'a>(
                 ClauseGenerator::Existing
                 | ClauseGenerator::Condition
                 | ClauseGenerator::Record => {
-                    let lowered =
-                        lower_v2_clause(view, clause, kind, claim, route, decider, context, index);
+                    let lowered = lower_v2_clause(
+                        view,
+                        clause,
+                        kind,
+                        claim,
+                        typed_values,
+                        route,
+                        decider,
+                        context,
+                        index,
+                    );
                     let lowered = match lowered {
                         Err(ClauseLoweringError::Stopped(stop)) => {
                             return Err(KaniObligationError::Stopped(stop));
+                        }
+                        Err(ClauseLoweringError::Allocation(requested)) => {
+                            return Err(KaniObligationError::CheckedSelectionAllocation {
+                                requested,
+                            });
                         }
                         result => result,
                     };
@@ -2331,6 +3515,7 @@ fn classify_v2_clause<'a>(
                                 lookup.collection(context, index)?,
                                 clause,
                                 claim,
+                                &[],
                             ) {
                                 Ok(lowered) => {
                                     Outcome::LoweredCollectionOperation(Box::new(lowered))
@@ -2343,6 +3528,11 @@ fn classify_v2_clause<'a>(
                         Err(ClauseLoweringError::Refused(reason)) => Outcome::Unsupported(reason),
                         Err(ClauseLoweringError::Stopped(stop)) => {
                             return Err(KaniObligationError::Stopped(stop));
+                        }
+                        Err(ClauseLoweringError::Allocation(requested)) => {
+                            return Err(KaniObligationError::CheckedSelectionAllocation {
+                                requested,
+                            });
                         }
                     }
                 }
@@ -2592,6 +3782,7 @@ fn classify_state_frame<'a>(
     request: &StateFrameRequest<'a>,
     role: StateFrameRole,
     obligation: &ObligationIdentity,
+    selected: Option<SelectedCheckedRule<'_>>,
     lookup: &CheckedLookup<'a>,
     context: &mut GenerationContext<'_>,
     index: usize,
@@ -2603,11 +3794,12 @@ fn classify_state_frame<'a>(
         request.package,
         request.clause,
     )?;
-    let outcome =
-        match generate_state_frame_role_with_context(request, role, obligation, context, index)? {
-            Ok(harness) => Outcome::StateFrame(Box::new(harness)),
-            Err(refusal) => Outcome::StateFrameRefused(refusal),
-        };
+    let outcome = match generate_state_frame_role_with_context(
+        request, role, obligation, selected, context, index,
+    )? {
+        Ok(harness) => Outcome::StateFrame(Box::new(harness)),
+        Err(refusal) => Outcome::StateFrameRefused(refusal),
+    };
     Ok(ItemState {
         kind: Some(role.obligation_kind()),
         subject: ObligationSubject::CheckedNode {
@@ -3158,6 +4350,179 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    #[trace("FR-015-AC-189")]
+    fn same_anchor_sibling_census_charges_a_no_match_scan() {
+        use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
+        use filament_exact::{Cancel, CancelCause};
+
+        let twin = linked_twin::Twin::with_balance_condition("self.balance >= 0");
+        let (package, postcondition) = twin.emitted_package("BalanceNeverDrops");
+        let cancel = Cancel::new();
+        let mut sufficient = NativeJoinBudget::new(1_000_000, 1024);
+        let result = same_anchor_preconditions_with_context(
+            &package,
+            &postcondition,
+            &mut GenerationContext::new(&mut sufficient, &cancel),
+            0,
+        );
+        assert!(matches!(result, Ok(siblings) if siblings.is_empty()));
+
+        let mut budget = NativeJoinBudget::new(0, 1024);
+        let result = same_anchor_preconditions_with_context(
+            &package,
+            &postcondition,
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(
+                    CheckedTraversalBudgetError::Exhausted { locus, .. }
+                )) if locus == GenerationContext::locus(
+                    0,
+                    "scan admitted package for same-anchor Kani preconditions"
+                )
+            ),
+            "a no-match census must charge the package scan: {result:?}"
+        );
+
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let mut budget = NativeJoinBudget::new(1024, 1024);
+        let result = same_anchor_preconditions_with_context(
+            &package,
+            &postcondition,
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(
+                    CheckedTraversalBudgetError::Cancelled {
+                        cause: CancelCause::Requested,
+                        locus,
+                        ..
+                    }
+                )) if locus == GenerationContext::locus(
+                    0,
+                    "scan admitted package for same-anchor Kani preconditions"
+                )
+            ),
+            "cancellation must stop the no-match census before scanning: {result:?}"
+        );
+    }
+
+    #[test]
+    #[trace("FR-015-AC-189")]
+    fn nullary_union_case_scan_stops_before_its_first_unfunded_term() {
+        use filament_contract_model::{CheckedTerm, NativeJoinBudget};
+        use filament_exact::Cancel;
+
+        let twin = linked_twin::Twin::with_bounded_amount_implication_condition(
+            "result = (let selected = (case amount { A: false; B: if self.balance >= 0 then true else false; C: false; }) in selected)",
+        )
+        .with_union_amount("ix://filament/native/Clock");
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let Some(CheckedTerm::Application { arguments, .. }) = package.term(&clause) else {
+            panic!("selected state clause application");
+        };
+        let [
+            CheckedTerm::Aggregate { members, .. },
+            CheckedTerm::Reference { target: anchor },
+            _,
+        ] = arguments.as_slice()
+        else {
+            panic!("state clause has parameters and anchor");
+        };
+        let graph = crate::core::ir::clause::ClauseGraphView::new(&package);
+        let scope = graph.scope(anchor).expect("selected operation scope");
+        let operations = package
+            .model_operations(&scope.object, 16_384)
+            .expect("selected model operation");
+        let operation = operations
+            .operations()
+            .iter()
+            .find(|operation| operation.name() == "deposit")
+            .expect("selected operation");
+        let parameter = &operation.parameters()[0];
+        let CheckedMemberType::Variant(declaration) =
+            parameter.member_type().expect("checked parameter type")
+        else {
+            panic!("case parameter has a checked variant declaration");
+        };
+        let body = package
+            .model_variant_body(&declaration)
+            .expect("checked union body");
+        let candidate_work =
+            1 + body.cases().len() + members.len() + parameter.name().len() + 1 + 1;
+        let mut budget = NativeJoinBudget::new(candidate_work as u64, 1_000_000);
+        let cancel = Cancel::new();
+        let result = nullary_union_case_parameters(
+            &package,
+            &clause,
+            operation.parameters(),
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(
+                    filament_contract_model::CheckedTraversalBudgetError::Exhausted { locus, .. }
+                )) if locus == GenerationContext::locus(0, "scan selected Kani parameter case")
+            ),
+            "the first unaffordable term stops at the selected case scan: {result:?}"
+        );
+    }
+
+    #[test]
+    #[trace("FR-015-AC-189")]
+    fn mixed_union_and_enum_parameters_exempt_only_the_case_owner() {
+        use filament_contract_model::NativeJoinBudget;
+        use filament_exact::Cancel;
+
+        let twin = linked_twin::Twin::with_bounded_amount_implication_condition("result = amount")
+            .with_union_amount("ix://filament/native/Clock")
+            .with_additional_integer_parameter()
+            .with_mixed_union_and_enum_parameters();
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let Some(CheckedTerm::Application { arguments, .. }) = package.term(&clause) else {
+            panic!("selected state clause application");
+        };
+        let [_, CheckedTerm::Reference { target: anchor }, _] = arguments.as_slice() else {
+            panic!("state clause has its operation anchor");
+        };
+        let graph = crate::core::ir::clause::ClauseGraphView::new(&package);
+        let scope = graph.scope(anchor).expect("selected operation scope");
+        let operations = package
+            .model_operations(&scope.object, 16_384)
+            .expect("selected model operation");
+        let operation = operations
+            .operations()
+            .iter()
+            .find(|operation| operation.name() == "deposit")
+            .expect("selected operation");
+        assert_eq!(operation.parameters().len(), 2);
+        assert!(operation.parameters().iter().all(|parameter| matches!(
+            parameter.member_type(),
+            Some(CheckedMemberType::Variant(_))
+        )));
+        let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
+        let cancel = Cancel::new();
+        let found = nullary_union_case_parameters(
+            &package,
+            &clause,
+            operation.parameters(),
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        )
+        .expect("one bounded scan distinguishes the selected variant owners");
+        assert_eq!(found, BTreeSet::from(["amount".to_owned()]));
+    }
 
     #[trace("FR-015-AC-77", "FR-015-AC-174", "FR-038-AC-4")]
     #[test]
@@ -3984,6 +5349,7 @@ abstraction Bindings using link {
             occurrence: &occurrence,
             name: "inspect",
             kind: CheckedRuleKind::Collection,
+            typed_values: &[],
         };
         let items = [rule.with_inputs(CheckedRuleInputs::Collection {
             quantifier: &quantifiers[0],

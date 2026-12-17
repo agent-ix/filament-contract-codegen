@@ -8,7 +8,9 @@ use crate::{
     core::requirement::RequirementOccurrence,
     kani::{
         census::ProofDependencyRequest,
-        generate::{outcome::ObligationItem, rule_function::RuleFunctionLink},
+        generate::{
+            outcome::ObligationItem, rule_function::RuleFunctionLink, typed_value::TypedValueView,
+        },
         identity::{
             KaniCollectionObligationHarness, KaniGraphObligationHarness,
             KaniV2ClauseObligationHarness, StateFrameHarness, V2ClauseObligationClaim,
@@ -49,6 +51,8 @@ pub struct SelectedCheckedRule<'a> {
     pub name: &'a str,
     /// The family supplied by the checked-rule selector.
     pub kind: CheckedRuleKind,
+    /// The FSL typed binding views for this selected rule's ABI slots.
+    pub typed_values: &'a [TypedValueView],
 }
 
 impl<'a> SelectedCheckedRule<'a> {

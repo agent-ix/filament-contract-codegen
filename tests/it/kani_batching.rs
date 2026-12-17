@@ -98,6 +98,7 @@ fn harness(name: &str, body: &str, unwind: u32) -> StateFrameHarness {
                 checked: Vec::new(),
             },
             obligation: crate::common::state_frame_identities::contract(),
+            typed_values: Vec::new(),
             state_fields: Vec::new(),
             domains: Vec::new(),
             unranged: Vec::new(),

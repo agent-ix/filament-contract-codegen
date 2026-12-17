@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::{num::NonZeroU64, time::Duration};
 
-use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
+use filament_codegen_rule_function::{EnumAbiFacts, IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, CheckedBorrowedModelObjectFields,
     CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
@@ -43,7 +43,15 @@ use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::Serialize;
 
-use super::{context::GenerationContext, outcome::KaniObligationError};
+use super::{
+    checked_rule::SelectedCheckedRule,
+    context::GenerationContext,
+    outcome::KaniObligationError,
+    typed_value::{
+        admit_typed_value, selected_views_work, validate_selected_views, AdmittedTypedValue,
+        AdmittedTypedValueKind, TypedValueIdentity, TypedValueSlot, TypedValueViewRefusal,
+    },
+};
 use crate::oracle::operator_catalog::{FrameSymbol, Operator as CatalogOperator};
 use crate::{
     core::artifact::Artifact,
@@ -63,7 +71,10 @@ use crate::{
     kani::generate::rule_function::{
         check_receiver_object, crate_path, fits_width, link_error, RuleFunctionLink,
     },
-    kani::generate::spec::{FrameAssertion, FrameField, FrameSpec, HarnessSpec},
+    kani::generate::spec::{
+        FrameArgument, FrameArgumentKind, FrameAssertion, FrameEnumField, FrameField, FrameSpec,
+        HarnessSpec,
+    },
     kani::identity::{
         StateComparison, StateFieldDomain, StateFrameHarness, StateFrameIdentity,
         StateFrameProperty, StateFrameScope, StateUnrangedField, StateUnrangedReason,
@@ -249,7 +260,7 @@ pub fn generate_state_frame_obligations(
     prepared.condition.as_ref().map_err(Clone::clone)?;
     let fields = model_state_fields(request, &prepared.shape.scope.object)?;
     first_refusal(&prepared, &fields)?;
-    let implementation = frame_implementation(request, &prepared, &fields)?;
+    let implementation = frame_implementation(request, &prepared, &fields, &[])?;
     require_renderable_invariants(context, request, &prepared)?;
     let StateFrameRoleIdentities { contract, frame } = identities;
     let frame = frame_harness(request, &prepared, &fields, &implementation, &frame)?;
@@ -353,6 +364,7 @@ pub(super) fn generate_state_frame_role_with_context(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
     obligation: &ObligationIdentity,
+    selection: Option<SelectedCheckedRule<'_>>,
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<Result<StateFrameHarness, StateFrameRefusal>, KaniObligationError> {
@@ -396,6 +408,26 @@ pub(super) fn generate_state_frame_role_with_context(
         Ok(prepared) => prepared,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    if let Some(rule) = selection {
+        let structural = |node| {
+            rule.package
+                .structural_key(node)
+                .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+        };
+        let frame = structural(&prepared.shape.scope.frame);
+        let legacy_clause = rule
+            .typed_values
+            .is_empty()
+            .then(|| structural(request.clause))
+            .flatten();
+        if frame.as_ref() != Some(obligation.node())
+            && legacy_clause.as_ref() != Some(obligation.node())
+        {
+            return Ok(Err(StateFrameRefusal::RuleFunction {
+                source: link_error(ResolveCode::WrongSelection, rule.name),
+            }));
+        }
+    }
     if let Err(refusal) = prepared.validate_role(role) {
         return Ok(Err(refusal));
     }
@@ -414,11 +446,25 @@ pub(super) fn generate_state_frame_role_with_context(
         Ok(fields) => fields,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let fields = match model_state_fields_with_context(&fields, context, index)? {
-        Ok(fields) => fields,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let plan = plan_prepared_state_frame_role(request, role, &prepared, &fields);
+    let (fields, mut typed_values) =
+        match model_state_fields_with_context(request.package, &fields, selection, context, index)?
+        {
+            Ok(fields) => fields,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+    if let Some(rule) = selection {
+        match frame_parameter_values(rule, &prepared.shape.scope, context, index)? {
+            Ok(parameters) => typed_values.extend(parameters),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+        if typed_values.len() != rule.typed_values.len() {
+            return Ok(Err(typed_frame_refusal(
+                rule,
+                TypedValueViewRefusal::SlotMismatch,
+            )));
+        }
+    }
+    let plan = plan_prepared_state_frame_role(request, role, &prepared, &fields, &typed_values);
     context
         .work(index, "plan Kani state frame", 0)
         .map_err(KaniObligationError::Stopped)?;
@@ -550,7 +596,7 @@ fn plan_state_frame_role(
 ) -> Result<StateFramePlan, StateFrameRefusal> {
     prepared.validate_role(role)?;
     let fields = model_state_fields(request, &prepared.shape.scope.object)?;
-    plan_prepared_state_frame_role(request, role, prepared, &fields)
+    plan_prepared_state_frame_role(request, role, prepared, &fields, &[])
 }
 
 fn plan_prepared_state_frame_role(
@@ -558,6 +604,7 @@ fn plan_prepared_state_frame_role(
     role: StateFrameRole,
     prepared: &Prepared<'_>,
     fields: &[ModelStateField],
+    typed_values: &[AdmittedTypedValue],
 ) -> Result<StateFramePlan, StateFrameRefusal> {
     match role {
         StateFrameRole::Contract => {
@@ -575,7 +622,7 @@ fn plan_prepared_state_frame_role(
                     left_is_pre: condition.left == Side::Pre,
                 },
                 module: format!("post_{}", short(request.package, request.clause)?),
-                implementation: frame_implementation(request, prepared, fields)?,
+                implementation: frame_implementation(request, prepared, fields, typed_values)?,
             })
         }
         StateFrameRole::Frame => {
@@ -598,7 +645,7 @@ fn plan_prepared_state_frame_role(
                     short(request.package, &prepared.shape.scope.anchor)?,
                     short(request.package, request.clause)?
                 ),
-                implementation: frame_implementation(request, prepared, fields)?,
+                implementation: frame_implementation(request, prepared, fields, typed_values)?,
             })
         }
     }
@@ -1387,13 +1434,31 @@ fn read_model_fields<'p>(
 }
 
 fn model_state_fields_with_context(
+    package: &CheckedPackageV2,
     fields: &CheckedBorrowedModelObjectFields<'_>,
+    selection: Option<SelectedCheckedRule<'_>>,
     context: &mut GenerationContext<'_>,
     index: usize,
-) -> Result<Result<Vec<ModelStateField>, StateFrameRefusal>, KaniObligationError> {
+) -> Result<
+    Result<(Vec<ModelStateField>, Vec<AdmittedTypedValue>), StateFrameRefusal>,
+    KaniObligationError,
+> {
     let form = FRAME_MODEL_FIELDS;
     let locus = GenerationContext::locus(index, form);
+    if let Some(rule) = selection {
+        context
+            .work(
+                index,
+                "authenticate selected typed frame views",
+                selected_views_work(rule.typed_values),
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        if let Err(reason) = validate_selected_views(rule.typed_values, package, rule.occurrence) {
+            return Ok(Err(typed_frame_refusal(rule, reason)));
+        }
+    }
     let mut state = Vec::new();
+    let mut typed_values = Vec::new();
     for field in fields.fields() {
         context
             .index_entry(
@@ -1411,18 +1476,117 @@ fn model_state_fields_with_context(
             .map(|member| member.read(&mut context.traversal(), locus))
             .transpose()
             .map_err(KaniObligationError::Stopped)?;
+        if let Some(rule) = selection {
+            let slot = TypedValueSlot::Field {
+                declaration: field.declaring_node_id().clone(),
+                name: field.name().to_owned(),
+            };
+            let has_view = rule
+                .typed_values
+                .iter()
+                .any(|view| view.selection.slot == slot);
+            if has_view || matches!(member, Some(CheckedMemberTypeView::Variant(_))) {
+                let member = match member {
+                    Some(CheckedMemberTypeView::Variant(declaration)) => {
+                        CheckedMemberType::Variant(declaration.clone())
+                    }
+                    Some(CheckedMemberTypeView::Boolean) => CheckedMemberType::Boolean,
+                    Some(CheckedMemberTypeView::IntRange { lower, upper }) => {
+                        CheckedMemberType::IntRange { lower, upper }
+                    }
+                    _ => {
+                        return Ok(Err(typed_frame_refusal(
+                            rule,
+                            TypedValueViewRefusal::KindNotLowered,
+                        )))
+                    }
+                };
+                match admit_typed_value(rule.typed_values, package, rule.occurrence, &slot, &member)
+                {
+                    Ok(value) => typed_values.push(value),
+                    Err(reason) => return Ok(Err(typed_frame_refusal(rule, reason))),
+                }
+            }
+        }
         match ModelStateField::new(field.name(), FieldRange::from(member)) {
             Ok(field) => state.push(field),
             Err(refusal) => return Ok(Err(refusal)),
         }
     }
-    Ok(Ok(state))
+    Ok(Ok((state, typed_values)))
+}
+
+#[implements("FR-015-AC-181", "FR-015-AC-189")]
+fn frame_parameter_values(
+    rule: SelectedCheckedRule<'_>,
+    scope: &StateFrameScope,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<Vec<AdmittedTypedValue>, StateFrameRefusal>, KaniObligationError> {
+    let census = context
+        .model_operations(index, rule.package, &scope.object)
+        .map_err(KaniObligationError::Stopped)?;
+    let wrong_operation = || StateFrameRefusal::RuleFunction {
+        source: link_error(ResolveCode::WrongSelection, &scope.operation),
+    };
+    let Ok(census) = census else {
+        return Ok(Err(wrong_operation()));
+    };
+    let Some(operation) = census
+        .operations()
+        .iter()
+        .find(|operation| operation.name() == scope.operation)
+    else {
+        return Ok(Err(wrong_operation()));
+    };
+    let mut values = Vec::new();
+    for (position, parameter) in operation.parameters().iter().enumerate() {
+        context
+            .charge(index, "admit typed frame parameter")
+            .map_err(KaniObligationError::Stopped)?;
+        let (Ok(position), Some(member)) = (u32::try_from(position), parameter.member_type())
+        else {
+            return Ok(Err(typed_frame_refusal(
+                rule,
+                TypedValueViewRefusal::KindNotLowered,
+            )));
+        };
+        let slot = TypedValueSlot::Parameter {
+            operation: scope.frame.clone(),
+            position,
+            name: parameter.name().to_owned(),
+        };
+        match admit_typed_value(
+            rule.typed_values,
+            rule.package,
+            rule.occurrence,
+            &slot,
+            member,
+        ) {
+            Ok(value) => values.push(value),
+            Err(reason) => return Ok(Err(typed_frame_refusal(rule, reason))),
+        }
+    }
+    Ok(Ok(values))
+}
+
+fn typed_frame_refusal(
+    rule: SelectedCheckedRule<'_>,
+    reason: TypedValueViewRefusal,
+) -> StateFrameRefusal {
+    StateFrameRefusal::TypedValueView {
+        name: rule.name.to_owned(),
+        occurrence: Box::new(rule.occurrence.clone()),
+        reason,
+    }
 }
 
 struct FrameImplementation {
     state_path: String,
     subject_path: String,
     fields: Vec<(String, FrameField)>,
+    arguments: Vec<FrameArgument>,
+    typed_values: Vec<TypedValueIdentity>,
 }
 
 #[implements("FR-015-AC-174")]
@@ -1430,6 +1594,7 @@ fn frame_implementation(
     request: &StateFrameRequest<'_>,
     prepared: &Prepared<'_>,
     fields: &[ModelStateField],
+    typed_values: &[AdmittedTypedValue],
 ) -> Result<FrameImplementation, StateFrameRefusal> {
     let object = &prepared.shape.scope.object;
     let mut facts = RangeFacts::default();
@@ -1440,10 +1605,42 @@ fn frame_implementation(
                 .insert(field.name.clone(), IntegerRange { lower, upper });
         }
     }
-    let resolved = request
-        .link
-        .resolve_for_clause(request.package, request.clause, &facts)
-        .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
+    let enum_domains = typed_values
+        .iter()
+        .filter_map(|value| match (value.slot(), value.kind()) {
+            (TypedValueSlot::Field { name, .. }, AdmittedTypedValueKind::Enum(domain)) => {
+                Some((name, domain.as_ref()))
+            }
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let enum_parameters = typed_values
+        .iter()
+        .filter_map(|value| match (value.slot(), value.kind()) {
+            (TypedValueSlot::Parameter { name, .. }, AdmittedTypedValueKind::Enum(domain)) => {
+                Some((name.clone(), domain.rust_variants().to_vec()))
+            }
+            _ => None,
+        })
+        .collect();
+    let enums = EnumAbiFacts {
+        fields: enum_domains
+            .iter()
+            .map(|(name, domain)| ((*name).clone(), domain.rust_variants().to_vec()))
+            .collect(),
+        parameters: enum_parameters,
+        result: None,
+    };
+    let resolved = if enums.fields.is_empty() && enums.parameters.is_empty() {
+        request
+            .link
+            .resolve_for_clause(request.package, request.clause, &facts)
+    } else {
+        request
+            .link
+            .resolve_for_clause_with_enums(request.package, request.clause, &facts, &enums)
+    }
+    .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
     check_receiver_object(request.package, object, &resolved)
         .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
     let refuse = |code, name| StateFrameRefusal::RuleFunction {
@@ -1457,12 +1654,7 @@ fn frame_implementation(
             resolved.model_operation,
         ));
     }
-    if let Some(parameter) = resolved.parameters.first() {
-        return Err(refuse(
-            ResolveCode::InvalidFunction,
-            parameter.model_name.clone(),
-        ));
-    }
+    let arguments = frame_arguments(typed_values, &resolved)?;
     let linked = fields
         .iter()
         .map(|member| {
@@ -1472,6 +1664,19 @@ fn frame_implementation(
                 .iter()
                 .find(|field| &field.model_name == name)
                 .ok_or_else(|| refuse(ResolveCode::InvalidField, name.clone()))?;
+            if let Some(domain) = enum_domains.get(name) {
+                return Ok((
+                    name.clone(),
+                    FrameField {
+                        name: field.rust_name.clone(),
+                        width: 64,
+                        enumeration: Some(FrameEnumField {
+                            domain: (*domain).clone(),
+                            rust_type: format!("::filament_user_crate::{}", field.rust_type),
+                        }),
+                    },
+                ));
+            }
             let width = field
                 .rust_width
                 .ok_or_else(|| refuse(ResolveCode::InvalidField, name.clone()))?;
@@ -1488,6 +1693,7 @@ fn frame_implementation(
                 FrameField {
                     name: field.rust_name.clone(),
                     width,
+                    enumeration: None,
                 },
             ))
         })
@@ -1499,7 +1705,69 @@ fn frame_implementation(
         state_path,
         subject_path,
         fields: linked,
+        arguments,
+        typed_values: typed_values
+            .iter()
+            .map(AdmittedTypedValue::identity)
+            .collect(),
     })
+}
+
+fn frame_arguments(
+    typed_values: &[AdmittedTypedValue],
+    resolved: &filament_codegen_rule_function::ResolvedFunction,
+) -> Result<Vec<FrameArgument>, StateFrameRefusal> {
+    let refuse = |name: &str| StateFrameRefusal::RuleFunction {
+        source: link_error(ResolveCode::UnsupportedParameterAbi, name),
+    };
+    let mut arguments = Vec::new();
+    for value in typed_values {
+        let TypedValueSlot::Parameter { name, .. } = value.slot() else {
+            continue;
+        };
+        let parameter = resolved
+            .parameters
+            .iter()
+            .find(|parameter| parameter.model_name == *name)
+            .ok_or_else(|| refuse(name))?;
+        let kind = match value.kind() {
+            AdmittedTypedValueKind::Boolean if parameter.rust_type == "bool" => {
+                FrameArgumentKind::Boolean
+            }
+            AdmittedTypedValueKind::Integer { minimum, maximum } => {
+                let (Ok(lower), Ok(upper), Some(width)) = (
+                    i64::try_from(*minimum),
+                    i64::try_from(*maximum),
+                    parameter.rust_width,
+                ) else {
+                    return Err(refuse(name));
+                };
+                if !fits_width(IntegerRange { lower, upper }, width) {
+                    return Err(refuse(name));
+                }
+                FrameArgumentKind::Integer {
+                    minimum: lower,
+                    maximum: upper,
+                    width,
+                }
+            }
+            AdmittedTypedValueKind::Enum(domain) => FrameArgumentKind::Enum(FrameEnumField {
+                domain: domain.as_ref().clone(),
+                rust_type: format!("::filament_user_crate::{}", parameter.rust_type),
+            }),
+            _ => return Err(refuse(name)),
+        };
+        arguments.push(FrameArgument {
+            rust_position: parameter.rust_position,
+            kind,
+        });
+    }
+    if arguments.len() != resolved.parameters.len() {
+        return Err(StateFrameRefusal::RuleFunction {
+            source: link_error(ResolveCode::InvalidFunction, &resolved.model_operation),
+        });
+    }
+    Ok(arguments)
 }
 
 // ---------------------------------------------------------------------------
@@ -1587,6 +1855,7 @@ fn render(
                 .iter()
                 .map(|(_, rust)| rust.clone())
                 .collect(),
+            arguments: implementation.arguments.clone(),
             domains: domains
                 .iter()
                 .map(|domain| {
@@ -1631,13 +1900,41 @@ fn render(
         scope: scope.clone(),
         property,
         obligation: obligation.clone(),
+        typed_values: implementation.typed_values.clone(),
         state_fields: implementation
             .fields
             .iter()
             .map(|(model, _)| model.clone())
             .collect(),
-        domains: domains.to_vec(),
-        unranged: unranged.to_vec(),
+        domains: implementation
+            .fields
+            .iter()
+            .filter_map(|(model, field)| {
+                if let Some(enumeration) = &field.enumeration {
+                    let (minimum, maximum) = enumeration.domain.rank_bounds();
+                    Some(StateFieldDomain {
+                        field: model.clone(),
+                        minimum,
+                        maximum,
+                    })
+                } else {
+                    domains
+                        .iter()
+                        .find(|domain| &domain.field == model)
+                        .cloned()
+                }
+            })
+            .collect(),
+        unranged: unranged
+            .iter()
+            .filter(|entry| {
+                implementation
+                    .fields
+                    .iter()
+                    .any(|(model, field)| model == &entry.field && field.enumeration.is_none())
+            })
+            .cloned()
+            .collect(),
         state_path: implementation.state_path.clone(),
         subject_path: implementation.subject_path.clone(),
         module_symbol: spec.path().module.clone(),
@@ -1910,9 +2207,11 @@ mod tests {
                     .map(|name| FrameField {
                         name: name.to_owned(),
                         width: 64,
+                        enumeration: None,
                     })
                     .into(),
                 domains: Vec::new(),
+                arguments: Vec::new(),
                 assertion,
             },
             "the operation returns".to_owned(),

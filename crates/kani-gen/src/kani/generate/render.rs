@@ -5,10 +5,11 @@ pub(super) mod constrained;
 pub(super) mod shadow;
 
 use super::{
+    enum_value::EnumRustAdapter,
     outcome::UnsupportedObligation,
     spec::{
-        Argument, CollectionElement, CollectionSpec, FrameAssertion, FrameSpec, HarnessShape,
-        HarnessSpec, Init, LetBinding, LetType, ProofKind, Statement,
+        Argument, CollectionElement, CollectionSpec, FrameArgumentKind, FrameAssertion, FrameField,
+        FrameSpec, HarnessShape, HarnessSpec, Init, LetBinding, LetType, ProofKind, Statement,
     },
 };
 use crate::{
@@ -86,26 +87,130 @@ pub(super) fn render(spec: &HarnessSpec) -> Result<Artifact, UnsupportedObligati
     }
 }
 
-fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, UnsupportedObligation> {
-    let path = spec.path();
-    let fields = frame
+fn frame_integer_draw(width: u32) -> String {
+    match width {
+        64 => "kani::any()".to_owned(),
+        128 => "i128::from(kani::any::<i64>())".to_owned(),
+        _ => format!(
+            "{{ let draw: i64 = kani::any(); kani::assume(draw >= i64::from(i{width}::MIN) && draw <= i64::from(i{width}::MAX)); draw as i{width} }}"
+        ),
+    }
+}
+
+fn frame_enum_refusal(reason: super::enum_value::EnumValueViewRefusal) -> UnsupportedObligation {
+    UnsupportedObligation::InvalidGeneratedSyntax {
+        error: format!("enum frame adapter: {reason:?}"),
+    }
+}
+
+fn frame_rank(position: usize) -> String {
+    format!("frame_rank_{position}")
+}
+
+fn frame_field_draws(frame: &FrameSpec) -> Result<(String, String), UnsupportedObligation> {
+    let mut draws = String::new();
+    let mut initializers = Vec::new();
+    let has_enums = frame
         .state_fields
         .iter()
-        .map(|field| {
-            let name = &field.name;
-            let width = field.width;
-            match width {
-                64 => format!("{name}: kani::any()"),
-                128 => format!("{name}: i128::from(kani::any::<i64>())"),
-                _ => format!(
-                    "{name}: {{ let draw: i64 = kani::any(); kani::assume(draw >= i64::from(i{width}::MIN) && draw <= i64::from(i{width}::MAX)); draw as i{width} }}"
-                ),
+        .any(|field| field.enumeration.is_some());
+    for (position, field) in frame.state_fields.iter().enumerate() {
+        let name = &field.name;
+        let value = if let Some(enumeration) = &field.enumeration {
+            let rank = frame_rank(position);
+            let (minimum, maximum) = enumeration.domain.rank_bounds();
+            draws.push_str(&format!(
+                "        let {rank}: i64 = kani::any();\n        kani::assume({rank} >= {minimum} && {rank} <= {maximum});\n"
+            ));
+            enumeration
+                .domain
+                .rust_value_for_rank(&enumeration.rust_type, &rank)
+                .map_err(frame_enum_refusal)?
+        } else if has_enums {
+            let draw = format!("frame_input_{position}");
+            draws.push_str(&format!(
+                "        let {draw} = {};\n",
+                frame_integer_draw(field.width)
+            ));
+            draw
+        } else {
+            frame_integer_draw(field.width)
+        };
+        initializers.push(format!("{name}: {value}"));
+    }
+    Ok((draws, initializers.join(", ")))
+}
+
+fn frame_effect_check(
+    position: usize,
+    field: &FrameField,
+) -> Result<String, UnsupportedObligation> {
+    let name = &field.name;
+    let Some(enumeration) = &field.enumeration else {
+        return Ok(format!("post.{name} == pre.{name}"));
+    };
+    let post = enumeration
+        .domain
+        .rank_for_rust_value(&enumeration.rust_type, &format!("&post.{name}"))
+        .map_err(frame_enum_refusal)?;
+    enumeration
+        .domain
+        .compare_ranks(
+            filament_exact::ComparisonOperator::Equal,
+            &post,
+            &frame_rank(position),
+        )
+        .map_err(frame_enum_refusal)
+}
+
+fn frame_arguments(
+    source: &mut String,
+    frame: &FrameSpec,
+) -> Result<String, UnsupportedObligation> {
+    let mut arguments = Vec::new();
+    for (ordinal, argument) in frame.arguments.iter().enumerate() {
+        let name = format!("frame_argument_{ordinal}");
+        let value = match &argument.kind {
+            FrameArgumentKind::Boolean => {
+                source.push_str(&format!("        let {name}: bool = kani::any();\n"));
+                name
             }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+            FrameArgumentKind::Integer {
+                minimum,
+                maximum,
+                width,
+            } => {
+                source.push_str(&format!(
+                    "        let {name}: i64 = kani::any();\n        kani::assume({name} >= {} && {name} <= {});\n",
+                    i64_literal(*minimum), i64_literal(*maximum),
+                ));
+                format!("{name} as i{width}")
+            }
+            FrameArgumentKind::Enum(enumeration) => {
+                let (minimum, maximum) = enumeration.domain.rank_bounds();
+                source.push_str(&format!(
+                    "        let {name}: i64 = kani::any();\n        kani::assume({name} >= {minimum} && {name} <= {maximum});\n"
+                ));
+                enumeration
+                    .domain
+                    .rust_value_for_rank(&enumeration.rust_type, &name)
+                    .map_err(frame_enum_refusal)?
+            }
+        };
+        arguments.push((argument.rust_position, value));
+    }
+    arguments.sort_by_key(|(position, _)| *position);
+    Ok(arguments
+        .into_iter()
+        .map(|(_, value)| format!(", {value}"))
+        .collect())
+}
+
+fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, UnsupportedObligation> {
+    let path = spec.path();
+    let (draws, fields) = frame_field_draws(frame)?;
     let mut source = format!(
-        "{}#[cfg(kani)]\nmod {} {{\n    use super::*;\n\n    #[kani::proof]\n    fn {}() {{\n        let pre: {} = {} {{ {fields} }};\n",
+        "{}#[cfg(kani)]\nmod {} {{\n    use super::*;\n\n    #[kani::proof]\n    fn {}() {{\n{draws}        let pre: {} = {} {{ {fields} }};\n",
         frame.prefix, path.module, path.harness, frame.state_path, frame.state_path,
     );
     for domain in &frame.domains {
@@ -137,8 +242,13 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
         .collect::<Vec<_>>()
         .join(", ");
     source.push_str(&format!(
-        "        let mut post = {} {{ {field_copies} }};\n        {}(&mut post);\n",
-        frame.state_path, frame.subject_path
+        "        let mut post = {} {{ {field_copies} }};\n",
+        frame.state_path,
+    ));
+    let arguments = frame_arguments(&mut source, frame)?;
+    source.push_str(&format!(
+        "        {}(&mut post{arguments});\n",
+        frame.subject_path
     ));
     let comparison = |op: &str, left: &str, right: &str, field: &str| {
         super::agreement::expression(
@@ -168,7 +278,17 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
         }
         FrameAssertion::Effects(checked) => {
             for (field, message) in checked {
-                let check = comparison("integer.eq", "post", "pre", field)?;
+                let (position, state) = frame
+                    .state_fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, state)| &state.name == field)
+                    .ok_or(UnsupportedObligation::RenderFailed)?;
+                let check = if state.enumeration.is_some() {
+                    frame_effect_check(position, state)?
+                } else {
+                    comparison("integer.eq", "post", "pre", field)?
+                };
                 source.push_str(&format!(
                     "        assert!({check}, \"{{}}\", {message:?});\n"
                 ));
@@ -176,10 +296,23 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
         }
     }
     source.push_str(&format!(
-        "        kani::cover!({}, {:?});\n    }}\n}}\n",
+        "        kani::cover!({}, {:?});\n    }}\n",
         spec.cover().condition.as_str(),
         spec.cover().message
     ));
+    if frame
+        .state_fields
+        .iter()
+        .any(|field| field.enumeration.is_some())
+        || frame
+            .arguments
+            .iter()
+            .any(|argument| matches!(argument.kind, FrameArgumentKind::Enum(_)))
+    {
+        source.push_str(&super::enum_value::enum_comparison_helper());
+        source.push('\n');
+    }
+    source.push_str("}\n");
     if source.len() > MAX_GENERATED_SOURCE_BYTES {
         return Err(UnsupportedObligation::ResourceLimitExceeded {
             bytes: source.len(),

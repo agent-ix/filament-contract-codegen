@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Whole-object collection clause lowering from the canonical admitted graph.
 
+use super::enumeration::CollectionEnumSlots;
 mod expression;
 
 pub(super) use expression::has_collection_expression;
@@ -9,6 +10,10 @@ use super::{
     aggregate_members, application_arguments, binding, parameter_name, resolve_collection_field,
     state_clause_parts, term_target, CollectionClaimRole, CollectionDomainRefusal,
     CollectionElementDomain, CollectionFieldDomain, CollectionGraph,
+};
+use crate::kani::generate::{
+    enum_value::{EnumDomain, EnumRustAdapter},
+    typed_value::AdmittedTypedValue,
 };
 use crate::core::ir::checked_term::{bound_members, reference};
 use crate::kani::{
@@ -32,6 +37,7 @@ struct ConditionBindings<'a> {
     fields: &'a [CollectionObjectFieldIdentity],
     parameters: &'a [CollectionOperationValueIdentity],
     result: Option<&'a CollectionOperationValueIdentity>,
+    enums: &'a CollectionEnumSlots,
 }
 
 pub(super) struct LoweredOperation {
@@ -87,6 +93,11 @@ fn field_domain(
             element,
             bounds: Some((minimum, maximum)),
         } if minimum <= maximum => {
+            if matches!(element.as_ref(), CheckedMemberType::Variant(_)) {
+                return Err(refused(
+                    CollectionUnsupportedReason::EnumCollectionElementNotLowered,
+                ));
+            }
             let kind = match kind {
                 CheckedCollectionKind::Sequence => CollectionKindIdentity::Sequence,
                 CheckedCollectionKind::OrderedSet => CollectionKindIdentity::OrderedSet,
@@ -112,39 +123,56 @@ fn parameter(
     graph: &CollectionGraph<'_>,
     id: &CheckedNodeId,
     index: usize,
+    enums: &CollectionEnumSlots,
+    result: bool,
 ) -> Result<CollectionOperationValueIdentity, CollectionDomainRefusal> {
     let failure = || refused(CollectionUnsupportedReason::UnsupportedOperationParameter);
     let node = graph.index.node(id).ok_or_else(failure)?;
+    let name = parameter_name(&graph.index, node).ok_or_else(failure)?;
+    let enumeration = if result {
+        enums.result()
+    } else {
+        enums.parameter(name)
+    };
     let ty = graph.index.node(&node.semantic_type).ok_or_else(failure)?;
-    let domain = match ty.semantic_form.as_ref() {
-        "boolean" => CollectionElementDomain::Boolean,
-        "integer_range" => {
-            let members = graph
-                .index
-                .term(ty)
-                .and_then(aggregate_members)
-                .ok_or_else(failure)?;
-            let number = |name| match binding(members, name)? {
-                CheckedTerm::Literal { value, .. } => value.as_str()?.parse::<i128>().ok(),
-                _ => None,
-            };
-            let (minimum, maximum) = (
-                number("min").ok_or_else(failure)?,
-                number("max").ok_or_else(failure)?,
-            );
-            if minimum > maximum {
-                return Err(failure());
-            }
-            CollectionElementDomain::Integer { minimum, maximum }
+    let domain = if let Some(domain) = enumeration {
+        if domain.declaration() != &node.semantic_type {
+            return Err(failure());
         }
-        _ => return Err(failure()),
+        let (minimum, maximum) = domain.rank_bounds();
+        CollectionElementDomain::Integer {
+            minimum: minimum.into(),
+            maximum: maximum.into(),
+        }
+    } else {
+        match ty.semantic_form.as_ref() {
+            "boolean" => CollectionElementDomain::Boolean,
+            "integer_range" => {
+                let members = graph
+                    .index
+                    .term(ty)
+                    .and_then(aggregate_members)
+                    .ok_or_else(failure)?;
+                let number = |name| match binding(members, name)? {
+                    CheckedTerm::Literal { value, .. } => value.as_str()?.parse::<i128>().ok(),
+                    _ => None,
+                };
+                let (minimum, maximum) = (
+                    number("min").ok_or_else(failure)?,
+                    number("max").ok_or_else(failure)?,
+                );
+                if minimum > maximum {
+                    return Err(failure());
+                }
+                CollectionElementDomain::Integer { minimum, maximum }
+            }
+            _ => return Err(failure()),
+        }
     };
     Ok(CollectionOperationValueIdentity {
         node_id: id.clone(),
         type_id: node.semantic_type.clone(),
-        name: parameter_name(&graph.index, node)
-            .ok_or_else(failure)?
-            .to_owned(),
+        name: name.to_owned(),
         binding: format!("parameter_{index}"),
         domain: primitive(domain)?,
     })
@@ -161,6 +189,7 @@ pub(super) fn lower(
     clause: &CheckedNodeId,
     selected: Option<&CollectionFieldDomain>,
     claim: &crate::kani::identity::V2ClauseObligationClaim,
+    typed_values: &[AdmittedTypedValue],
 ) -> Result<LoweredOperation, CollectionDomainRefusal> {
     let failure = || refused(CollectionUnsupportedReason::UnsupportedClaimShape);
     if selected.is_some_and(|field| {
@@ -174,6 +203,7 @@ pub(super) fn lower(
     let node = graph.index.node(clause).ok_or_else(failure)?;
     let (kind, declared, body) = state_clause_parts(&graph.index, node).ok_or_else(failure)?;
     let anchor_id = anchor(graph, clause).ok_or_else(failure)?;
+    let enums = CollectionEnumSlots::selected(typed_values);
     let extended = has_collection_expression(graph, &body);
     if selected.is_none() && !extended {
         return Err(failure());
@@ -193,23 +223,29 @@ pub(super) fn lower(
         .iter()
         .enumerate()
         .map(|(index, field)| {
+            let invalid_field = || refused(CollectionUnsupportedReason::UnsupportedObjectState);
+            let member = field.member_type().ok_or_else(invalid_field)?;
             let mut kinds = Vec::new();
-            let bounds = field_domain(
-                field
-                    .member_type()
-                    .ok_or_else(|| refused(CollectionUnsupportedReason::UnsupportedObjectState))?,
-                &mut kinds,
-            )?;
-            if kinds.len() > 1 {
-                return Err(refused(CollectionUnsupportedReason::UnsupportedObjectState));
-            }
+            let bounds = if let Some(domain) = enums.field(field.declaring_node_id(), field.name()) {
+                if !matches!(member, CheckedMemberType::Variant(declaration) if declaration == domain.declaration()) {
+                    return Err(invalid_field());
+                }
+                let (minimum, maximum) = domain.rank_bounds();
+                SymbolicBounds::Integer { minimum, maximum }
+            } else {
+                let bounds = field_domain(member, &mut kinds)?;
+                if kinds.len() > 1 {
+                    return Err(invalid_field());
+                }
+                bounds
+            };
             Ok(CollectionObjectFieldIdentity {
                 declaring_node_id: field.declaring_node_id().clone(),
                 field_name: field.name().to_owned(),
                 slot: format!("field_{index}"),
                 bounds,
                 collection_kind: kinds.first().copied(),
-                nested_kinds: Vec::new(),
+                nested_kinds: kinds.get(1..).unwrap_or_default().to_vec(),
             })
         })
         .collect::<Result<Vec<_>, CollectionDomainRefusal>>()?;
@@ -231,13 +267,14 @@ pub(super) fn lower(
                 .node(&id)
                 .and_then(|node| parameter_name(&graph.index, node))
                 == Some("result");
-        let mut value = parameter(graph, &id, parameters.len()).map_err(|reason| {
-            if is_result {
-                refused(CollectionUnsupportedReason::UnsupportedOperationResult)
-            } else {
-                reason
-            }
-        })?;
+        let mut value =
+            parameter(graph, &id, parameters.len(), &enums, is_result).map_err(|reason| {
+                if is_result {
+                    refused(CollectionUnsupportedReason::UnsupportedOperationResult)
+                } else {
+                    reason
+                }
+            })?;
         if is_result {
             value.binding = "subject_result".to_owned();
             if result.replace(value).is_some() {
@@ -257,6 +294,7 @@ pub(super) fn lower(
             fields: &fields,
             parameters: &parameters,
             result: result.as_ref(),
+            enums: &enums,
         },
         "state",
         extended,
@@ -277,6 +315,11 @@ pub(super) fn lower(
     };
     let mut spec = CollectionOperationSpec {
         identity,
+        typed_values: typed_values
+            .iter()
+            .map(AdmittedTypedValue::identity)
+            .collect(),
+        enums,
         postcondition: kind == StateClauseKind::Postcondition,
         method: None,
     };
@@ -295,6 +338,7 @@ pub(super) fn lower(
                     fields: &spec.identity.fields,
                     parameters: &spec.identity.parameters,
                     result: None,
+                    enums: &spec.enums,
                 },
                 "pre",
                 has_collection_expression(graph, &body),
@@ -515,6 +559,119 @@ fn condition_operand(
     })
 }
 
+fn projection_slot<'a>(
+    graph: &CollectionGraph<'_>,
+    clause: &CheckedNodeId,
+    term: &CheckedTerm,
+    context: &'a ConditionBindings<'_>,
+) -> Option<&'a CollectionObjectFieldIdentity> {
+    let CheckedTerm::Application {
+        operation,
+        arguments,
+        ..
+    } = term
+    else {
+        return None;
+    };
+    let (declaration, name) = operation.projection_field().ok()??;
+    let [receiver] = arguments.as_slice() else {
+        return None;
+    };
+    let deref = graph.index.node(&term_target(receiver)?)?;
+    let CheckedTerm::Application {
+        operation,
+        arguments,
+        result_type,
+        ..
+    } = graph.index.term(deref)?
+    else {
+        return None;
+    };
+    if operation.identity()? != "filament.op.model.deref" || result_type != declaration {
+        return None;
+    }
+    let [receiver] = arguments.as_slice() else {
+        return None;
+    };
+    let (_, parameters, _) = state_clause_parts(&graph.index, graph.index.node(clause)?)?;
+    if term_target(parameters.first()?)? != term_target(receiver)? {
+        return None;
+    }
+    let fields = graph.package.model_object_fields(declaration).ok()?;
+    let field = fields.field(name)?;
+    context.fields.iter().find(|candidate| {
+        candidate.field_name == name && candidate.declaring_node_id == *field.declaring_node_id()
+    })
+}
+
+fn enum_operand<'a>(
+    graph: &CollectionGraph<'_>,
+    clause: &CheckedNodeId,
+    term: &CheckedTerm,
+    context: &'a ConditionBindings<'_>,
+    budget: &mut usize,
+    current: &str,
+) -> Option<(&'a EnumDomain, String)> {
+    *budget = budget.checked_sub(1)?;
+    match term {
+        CheckedTerm::Reference { target } => {
+            let node = graph.index.node(target)?;
+            if node.semantic_form.as_ref() != "parameter" {
+                return enum_operand(
+                    graph,
+                    clause,
+                    graph.index.term(node)?,
+                    context,
+                    budget,
+                    current,
+                );
+            }
+            let name = parameter_name(&graph.index, node)?;
+            let scalar = context
+                .parameters
+                .iter()
+                .chain(context.result)
+                .find(|value| value.name == name && value.type_id == node.semantic_type)?;
+            let domain = if scalar.binding == "subject_result" {
+                context.enums.result()?
+            } else {
+                context.enums.parameter(name)?
+            };
+            (domain.declaration() == &node.semantic_type).then(|| (domain, scalar.binding.clone()))
+        }
+        CheckedTerm::Literal { type_id, value, .. } => {
+            let domain = context.enums.declaration(type_id)?;
+            let case = value.as_str()?;
+            let member = domain
+                .shape()
+                .variants()
+                .find(|variant| variant.case() == case)?;
+            Some((domain, domain.shape().rank(member)?.to_string()))
+        }
+        CheckedTerm::Application {
+            operation,
+            arguments,
+            ..
+        } => match operation.identity()? {
+            "filament.op.state.pre" => {
+                let [argument] = arguments.as_slice() else {
+                    return None;
+                };
+                enum_operand(graph, clause, argument, context, budget, "pre")
+            }
+            "filament.op.record.project" => {
+                let field = projection_slot(graph, clause, term, context)?;
+                let domain = context
+                    .enums
+                    .field(&field.declaring_node_id, &field.field_name)?;
+                Some((domain, format!("{current}.{}", field.slot)))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn scalar_condition(
     graph: &CollectionGraph<'_>,
     clause: &CheckedNodeId,
@@ -538,6 +695,9 @@ fn scalar_condition(
                     .iter()
                     .chain(context.result)
                     .find(|value| value.name == name && value.type_id == node.semantic_type)?;
+                if context.enums.declaration(&node.semantic_type).is_some() {
+                    return None;
+                }
                 match value.domain {
                     CollectionElementIdentity::Boolean => value.binding.clone(),
                     CollectionElementIdentity::Integer { .. } => {
@@ -578,41 +738,36 @@ fn scalar_condition(
         } => {
             let identity = operation.identity()?;
             if identity == "filament.op.record.project" {
-                let (declaration, name) = operation.projection_field().ok()??;
-                let deref = graph.index.node(&term_target(arguments.first()?)?)?;
-                let CheckedTerm::Application {
-                    operation: deref_operation,
-                    arguments: deref_arguments,
-                    result_type,
-                    ..
-                } = graph.index.term(deref)?
-                else {
-                    return None;
-                };
-                if deref_operation.identity()? != "filament.op.model.deref"
-                    || result_type != declaration
+                let field = projection_slot(graph, clause, term, context)?;
+                if context
+                    .enums
+                    .field(&field.declaring_node_id, &field.field_name)
+                    .is_some()
                 {
                     return None;
                 }
-                let receiver = term_target(deref_arguments.first()?)?;
-                let claim = graph.index.node(clause)?;
-                let (_, parameters, _) = state_clause_parts(&graph.index, claim)?;
-                if term_target(parameters.first()?)? != receiver {
-                    return None;
-                }
-                let fields = graph.package.model_object_fields(declaration).ok()?;
-                let field = fields.field(name)?;
-                let index = context.fields.iter().position(|candidate| {
-                    candidate.field_name == name
-                        && candidate.declaring_node_id == *field.declaring_node_id()
-                })?;
-                return match context.fields[index].bounds {
-                    SymbolicBounds::Boolean => Some(format!("boolean(&{current}.field_{index})")),
+                let slot = &field.slot;
+                return match field.bounds {
+                    SymbolicBounds::Boolean => Some(format!("boolean(&{current}.{slot})")),
                     SymbolicBounds::Integer { .. } => {
-                        Some(format!("integer(&{current}.field_{index}).clone()"))
+                        Some(format!("integer(&{current}.{slot}).clone()"))
                     }
                     SymbolicBounds::Sequence { .. } => None,
                 };
+            }
+            if let Some((_, operator, _)) = crate::kani::generate::enum_scalar::OPERATORS
+                .iter()
+                .find(|(operation_id, _, _)| *operation_id == identity)
+            {
+                let [left, right] = arguments.as_slice() else {
+                    return None;
+                };
+                let (domain, left) = enum_operand(graph, clause, left, context, budget, current)?;
+                let (right_domain, right) =
+                    enum_operand(graph, clause, right, context, budget, current)?;
+                return (domain == right_domain)
+                    .then_some(())
+                    .and_then(|()| domain.compare_ranks(*operator, &left, &right).ok());
             }
             let args = arguments
                 .iter()

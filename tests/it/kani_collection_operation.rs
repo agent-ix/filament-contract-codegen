@@ -292,6 +292,32 @@ fn postcondition(outcome: KaniObligationOutcome) -> KaniV2ClauseObligationHarnes
         .unwrap_or_else(|| panic!("one collection postcondition harness: {records:?}"))
 }
 
+fn document_with_enum_slots() -> Value {
+    let mut doc = document();
+    let priority = format!("ix://{MODEL}/Priority");
+    let variants = ["High", "Low", "Middle"].map(|name| json!({
+        "identity":format!("ix://{MODEL}/variant/Priority-{name}"),"name":name,"origin":{"source":{
+            "sourceIdentity":"ix://ir1091.operation/spec","path":"enum.native","startLine":1,"startColumn":1
+        }}
+    }));
+    doc["constructs"].as_array_mut().unwrap().push(json!({
+        "kind":{"module":MODEL,"name":"variant_type"},"moduleVersion":"1.0.0",
+        "construct":{"identity":"none","shape":"enumeration","members":{"variants":"required"},
+          "meaning":"filament.meaning.model.variant-type/v1"}
+    }));
+    doc["types"].as_array_mut().unwrap().push(json!({
+        "identity":priority,"displayName":"Priority","kind":{"module":MODEL,"name":"variant_type"},
+        "roles":[],"origin":origin(&priority),"extensions":[],"unknownPolicy":"reject","constraints":[],
+        "variants":variants,
+    }));
+    doc["types"][1]["fields"][2]["typeRef"] = json!(priority);
+    doc["types"][1]["operations"][0]["params"][0]["typeRef"] = json!(priority);
+    doc["types"][1]["operations"][0]["returns"] = json!({
+        "typeRef":priority,"nullable":false,"multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}
+    });
+    doc
+}
+
 const FLAT_COLLECTION_CLAUSES: &[(&str, &str)] = &[
     ("size", "convert<Integer>(result) = size(self.z_items)"),
     (
@@ -389,6 +415,257 @@ fn result_document() -> Value {
         "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}
     });
     doc
+}
+
+#[trace("FR-015-AC-181")]
+#[test]
+fn collection_operation_links_direct_enum_slots_and_keeps_collection_and_boolean_siblings() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, EnumValueView,
+        EnumVariantMapping, SelectedCheckedRule, TypedValueKind, TypedValueSelection,
+        TypedValueSlot, TypedValueView,
+    };
+    let doc = document_with_enum_slots();
+    let body =
+        "forall(item in self.z_items: item >= 0) and self.m_count = result and result = limit";
+    let package = fixture_with_body(&doc, "", body);
+    let ids = clauses(&package);
+    let clause = &ids[0];
+    let mut claim = crate::common::v2_claim::claim_for(&package, clause);
+    let view = filament_contract_codegen::core::ir::clause::ClauseGraphView::new(&package);
+    let scope = filament_contract_codegen::kani::generate::frame::ClauseShape::read(&view, clause)
+        .unwrap()
+        .scope;
+    let fields = package.model_object_fields(&scope.object).unwrap();
+    let model_field = fields.field("m_count").unwrap();
+    let Some(filament_contract_model::CheckedMemberType::Variant(declaration)) =
+        model_field.member_type()
+    else {
+        panic!("collection fixture m_count is an enum");
+    };
+    let owner = crate::common::v2_claim::resolved_key(&package, declaration);
+    let members = ["High", "Low", "Middle"]
+        .map(|case| filament_exact::VariantId::new(owner.clone(), case).unwrap());
+    let views = [
+        TypedValueSlot::Field {
+            declaration: model_field.declaring_node_id().clone(),
+            name: "m_count".into(),
+        },
+        TypedValueSlot::Parameter {
+            operation: scope.frame.clone(),
+            position: 0,
+            name: "limit".into(),
+        },
+        TypedValueSlot::Result {
+            operation: scope.frame.clone(),
+        },
+    ]
+    .map(|slot| TypedValueView {
+        selection: TypedValueSelection {
+            package: filament_contract_model::ContractSourceV1 {
+                name: package.name().into(),
+                lock: package.lock().clone(),
+            },
+            occurrence: claim.record.occurrence.clone(),
+            slot,
+        },
+        kind: TypedValueKind::Enum(EnumValueView {
+            declaration: declaration.clone(),
+            ordered: false,
+            members: members.to_vec(),
+            mappings: [(2, "Pale"), (0, "Warm"), (1, "Deep")]
+                .into_iter()
+                .map(|(index, spelling)| EnumVariantMapping {
+                    member: members[index].clone(),
+                    rust_variant: spelling.into(),
+                })
+                .collect(),
+        }),
+    });
+    claim.record.parameters = vec![
+        V2ClauseParameter {
+            name: "limit".into(),
+            minimum: 0,
+            maximum: 2,
+        },
+        V2ClauseParameter {
+            name: "enabled".into(),
+            minimum: 0,
+            maximum: 1,
+        },
+    ];
+    claim.record.state_reads = fields
+        .fields()
+        .iter()
+        .map(|field| {
+            let (maximum, element) = match field.name() {
+                "z_items" => (
+                    3,
+                    Some(V2ClauseElementDomain {
+                        minimum: 0,
+                        maximum: 3,
+                    }),
+                ),
+                "a_unread" => (1, None),
+                "m_count" => (2, None),
+                name => panic!("unexpected fixture field {name}"),
+            };
+            V2ClauseRead {
+                declaring_node_id: field.declaring_node_id().clone(),
+                field_name: field.name().into(),
+                minimum: 0,
+                maximum,
+                element,
+            }
+        })
+        .collect();
+    let user = crate::scratch_crate::TemporaryDirectory::new("ir1677-collection-operation");
+    std::fs::write(
+        user.path.join("Cargo.toml"),
+        "[package]\nname = 'user'\nversion = '0.0.0'\nedition = '2021'\n",
+    )
+    .unwrap();
+    std::fs::write(user.path.join("src/lib.rs"), r#"
+pub enum Priority { Pale = 3, Warm = 29, Deep = 7 }
+pub struct CollectionSubject { pub z_items: filament_exact::Value, pub a_unread: bool, pub m_count: Priority }
+impl CollectionSubject { pub fn step(&mut self, limit: Priority, enabled: bool) -> Priority { self.a_unread = enabled; limit } }
+"#).unwrap();
+    let source = format!(
+        r#"language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+model M = "{MODEL}";
+post CollectionReady using v on M::Node::step {{ {body} }}
+abstraction Bindings using v {{
+    type M::Node to "CollectionSubject" {{ z_items to "z_items"; a_unread to "a_unread"; m_count to "m_count"; }};
+    operation M::Node::step to "CollectionSubject::step" receiver "self" (limit to "limit", enabled to "enabled");
+}}
+"#
+    );
+    let bytes = filament_canonical::to_vec(&doc, filament_canonical::Limits::new(1 << 20)).unwrap();
+    let mut link = export_link::export_from_source(
+        SourceIdentity::new("agent-ix", "ir1091-operation.native"),
+        "ir1091-operation",
+        &source,
+        &bytes,
+        &["CollectionReady"],
+        &user.path,
+    )
+    .pop()
+    .unwrap();
+    link.bound.item = fsl_replay::OccurrenceKey::new(
+        claim.obligation.node().clone(),
+        link.bound.item.origin().clone(),
+    );
+    let generate = |typed_values| {
+        let item = SelectedCheckedRule {
+            package: &package,
+            occurrence: &claim.record.occurrence,
+            name: "CollectionReady",
+            kind: CheckedRuleKind::Collection,
+            typed_values,
+        }
+        .with_inputs(CheckedRuleInputs::CollectionOperation(
+            CheckedClauseInputs {
+                claim: &claim,
+                link: Some(link.as_link()),
+                dependencies: None,
+            },
+        ));
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &[item],
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
+            },
+        )
+        .unwrap()
+    };
+    let outcome = generate(&views);
+    let Some(CheckedRuleHarness::CollectionOperation(harness)) = outcome.checked_rule_harness(0)
+    else {
+        panic!("the exact direct enum slots lower: {:?}", outcome.records());
+    };
+    assert_eq!(harness.identity.typed_values.len(), 3);
+    let source = &harness.rust.contents;
+    assert_eq!(source.matches("kani::any()").count(), 6, "{source}");
+    assert!(source.contains("inspect_typed_poststate"), "{source}");
+    assert!(
+        source.contains("let field_1_input: bool = kani::any()"),
+        "{source}"
+    );
+    assert!(
+        source.contains("0 => :: filament_user_crate :: Priority :: Warm"),
+        "{source}"
+    );
+    assert!(source.contains("Priority :: Pale => 2"), "{source}");
+    assert!(source.contains("compare_native_enum"), "{source}");
+
+    let mut wrong_order = views.clone();
+    let TypedValueKind::Enum(domain) = &mut wrong_order[0].kind else {
+        panic!("the fixture's selected field is an enum");
+    };
+    domain.ordered = true;
+    let refused = generate(&wrong_order);
+    assert!(
+        matches!(
+            &refused.records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::TypedValueView {
+                    reason: filament_contract_codegen::TypedValueViewRefusal::Enum(
+                        filament_contract_codegen::EnumValueViewRefusal::OrderingMismatch
+                    ),
+                    ..
+                }
+            }
+        ),
+        "{:?}",
+        refused.records()
+    );
+}
+
+#[trace("FR-015-AC-181")]
+#[test]
+fn collection_operation_refuses_enum_elements_by_name() {
+    let mut doc = document_with_enum_slots();
+    doc["types"][1]["fields"][0]["typeRef"] = json!(format!("ix://{MODEL}/Priority"));
+    let package = fixture_with_body(&doc, "", "forall(item in self.z_items: item = item)");
+    let clause = &clauses(&package)[0];
+    let claim = crate::common::v2_claim::claim_for(&package, clause);
+    let item = filament_contract_codegen::SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "CollectionReady",
+        kind: filament_contract_codegen::CheckedRuleKind::Collection,
+        typed_values: &[],
+    }
+    .with_inputs(
+        filament_contract_codegen::CheckedRuleInputs::CollectionOperation(
+            filament_contract_codegen::CheckedClauseInputs {
+                claim: &claim,
+                link: None,
+                dependencies: None,
+            },
+        ),
+    );
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        &outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::TypedValueView {
+                reason: filament_contract_codegen::TypedValueViewRefusal::MissingView,
+                ..
+            }
+        }
+    ), "{:?}", outcome.records());
 }
 
 #[test]
@@ -803,6 +1080,7 @@ fn checked_rule_collection_operation_retains_the_resolved_subject() {
         occurrence: &claim.record.occurrence,
         name: "CollectionReady",
         kind: CheckedRuleKind::Collection,
+        typed_values: &[],
     };
     let generate = |link| {
         let item = rule.with_inputs(CheckedRuleInputs::CollectionOperation(

@@ -4,6 +4,7 @@
 //! declaration by type. The projection's admitted declaration identity and member name select
 //! the retained field table; unsupported shapes remain typed refusals for the negotiator.
 
+pub(super) mod enumeration;
 mod link;
 mod native;
 mod operation;
@@ -183,16 +184,6 @@ impl<'a> CollectionGraph<'a> {
     }
 }
 
-/// The admitted sibling set shared by collection lowering and request validation.
-pub(super) fn preconditions_by_anchor(
-    package: &CheckedPackageV2,
-) -> BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2>> {
-    match try_preconditions_by_anchor(package, || Ok::<(), std::convert::Infallible>(())) {
-        Ok(preconditions) => preconditions,
-        Err(never) => match never {},
-    }
-}
-
 fn try_preconditions_by_anchor<E>(
     package: &CheckedPackageV2,
     mut admit_node: impl FnMut() -> Result<(), E>,
@@ -322,6 +313,7 @@ pub(super) fn lower_collection_operation(
     graph: &CollectionGraph<'_>,
     clause_id: &CheckedNodeId,
     obligation: &crate::kani::identity::V2ClauseObligationClaim,
+    typed_values: &[crate::core::typed_value::AdmittedTypedValue],
 ) -> Result<LoweredCollectionClaim, CollectionDomainRefusal> {
     if crate::core::ir::frame::is_imported_operation_clause(graph.package, clause_id) {
         return Err(CollectionDomainRefusal::UnsupportedShape);
@@ -350,7 +342,7 @@ pub(super) fn lower_collection_operation(
             role,
         )?)
     };
-    let operation = operation::lower(graph, clause_id, field.as_ref(), obligation)?;
+    let operation = operation::lower(graph, clause_id, field.as_ref(), obligation, typed_values)?;
     Ok(LoweredCollectionClaim {
         dependencies: ProofDependencySnapshot::default(),
         package: ContractSourceV1 {
@@ -736,6 +728,7 @@ pub(super) fn render_collection_operation(
         proof_execution_state: lowered.dependencies.proof_execution_state(),
         integer_representation: ScalarIntegerRepresentation::General,
         native_integer_selection: None,
+        typed_values: operation.spec.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: operation.clause.clone(),
@@ -933,6 +926,9 @@ fn finite_element_domain(
         CheckedMemberType::IntRange { .. } => {
             Err(CollectionDomainRefusal::UnsatisfiableElementDomain)
         }
+        CheckedMemberType::Variant(_) => Err(CollectionDomainRefusal::OperationContext(
+            CollectionUnsupportedReason::EnumCollectionElementNotLowered,
+        )),
         CheckedMemberType::Integer
         | CheckedMemberType::String
         | CheckedMemberType::Uuid

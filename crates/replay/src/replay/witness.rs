@@ -38,6 +38,7 @@ use std::collections::BTreeSet;
 use fsl_replay_base::witness::WitnessValue;
 use ix_trace_rs::implements;
 
+use crate::core::typed_value::{TypedValueIdentity, TypedValueKindIdentity};
 use crate::kani::{
     abi::{KaniBindingRole, KaniPrimitiveType},
     identity::{
@@ -185,6 +186,47 @@ pub fn decode_v2_clause_falsification(
     playback: &Playback<'_>,
     limits: WitnessDecodeLimits,
 ) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
+    decode_clause_falsification(harness, playback, limits, None)
+}
+
+/// Decode a clause using the independently selected typed views and their checked package.
+///
+/// # Errors
+///
+/// Returns [`DecodeFailure`] if the views or package differ from the sealed identity, or the
+/// playback is invalid for the clause's draw order and admitted domains.
+#[implements("FR-015-AC-181")]
+pub fn decode_v2_clause_falsification_with_typed_values(
+    harness: &KaniV2ClauseObligationHarness,
+    playback: &Playback<'_>,
+    limits: WitnessDecodeLimits,
+    package: &filament_contract_model::CheckedPackageV2,
+    selected: &[TypedValueIdentity],
+) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
+    let identity = &harness.identity;
+    if package.name() != identity.package.name.as_ref()
+        || package.lock() != &identity.package.lock
+        || selected != identity.typed_values
+    {
+        return Err(typed_identity_mismatch(harness));
+    }
+    decode_clause_falsification(harness, playback, limits, Some(package))
+}
+
+fn typed_identity_mismatch(harness: &KaniV2ClauseObligationHarness) -> DecodeFailure {
+    DecodeFailure::new(
+        "cg_witness_typed_value_identity_mismatch",
+        harness.identity.harness_symbol.as_str(),
+        harness.identity.module_symbol.as_str(),
+    )
+}
+
+fn decode_clause_falsification(
+    harness: &KaniV2ClauseObligationHarness,
+    playback: &Playback<'_>,
+    limits: WitnessDecodeLimits,
+    package: Option<&filament_contract_model::CheckedPackageV2>,
+) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
     let identity = &harness.identity;
     if !harness.has_valid_provenance() {
         return Err(DecodeFailure::new(
@@ -192,6 +234,14 @@ pub fn decode_v2_clause_falsification(
             identity.harness_symbol.as_str(),
             identity.module_symbol.as_str(),
         ));
+    }
+    if package.is_none()
+        && identity
+            .typed_values
+            .iter()
+            .any(|value| matches!(value.kind, TypedValueKindIdentity::Enum(_)))
+    {
+        return Err(typed_identity_mismatch(harness));
     }
     if identity.collection_precondition.is_some() {
         // A falsification of a different assertion is not evidence about totality.
@@ -204,10 +254,10 @@ pub fn decode_v2_clause_falsification(
                 playback.check_clause,
             ));
         }
-        return collection_operation::decode(identity, playback, limits);
+        return collection_operation::decode(identity, playback, limits, package);
     }
     if identity.collection_operation.is_some() {
-        return collection_operation::decode(identity, playback, limits);
+        return collection_operation::decode(identity, playback, limits, package);
     }
     // A harness draws its state fields, then its parameters.
     let drawn = identity
@@ -261,7 +311,7 @@ pub fn decode_v2_clause_falsification(
             ));
         }
     }
-    clause_arguments::group(identity, decoded)
+    clause_arguments::group(identity, decoded, package)
 }
 
 /// Type a collection precondition's totality counterexample and settle the CG-owned

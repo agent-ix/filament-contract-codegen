@@ -159,7 +159,7 @@ impl EnumCapability {
 
 /// The comparison operators of the enum family, with the native Rust operator each is proved
 /// against.
-const OPERATORS: [(&str, ComparisonOperator, &str); 6] = [
+pub(super) const OPERATORS: [(&str, ComparisonOperator, &str); 6] = [
     ("filament.op.enum.eq", ComparisonOperator::Equal, "=="),
     ("filament.op.enum.ne", ComparisonOperator::NotEqual, "!="),
     ("filament.op.enum.lt", ComparisonOperator::Less, "<"),

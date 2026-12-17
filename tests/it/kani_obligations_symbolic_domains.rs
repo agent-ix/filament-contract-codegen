@@ -1575,6 +1575,7 @@ fn checked_rule_collection_retains_the_selected_quantifier() {
         occurrence: &selection,
         name: "forall",
         kind: CheckedRuleKind::Collection,
+        typed_values: &[],
     };
     let item = rule.with_inputs(CheckedRuleInputs::Collection {
         quantifier: &quantifier.node_id,

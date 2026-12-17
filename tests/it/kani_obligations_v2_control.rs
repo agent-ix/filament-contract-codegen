@@ -345,7 +345,7 @@ fn obligation_source(condition: &str) -> String {
         .clone()
 }
 
-#[trace("FR-015-AC-154", "FR-015-AC-164", "FR-025-AC-19", "TC-025")]
+#[trace("FR-015-AC-189", "FR-025-AC-19", "TC-025")]
 #[test]
 fn tc_025_a_case_inside_let_links_the_nullary_union_index_and_lowers_an_if_arm() {
     let harness = case_harness();
@@ -382,10 +382,42 @@ fn tc_025_a_case_inside_let_links_the_nullary_union_index_and_lowers_an_if_arm()
 }
 
 fn case_harness() -> KaniV2ClauseObligationHarness {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
+        SelectedCheckedRule,
+    };
+
     let twin = Twin::with_bounded_amount_implication_condition(
         "result = (let selected = (case amount { A: false; B: if self.balance >= 0 then true else false; C: false; }) in selected)",
     ).with_union_amount("ix://filament/native/Clock");
-    super::kani_obligations_v2_option::linked_harness(&twin, "check_case")
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let link = super::kani_obligations_v2_option::rule_link(&twin, "check_case", "amount to \"amount\"");
+    let item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: CheckedRuleKind::Condition,
+        typed_values: &[],
+    }
+    .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+        claim: &claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+        },
+    )
+    .expect("checked nullary union condition");
+    let Some(CheckedRuleHarness::Condition(harness)) = outcome.checked_rule_harness(0) else {
+        panic!("checked nullary union condition lowers without an enum view: {:?}", outcome.records());
+    };
+    harness.clone()
 }
 
 #[trace("FR-025-AC-19", "FR-025-AC-22", "TC-036")]

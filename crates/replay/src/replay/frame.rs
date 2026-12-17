@@ -18,6 +18,8 @@
 
 use std::{collections::BTreeMap, fmt};
 
+mod typed;
+
 use filament_contract_model::{CheckedPackageLockV2, CheckedPackageV2, ContractSourceV1};
 use filament_exact::NodeKey;
 use filament_semantic_value::provenance::OccurrenceKey;
@@ -42,6 +44,7 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use crate::{
+    core::typed_value::TypedValueIdentity,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         identity::{ObligationBinding, StateFrameIdentity, StateFrameProperty, StateUnrangedField},
@@ -355,6 +358,15 @@ pub enum FrameReplayError {
     },
     /// The playback does not decode against the harness.
     Decode(DecodeFailure),
+    /// The retained typed views differ from the independently selected views.
+    TypedValueIdentityMismatch,
+    /// A typed playback value differs from the invocation's framed state or argument.
+    TypedObservationMismatch {
+        /// The authored model field or parameter name.
+        name: String,
+        /// Whether this slot is an operation argument.
+        parameter: bool,
+    },
     /// A decoded value lies outside its state field's declared range.
     OutOfDomain {
         /// The state field.
@@ -412,6 +424,20 @@ impl fmt::Display for FrameReplayError {
                 "the playback does not decode against the harness: {} ({}: {})",
                 cause.code, cause.source_id, cause.context
             ),
+            Self::TypedValueIdentityMismatch => f.write_str(
+                "the frame's retained typed views differ from those of the selected rule",
+            ),
+            Self::TypedObservationMismatch { name, parameter } => {
+                let slot = if *parameter {
+                    "parameter"
+                } else {
+                    "pre-state field"
+                };
+                write!(
+                    f,
+                    "the playback's {slot} `{name}` differs from the invocation"
+                )
+            }
             Self::OutOfDomain { field, value } => {
                 write!(
                     f,
@@ -459,6 +485,8 @@ impl<'a> From<&'a FrameReplayError> for ReplaySettlement<'a> {
             | FrameReplayError::NotAFrame
             | FrameReplayError::FieldSetMismatch { .. }
             | FrameReplayError::Decode(_)
+            | FrameReplayError::TypedValueIdentityMismatch
+            | FrameReplayError::TypedObservationMismatch { .. }
             | FrameReplayError::OutOfDomain { .. }
             | FrameReplayError::PreState(_)
             | FrameReplayError::ScopeMismatch { .. }
@@ -752,6 +780,16 @@ impl FrameReplay {
     /// FSL does not compile the unit or find the operation's frame, or the witness transcript is
     /// not admitted.
     pub fn new(inputs: FrameReplayInputs<'_>) -> Result<Self, FrameReplayError> {
+        Self::new_with_typed_values(inputs, &[])
+    }
+
+    /// Prepare a typed frame replay using independently selected owner views in frame draw order.
+    /// The selected views must match the proving harness before any replay values are decoded.
+    #[implements("FR-015-AC-181")]
+    pub fn new_with_typed_values(
+        inputs: FrameReplayInputs<'_>,
+        selected_values: &[TypedValueIdentity],
+    ) -> Result<Self, FrameReplayError> {
         let FrameReplayInputs {
             run,
             packages,
@@ -766,6 +804,9 @@ impl FrameReplay {
             requested_decode_limits,
         } = inputs;
         let kind = frame_kind(&harness.property).ok_or(FrameReplayError::NotAFrame)?;
+        if harness.typed_values != selected_values {
+            return Err(FrameReplayError::TypedValueIdentityMismatch);
+        }
         field_set_matches(&harness)?;
         if harness.scope.operation != operation.operation.as_str() {
             return Err(FrameReplayError::ScopeMismatch {
@@ -778,7 +819,19 @@ impl FrameReplay {
             bytes: requested_decode_limits.bytes.min(run.decode_limits.bytes),
             values: requested_decode_limits.values.min(run.decode_limits.values),
         };
-        let (check_text, values) = decoded_state(&harness, &playback, limits)?;
+        let (check_text, values, typed_values) = if selected_values.is_empty() {
+            let (check_text, values) = decoded_state(&harness, &playback, limits)?;
+            (check_text, values, Vec::new())
+        } else {
+            let (check_text, typed_values) = typed::decode(
+                &harness,
+                selected_item.package,
+                &playback,
+                limits,
+                run.accounting_limits.work_units,
+            )?;
+            (check_text, Vec::new(), typed_values)
+        };
         let (run, dependencies, clocks) = run.admit().map_err(FrameReplayError::Dependencies)?;
         let replay_limits = run.replay_limits;
         let model_packages = crate::replay::intake::package_input(
@@ -835,10 +888,24 @@ impl FrameReplay {
             occurrence: selected_item.occurrence.clone(),
         };
         let OperationSite { anchor, frame, .. } = site;
-        let bindings = values
+        let mut bindings = values
             .iter()
-            .map(|(field, value)| (field.as_str(), i128::from(*value)))
+            .map(|(field, value)| (field.as_str(), value.to_string()))
             .collect::<Vec<_>>();
+        for draw in &typed_values {
+            let encoded = match &draw.value {
+                WitnessValue::Integer(value) => value.to_string(),
+                WitnessValue::Boolean(value) => value.to_string(),
+                value => value.to_value_text().map_err(|_| {
+                    FrameReplayError::Decode(DecodeFailure::new(
+                        "cg_witness_value_text",
+                        &draw.name,
+                        harness.harness_symbol.as_str(),
+                    ))
+                })?,
+            };
+            bindings.push((&draw.name, encoded));
+        }
         let witness = render_witness(&harness.harness_path().to_string(), &check_text, &bindings)
             .map_err(FrameReplayError::Transcript)?;
         let payload = FrameCounterexample {
@@ -873,8 +940,12 @@ impl FrameReplay {
             refusal: Box::new(ReplayRefusal::Request(refusal)),
             unranged: unranged.clone(),
         })?;
-        tie_pre_state(&payload.invocation, &state_documents, &values)
-            .map_err(FrameReplayError::PreState)?;
+        if selected_values.is_empty() {
+            tie_pre_state(&payload.invocation, &state_documents, &values)
+                .map_err(FrameReplayError::PreState)?;
+        } else {
+            typed::tie(&payload.invocation, &state_documents, &typed_values)?;
+        }
         let wire = request(ReplaySource::Witness(witness.clone()));
         let packet = WitnessPacket {
             obligation_identity: Some(obligation),

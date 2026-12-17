@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use filament_codegen_rule_function::{
-    resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange, RangeFacts, ResolveCode,
-    ResolveError, ResolvedFunction, ResolvedPreservationFunction,
+    resolve_in_crate, resolve_in_crate_for_preservation, resolve_in_crate_with_enum_abi,
+    EnumAbiFacts, IntegerRange, RangeFacts, ResolveCode, ResolveError, ResolvedFunction,
+    ResolvedPreservationFunction,
 };
 use filament_contract_model::{CheckedModelOperation, CheckedNodeId, CheckedPackageV2};
 use fsl_package::BoundItem;
@@ -51,6 +52,27 @@ impl RuleFunctionLink<'_> {
         clause: &CheckedNodeId,
         facts: &RangeFacts,
     ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_clause(package, clause)?;
+        self.resolve(facts)
+    }
+
+    pub(super) fn resolve_for_clause_with_enums(
+        self,
+        package: &CheckedPackageV2,
+        clause: &CheckedNodeId,
+        facts: &RangeFacts,
+        enums: &EnumAbiFacts,
+    ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_clause(package, clause)?;
+        resolve_in_crate_with_enum_abi(self.bound, self.user_crate, facts, enums, false)
+            .map(|selection| selection.function)
+    }
+
+    fn check_clause(
+        self,
+        package: &CheckedPackageV2,
+        clause: &CheckedNodeId,
+    ) -> Result<(), ResolveError> {
         // Check structural membership in the selected IR package. The caller pairs
         // the full FSL occurrence, including its source role and ordinal.
         if package
@@ -64,7 +86,7 @@ impl RuleFunctionLink<'_> {
                 self.bound.item.to_string(),
             ));
         }
-        self.resolve(facts)
+        Ok(())
     }
 
     pub(super) fn resolve_for_occurrence(
@@ -73,6 +95,25 @@ impl RuleFunctionLink<'_> {
         occurrence: &RequirementOccurrence,
         facts: &RangeFacts,
     ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_occurrence(occurrence)?;
+        self.resolve_for_clause(package, &occurrence.node_id, facts)
+    }
+
+    pub(super) fn resolve_for_occurrence_with_enums(
+        self,
+        package: &CheckedPackageV2,
+        occurrence: &RequirementOccurrence,
+        facts: &RangeFacts,
+        enums: &EnumAbiFacts,
+    ) -> Result<ResolvedFunction, ResolveError> {
+        if enums == &EnumAbiFacts::default() {
+            return self.resolve_for_occurrence(package, occurrence, facts);
+        }
+        self.check_occurrence(occurrence)?;
+        self.resolve_for_clause_with_enums(package, &occurrence.node_id, facts, enums)
+    }
+
+    fn check_occurrence(self, occurrence: &RequirementOccurrence) -> Result<(), ResolveError> {
         let origin = self.bound.item.origin();
         if origin.ordinal() != occurrence.ordinal
             || origin.role().as_str() != occurrence.role.as_wire()
@@ -82,7 +123,7 @@ impl RuleFunctionLink<'_> {
                 self.bound.item.to_string(),
             ));
         }
-        self.resolve_for_clause(package, &occurrence.node_id, facts)
+        Ok(())
     }
 
     /// Resolve an operation link against its checked frame node and the invariant's context.
@@ -96,6 +137,7 @@ impl RuleFunctionLink<'_> {
         operation: &CheckedModelOperation<'_>,
         context: &CheckedNodeId,
         facts: &RangeFacts,
+        enums: &EnumAbiFacts,
     ) -> Result<ResolvedPreservationFunction, ResolveError> {
         let (key, frame) = self
             .bound
@@ -126,7 +168,11 @@ impl RuleFunctionLink<'_> {
                 key.operation.as_str(),
             ));
         }
-        let resolved = resolve_in_crate_for_preservation(self.bound, self.user_crate, facts)?;
+        let resolved = if enums == &EnumAbiFacts::default() {
+            resolve_in_crate_for_preservation(self.bound, self.user_crate, facts)?
+        } else {
+            resolve_in_crate_with_enum_abi(self.bound, self.user_crate, facts, enums, true)?
+        };
         if resolved.function.model_operation != operation.name()
             || operation.context() != context
             || key.operation.as_str() != operation.name()
@@ -205,6 +251,19 @@ impl RuleFunctionLink<'_> {
                 }
                 _ => None,
             })
+    }
+
+    pub(super) fn operation_anchor_matches(
+        self,
+        package: &CheckedPackageV2,
+        anchor: &CheckedNodeId,
+    ) -> bool {
+        self.operation_anchor().is_some_and(|exported| {
+            package
+                .structural_key(anchor)
+                .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
+                .is_some_and(|expected| expected == exported)
+        })
     }
 }
 

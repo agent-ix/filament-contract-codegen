@@ -963,6 +963,7 @@ fn lower_in(
             .ok_or(V2ClauseRefusal::Render)
     };
     let step = match term {
+        ClauseTerm::Enum { .. } => return Err(V2ClauseRefusal::UnsupportedCondition),
         ClauseTerm::Boolean(value) => Step {
             kind: ValueKind::Boolean,
             term: StepTerm::Boolean(*value),
@@ -1335,7 +1336,10 @@ fn substitute_function_parameters(
                 .map(|argument| substitute_function_parameters(argument, substitutions))
                 .collect(),
         },
-        ClauseTerm::Boolean(_) | ClauseTerm::Integer(_) | ClauseTerm::Input(_) => term.clone(),
+        ClauseTerm::Boolean(_)
+        | ClauseTerm::Integer(_)
+        | ClauseTerm::Input(_)
+        | ClauseTerm::Enum { .. } => term.clone(),
         ClauseTerm::Binder { .. } | ClauseTerm::OptionValue { .. } | ClauseTerm::Case { .. } => {
             term.clone()
         }

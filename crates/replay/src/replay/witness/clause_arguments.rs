@@ -6,12 +6,14 @@ use fsl_replay_base::witness::{WitnessField, WitnessSlot, WitnessValue};
 use ix_trace_rs::implements;
 
 use super::DecodeFailure;
+use crate::core::typed_value::{TypedValueKindIdentity, TypedValueSlot};
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseObligationIdentity};
 
 #[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19", "FR-025-AC-22")]
 pub(super) fn group(
     identity: &V2ClauseObligationIdentity,
     decoded: Vec<(String, WitnessValue)>,
+    package: Option<&filament_contract_model::CheckedPackageV2>,
 ) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
     if identity.argument_groups.is_empty() {
         return Ok(decoded);
@@ -188,6 +190,43 @@ pub(super) fn group(
                             declaration,
                             member: member.clone(),
                             components: active_components,
+                        },
+                    ),
+                ));
+            }
+            V2ClauseArgumentGroup::Enum { slot, draw } => {
+                let Some((index, WitnessValue::Integer(rank))) = values.remove(draw) else {
+                    return Err(invalid(draw));
+                };
+                let Some(TypedValueKindIdentity::Enum(domain)) = identity
+                    .typed_values
+                    .iter()
+                    .find(|typed| &typed.selection.slot == slot)
+                    .map(|typed| &typed.kind)
+                else {
+                    return Err(invalid(draw));
+                };
+                let member = usize::try_from(rank)
+                    .ok()
+                    .and_then(|rank| domain.member_map.get(rank))
+                    .ok_or_else(|| out_of_domain(draw))?;
+                let declaration = package
+                    .and_then(|package| package.structural_key(&domain.declaration))
+                    .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+                    .ok_or_else(|| invalid(draw))?;
+                let name = match slot {
+                    TypedValueSlot::Parameter { name, .. }
+                    | TypedValueSlot::Field { name, .. }
+                    | TypedValueSlot::InvariantField { name, .. } => name,
+                    TypedValueSlot::Result { .. } => return Err(invalid(draw)),
+                };
+                groups.push((
+                    index,
+                    (
+                        name.clone(),
+                        WitnessValue::Enum {
+                            declaration,
+                            member: member.member_key.clone(),
                         },
                     ),
                 ));

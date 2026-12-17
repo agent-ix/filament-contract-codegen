@@ -14,6 +14,8 @@ pub mod collection;
 pub mod graph;
 // The enum scalar comparison family (FR-049).
 pub mod enum_scalar;
+pub mod enum_value;
+pub mod typed_value;
 // The IEEE float scalar comparison family (FR-053).
 pub mod float_scalar;
 // The finite state-method family.

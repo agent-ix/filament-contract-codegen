@@ -446,6 +446,15 @@ pub fn serialize_traversal_budget<S: Serializer>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum UnsupportedObligation {
+    /// A typed view could not be joined to an exact selected slot and lowered.
+    TypedValueView {
+        /// The checked rule's name.
+        name: String,
+        /// The exact selected occurrence.
+        occurrence: Box<RequirementOccurrence>,
+        /// The typed admission failure.
+        reason: crate::kani::generate::typed_value::TypedValueViewRefusal,
+    },
     /// The selected rule family has no generator for this request.
     CheckedRule {
         /// The checked rule family.
@@ -1063,6 +1072,8 @@ pub enum GraphUnsupportedReason {
     },
     /// The condition or operands cannot be encoded faithfully.
     UnsupportedClaimShape,
+    /// An enum comparison occurs in a reachability predicate.
+    EnumPredicateNotLowered,
     /// The population's object type is not the selected edge's source and destination type.
     PopulationTypeMismatch,
     /// A `reaches_field` application's field is absent from the declaring type's admitted model
@@ -1158,6 +1169,8 @@ pub enum CollectionUnsupportedReason {
     FieldNotAdmitted,
     /// The field is not a supported bounded ordered collection of Boolean or bounded integer elements.
     UnsupportedFieldType,
+    /// A collection has enum elements, whose composite ABI is outside direct enum slots.
+    EnumCollectionElementNotLowered,
     /// An unread or selected object field cannot be constructed and validated exactly.
     UnsupportedObjectState,
     /// An operation parameter has no supported finite primitive subject ABI.
@@ -1423,6 +1436,15 @@ fn serialize_limit_kind<S: Serializer>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum StateFrameRefusal {
+    /// An owner view cannot supply the checked state frame slot.
+    TypedValueView {
+        /// The checked rule's name.
+        name: String,
+        /// The exact selected occurrence.
+        occurrence: Box<RequirementOccurrence>,
+        /// The typed admission failure.
+        reason: crate::kani::generate::typed_value::TypedValueViewRefusal,
+    },
     /// The FSL link or Rust implementation cannot be used for this frame.
     RuleFunction {
         /// The failing linkage step and the name of its element.
@@ -1601,6 +1623,9 @@ pub enum ModelMemberRangeReason {
 impl std::fmt::Display for StateFrameRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::TypedValueView { name, reason, .. } => {
+                write!(formatter, "typed value view for {name}: {reason:?}")
+            }
             Self::RuleFunction { source } => source.fmt(formatter),
             Self::TypeInvariant { operation, reason } => {
                 write!(formatter, "type invariants for {operation}: {reason:?}")
@@ -1713,6 +1738,15 @@ pub fn state_frame_disposition(refusal: StateFrameRefusal) -> ObligationDisposit
     let unsupported = |reason| ObligationDisposition::Unsupported { reason };
     let invalid = |reason| ObligationDisposition::InvalidRequest { reason };
     match refusal {
+        StateFrameRefusal::TypedValueView {
+            name,
+            occurrence,
+            reason,
+        } => unsupported(UnsupportedObligation::TypedValueView {
+            name,
+            occurrence,
+            reason,
+        }),
         // The lowering refusal is boxed, so it is read through a reference; the two arms that
         // keep a node clone it, and the arms that carry the refusal keep the box whole.
         StateFrameRefusal::NotLowered {

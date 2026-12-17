@@ -116,11 +116,20 @@ fn fixture(source: &str) -> Fixture {
 
 impl Fixture {
     fn generate(&self, declaration: &CheckedNodeId) -> KaniObligationOutcome {
+        self.generate_with(declaration, &[])
+    }
+
+    fn generate_with(
+        &self,
+        declaration: &CheckedNodeId,
+        typed_values: &[filament_contract_codegen::TypedValueView],
+    ) -> KaniObligationOutcome {
         let rule = SelectedCheckedRule {
             package: &self.package,
             occurrence: &self.occurrence,
             name: "Growth",
             kind: CheckedRuleKind::ValueClause,
+            typed_values,
         };
         negotiate_kani_obligations(
             crate::generation_context::generation_context!(),
@@ -143,6 +152,67 @@ impl Fixture {
         };
         harness.clone()
     }
+}
+
+#[trace("FR-015-AC-181")]
+#[test]
+fn ordered_value_clause_compares_admitted_enum_ranks() {
+    use filament_contract_codegen::{
+        EnumValueView, EnumVariantMapping, TypedValueKind, TypedValueSelection, TypedValueSlot,
+        TypedValueView,
+    };
+
+    let fixture = fixture(
+        "ordered enum Level { LOW, MID, HIGH }\nfunction Growth using v(level: Level): Boolean pure { level <= level }",
+    );
+    let declaration = fixture.package.resolved_graph().nodes.iter().find(|node| {
+        matches!(&node.body, filament_contract_model::CheckedTerm::NominalBody(body) if body.enum_details().is_some())
+    }).unwrap().node_id.clone();
+    let owner = crate::common::v2_claim::resolved_key(&fixture.package, &declaration);
+    let members = ["LOW", "MID", "HIGH"]
+        .map(|name| filament_exact::VariantId::new(owner.clone(), name).unwrap());
+    let values = [TypedValueView {
+        selection: TypedValueSelection {
+            package: filament_contract_model::ContractSourceV1 {
+                name: fixture.package.name().into(),
+                lock: fixture.package.lock().clone(),
+            },
+            occurrence: fixture.occurrence.clone(),
+            slot: TypedValueSlot::Parameter {
+                operation: fixture.declaration.clone(),
+                position: 0,
+                name: "level".to_owned(),
+            },
+        },
+        kind: TypedValueKind::Enum(EnumValueView {
+            declaration,
+            ordered: true,
+            members: members.to_vec(),
+            mappings: [(2, "Deep"), (0, "Pale"), (1, "Warm")]
+                .into_iter()
+                .map(|(index, variant)| EnumVariantMapping {
+                    member: members[index].clone(),
+                    rust_variant: variant.to_owned(),
+                })
+                .collect(),
+        }),
+    }];
+    let outcome = fixture.generate_with(&fixture.declaration, &values);
+    let Some(CheckedRuleHarness::ValueClause(harness)) = outcome.checked_rule_harness(0) else {
+        panic!("expected a typed value clause: {:?}", outcome.records());
+    };
+    let source = &harness.rust.contents;
+    assert_eq!(source.matches("kani::any()").count(), 1, "{source}");
+    assert!(source.contains("compare_native_enum"), "{source}");
+    assert!(source.contains("LessOrEqual"), "{source}");
+    assert_eq!(harness.identity.typed_values.len(), 1);
+    assert_eq!(
+        (
+            harness.identity.arguments[0].minimum,
+            harness.identity.arguments[0].maximum
+        ),
+        (0, 2)
+    );
 }
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]

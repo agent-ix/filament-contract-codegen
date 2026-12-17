@@ -1,6 +1,9 @@
 //! Bounded harnesses for admitted V2 scalar clauses (FR-015).
 
 mod division;
+mod enum_invariant;
+mod enum_postcondition;
+mod enum_precondition;
 pub(super) mod invariant;
 mod link;
 pub(super) mod preservation;
@@ -60,21 +63,21 @@ use crate::{
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarObligationArgument,
-            SymbolicBounds, V2ClauseArgumentGroup, V2ClauseObligationClaim,
-            V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead, V2ClauseSelection,
-            V2ClauseStateField, V2ClauseUnionPayloadComponent, V2ClauseUnionPayloadMember,
-            V2_INVARIANT_ASSERTION_MESSAGE,
+            V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead,
+            V2ClauseSelection, V2ClauseStateField, V2_INVARIANT_ASSERTION_MESSAGE,
+            SymbolicBounds, V2ClauseArgumentGroup, V2ClauseUnionPayloadComponent,
+            V2ClauseUnionPayloadMember,
         },
     },
     oracle::clause::{
-        admitted_literal_narrow, clause_operation_features,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
+        clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view, V2ClauseOracle,
     },
 };
 
 pub(in crate::kani::generate) struct LoweredV2Clause {
     dependencies: Vec<ProofDependencyEdge>,
+    pub(super) typed_values: Vec<super::typed_value::TypedValueIdentity>,
     /// Canonical full identity used to derive the bounded module symbol.
     pub(super) module_identity: serde_json::Value,
     pub(super) package: ContractSourceV1,
@@ -114,6 +117,25 @@ fn v2_clause_module_symbol(kind: ObligationKind, digest: &[u8; 32]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{stem}_{suffix}")
+}
+
+pub(super) fn clause_module_identity(
+    package: &ContractSourceV1,
+    clause: &CheckedNodeId,
+    claim: &V2ClauseObligationClaim,
+    kind: ObligationKind,
+) -> Result<(serde_json::Value, String), UnsupportedObligation> {
+    let node_key = node_label(clause).to_string();
+    let preimage = crate::core::canonical::preimage_value(&(
+        package,
+        &node_key,
+        claim.record.occurrence.role.as_wire(),
+        claim.record.occurrence.ordinal,
+    ))
+    .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    let digest = crate::core::canonical::content_digest(&preimage)
+        .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    Ok((preimage, v2_clause_module_symbol(kind, &digest)))
 }
 
 /// Whether equal short module symbols conceal distinct complete clause identities.
@@ -160,6 +182,7 @@ mod bounded_module_symbol_tests {
 #[derive(Clone)]
 enum MachineScalar {
     Boolean,
+    Enum(Box<super::enum_value::EnumDomain>),
     Integer {
         minimum: i64,
         maximum: i64,
@@ -193,6 +216,55 @@ struct ResultPostcondition {
     result: Option<MachineScalar>,
     result_node_id: Option<CheckedNodeId>,
     parameters: Vec<ResultParameter>,
+    enum_fields: BTreeMap<(CheckedNodeId, String), Box<super::enum_value::EnumDomain>>,
+}
+
+impl ResultPostcondition {
+    fn enum_parameter(&self, name: &str) -> Option<&super::enum_value::EnumDomain> {
+        match &self
+            .parameters
+            .iter()
+            .find(|parameter| parameter.name == name)?
+            .scalar
+        {
+            MachineScalar::Enum(domain) => Some(domain),
+            _ => None,
+        }
+    }
+
+    fn enum_field(
+        &self,
+        declaration: &CheckedNodeId,
+        name: &str,
+    ) -> Option<&super::enum_value::EnumDomain> {
+        self.enum_fields
+            .get(&(declaration.clone(), name.to_owned()))
+            .map(Box::as_ref)
+    }
+
+    fn enum_result(&self) -> Option<&super::enum_value::EnumDomain> {
+        match &self.result {
+            Some(MachineScalar::Enum(domain)) => Some(domain),
+            _ => None,
+        }
+    }
+
+    fn enum_shapes(&self) -> BTreeMap<CheckedNodeId, filament_exact::EnumShape> {
+        self.enum_fields
+            .values()
+            .map(Box::as_ref)
+            .chain(
+                self.parameters
+                    .iter()
+                    .filter_map(|parameter| match &parameter.scalar {
+                        MachineScalar::Enum(domain) => Some(domain.as_ref()),
+                        _ => None,
+                    }),
+            )
+            .chain(self.enum_result())
+            .map(|domain| (domain.declaration().clone(), domain.shape().clone()))
+            .collect()
+    }
 }
 
 /// Draw one option parameter: a presence `bool` then each payload leaf as a native `Copy` value,
@@ -371,6 +443,7 @@ pub(super) enum ClauseLoweringError {
     Refused(UnsupportedObligation),
     RequiresBound(CheckedNodeId),
     Stopped(CheckedTraversalBudgetError),
+    Allocation(usize),
 }
 
 impl From<UnsupportedObligation> for ClauseLoweringError {
@@ -384,6 +457,7 @@ pub(super) fn lower(
     clause: &CheckedNodeId,
     kind: ObligationKind,
     claim: &V2ClauseObligationClaim,
+    typed_values: &[super::typed_value::AdmittedTypedValue],
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
     generation: &mut super::context::GenerationContext<'_>,
@@ -395,11 +469,58 @@ pub(super) fn lower(
         super::context::GenerationContext::locus(index, "read Kani option record"),
     )
     .map_err(ClauseLoweringError::Stopped)?;
+    let siblings = if kind == ObligationKind::Postcondition {
+        super::negotiate::same_anchor_preconditions_with_context(
+            view.package(),
+            clause,
+            generation,
+            index,
+        )
+        .map_err(|error| match error {
+            super::outcome::KaniObligationError::Stopped(stop) => {
+                ClauseLoweringError::Stopped(stop)
+            }
+            super::outcome::KaniObligationError::CheckedSelectionAllocation { requested } => {
+                ClauseLoweringError::Allocation(requested)
+            }
+            _ => unreachable!("same-anchor census only returns traversal failures"),
+        })?
+    } else {
+        Vec::new()
+    };
+    if typed_values.iter().any(|value| {
+        matches!(
+            value.kind(),
+            super::typed_value::AdmittedTypedValueKind::Enum(_)
+        )
+    }) {
+        match kind {
+            ObligationKind::Postcondition => {
+                return enum_postcondition::lower(
+                    view,
+                    clause,
+                    claim,
+                    typed_values,
+                    &siblings,
+                    decider,
+                    |package, object| generation.model_operations(index, package, object),
+                )
+            }
+            ObligationKind::Invariant => {
+                return enum_invariant::lower(view, clause, claim, typed_values, decider)
+            }
+            ObligationKind::Precondition => {
+                return enum_precondition::lower(view, clause, claim, typed_values, decider)
+            }
+            _ => {}
+        }
+    }
     lower_with_census(
         view,
         clause,
         kind,
         claim,
+        &siblings,
         route,
         decider,
         |package, object| generation.model_operations(index, package, object),
@@ -412,6 +533,7 @@ fn lower_with_census<'a>(
     clause: &CheckedNodeId,
     kind: ObligationKind,
     claim: &V2ClauseObligationClaim,
+    siblings: &[CheckedNodeId],
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
     census: impl FnOnce(
@@ -495,7 +617,7 @@ fn lower_with_census<'a>(
         || kind == ObligationKind::Precondition && !argument_groups.is_empty()
     {
         let is_post = kind == ObligationKind::Postcondition;
-        let signature = read_postcondition_signature(view, clause, is_post, census)?;
+        let signature = read_postcondition_signature(view, clause, &[], is_post, census)?;
         let scrutinees = case_parameters(&condition.term);
         let valid_group =
             |group: &V2ClauseArgumentGroup, id: &CheckedNodeId, declaration: &CheckedNodeId| {
@@ -593,6 +715,7 @@ fn lower_with_census<'a>(
                 clause,
                 &condition,
                 signature,
+                siblings,
                 (&argument_groups, result_union.as_ref()),
                 &mut function_helpers,
             )?;
@@ -729,6 +852,7 @@ fn lower_with_census<'a>(
                             name: &parameter.name,
                             leaf: leaf.clone(),
                             symbolic,
+                            enumeration: None,
                         })
                         .collect::<Vec<_>>();
                     native_term_with_view_and_helpers(
@@ -777,21 +901,12 @@ fn lower_with_census<'a>(
         name: package.name().into(),
         lock: package.lock().clone(),
     };
-    let node_key = node_label(clause).to_string();
-    let occurrence = &claim.record.occurrence;
-    let preimage = crate::core::canonical::preimage_value(&(
-        &package_identity,
-        &node_key,
-        occurrence.role.as_wire(),
-        occurrence.ordinal,
-    ))
-    .map_err(|_| UnsupportedObligation::RenderFailed)?;
-    let digest = crate::core::canonical::content_digest(&preimage)
-        .map_err(|_| UnsupportedObligation::RenderFailed)?;
-    let module_symbol = v2_clause_module_symbol(kind, &digest);
+    let (module_identity, module_symbol) =
+        clause_module_identity(&package_identity, clause, claim, kind)?;
     Ok(LoweredV2Clause {
         dependencies: Vec::new(),
-        module_identity: preimage,
+        typed_values: Vec::new(),
+        module_identity,
         package: package_identity,
         node_id: clause.clone(),
         kind,
@@ -835,7 +950,7 @@ fn refuse_if_not_tractable(
     };
     refuse_clause_features(
         clause,
-        oracle,
+        &oracle.descriptor.inputs,
         widths
             .into_iter()
             .map(
@@ -859,7 +974,7 @@ fn refuse_if_not_tractable(
 
 fn refuse_clause_features(
     clause: &CheckedNodeId,
-    oracle: &V2ClauseOracle,
+    inputs: &[crate::oracle::clause::ClauseOracleInput],
     widths: Vec<OperationWidth>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
@@ -867,9 +982,7 @@ fn refuse_clause_features(
     let features = ClauseFeatures::new(
         route,
         widths,
-        oracle
-            .descriptor
-            .inputs
+        inputs
             .iter()
             .map(|input| InputBound {
                 lower: input.lower,
@@ -906,8 +1019,10 @@ fn state_parameters(signature: &ResultPostcondition) -> Option<Vec<StateParamete
             )
         })
         .map(|parameter| {
-            let MachineScalar::Integer { minimum, maximum } = parameter.scalar else {
-                return None;
+            let (minimum, maximum) = match &parameter.scalar {
+                MachineScalar::Integer { minimum, maximum } => (*minimum, *maximum),
+                MachineScalar::Enum(domain) => domain.rank_bounds(),
+                _ => return None,
             };
             let drawn = format!("parameter_{}_current", parameter.name);
             syn::parse_str::<syn::Ident>(&drawn).ok()?;
@@ -993,6 +1108,7 @@ fn read_state_postcondition(
     clause: &CheckedNodeId,
     condition: &ClauseCondition,
     signature: &ResultPostcondition,
+    siblings: &[CheckedNodeId],
     (union_parameters, union_result): (&[V2ClauseArgumentGroup], Option<&V2ClauseArgumentGroup>),
     helpers: &mut FunctionHelpers,
 ) -> Result<(StatePostcondition, String, Vec<ArithmeticProbe>), UnsupportedObligation> {
@@ -1000,6 +1116,7 @@ fn read_state_postcondition(
         node_id: clause.clone(),
     };
     let parameters = state_parameters(signature).ok_or_else(refusal)?;
+    let enum_shapes = signature.enum_shapes();
     let options = signature
         .parameters
         .iter()
@@ -1027,9 +1144,14 @@ fn read_state_postcondition(
             continue;
         }
         if input.side == ClauseInputSide::Result {
-            let matches_result = match signature.result {
+            let matches_result = match &signature.result {
                 Some(MachineScalar::Boolean) => input.boolean,
                 Some(MachineScalar::Integer { minimum, maximum }) => {
+                    !input.boolean
+                        && (input.lower, input.upper) == ((*minimum).into(), (*maximum).into())
+                }
+                Some(MachineScalar::Enum(domain)) => {
+                    let (minimum, maximum) = domain.rank_bounds();
                     !input.boolean && (input.lower, input.upper) == (minimum.into(), maximum.into())
                 }
                 Some(
@@ -1063,13 +1185,14 @@ fn read_state_postcondition(
             record_state_input(&mut fields, &parameters, input).ok_or_else(refusal)?;
         }
     }
-    let siblings = super::negotiate::same_anchor_preconditions(view.package(), clause);
-    for precondition in &siblings {
+    for precondition in siblings {
         let not_rendered = || UnsupportedObligation::V2ClauseSiblingRequiresNotRendered {
             node_id: clause.clone(),
             precondition: precondition.clone(),
         };
-        let read = read_clause(precondition, view).ok_or_else(not_rendered)?;
+        let read =
+            crate::core::ir::clause::read_clause_with_enums(precondition, view, &enum_shapes)
+                .ok_or_else(not_rendered)?;
         for input in &read.inputs {
             if input.side == ClauseInputSide::Pre {
                 return Err(not_rendered());
@@ -1085,12 +1208,14 @@ fn read_state_postcondition(
             name: &read.field_name,
             leaf: ClauseLeaf::Whole,
             symbolic: &read.pre,
+            enumeration: signature.enum_field(&read.declaring_node_id, &read.field_name),
         });
         bindings.push(NativeBinding {
             side: ClauseInputSide::Current,
             name: &read.field_name,
             leaf: ClauseLeaf::Whole,
             symbolic: &read.post,
+            enumeration: signature.enum_field(&read.declaring_node_id, &read.field_name),
         });
     }
     for parameter in &parameters {
@@ -1099,7 +1224,10 @@ fn read_state_postcondition(
                 V2ClauseArgumentGroup::Union { parameter: name, .. } if *name == parameter.name
             )
         }) {
-            bindings.push(NativeBinding::parameter(&parameter.name, &parameter.drawn));
+            bindings.push(NativeBinding {
+                enumeration: signature.enum_parameter(&parameter.name),
+                ..NativeBinding::parameter(&parameter.name, &parameter.drawn)
+            });
         }
     }
     bindings.extend(condition.inputs.iter().filter_map(|input| {
@@ -1108,6 +1236,7 @@ fn read_state_postcondition(
             name: &input.name,
             leaf: input.leaf.clone(),
             symbolic: union_symbol(input)?,
+            enumeration: None,
         })
     }));
     for (name, _, draws) in &options {
@@ -1116,6 +1245,7 @@ fn read_state_postcondition(
             name,
             leaf: leaf.clone(),
             symbolic,
+            enumeration: None,
         }));
     }
     let independent_result = matches!(signature.result, Some(MachineScalar::Boolean))
@@ -1134,6 +1264,7 @@ fn read_state_postcondition(
                     name: &input.name,
                     leaf: input.leaf.clone(),
                     symbolic: "subject_result",
+                    enumeration: signature.enum_result(),
                 }),
         );
     }
@@ -1165,42 +1296,42 @@ fn read_state_postcondition(
             node_id: clause.clone(),
             precondition: precondition.clone(),
         };
-        let sibling = read_clause(&precondition, view).ok_or_else(not_rendered)?;
-        let sibling_oracle = generate_v2_clause_native_oracle_with_view(&precondition, view)
-            .map_err(|_| not_rendered())?;
-        if sibling_oracle
-            .descriptor
-            .operation_identities
-            .iter()
-            .any(|identity| {
-                matches!(
-                    identity.as_str(),
-                    "filament.op.integer.add"
-                        | "filament.op.integer.sub"
-                        | "filament.op.integer.mul"
-                        | "filament.op.integer.negate"
-                )
-            })
-        {
+        let sibling =
+            crate::core::ir::clause::read_clause_with_enums(&precondition, view, &enum_shapes)
+                .ok_or_else(not_rendered)?;
+        let sibling_oracle = match generate_v2_clause_native_oracle_with_view(&precondition, view) {
+            Ok(oracle) => Some(oracle),
+            Err(_) if !enum_shapes.is_empty() => None,
+            Err(_) => return Err(not_rendered()),
+        };
+        let operation_identities = sibling_oracle
+            .as_ref()
+            .map(|oracle| oracle.descriptor.operation_identities.as_slice())
+            .unwrap_or_default();
+        if operation_identities.iter().any(|identity| {
+            matches!(
+                identity.as_str(),
+                "filament.op.integer.add"
+                    | "filament.op.integer.sub"
+                    | "filament.op.integer.mul"
+                    | "filament.op.integer.negate"
+            )
+        }) {
             return Err(not_rendered());
         }
-        // These operations can stop. The oracle supplies the sibling's completion check
-        // before the harness assumes its predicate.
-        if sibling_oracle
-            .descriptor
-            .operation_identities
-            .iter()
-            .any(|identity| {
-                matches!(
-                    identity.as_str(),
-                    "filament.op.integer.div"
-                        | "filament.op.integer.rem"
-                        | "filament.op.integer.mod"
-                        | "filament.op.numeric.narrow"
-                )
-            })
-        {
-            let oracle = sibling_oracle;
+        // Division, remainder, modulo, and narrowing retain the oracle's completion checks.
+        // Other sibling conditions use the native machine expression so the new native
+        // harness path remains Exact-free.
+        if operation_identities.iter().any(|identity| {
+            matches!(
+                identity.as_str(),
+                "filament.op.integer.div"
+                    | "filament.op.integer.rem"
+                    | "filament.op.integer.mod"
+                    | "filament.op.numeric.narrow"
+            )
+        }) {
+            let oracle = sibling_oracle.ok_or_else(not_rendered)?;
             let mut inputs = Vec::new();
             for input in &oracle.descriptor.inputs {
                 let source = if let Some(field) = input.state_field.as_ref().and_then(|field| {
@@ -1227,7 +1358,7 @@ fn read_state_postcondition(
                 inputs.push((input.name.clone(), source.ok_or_else(not_rendered)?));
             }
             requires.push(StateRequire {
-                precondition,
+                precondition: precondition.clone(),
                 lowering: StateRequireLowering::Oracle { oracle, inputs },
             });
             continue;
@@ -1256,6 +1387,10 @@ fn read_state_postcondition(
                 name: &input.name,
                 leaf: input.leaf.clone(),
                 symbolic,
+                enumeration: match &input.declaring_node_id {
+                    Some(declaration) => signature.enum_field(declaration, &input.name),
+                    None => signature.enum_parameter(&input.name),
+                },
             });
         }
         let mut sibling_arithmetic = Vec::new();
@@ -1276,8 +1411,15 @@ fn read_state_postcondition(
                 }
             })
         })?;
+        if sibling_oracle.is_none()
+            && sibling_arithmetic
+                .iter()
+                .any(|probe| probe.operation != DEFINED_PROBE)
+        {
+            return Err(not_rendered());
+        }
         requires.push(StateRequire {
-            precondition,
+            precondition: precondition.clone(),
             lowering: StateRequireLowering::Native(native_expectation),
         });
     }
@@ -1321,6 +1463,7 @@ fn binder_matches_scalar(
         return false;
     };
     match scalar {
+        MachineScalar::Enum(domain) => &node.semantic_type == domain.declaration(),
         MachineScalar::Union { declaration } => {
             matched_union_members(view, declaration, &node.semantic_type).is_some()
         }
@@ -1390,6 +1533,7 @@ fn self_binder_matches_context(
 fn read_postcondition_signature<'a>(
     view: &ClauseGraphView<'a>,
     clause: &CheckedNodeId,
+    typed_values: &[super::typed_value::AdmittedTypedValue],
     include_result: bool,
     census_read: impl FnOnce(
         &'a CheckedPackageV2,
@@ -1440,16 +1584,29 @@ fn read_postcondition_signature<'a>(
     if matches.next().is_some() {
         return Err(mismatch().into());
     }
-    let result = include_result
-        .then(|| operation.result())
-        .flatten()
-        .map(|member| match member.ok_or_else(unsupported)? {
-            CheckedMemberType::Variant(declaration) => Ok(MachineScalar::Union {
-                declaration: declaration.clone(),
-            }),
-            scalar => machine_scalar(scalar).ok_or_else(unsupported),
-        })
-        .transpose()?;
+    let typed_result = typed_values
+        .iter()
+        .find_map(|value| match (value.slot(), value.kind()) {
+            (
+                super::typed_value::TypedValueSlot::Result { .. },
+                super::typed_value::AdmittedTypedValueKind::Enum(domain),
+            ) => Some(MachineScalar::Enum(domain.clone())),
+            _ => None,
+        });
+    let result = if let Some(result) = typed_result {
+        Some(result)
+    } else {
+        include_result
+            .then(|| operation.result())
+            .flatten()
+            .map(|member| match member.ok_or_else(unsupported)? {
+                CheckedMemberType::Variant(declaration) => Ok(MachineScalar::Union {
+                    declaration: declaration.clone(),
+                }),
+                scalar => machine_scalar(scalar).ok_or_else(unsupported),
+            })
+            .transpose()?
+    };
     let mut signature = validate_signature_binders(
         view,
         clause,
@@ -1457,9 +1614,20 @@ fn read_postcondition_signature<'a>(
         members,
         operation.parameters(),
         result,
+        typed_values,
     )?;
     signature.declaring = operation.declaring_node_id().clone();
     signature.operation = operation.name().to_owned();
+    signature.enum_fields = typed_values
+        .iter()
+        .filter_map(|value| match (value.slot(), value.kind()) {
+            (
+                super::typed_value::TypedValueSlot::Field { declaration, name },
+                super::typed_value::AdmittedTypedValueKind::Enum(domain),
+            ) => Some(((declaration.clone(), name.clone()), domain.clone())),
+            _ => None,
+        })
+        .collect();
     Ok(signature)
 }
 
@@ -1471,6 +1639,7 @@ fn validate_signature_binders(
     members: &[CheckedTerm],
     signature_parameters: &[CheckedOperationParameter<'_>],
     result: Option<MachineScalar>,
+    typed_values: &[super::typed_value::AdmittedTypedValue],
 ) -> Result<ResultPostcondition, UnsupportedObligation> {
     let mismatch = || UnsupportedObligation::V2ClauseSignatureMismatch {
         node_id: clause.clone(),
@@ -1520,7 +1689,19 @@ fn validate_signature_binders(
             return Err(mismatch());
         }
         let member = parameter.member_type().ok_or_else(mismatch)?;
-        let union = if let CheckedMemberType::Variant(declaration) = member {
+        let enum_parameter =
+            typed_values
+                .iter()
+                .find_map(|value| match (value.slot(), value.kind()) {
+                    (
+                        super::typed_value::TypedValueSlot::Parameter { name, .. },
+                        super::typed_value::AdmittedTypedValueKind::Enum(domain),
+                    ) if name == parameter.name() => Some(domain),
+                    _ => None,
+                });
+        let union = if enum_parameter.is_some() {
+            None
+        } else if let CheckedMemberType::Variant(declaration) = member {
             let node = view.node(id).ok_or_else(mismatch)?;
             let members = matched_union_members(view, declaration, &node.semantic_type)
                 .ok_or_else(mismatch)?;
@@ -1528,7 +1709,9 @@ fn validate_signature_binders(
         } else {
             None
         };
-        let scalar = if let Some((_, members)) = &union {
+        let scalar = if let Some(domain) = enum_parameter {
+            MachineScalar::Enum(domain.clone())
+        } else if let Some((_, members)) = &union {
             let maximum = i64::try_from(members.len())
                 .ok()
                 .filter(|count| *count > 0)
@@ -1591,6 +1774,7 @@ fn validate_signature_binders(
         result,
         result_node_id,
         parameters,
+        enum_fields: BTreeMap::new(),
     })
 }
 
@@ -2734,6 +2918,7 @@ impl LoweredV2Clause {
                     let (minimum, maximum) = match parameter.scalar {
                         MachineScalar::Boolean | MachineScalar::Option { .. } => (0, 1),
                         MachineScalar::Integer { minimum, maximum } => (minimum, maximum),
+                        MachineScalar::Enum(ref domain) => domain.rank_bounds(),
                         MachineScalar::Aggregate { .. } | MachineScalar::Union { .. } => continue,
                     };
                     selection.parameters.push(V2ClauseParameter {
@@ -2795,6 +2980,9 @@ impl LoweredV2Clause {
         &mut self,
         view: &ClauseGraphView<'_>,
     ) -> Result<(), UnsupportedObligation> {
+        if self.native_integer && !self.typed_values.is_empty() {
+            return Ok(());
+        }
         if self.native_expectation.is_none() {
             let condition = read_clause(&self.node_id, view).ok_or_else(|| {
                 UnsupportedObligation::V2ClauseConditionNotRendered {
@@ -2817,6 +3005,7 @@ impl LoweredV2Clause {
                         } else {
                             &input.name
                         }),
+                    enumeration: None,
                 })
                 .collect::<Vec<_>>();
             let mut arithmetic = Vec::new();
@@ -3271,6 +3460,7 @@ pub(in crate::kani::generate) fn render_clause(
             crate::kani::identity::ScalarIntegerRepresentation::General
         },
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -3451,7 +3641,8 @@ fn render_result_postcondition(
             continue;
         }
         let (ty, domain, then) = match &parameter.scalar {
-            MachineScalar::Option { .. }
+            MachineScalar::Enum(_)
+            | MachineScalar::Option { .. }
             | MachineScalar::Aggregate { .. }
             | MachineScalar::Union { .. } => return Err(refusal()),
             MachineScalar::Boolean => (
@@ -3495,7 +3686,8 @@ fn render_result_postcondition(
     let result_domain = match signature.result {
         Some(MachineScalar::Boolean | MachineScalar::Aggregate { .. }) => None,
         Some(MachineScalar::Integer { minimum, maximum }) => Some((minimum, maximum)),
-        Some(MachineScalar::Option { .. } | MachineScalar::Union { .. }) | None => {
+        Some(MachineScalar::Option { .. } | MachineScalar::Enum(_) | MachineScalar::Union { .. })
+        | None => {
             return Err(refusal())
         }
     };
@@ -3525,6 +3717,7 @@ fn render_result_postcondition(
                 Some(
                     MachineScalar::Option { .. }
                     | MachineScalar::Aggregate { .. }
+                    | MachineScalar::Enum(_)
                     | MachineScalar::Union { .. },
                 )
                 | None => return Err(refusal()),
@@ -3644,6 +3837,7 @@ fn render_result_postcondition(
             crate::kani::identity::ScalarIntegerRepresentation::General
         },
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -3710,6 +3904,7 @@ fn render_result_postcondition_machine(
         }
         let symbolic = format!("parameter_{}_current", parameter.name);
         let (ty, domain) = match parameter.scalar {
+            MachineScalar::Enum(_) => return Err(refusal()),
             MachineScalar::Boolean => (KaniPrimitiveType::Boolean, (0, 1)),
             MachineScalar::Integer { minimum, maximum } => (
                 KaniPrimitiveType::I64,
@@ -3741,7 +3936,8 @@ fn render_result_postcondition_machine(
         Some(MachineScalar::Boolean) => (None, true),
         Some(MachineScalar::Aggregate { .. }) => (None, false),
         Some(MachineScalar::Integer { minimum, maximum }) => (Some((minimum, maximum)), false),
-        Some(MachineScalar::Option { .. } | MachineScalar::Union { .. }) | None => {
+        Some(MachineScalar::Option { .. } | MachineScalar::Enum(_) | MachineScalar::Union { .. })
+        | None => {
             return Err(refusal())
         }
     };
@@ -3826,6 +4022,7 @@ fn render_result_postcondition_machine(
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: crate::kani::identity::ScalarIntegerRepresentation::Native,
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -3979,6 +4176,7 @@ fn render_state_postcondition(
             .map(|parameter| parameter.drawn.clone())
     })?;
     match signature.result {
+        Some(MachineScalar::Enum(_)) => linked.observe_enum_result(&mut body, call)?,
         None => body.push(Statement::Let(LetBinding {
             name: "subject".to_owned(),
             ty: Some(LetType::Unit),
@@ -4032,7 +4230,31 @@ fn render_state_postcondition(
         })?,
         message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
     }];
-    let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
+    let (mut argument_groups, boolean_draws) = linked.argument_metadata(&body);
+    for typed in &lowered.typed_values {
+        use super::typed_value::{TypedValueKindIdentity, TypedValueSlot};
+        if !matches!(&typed.kind, TypedValueKindIdentity::Enum(_)) {
+            continue;
+        }
+        let draw = match &typed.selection.slot {
+            TypedValueSlot::Field { declaration, name } => state_fields
+                .iter()
+                .find(|field| &field.declaring_node_id == declaration && &field.field_name == name)
+                .map(|field| field.identifier.clone()),
+            TypedValueSlot::Parameter { name, .. } => state
+                .parameters
+                .iter()
+                .find(|parameter| &parameter.name == name)
+                .map(|parameter| parameter.drawn.clone()),
+            TypedValueSlot::Result { .. } => continue,
+            TypedValueSlot::InvariantField { .. } => return Err(refusal()),
+        }
+        .ok_or_else(refusal)?;
+        argument_groups.push(crate::kani::identity::V2ClauseArgumentGroup::Enum {
+            slot: typed.selection.slot.clone(),
+            draw,
+        });
+    }
     let spec = if state
         .requires
         .iter()
@@ -4062,6 +4284,20 @@ fn render_state_postcondition(
             KaniSolver::Cadical,
         )?
         .with_harness_helpers(lowered.function_helpers.clone())
+    } else if !signature.enum_shapes().is_empty() {
+        HarnessSpec::new_with_enum_comparisons(
+            format!(
+                "V2 postcondition {}",
+                message_safe_node_label(&lowered.node_id)
+            ),
+            path,
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+        .with_harness_helpers(lowered.function_helpers.clone())
     } else {
         HarnessSpec::new_without_oracle(
             format!(
@@ -4084,6 +4320,7 @@ fn render_state_postcondition(
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: crate::kani::identity::ScalarIntegerRepresentation::Native,
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -4336,6 +4573,7 @@ fn render_postcondition(
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: crate::kani::identity::ScalarIntegerRepresentation::Native,
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -4380,6 +4618,10 @@ enum NativeTerm {
         small_expression: Option<String>,
     },
     Boolean(String),
+    Enum {
+        expression: String,
+        domain: Box<super::enum_value::EnumDomain>,
+    },
 }
 
 #[derive(Default)]
@@ -4501,6 +4743,22 @@ fn select_native_vec(head: String, arms: Vec<(String, NativeTerm)>) -> Option<Na
             .collect::<Option<Vec<_>>>()?;
         return Some(NativeTerm::Boolean(compose(values, &patterns)));
     }
+    if let Some((_, NativeTerm::Enum { domain, .. })) = arms.first() {
+        let expressions = arms
+            .iter()
+            .map(|(_, value)| match value {
+                NativeTerm::Enum {
+                    expression,
+                    domain: arm_domain,
+                } if arm_domain == domain => Some(expression.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(NativeTerm::Enum {
+            expression: compose(expressions, &patterns),
+            domain: domain.clone(),
+        });
+    }
     let integers = arms
         .iter()
         .map(|(_, value)| value.clone_integer())
@@ -4530,7 +4788,7 @@ impl NativeTerm {
     fn boolean(self) -> Option<String> {
         match self {
             Self::Boolean(expression) => Some(expression),
-            Self::Integer { .. } => None,
+            Self::Integer { .. } | Self::Enum { .. } => None,
         }
     }
 }
@@ -4541,6 +4799,7 @@ struct NativeBinding<'a> {
     name: &'a str,
     leaf: ClauseLeaf,
     symbolic: &'a str,
+    enumeration: Option<&'a super::enum_value::EnumDomain>,
 }
 
 impl<'a> NativeBinding<'a> {
@@ -4550,6 +4809,7 @@ impl<'a> NativeBinding<'a> {
             name,
             leaf: ClauseLeaf::Whole,
             symbolic,
+            enumeration: None,
         }
     }
 }
@@ -4824,6 +5084,7 @@ mod machine_integer_exact_agreement_tests {
             &clause,
             ObligationKind::Precondition,
             &claim,
+            &[],
             IntegerRoute::Native,
             &crate::kani::tractability::TractabilityTable::empty(),
             crate::generation_context::generation_context!(),
@@ -5270,14 +5531,14 @@ impl NativeTerm {
                 upper,
                 small_expression,
             } => Some((expression.clone(), *lower, *upper, small_expression.clone())),
-            Self::Boolean(_) => None,
+            Self::Boolean(_) | Self::Enum { .. } => None,
         }
     }
 
     fn clone_boolean(&self) -> Option<String> {
         match self {
             Self::Boolean(expression) => Some(expression.clone()),
-            Self::Integer { .. } => None,
+            Self::Integer { .. } | Self::Enum { .. } => None,
         }
     }
 }
@@ -5416,6 +5677,7 @@ mod postcondition_signature_tests {
                 &clause,
                 ObligationKind::Postcondition,
                 &claim,
+                &[],
                 IntegerRoute::General,
                 &crate::kani::tractability::TractabilityTable::empty(),
                 generation,
@@ -5471,6 +5733,7 @@ mod postcondition_signature_tests {
                     state_reads: Vec::new(),
                 },
             },
+            &[],
             IntegerRoute::General,
             &crate::kani::tractability::TractabilityTable::empty(),
             |p, c| Ok(p.model_operations(c, 0)),
@@ -5523,7 +5786,7 @@ mod postcondition_signature_tests {
             CheckedOperationReadErrorCode::WorkLimit,
         ] {
             let read_context = context.clone();
-            let refusal = match read_postcondition_signature(&view, &clause, true, move |_, _| {
+            let refusal = match read_postcondition_signature(&view, &clause, &[], true, move |_, _| {
                 Ok(Err(filament_contract_model::CheckedOperationReadError {
                     code,
                     context: read_context,
@@ -5601,6 +5864,7 @@ mod postcondition_signature_tests {
                 &changed,
                 operation.parameters(),
                 expected_result,
+                &[],
             ) {
                 Err(refusal) => refusal,
                 Ok(_) => panic!("{label} mismatch would expose a lowerable harness"),
@@ -5755,6 +6019,7 @@ mod state_postcondition_shape_tests {
                 scalar: MachineScalar::Boolean,
                 union: None,
             }],
+            enum_fields: Default::default(),
         };
         assert!(state_parameters(&boolean_parameter).is_none());
 
@@ -6154,6 +6419,7 @@ mod tuple_option_budget_tests {
                 &clause,
                 ObligationKind::Postcondition,
                 &claim,
+                &[],
                 IntegerRoute::General,
                 &crate::kani::tractability::TractabilityTable::empty(),
                 generation,

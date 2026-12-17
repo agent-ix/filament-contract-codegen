@@ -436,6 +436,45 @@ impl Twin {
         Self::build(&model::GRANTED, &CLAUSES, 0)
     }
 
+    /// Append unused fields to `Account` for tests of funded full-field-table lookup.
+    pub fn with_auxiliary_fields(mut self, count: usize) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let account = domain["types"]
+            .as_array_mut()
+            .expect("types")
+            .iter_mut()
+            .find(|ty| {
+                ty["identity"]
+                    .as_str()
+                    .is_some_and(|id| id.ends_with("/Account"))
+            })
+            .expect("Account declaration");
+        let fields = account["fields"].as_array_mut().expect("Account fields");
+        let balance = fields
+            .iter()
+            .find(|field| field["name"] == "balance")
+            .expect("balance field")
+            .clone();
+        for index in 0..count {
+            let name = format!("aux_{index:02}");
+            let identity = format!("ix://{PACKAGE}/Account/{name}");
+            let mut field = balance.clone();
+            field["identity"] = identity.clone().into();
+            field["name"] = name.into();
+            field["origin"]["generated"]["generatorIdentity"] = identity.clone().into();
+            field["origin"]["generated"]["inputIdentities"] = json!([identity]);
+            fields.push(field);
+        }
+        self.domain = domain.to_string().into_bytes();
+        // The auxiliary fields share balance's range. An authored read on
+        // transfer gives the range a source region even when the selected
+        // deposit clause only reads audit.
+        self.unit.extend_from_slice(
+            b"post TransferBalance using v on Bank::Account::transfer { self.balance >= pre(self.balance) }\n",
+        );
+        self
+    }
+
     /// The same frame with a subtype that inherits `Account::deposit`.
     pub fn with_inherited_account() -> Self {
         let mut twin = Self::new();
@@ -719,6 +758,39 @@ impl Twin {
         ));
         self.unit = source.into_bytes();
         self
+    }
+
+    pub fn with_enum_preservation_contract(invariant: &str) -> Self {
+        let mut twin = Self::with_preservation_contract("amount = amount").with_variant_audit();
+        let mut document: Value = serde_json::from_slice(&twin.domain).unwrap();
+        let account = document["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .unwrap();
+        account["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(field(&account_type(), "audit"));
+        let transfer = account["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|op| op["name"] == "transfer")
+            .unwrap();
+        transfer["params"][0]["typeRef"] = json!(range_type("audit"));
+        twin.domain = document.to_string().into_bytes();
+        twin.unit = String::from_utf8(twin.unit)
+            .unwrap()
+            .replace(
+                "invariant NonNegative using v on Bank::Account at current { self.balance >= 0 }",
+                &format!(
+                    "invariant NonNegative using v on Bank::Account at current {{ {invariant} }}"
+                ),
+            )
+            .into_bytes();
+        twin
     }
 
     /// The `test/bank` domain package of the V2 pre/post/invariant profile: `Account` declares
@@ -1399,10 +1471,60 @@ impl Twin {
 
     /// Give `amount` a nominal union whose first case has the selected payload type.
     pub fn with_union_amount(self, payload: &str) -> Self {
+        self.with_union_payloads(Some(payload), None, false)
+    }
+
+    /// Give `amount` a nominal enum with the declaration order A, B, C.
+    pub fn with_enum_amount(self) -> Self {
+        self.with_variant_amount(None)
+    }
+
+    /// A linked postcondition equating its enum result to its enum parameter.
+    pub fn with_enum_amount_result() -> Self {
+        let mut twin =
+            Self::with_bounded_amount_implication_condition("result = amount").with_enum_amount();
+        let mut document: Value = serde_json::from_slice(&twin.domain).expect("domain document");
+        let account = document["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .unwrap();
+        let deposit = account["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|operation| operation["name"] == "deposit")
+            .unwrap();
+        deposit["returns"]["typeRef"] = deposit["params"][0]["typeRef"].clone();
+        twin.domain = document.to_string().into_bytes();
+        twin
+    }
+
+    /// Reverse the model declaration order of the Account fields.
+    pub fn with_reversed_account_fields(mut self) -> Self {
+        let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let account = document["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .unwrap();
+        account["fields"].as_array_mut().unwrap().reverse();
+        self.domain = document.to_string().into_bytes();
+        self
+    }
+
+    fn with_variant_amount(self, payload: Option<&str>) -> Self {
         self.with_union_payloads(payload, None, false)
     }
 
-    fn with_union_payloads(mut self, payload: &str, second: Option<&str>, returns: bool) -> Self {
+    fn with_union_payloads(
+        mut self,
+        payload: Option<&str>,
+        second: Option<&str>,
+        returns: bool,
+    ) -> Self {
         let identity = format!("ix://{PACKAGE}/Kind");
         let mut shape = construct("variant_type", "filament.meaning.model.variant-type/v1");
         shape["construct"]["shape"] = json!("enumeration");
@@ -1419,7 +1541,9 @@ impl Twin {
                 }},
             })
         });
-        cases[0]["payloadType"] = json!(payload);
+        if let Some(payload) = payload {
+            cases[0]["payloadType"] = json!(payload);
+        }
         if let Some(second) = second {
             cases[1]["payloadType"] = json!(second);
         }
@@ -1460,7 +1584,7 @@ impl Twin {
     /// Use the positive bounded audit domain for A and Boolean for B.
     pub fn with_finite_payload_union(self, returns: bool) -> Self {
         let mut twin = self.with_union_payloads(
-            &range_type("audit"),
+            Some(&range_type("audit")),
             Some("ix://filament/native/Boolean"),
             returns,
         );
@@ -1526,6 +1650,22 @@ impl Twin {
     /// Add a second operation parameter of the balance range.
     pub fn with_additional_integer_parameter(self) -> Self {
         self.with_other_parameter(false)
+    }
+
+    /// Add a native Boolean state field alongside the selected enum field.
+    pub fn with_boolean_enabled_field(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let account = domain["types"]
+            .as_array_mut()
+            .expect("types")
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let mut enabled = field(&account_type(), "enabled");
+        enabled["typeRef"] = json!("ix://filament/native/Boolean");
+        account["fields"].as_array_mut().expect("fields").push(enabled);
+        self.domain = domain.to_string().into_bytes();
+        self
     }
 
     fn with_other_parameter(mut self, optional: bool) -> Self {
@@ -2449,6 +2589,10 @@ impl Twin {
         &self,
         clause: &str,
     ) -> (CheckedPackageV2, CheckedNodeId) {
+        self.with_variant_audit().emitted_package(clause)
+    }
+
+    pub fn with_variant_audit(&self) -> Self {
         let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let mut variant = construct("variant_type", "filament.meaning.model.variant-type/v1");
         variant["construct"]["shape"] = json!("enumeration");
@@ -2482,14 +2626,107 @@ impl Twin {
             })
         }));
         let domain = document.to_string().into_bytes();
-        let twin = Self {
+        Self {
             unit: self.unit.clone(),
             domain,
             identity: self.identity,
             replay_unit: None,
             replay_clocks: Default::default(),
-        };
-        twin.emitted_package(clause)
+        }
+    }
+
+    /// Add a same-anchor precondition that reads the enum field used by a sibling postcondition.
+    pub fn with_variant_audit_precondition(mut self) -> Self {
+        let source = String::from_utf8(self.unit).expect("native unit");
+        self.unit = format!(
+            "{source}pre AuditGuard using v on Bank::Account::deposit {{ self.audit = Bank::audit_range::Clear }}\n"
+        )
+        .into_bytes();
+        self
+    }
+
+    /// A precondition whose selected enum and Boolean operation inputs share one cover.
+    pub fn with_enum_and_boolean_precondition(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let account = domain["types"]
+            .as_array_mut()
+            .expect("types")
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let deposit = account["operations"]
+            .as_array_mut()
+            .expect("operations")
+            .iter_mut()
+            .find(|operation| operation["name"] == "deposit")
+            .expect("deposit operation");
+        let identity = format!("{}/deposit/enabled", account_type());
+        deposit["params"]
+            .as_array_mut()
+            .expect("operation parameters")
+            .push(json!({
+                "identity": identity,
+                "name": "enabled",
+                "typeRef": "ix://filament/native/Boolean",
+                "presence": "required",
+                "nullable": false,
+                "defaultKind": "none",
+                "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
+                "origin": generated(&identity),
+            }));
+        self.domain = domain.to_string().into_bytes();
+        let source = String::from_utf8(self.unit).expect("native unit");
+        let changed = source.replace(
+            "post BalanceNeverDrops using v on Bank::Account::deposit { result = amount }",
+            "pre EnumAndBoolean using v on Bank::Account::deposit { amount = Bank::Kind::A and enabled }",
+        );
+        assert_ne!(changed, source, "the enum/Boolean precondition replaces the postcondition");
+        self.unit = changed.into_bytes();
+        self
+    }
+
+    /// A union case plus a distinct enum-valued operation parameter in one clause.
+    pub fn with_mixed_union_and_enum_parameters(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let types = domain["types"].as_array_mut().expect("types");
+        let union = types
+            .iter()
+            .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/Kind"))
+            .expect("union declaration")
+            .clone();
+        let enum_identity = format!("ix://{PACKAGE}/OtherKind");
+        let mut enumeration = union;
+        enumeration["identity"] = json!(enum_identity);
+        enumeration["displayName"] = json!(enum_identity);
+        for variant in enumeration["variants"].as_array_mut().expect("variants") {
+            let name = variant["name"].as_str().expect("variant name");
+            variant["identity"] = json!(format!("ix://{PACKAGE}/variant/OtherKind-{name}"));
+            variant
+                .as_object_mut()
+                .expect("variant object")
+                .remove("payloadType");
+        }
+        types.push(enumeration);
+        let account = types
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let deposit = account["operations"]
+            .as_array_mut()
+            .expect("operations")
+            .iter_mut()
+            .find(|operation| operation["name"] == "deposit")
+            .expect("deposit operation");
+        deposit["params"][1]["typeRef"] = json!(enum_identity);
+        self.domain = domain.to_string().into_bytes();
+        let source = String::from_utf8(self.unit).expect("native unit");
+        let changed = source.replace(
+            "post BalanceNeverDrops using v on Bank::Account::deposit { result = amount }",
+            "post BalanceNeverDrops using v on Bank::Account::deposit { result = ((case amount { A: true; B: false; C: true; }) and other = Bank::OtherKind::A) }",
+        );
+        assert_ne!(changed, source, "the mixed enum/union condition replaces the postcondition");
+        self.unit = changed.into_bytes();
+        self
     }
 
     fn emitted_package_with_model(
@@ -2696,6 +2933,50 @@ impl Twin {
         ),
         edit: impl FnOnce(&mut Option<SelectedFrameTarget>, &mut OccurrenceKey, &mut CheckedPackageV2),
     ) -> Result<FrameReplay, FrameReplayError> {
+        self.try_frame_replay_core(
+            selection,
+            invocation,
+            account,
+            field,
+            run,
+            limits,
+            &[],
+            edit,
+        )
+    }
+
+    pub fn try_typed_frame_replay(
+        &self,
+        invocation: &Invocation,
+        run: &Run,
+        selected_values: &[filament_codegen_core::core::typed_value::TypedValueIdentity],
+    ) -> Result<FrameReplay, FrameReplayError> {
+        self.try_frame_replay_core(
+            ("Account", "deposit"),
+            invocation,
+            "account",
+            "audit",
+            run,
+            (run.decode_limits, run.decode_limits),
+            selected_values,
+            |_, _, _| {},
+        )
+    }
+
+    fn try_frame_replay_core(
+        &self,
+        selection: (&str, &str),
+        invocation: &Invocation,
+        account: &str,
+        field: &str,
+        run: &Run,
+        limits: (
+            filament_contract_codegen::WitnessDecodeLimits,
+            filament_contract_codegen::WitnessDecodeLimits,
+        ),
+        selected_values: &[filament_codegen_core::core::typed_value::TypedValueIdentity],
+        edit: impl FnOnce(&mut Option<SelectedFrameTarget>, &mut OccurrenceKey, &mut CheckedPackageV2),
+    ) -> Result<FrameReplay, FrameReplayError> {
         let (limits, parse_limits) = limits;
         let mut inputs = self.run();
         inputs.decode_limits = run.decode_limits;
@@ -2733,33 +3014,36 @@ impl Twin {
             &mut selected_occurrence,
             &mut selected_package,
         );
-        FrameReplay::new(FrameReplayInputs {
-            run: inputs,
-            packages: self.packages(),
-            state_documents: invocation
-                .documents
-                .iter()
-                .map(|(_, bytes)| document(bytes))
-                .collect(),
-            operation: self.operation_for_object(selection.0, selection.1),
-            selected_item: SelectedFrameItem {
-                package: &selected_package,
-                request_index: 0,
-                occurrence: &selected_occurrence,
-            },
-            selected_target,
-            invocation: invocation.reference.clone(),
-            change: ClaimedChange::FieldWrite {
-                object: SelectedObject {
-                    population: fsl_semantics::model::key::PopulationKey::decode(population()),
-                    key: account.to_owned(),
+        FrameReplay::new_with_typed_values(
+            FrameReplayInputs {
+                run: inputs,
+                packages: self.packages(),
+                state_documents: invocation
+                    .documents
+                    .iter()
+                    .map(|(_, bytes)| document(bytes))
+                    .collect(),
+                operation: self.operation_for_object(selection.0, selection.1),
+                selected_item: SelectedFrameItem {
+                    package: &selected_package,
+                    request_index: 0,
+                    occurrence: &selected_occurrence,
                 },
-                field: field.to_owned(),
+                selected_target,
+                invocation: invocation.reference.clone(),
+                change: ClaimedChange::FieldWrite {
+                    object: SelectedObject {
+                        population: fsl_semantics::model::key::PopulationKey::decode(population()),
+                        key: account.to_owned(),
+                    },
+                    field: field.to_owned(),
+                },
+                harness: run.harness.clone(),
+                playback,
+                requested_decode_limits: limits,
             },
-            harness: run.harness.clone(),
-            playback,
-            requested_decode_limits: limits,
-        })
+            selected_values,
+        )
     }
 
     /// The proving run's lock: the unit, no dependency, and the limits the twin replays under.

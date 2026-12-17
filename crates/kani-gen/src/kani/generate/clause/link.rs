@@ -1,8 +1,8 @@
 //! Checked model domains and the shared Rust implementation link for a clause call.
 
 use filament_codegen_rule_function::{
-    AggregatePassing, IntegerRange, RangeFacts, ResolveCode, ResolveError, ResolvedAggregate,
-    ResolvedPreservationFunction,
+    AggregatePassing, EnumAbiFacts, IntegerRange, RangeFacts, ResolveCode, ResolveError,
+    ResolvedAggregate, ResolvedPreservationFunction,
 };
 use filament_contract_model::{
     CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
@@ -19,6 +19,7 @@ use super::{
     MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
     UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
 };
+use crate::kani::generate::enum_value::EnumRustAdapter;
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
@@ -37,6 +38,7 @@ pub(super) struct LinkedClause {
     fields: Vec<Field>,
     parameters: Vec<Parameter>,
     result: Option<Aggregate>,
+    enum_result: Option<EnumAdapter>,
     result_union: Option<NominalUnion>,
     argument_invariants: Vec<ArgumentInvariants>,
     receiver_invariants: Vec<LinkedInvariant>,
@@ -54,6 +56,7 @@ struct Parameter {
     rust_type: String,
     aggregate: Option<Aggregate>,
     optional_record: Option<Aggregate>,
+    enumeration: Option<EnumAdapter>,
     optional_tuple: bool,
     union: Option<NominalUnion>,
 }
@@ -70,6 +73,21 @@ struct Field {
     rust: String,
     range: IntegerRange,
     width: Option<u32>,
+    enumeration: Option<EnumAdapter>,
+}
+
+struct EnumAdapter {
+    domain: Box<crate::kani::generate::enum_value::EnumDomain>,
+    rust_type: String,
+}
+
+impl EnumAdapter {
+    fn new(domain: &crate::kani::generate::enum_value::EnumDomain, rust_type: &str) -> Self {
+        Self {
+            domain: Box::new(domain.clone()),
+            rust_type: format!("::filament_user_crate::{rust_type}"),
+        }
+    }
 }
 
 fn refuse(code: ResolveCode, name: &str) -> UnsupportedObligation {
@@ -104,8 +122,13 @@ impl LoweredV2Clause {
             signature,
             (&self.argument_groups, self.result_union.as_ref()),
             budget,
-            |facts| {
-                link.resolve_for_occurrence(package, &claim.record.occurrence, facts)
+            |facts, enums| {
+                link.resolve_for_occurrence_with_enums(
+                    package,
+                    &claim.record.occurrence,
+                    facts,
+                    enums,
+                )
                     .map(|function| ResolvedPreservationFunction {
                         function,
                         error_type: None,
@@ -125,7 +148,10 @@ impl LinkedClause {
             Option<&V2ClauseArgumentGroup>,
         ),
         budget: &mut Budget<'_>,
-        resolve: impl FnOnce(&RangeFacts) -> Result<ResolvedPreservationFunction, ResolveError>,
+        resolve: impl FnOnce(
+            &RangeFacts,
+            &EnumAbiFacts,
+        ) -> Result<ResolvedPreservationFunction, ResolveError>,
     ) -> Result<Self, UnsupportedObligation> {
         let invariant_refused = |reason| UnsupportedObligation::TypeInvariant {
             operation: signature.operation.clone(),
@@ -135,6 +161,16 @@ impl LinkedClause {
         let model_fields = package
             .model_object_fields(&signature.context)
             .map_err(|_| refuse(ResolveCode::InvalidReceiver, &signature.operation))?;
+        for ((declaring, name), domain) in &signature.enum_fields {
+            let selected = model_fields.field(name).is_some_and(|field| {
+                field.declaring_node_id() == declaring
+                    && matches!(field.member_type(), Some(CheckedMemberType::Variant(declaration))
+                        if declaration == domain.declaration())
+            });
+            if !selected {
+                return Err(refuse(ResolveCode::WrongSelection, name));
+            }
+        }
         let mut facts = RangeFacts {
             nominal_union_abi: !union_parameters.is_empty() || union_result.is_some(),
             ..Default::default()
@@ -160,8 +196,29 @@ impl LinkedClause {
                 );
             }
         }
+        let enums = EnumAbiFacts {
+            fields: signature
+                .enum_fields
+                .iter()
+                .map(|((_, name), domain)| (name.clone(), domain.rust_variants().to_vec()))
+                .collect(),
+            parameters: signature
+                .parameters
+                .iter()
+                .filter_map(|parameter| match &parameter.scalar {
+                    MachineScalar::Enum(domain) => {
+                        Some((parameter.name.clone(), domain.rust_variants().to_vec()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            result: match &signature.result {
+                Some(MachineScalar::Enum(domain)) => Some(domain.rust_variants().to_vec()),
+                _ => None,
+            },
+        };
         let wrap = |source| UnsupportedObligation::RuleFunction { source };
-        let selection = match resolve(&facts) {
+        let selection = match resolve(&facts, &enums) {
             Ok(resolved) => resolved,
             Err(source) => {
                 let refused_slot = match source.code {
@@ -220,6 +277,15 @@ impl LinkedClause {
                     {
                         range
                     }
+                    (Some(CheckedMemberType::Variant(declaration)), None, None) => {
+                        let domain = signature
+                            .enum_fields
+                            .get(&(field.declaring_node_id().clone(), field.name().to_owned()))
+                            .filter(|domain| domain.declaration() == declaration)
+                            .ok_or_else(|| refuse(ResolveCode::InvalidDomain, field.name()))?;
+                        let (lower, upper) = domain.rank_bounds();
+                        IntegerRange { lower, upper }
+                    }
                     _ => return Err(refuse(ResolveCode::InvalidDomain, field.name())),
                 };
                 Ok(Field {
@@ -228,6 +294,10 @@ impl LinkedClause {
                     rust: rust.rust_name.clone(),
                     range,
                     width: rust.rust_width,
+                    enumeration: signature
+                        .enum_fields
+                        .get(&(field.declaring_node_id().clone(), field.name().to_owned()))
+                        .map(|domain| EnumAdapter::new(domain, &rust.rust_type)),
                 })
             })
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
@@ -315,6 +385,7 @@ impl LinkedClause {
                     MachineScalar::Option { tuple: Some(_), .. }
                 );
                 let valid = match &parameter.scalar {
+                    MachineScalar::Enum(_) => rust.rust_width.is_none() && rust.aggregate.is_none(),
                     MachineScalar::Aggregate { .. } => aggregate.is_some(),
                     MachineScalar::Boolean => rust.rust_type == "bool",
                     MachineScalar::Integer { .. } if parameter.union.is_some() => {
@@ -387,6 +458,12 @@ impl LinkedClause {
                     rust_type: rust.rust_type.clone(),
                     aggregate,
                     optional_record,
+                    enumeration: match &parameter.scalar {
+                        MachineScalar::Enum(domain) => {
+                            Some(EnumAdapter::new(domain, &rust.rust_type))
+                        }
+                        _ => None,
+                    },
                     optional_tuple,
                     union,
                 })
@@ -407,6 +484,7 @@ impl LinkedClause {
             }
         };
         let result = match (&signature.result, resolved.return_type.as_deref()) {
+            (Some(MachineScalar::Enum(_)), Some(_)) => None,
             (None, None) | (Some(MachineScalar::Boolean), Some("bool")) => None,
             (Some(MachineScalar::Integer { .. }), Some("i8" | "i16" | "i32" | "i64" | "i128")) => {
                 None
@@ -612,6 +690,12 @@ impl LinkedClause {
             fields,
             parameters,
             result,
+            enum_result: match (&signature.result, resolved.return_type.as_deref()) {
+                (Some(MachineScalar::Enum(domain)), Some(rust_type)) => {
+                    Some(EnumAdapter::new(domain, rust_type))
+                }
+                _ => None,
+            },
             result_union,
             argument_invariants,
             receiver_invariants,
@@ -865,16 +949,11 @@ impl LinkedClause {
         Ok(())
     }
 
-    pub(super) fn preservation_input_fields(&self) -> Vec<InvariantPreservationInput> {
-        self.preservation_input_fields_for(
-            crate::kani::identity::InvariantPreservationObject::Receiver,
-        )
-    }
-
     #[implements("FR-196-AC-8")]
     pub(super) fn preservation_input_fields_for(
         &self,
         object: crate::kani::identity::InvariantPreservationObject,
+        operation: &CheckedNodeId,
     ) -> Vec<InvariantPreservationInput> {
         self.fields
             .iter()
@@ -884,7 +963,15 @@ impl LinkedClause {
                 receiver: object == crate::kani::identity::InvariantPreservationObject::Receiver,
                 object: Some(object),
                 primitive: KaniPrimitiveType::I64,
-                boolean: field.width.is_none(),
+                boolean: field.width.is_none() && field.enumeration.is_none(),
+                enum_slot: field.enumeration.as_ref().map(|_| {
+                    super::super::typed_value::TypedValueSlot::InvariantField {
+                        operation: operation.clone(),
+                        declaration: field.declaring.clone(),
+                        side: super::super::typed_value::InvariantSide::Pre,
+                        name: field.model.clone(),
+                    }
+                }),
                 bounds: (field.range.lower, field.range.upper),
             })
             .collect()
@@ -911,6 +998,7 @@ impl LinkedClause {
                             KaniPrimitiveType::I64
                         },
                         boolean,
+                        enum_slot: None,
                         bounds: (field.range.lower, field.range.upper),
                     }
                 })
@@ -998,14 +1086,18 @@ impl LinkedClause {
             .zip(draws)
             .map(|(field, draw)| {
                 let value = &draw.identifier;
-                let native = match field.width {
-                    None => format!("{value} != 0"),
-                    Some(64) => value.clone(),
-                    Some(width) => format!("{value} as i{width}"),
+                let native = match (&field.enumeration, field.width) {
+                    (Some(adapter), _) => adapter
+                        .domain
+                        .rust_value_for_rank(&adapter.rust_type, value)
+                        .map_err(|_| refuse(ResolveCode::InvalidEnumAbi, &field.model))?,
+                    (None, None) => format!("{value} != 0"),
+                    (None, Some(64)) => value.clone(),
+                    (None, Some(width)) => format!("{value} as i{width}"),
                 };
-                format!("{}: {native}", field.rust)
+                Ok(format!("{}: {native}", field.rust))
             })
-            .collect::<Vec<_>>()
+            .collect::<Result<Vec<_>, UnsupportedObligation>>()?
             .join(", ");
         body.push(binding(
             object,
@@ -1026,6 +1118,7 @@ impl LinkedClause {
                 rust_type,
                 aggregate,
                 optional_record,
+                enumeration,
                 optional_tuple,
                 union,
             } = parameter;
@@ -1101,7 +1194,13 @@ impl LinkedClause {
             }
             let name =
                 argument(model).ok_or_else(|| refuse(ResolveCode::InvalidFunction, model))?;
-            arguments.push(cast_argument(name, rust_type));
+            arguments.push(match enumeration {
+                Some(adapter) => adapter
+                    .domain
+                    .rust_value_for_rank(&adapter.rust_type, &name)
+                    .map_err(|_| refuse(ResolveCode::InvalidEnumAbi, model))?,
+                None => cast_argument(name, rust_type),
+            });
         }
         Ok(format!("{}({})", self.function, arguments.join(", ")))
     }
@@ -1111,6 +1210,7 @@ impl LinkedClause {
         body: &mut Vec<Statement>,
         reads: &[StateRead],
     ) -> Result<(), UnsupportedObligation> {
+        self.observe_enum_fields(body, reads)?;
         for field in &self.fields {
             if field.width.is_none() {
                 continue;
@@ -1134,6 +1234,56 @@ impl LinkedClause {
                 }));
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn observe_enum_fields(
+        &self,
+        body: &mut Vec<Statement>,
+        reads: &[StateRead],
+    ) -> Result<(), UnsupportedObligation> {
+        for field in &self.fields {
+            let Some(adapter) = &field.enumeration else {
+                continue;
+            };
+            let Some(read) = reads.iter().find(|read| {
+                read.declaring_node_id == field.declaring && read.field_name == field.model
+            }) else {
+                continue;
+            };
+            let value = adapter
+                .domain
+                .rank_for_rust_value(&adapter.rust_type, &format!("&linked_state.{}", field.rust))
+                .map_err(|_| refuse(ResolveCode::InvalidEnumAbi, &field.model))?;
+            body.push(Statement::Let(LetBinding {
+                name: read.post.clone(),
+                ty: Some(LetType::I64),
+                mutable: false,
+                init: Init::Expression(expression(value)?),
+            }));
+        }
+        Ok(())
+    }
+
+    pub(super) fn observe_enum_result(
+        &self,
+        body: &mut Vec<Statement>,
+        call: String,
+    ) -> Result<(), UnsupportedObligation> {
+        let adapter = self
+            .enum_result
+            .as_ref()
+            .ok_or_else(|| refuse(ResolveCode::InvalidEnumAbi, "result"))?;
+        let rank = adapter
+            .domain
+            .rank_for_rust_value(&adapter.rust_type, &call)
+            .map_err(|_| refuse(ResolveCode::InvalidEnumAbi, "result"))?;
+        body.push(Statement::Let(LetBinding {
+            name: "subject_result".to_owned(),
+            ty: Some(LetType::I64),
+            mutable: false,
+            init: Init::Expression(expression(rank)?),
+        }));
         Ok(())
     }
 }
@@ -1389,6 +1539,7 @@ fn aggregate_fields(
             rust: rust_field.rust_name.clone(),
             range,
             width: rust_field.rust_width,
+            enumeration: None,
         });
     }
     Ok(Some(fields))

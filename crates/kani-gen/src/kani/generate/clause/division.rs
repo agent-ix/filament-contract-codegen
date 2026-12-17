@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::kani::generate::agreement;
+use crate::kani::generate::enum_value::EnumRustAdapter;
 use ix_trace_rs::implements;
 
 #[implements("FR-015-AC-182")]
@@ -154,6 +155,30 @@ fn visit(
                     small_expression: None,
                 })
             }
+        }
+        ClauseTerm::Enum { declaration, rank } => {
+            use crate::core::ir::clause::ClauseEnumRank;
+            let (expression, domain) = match rank {
+                ClauseEnumRank::Input(input) => {
+                    let binding = bindings.iter().find(|binding| {
+                        binding.side == input.side
+                            && binding.name == input.name
+                            && binding.leaf == input.leaf
+                    })?;
+                    (binding.symbolic.to_owned(), binding.enumeration?)
+                }
+                ClauseEnumRank::Member(rank) => (
+                    format!("{rank}_i64"),
+                    bindings
+                        .iter()
+                        .filter_map(|binding| binding.enumeration)
+                        .find(|domain| domain.declaration() == declaration)?,
+                ),
+            };
+            (domain.declaration() == declaration).then(|| NativeTerm::Enum {
+                expression,
+                domain: Box::new(domain.clone()),
+            })
         }
         ClauseTerm::Binder { binder } => scope
             .iter()
@@ -366,6 +391,25 @@ fn visit(
                     )
                 })
                 .collect::<Option<Vec<_>>>()?;
+            if let [NativeTerm::Enum {
+                expression: left,
+                domain,
+            }, NativeTerm::Enum {
+                expression: right,
+                domain: right_domain,
+            }] = values.as_slice()
+            {
+                if domain != right_domain {
+                    return None;
+                }
+                let (_, operator, _) = super::super::enum_scalar::OPERATORS
+                    .into_iter()
+                    .find(|(operator, _, _)| operator == identity)?;
+                return domain
+                    .compare_ranks(operator, left, right)
+                    .ok()
+                    .map(NativeTerm::Boolean);
+            }
             match (identity.as_str(), values.as_slice()) {
                 ("filament.op.numeric.convert", [value @ NativeTerm::Integer { .. }]) => {
                     let (expression, lower, upper, small_expression) = value.clone_integer()?;

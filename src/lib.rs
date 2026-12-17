@@ -602,6 +602,10 @@ pub use kani::generate::checked_rule::{
     CheckedRuleInputs, CheckedRuleKind, CheckedRuleRecord, SelectedCheckedRule,
 };
 pub use kani::generate::context::GenerationContext;
+pub use kani::generate::enum_value::{
+    EnumDomain, EnumDomainIdentity, EnumRustAdapter, EnumValueView, EnumValueViewRefusal,
+    EnumVariantMapping,
+};
 pub use kani::generate::frame::{
     generate_state_frame_obligations, StateFrameObligations, StateFrameRequest,
     StateFrameRoleIdentities, StateFrameRoleIdentitiesError,
@@ -621,6 +625,11 @@ pub use kani::generate::outcome::{
     MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
 };
 pub use kani::generate::rule_function::{OwnedRuleFunctionLink, RuleFunctionLink};
+pub use kani::generate::typed_value::{
+    admit_typed_value, AdmittedTypedValue, AdmittedTypedValueKind, InvariantSide,
+    TypedValueIdentity, TypedValueKind, TypedValueKindIdentity, TypedValueSelection,
+    TypedValueSelectionIdentity, TypedValueSlot, TypedValueView, TypedValueViewRefusal,
+};
 pub use kani::identity::{
     CollectionElementIdentity, CollectionIfBranch, CollectionKindIdentity,
     CollectionObjectFieldIdentity, CollectionObligationIdentity,
@@ -706,6 +715,7 @@ pub use replay::state_clause::{
 };
 pub use replay::witness::{
     decode_falsification, decode_v2_clause_falsification,
+    decode_v2_clause_falsification_with_typed_values,
     settle_v2_collection_precondition_falsification, DecodeFailure,
 };
 pub use strategy::diagnostic::{StrategyDiagnostic, StrategyErrorCode};

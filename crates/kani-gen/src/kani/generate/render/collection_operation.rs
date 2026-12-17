@@ -2,6 +2,7 @@
 //! Emission of whole exact-value model states and typed collection operation calls.
 
 use super::super::{
+    enum_value::{enum_comparison_helper, EnumRustAdapter},
     outcome::UnsupportedObligation,
     spec::{CollectionOperationSpec, CollectionRustType, HarnessSpec},
 };
@@ -290,11 +291,23 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     let path = spec.path();
     let mut source = format!("// SPDX-License-Identifier: MIT OR Apache-2.0\n#[cfg(kani)]\nmod {} {{\nuse super::*;\n#[derive(Clone)]\nstruct CgObjectState {{\n", path.module);
     for field in &operation.identity.fields {
-        writeln!(source, "{}: filament_exact::Value,", field.slot).ok()?;
+        let ty = if operation
+            .enums
+            .field(&field.declaring_node_id, &field.field_name)
+            .is_some()
+        {
+            "i64"
+        } else {
+            "filament_exact::Value"
+        };
+        writeln!(source, "{}: {ty},", field.slot).ok()?;
     }
     source.push_str("}\nfn integer(value: &filament_exact::Value) -> &filament_exact::Integer { match value { filament_exact::Value::Integer(value) => value, _ => panic!(\"checked integer field\") } }\nfn boolean(value: &filament_exact::Value) -> bool { match value { filament_exact::Value::Boolean(value) => *value, _ => panic!(\"checked Boolean field\") } }\nfn collection(value: &filament_exact::Value) -> &filament_exact::CollectionValue { match value { filament_exact::Value::Collection(value) => value, _ => panic!(\"checked collection field\") } }\nfn meter() -> filament_exact::Meter { filament_exact::Meter::new(filament_exact::ScalarLimits { integer_bits:u64::MAX, decimal_digits:u64::MAX, scale_expansion:u64::MAX, text_input_bytes:u64::MAX, text_scalars:u64::MAX, normalized_scalars:u64::MAX, unit_edges:u64::MAX, value_occurrences:u64::MAX, work_units:u64::MAX, result_units:u64::MAX, projection_bytes:u64::MAX }) }\n");
     for field in &operation.identity.fields {
         collection_schema(&mut source, field)?;
+    }
+    if !operation.enums.is_empty() {
+        writeln!(source, "{}", enum_comparison_helper()).ok()?;
     }
     source.push_str("fn structural_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::planned_equality(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted collection equality must complete\") } }\n");
     source.push_str("fn membership_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::member_equal(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted Exact member comparison must complete\") } }\n");
@@ -351,7 +364,15 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     )
     .ok()?;
     for field in &operation.identity.fields {
-        draw_field(&mut source, field, expression_route)?;
+        if operation
+            .enums
+            .field(&field.declaring_node_id, &field.field_name)
+            .is_some()
+        {
+            draw_scalar(&mut source, &field.slot, &field.bounds)?;
+        } else {
+            draw_field(&mut source, field, expression_route)?;
+        }
     }
     for parameter in &operation.identity.parameters {
         draw_scalar(
@@ -403,10 +424,15 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                         format!("{slot}_input")
                     }
                     CollectionRustType::Integer(width) => format!("{slot}_input as i{width}"),
+                    CollectionRustType::Enum(rust_type) => operation
+                        .enums
+                        .field(&field.declaring_node_id, &field.field_name)?
+                        .rust_value_for_rank(rust_type, &format!("pre.{slot}"))
+                        .ok()?,
                 };
-                format!("{rust_name}: {value}")
+                Some(format!("{rust_name}: {value}"))
             })
-            .collect::<Vec<_>>();
+            .collect::<Option<Vec<_>>>()?;
         writeln!(
             source,
             "let mut subject = {} {{ {} }};",
@@ -415,15 +441,25 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
         )
         .ok()?;
         let mut arguments = vec!["&mut subject".to_owned()];
-        arguments.extend(
-            method
-                .parameters
-                .iter()
-                .map(|(parameter, width)| match width {
-                    None | Some(64) => parameter.clone(),
-                    Some(width) => format!("{parameter} as i{width}"),
-                }),
-        );
+        for (binding, kind) in &method.parameters {
+            arguments.push(match kind {
+                CollectionRustType::Boolean | CollectionRustType::Integer(64) => binding.clone(),
+                CollectionRustType::Integer(width) => format!("{binding} as i{width}"),
+                CollectionRustType::Enum(rust_type) => {
+                    let parameter = operation
+                        .identity
+                        .parameters
+                        .iter()
+                        .find(|value| &value.binding == binding)?;
+                    operation
+                        .enums
+                        .parameter(&parameter.name)?
+                        .rust_value_for_rank(rust_type, binding)
+                        .ok()?
+                }
+                CollectionRustType::ExactValue => return None,
+            });
+        }
         let result_binding = if operation.identity.result.is_some() {
             "subject_result"
         } else {
@@ -445,11 +481,23 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                 CollectionRustType::Integer(_) => {
                     format!("filament_exact::Value::Integer(filament_exact::Integer::from(i128::from({access})))")
                 }
+                CollectionRustType::Enum(rust_type) => operation
+                    .enums
+                    .field(&field.declaring_node_id, &field.field_name)?
+                    .rank_for_rust_value(rust_type, &format!("&{access}"))
+                    .ok()?,
             };
             writeln!(source, "{}: {value},", field.slot).ok()?;
         }
         source.push_str("};\n");
         for field in &operation.identity.fields {
+            if operation
+                .enums
+                .field(&field.declaring_node_id, &field.field_name)
+                .is_some()
+            {
+                continue;
+            }
             match &field.bounds {
                 SymbolicBounds::Sequence { element, .. } => {
                     let slot = &field.slot;
@@ -478,7 +526,14 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                 }
             }
         }
-        if let Some(result) = &operation.identity.result {
+        if let Some(rust_type) = &method.enum_result {
+            let rank = operation
+                .enums
+                .result()?
+                .rank_for_rust_value(rust_type, "subject_result")
+                .ok()?;
+            writeln!(source, "let subject_result: i64 = {rank};").ok()?;
+        } else if let Some(result) = &operation.identity.result {
             if let CollectionElementIdentity::Integer { minimum, maximum } = result.domain {
                 writeln!(source, "let subject_result = i128::from(subject_result);\nassert!(subject_result >= {minimum}_i128 && subject_result <= {maximum}_i128, \"the produced result retains its admitted domain\");\nlet subject_result = subject_result as i64;").ok()?;
             }
