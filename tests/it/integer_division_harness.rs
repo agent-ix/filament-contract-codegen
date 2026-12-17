@@ -2152,31 +2152,6 @@ fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
 
 #[trace("TC-071", "FR-056-AC-5")]
 #[test]
-fn emit_generated_variable8_division_crate_for_raw_kani_compile() {
-    let shape = Shape {
-        profile: DivisionProfile::Truncating,
-        operation: "div",
-        left: (-128, 127),
-        right: (-128, 127),
-        narrow: None,
-        unwind: 3,
-    };
-    let generation = shape.generation();
-    let (harness, manifest) = harness_of(&generation).expect("generated harness and manifest");
-    let scratch = crate::kani_obligations::write_scalar_crate(
-        "ir1561-generated-variable8-raw-kani",
-        &manifest,
-        &harness.rust.contents,
-    );
-    let path = scratch.path.clone();
-    eprintln!("IR1561 emitted variable8 crate path={}", path.display());
-    // Keep the generated crate after this test process exits for the separately admitted raw
-    // `cargo kani` command. Its lock is released automatically when the test process exits.
-    std::mem::forget(scratch);
-}
-
-#[trace("TC-071", "FR-056-AC-5")]
-#[test]
 #[ignore = "IR-1561 generated-form measurement; titan only, one case at a time, 1800s ceiling"]
 fn generated_i128_div_constant_64_measurement() {
     measure_generated_i128(

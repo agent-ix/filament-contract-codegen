@@ -11,6 +11,46 @@ pub(super) fn native_term(
     view: Option<&ClauseGraphView<'_>>,
     clause: Option<&CheckedNodeId>,
 ) -> Option<NativeTerm> {
+    let mut profiles = view
+        .zip(clause)
+        .and_then(|(view, clause)| super::clause_operation_features(clause, view).ok())
+        .map(|features| {
+            features
+                .into_iter()
+                .filter_map(|(identity, _, _, profile)| {
+                    matches!(
+                        identity.as_str(),
+                        "filament.op.integer.div"
+                            | "filament.op.integer.rem"
+                            | "filament.op.integer.mod"
+                    )
+                    .then_some((identity, profile))
+                })
+                .collect::<std::collections::VecDeque<_>>()
+        })
+        .unwrap_or_default();
+    visit(
+        term,
+        bindings,
+        scope,
+        arithmetic,
+        overflow,
+        view,
+        clause,
+        &mut profiles,
+    )
+}
+
+fn visit(
+    term: &ClauseTerm,
+    bindings: &[NativeBinding<'_>],
+    scope: &[(usize, NativeTerm)],
+    arithmetic: &mut Vec<ArithmeticProbe>,
+    overflow: &mut Option<String>,
+    view: Option<&ClauseGraphView<'_>>,
+    clause: Option<&CheckedNodeId>,
+    profiles: &mut std::collections::VecDeque<(String, Option<&'static str>)>,
+) -> Option<NativeTerm> {
     match term {
         ClauseTerm::Binder { binder } => scope
             .iter()
@@ -21,24 +61,32 @@ pub(super) fn native_term(
             value,
             body,
         } => {
-            let value = native_term(value, bindings, scope, arithmetic, overflow, view, clause)?;
+            let value = visit(
+                value, bindings, scope, arithmetic, overflow, view, clause, profiles,
+            )?;
             let mut inner = scope.to_vec();
             inner.push((*binder, value));
-            native_term(body, bindings, &inner, arithmetic, overflow, view, clause)
+            visit(
+                body, bindings, &inner, arithmetic, overflow, view, clause, profiles,
+            )
         }
         ClauseTerm::If {
             condition,
             then,
             other,
         } => {
-            let selector = native_term(
-                condition, bindings, scope, arithmetic, overflow, view, clause,
+            let selector = visit(
+                condition, bindings, scope, arithmetic, overflow, view, clause, profiles,
             )?
             .clone_boolean()?;
             let first_then = arithmetic.len();
-            let then = native_term(then, bindings, scope, arithmetic, overflow, view, clause)?;
+            let then = visit(
+                then, bindings, scope, arithmetic, overflow, view, clause, profiles,
+            )?;
             let first_other = arithmetic.len();
-            let other = native_term(other, bindings, scope, arithmetic, overflow, view, clause)?;
+            let other = visit(
+                other, bindings, scope, arithmetic, overflow, view, clause, profiles,
+            )?;
             for probe in &mut arithmetic[first_then..first_other] {
                 probe.guard = format!("({}) && ({selector})", probe.guard);
             }
@@ -62,7 +110,9 @@ pub(super) fn native_term(
             let mut selected = Vec::with_capacity(arms.len());
             for (member, arm) in arms.iter().enumerate() {
                 let first = arithmetic.len();
-                let value = native_term(arm, bindings, scope, arithmetic, overflow, view, clause)?;
+                let value = visit(
+                    arm, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                )?;
                 for probe in &mut arithmetic[first..] {
                     probe.guard = format!("({}) && ({selector} == {member}_i64)", probe.guard);
                 }
@@ -157,12 +207,15 @@ pub(super) fn native_term(
                 overflow,
                 view,
                 clause,
+                profiles,
             ) {
                 return Some(division);
             }
             if identity == "filament.op.numeric.narrow" {
                 let literal = crate::oracle::clause::admitted_literal_narrow(term)?;
-                return native_term(literal, bindings, scope, arithmetic, overflow, view, clause);
+                return visit(
+                    literal, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                );
             }
             if let [left, right] = arguments.as_slice() {
                 let gate = match identity.as_str() {
@@ -171,13 +224,15 @@ pub(super) fn native_term(
                     _ => None,
                 };
                 if let Some(invert) = gate {
-                    let left =
-                        native_term(left, bindings, scope, arithmetic, overflow, view, clause)?
-                            .clone_boolean()?;
+                    let left = visit(
+                        left, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                    )?
+                    .clone_boolean()?;
                     let first_right = arithmetic.len();
-                    let right =
-                        native_term(right, bindings, scope, arithmetic, overflow, view, clause)?
-                            .clone_boolean()?;
+                    let right = visit(
+                        right, bindings, scope, arithmetic, overflow, view, clause, profiles,
+                    )?
+                    .clone_boolean()?;
                     let condition = if invert {
                         format!("!({left})")
                     } else {
@@ -198,8 +253,8 @@ pub(super) fn native_term(
             let values = arguments
                 .iter()
                 .map(|argument| {
-                    native_term(
-                        argument, bindings, scope, arithmetic, overflow, view, clause,
+                    visit(
+                        argument, bindings, scope, arithmetic, overflow, view, clause, profiles,
                     )
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -377,6 +432,7 @@ fn lower(
     overflow: &mut Option<String>,
     view: Option<&ClauseGraphView<'_>>,
     clause: Option<&CheckedNodeId>,
+    profiles: &mut std::collections::VecDeque<(String, Option<&'static str>)>,
 ) -> Option<NativeTerm> {
     let operation = match identity {
         "filament.op.integer.div" => "div",
@@ -384,42 +440,29 @@ fn lower(
         "filament.op.integer.mod" => "mod",
         _ => return None,
     };
-    let (view, clause) = (view?, clause?);
-    let (_, _, _, profile) = super::clause_operation_features(clause, view)
-        .ok()?
-        .into_iter()
-        .find(|(operation_id, _, _, _)| operation_id == identity)?;
+    let [left, right] = arguments else {
+        return None;
+    };
+    let left = visit(
+        left, bindings, scope, arithmetic, overflow, view, clause, profiles,
+    )?
+    .clone_integer()?;
+    let right = visit(
+        right, bindings, scope, arithmetic, overflow, view, clause, profiles,
+    )?
+    .clone_integer()?;
+    let (a, a_low, a_high, _) = left;
+    let (b, b_low, b_high, _) = right;
+    let (profile_identity, profile) = profiles.pop_front()?;
+    if profile_identity != identity {
+        return None;
+    }
     let profile = match profile? {
         "truncating" => filament_exact::DivisionProfile::Truncating,
         "floor" => filament_exact::DivisionProfile::Floor,
         "euclidean" => filament_exact::DivisionProfile::Euclidean,
         _ => return None,
     };
-    let [left, right] = arguments else {
-        return None;
-    };
-    let left = native_term(
-        left,
-        bindings,
-        scope,
-        arithmetic,
-        overflow,
-        Some(view),
-        Some(clause),
-    )?
-    .clone_integer()?;
-    let right = native_term(
-        right,
-        bindings,
-        scope,
-        arithmetic,
-        overflow,
-        Some(view),
-        Some(clause),
-    )?
-    .clone_integer()?;
-    let (a, a_low, a_high, _) = left;
-    let (b, b_low, b_high, _) = right;
 
     // Keep a typed refusal when the checked input range allows zero. The current term model does
     // not carry path-sensitive divisor refinements into this arithmetic expression.
@@ -486,4 +529,73 @@ fn lower(
         upper,
         small_expression: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn division(left: ClauseTerm, right: ClauseTerm) -> ClauseTerm {
+        ClauseTerm::Operation {
+            identity: "filament.op.integer.div".to_owned(),
+            arguments: vec![left, right],
+            result_bound: None,
+        }
+    }
+
+    fn generated(inner: &'static str, outer: &'static str) -> String {
+        let term = division(
+            division(
+                ClauseTerm::Integer("-7".to_owned()),
+                ClauseTerm::Integer("2".to_owned()),
+            ),
+            ClauseTerm::Integer("2".to_owned()),
+        );
+        let mut profiles = std::collections::VecDeque::from([
+            ("filament.op.integer.div".to_owned(), Some(inner)),
+            ("filament.op.integer.div".to_owned(), Some(outer)),
+        ]);
+        let NativeTerm::Integer { expression, .. } = visit(
+            &term,
+            &[],
+            &[],
+            &mut Vec::new(),
+            &mut None,
+            None,
+            None,
+            &mut profiles,
+        )
+        .expect("both divisions lower using their own occurrence profile") else {
+            panic!("nested division returns an integer")
+        };
+        assert!(
+            profiles.is_empty(),
+            "both occurrence profiles were consumed"
+        );
+        expression
+    }
+
+    #[test]
+    fn repeated_division_identity_keeps_each_postorder_profile() {
+        let truncating_inner_floor_outer = generated("truncating", "floor");
+        assert!(
+            truncating_inner_floor_outer.contains("if ((-7_i128 / 2_i128) % 2_i128) != 0"),
+            "the outer floor law adjusts the inner truncating quotient: {truncating_inner_floor_outer}"
+        );
+        assert!(
+            truncating_inner_floor_outer.contains("((-7_i128 / 2_i128) / 2_i128) - 1"),
+            "the outer floor quotient is adjusted: {truncating_inner_floor_outer}"
+        );
+
+        let floor_inner_truncating_outer = generated("floor", "truncating");
+        assert!(
+            floor_inner_truncating_outer.contains("if (-7_i128 % 2_i128) != 0"),
+            "the inner floor law is retained: {floor_inner_truncating_outer}"
+        );
+        assert_eq!(
+            floor_inner_truncating_outer.matches(" - 1").count(),
+            1,
+            "the inner floor law adjusts once and the outer truncating law adds no adjustment"
+        );
+    }
 }
