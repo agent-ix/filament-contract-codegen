@@ -862,6 +862,31 @@ caller-owned environment supplies any read-only mount. The staged scalar snapsho
 Current memory policy is specified separately in FR-028-AC-21: Codegen applies a launch-time
 systemd memory scope and whole-scope teardown, subject to the host capability preflight.
 
+### Proof package for a user's Rust library
+
+The shared snapshot builder takes the user's `Cargo.toml` and stages its standalone package in
+a private directory outside the original package. A package must have one usable Rust library
+target. Its explicit `[lib].path` or Cargo's implicit `src/lib.rs` selects that target. The builder
+preserves the manifest bytes, the manifest's edition (Cargo's 2015 default when omitted), and
+`Cargo.lock` byte for byte if present. The snapshot step reads the original and performs every
+write in private staging. It copies regular files and directories without following symbolic links,
+excluding the package root's `.git` and `target`. The output owns the lifetime of the sealed copy.
+The snapshot reports a SHA-256 digest over the ordered relative paths and contents of the copy.
+
+Inputs that cannot be staged produce typed refusals. This includes malformed manifests, a missing
+or unusable library, workspace inheritance, local dependency paths outside the copy, symbolic
+links, other special files and inputs beyond the staging bounds. A local dependency that resolves
+inside the copy is staged with the package. Staging errors produce no usable snapshot.
+
+The user-library Kani entry stages generator-owned Rust in a separate proof package and declares
+the copied user library under the explicit dependency name `filament_user_crate`. Generated
+references to the library use `::filament_user_crate` and qualified item paths. The user library
+compiles in its own edition and scope. Cargo's build directory and any updates to the proof
+package's lock stay outside the user snapshot and the original package. If a user lock exists,
+the proof package starts with those lock bytes. The bounded Kani runner executes the generated
+artifact in the proof package and returns its usual evidence together with the snapshot digest
+only when the user snapshot still matches the staged inputs.
+
 ## Constraints
 
 | ID | Constraint | Type | Validation |
@@ -938,6 +963,9 @@ systemd memory scope and whole-scope teardown, subject to the host capability pr
 | FR-017-AC-69 | An opt-in installation observer receives exactly one synchronous borrowed view per actually started proof or witness launcher process returning a bounded outcome, after bounded stream capture and bounded report read and before classification. The runner retains the original launcher PID; pre-spawn deadline/cancellation stops and errors without a bounded result emit zero events. A group supplies one view with its original ordered selections; proof and witness launches supply separate phase-labelled views. Completed launches expose original separate stdout/stderr bytes, including non-UTF-8, original bounded report bytes or typed report-read refusal, exit outcome, arguments, execution paths, applied ceilings and observed memory. Refused streams expose no truncated prefixes. An observer error on otherwise admissible completed output yields typed `Capture` with no classification, dependent witness, retry or successful receipt. A simultaneous original stream/report or stopped-group refusal yields `CaptureRefused` retaining that typed refusal, its stable code and the separate persistence error. A simultaneous single-run stop yields `CaptureStopped` retaining the original typed cancellation source or timeout outcome, memory, applied ceilings and separate persistence error, without successful evidence. Witness capture failure retains prior proof evidence in the existing witness-phase wrapper. Report-file cleanup precedes observation even on report-read refusal. Observer absence preserves the existing path and result. Distinct observer owners do not share a launcher group; cloned owners can share. Stand-ins check original bytes, actual-start zero/one events, both phase plans, group counts, all collision outcomes, cleanup and no retry. Existing process ownership, cancellation, stream/report admission and classification remain authoritative. | Test (TC-027, TC-043) |
 | FR-017-AC-70 | The original native Twin frame capture recipe has one source compiled both inside the default integration frame module and behind the root library's default-off test-support facade. Default TC-035 and sibling module paths remain compiled without requiring a feature on the linked library. Downstream callers see only narrow functions returning existing native harness/producer types; Twin stays private and the feature-only parser dependency uses the same selected FSL pin. The recipe generates the original native-emitted frame harness with caller ceilings and unchanged subject/unwind, supplies original subject/compiled-source bytes, and parses genuine playback with the actual harness and module as refusal source/context under explicit decoder bounds. Forbidden and permitted native invocations use the original admitted draw values, preserve actual pre/post values and unchanged full transcript, and call the existing typed Twin producer. No recipe function starts a backend, copies a model, fabricates an index or supplies a wire codec. Default integration, feature-enabled library without dev dependencies and Driver's dev-only feature consumer compile separately; ordinary production dependencies leave the feature off. Component controls distinguish exact/one-short decode bounds, malformed draw shape, original producer refusal and independent native invocations; they confer no authentic backend evidence. | Test (TC-035) |
 | FR-017-AC-71 | Before any Kani or CBMC proof, witness, batch or playback launcher launch, Codegen validates the launcher against the Kani and CBMC pins in `tools/kani-toolchain.mk`. It probes unless a successful result is cached for the same launcher identity (path, size and modification time); a replacement or changed launcher is probed again. An absent/unparseable version or either mismatch is a typed refusal naming expected and observed releases, and a stand-in launch marker remains absent. `make tools`, run validation and evidence use the same policy; evidence retains the exact pair validated for that launch. A launcher whose version command itself cannot complete is refused without starting the requested run. Native refinement uses its caller-supplied executable/version context (FR-028-AC-24) and does not claim Kani/CBMC launcher validation. | Test (TC-027, TC-039) |
+| FR-017-AC-72 | Staging a standalone Cargo package with one usable Rust library preserves its manifest, declared edition and present lockfile. Identical copies have the same SHA-256 digest regardless of root, creation order, or timestamps. Changing a copied path or its bytes changes the digest. The private copy is read-only and independent of subsequent changes to the original. Staging leaves the original files and directories intact. | Test (TC-027) |
+| FR-017-AC-73 | Snapshot staging exposes typed refusals distinguishing invalid or unavailable manifests, a missing or unsupported library target, unsupported workspace or external local inputs, unsafe entries, size limits and host I/O. Refusals expose no usable snapshot. | Test (TC-027) |
+| FR-017-AC-74 | The user-library Kani entry executes the generated harness from a separate package. Cargo resolves `::filament_user_crate` exclusively to the copied dependency, independently of the original package name, library target name and any colliding declarations in the user's source. A present lock seeds the separate proof package, and its copy in the snapshot remains unchanged. Snapshot failure prevents launch, and a changed snapshot yields a typed run refusal without evidence. | Test (TC-027) |
 
 ## Dependencies
 

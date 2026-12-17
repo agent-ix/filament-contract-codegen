@@ -14,6 +14,9 @@ pub mod scalar;
 // The backend and its location.
 pub mod tool;
 
+/// Private proof packages that depend on a snapshot of a user's Rust library.
+pub mod user_source;
+
 // The tool versions the launcher reports.
 pub mod versions;
 
