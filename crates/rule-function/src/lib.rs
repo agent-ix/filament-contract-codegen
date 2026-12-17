@@ -13,7 +13,7 @@ use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
 use ix_trace_rs::implements;
 use syn::{spanned::Spanned, Field, Fields, ImplItem, Item, ItemImpl, ItemStruct, Type};
 
-use source::{linked_attributes, require_public, LibrarySource};
+use source::{can_shadow_type, linked_attributes, require_public, LibrarySource};
 
 /// Inclusive integer range from an admitted model declaration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -262,7 +262,6 @@ fn resolve_source(
         verus_profile || !(attr.path().is_ident("derive") || attr.path().is_ident("doc"))
     }) || !receiver_struct.generics.params.is_empty()
         || receiver_struct.generics.where_clause.is_some()
-        || shadows_primitive(items, verus_profile)
     {
         return Err(fail(
             ResolveCode::InvalidReceiver,
@@ -303,13 +302,16 @@ fn resolve_source(
         None => None,
         Some(Type::Tuple(unit)) if !verus_profile && unit.elems.is_empty() => None,
         Some(ty) if verus_profile => {
-            if !plain_type_path(ty).is_some_and(|path| path.is_ident("bool")) {
+            if !plain_type_path(ty)
+                .and_then(syn::Path::get_ident)
+                .is_some_and(|name| name == "bool" && !can_shadow_type(items, name))
+            {
                 return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
             }
             Some(ty.to_token_stream_string())
         }
         Some(ty) => {
-            let (spelling, _) = abi_type(ty, false)
+            let (spelling, _) = abi_type(ty, false, items)
                 .ok_or_else(|| fail(ResolveCode::InvalidFunction, frame.function.as_str()))?;
             Some(spelling)
         }
@@ -330,7 +332,7 @@ fn resolve_source(
         {
             return Err(fail(ResolveCode::InvalidField, rust_name));
         }
-        let (rust_type, rust_width) = abi_type(&field.ty, verus_profile)
+        let (rust_type, rust_width) = abi_type(&field.ty, verus_profile, items)
             .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
         fields.push(ResolvedField {
             model_name: model_name.as_str().to_owned(),
@@ -349,7 +351,7 @@ fn resolve_source(
             _ => None,
         }).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
         let (rust_type, rust_width) =
-            abi_type(&argument.ty, verus_profile).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
+            abi_type(&argument.ty, verus_profile, items).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
         Ok(ResolvedParameter {
             model_name: name.as_str().to_owned(),
             rust_name: spelling.to_owned(),
@@ -442,44 +444,6 @@ fn unique<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
     values.next().is_none().then_some(value)
 }
 
-fn primitive_name(ident: &syn::Ident) -> bool {
-    matches!(
-        ident.to_string().trim_start_matches("r#"),
-        "i8" | "i16" | "i32" | "i64" | "i128" | "bool" | "Vec" | "Option"
-    )
-}
-
-fn import_shadows_primitive(import: &syn::UseTree, parent: Option<&syn::Ident>) -> bool {
-    match import {
-        syn::UseTree::Path(path) => import_shadows_primitive(&path.tree, Some(&path.ident)),
-        syn::UseTree::Name(name) if name.ident == "self" => parent.is_some_and(primitive_name),
-        syn::UseTree::Name(name) => primitive_name(&name.ident),
-        syn::UseTree::Rename(alias) => primitive_name(&alias.rename),
-        syn::UseTree::Glob(_) => true,
-        syn::UseTree::Group(group) => group
-            .items
-            .iter()
-            .any(|item| import_shadows_primitive(item, parent)),
-    }
-}
-
-fn shadows_primitive(items: &[Item], verus_profile: bool) -> bool {
-    items.iter().any(|item| match item {
-        Item::Macro(item) => verus_profile || item.ident.is_none(),
-        Item::Use(item) => verus_profile || import_shadows_primitive(&item.tree, None),
-        Item::Type(item) => primitive_name(&item.ident),
-        Item::Struct(item) => primitive_name(&item.ident),
-        Item::Enum(item) => primitive_name(&item.ident),
-        Item::Union(item) => primitive_name(&item.ident),
-        Item::Mod(item) => primitive_name(&item.ident),
-        Item::Trait(item) => primitive_name(&item.ident),
-        Item::ExternCrate(item) => {
-            primitive_name(item.rename.as_ref().map_or(&item.ident, |(_, alias)| alias))
-        }
-        _ => false,
-    })
-}
-
 fn inherent_method<'a>(
     items: &'a [Item],
     receiver: &[String],
@@ -550,15 +514,18 @@ fn named_field<'a>(receiver: &'a ItemStruct, name: &str) -> Option<&'a Field> {
     )
 }
 
-fn abi_type(ty: &Type, verus_profile: bool) -> Option<(String, Option<u32>)> {
-    if let Some(width) = signed_width_type(ty) {
+fn abi_type(ty: &Type, verus_profile: bool, items: &[Item]) -> Option<(String, Option<u32>)> {
+    let path = plain_type_path(ty)?;
+    if path.leading_colon.is_none() && can_shadow_type(items, &path.segments.first()?.ident) {
+        return None;
+    }
+    if let Some(width) = primitive_ident(path).and_then(signed_width) {
         return Some((format!("i{width}"), Some(width)));
     }
     if verus_profile {
         return None;
     }
-    let path = plain_type_path(ty)?;
-    if path.is_ident("bool") {
+    if primitive_ident(path).is_some_and(|name| name == "bool") {
         return Some(("bool".to_owned(), None));
     }
     let segment = path.segments.last()?;
@@ -584,11 +551,10 @@ fn abi_type(ty: &Type, verus_profile: bool) -> Option<(String, Option<u32>)> {
         let Some(syn::GenericArgument::Type(element)) = args.args.first() else {
             return None;
         };
-        let payload = if plain_type_path(element).is_some_and(|path| path.is_ident("bool")) {
-            "bool".to_owned()
-        } else {
-            format!("i{}", signed_width_type(element)?)
-        };
+        let (payload, width) = abi_type(element, false, items)?;
+        if payload != "bool" && width.is_none() {
+            return None;
+        }
         return Some((format!("Option<{payload}>"), None));
     }
     if path
@@ -611,21 +577,50 @@ fn abi_type(ty: &Type, verus_profile: bool) -> Option<(String, Option<u32>)> {
         let syn::GenericArgument::Type(element) = arguments.args.first()? else {
             return None;
         };
-        let (kind, _) = abi_type(element, false)?;
+        let (kind, _) = abi_type(element, false, items)?;
         return Some((format!("Vec<{kind}>"), None));
     }
-    if path_components(&ty.to_token_stream_string())?
+    if path
+        .segments
         .iter()
-        .map(String::as_str)
+        .map(|segment| segment.ident.to_string())
         .eq(["filament_exact", "Value"])
+        && path
+            .segments
+            .iter()
+            .all(|segment| segment.arguments.is_empty())
     {
         return Some(("filament_exact::Value".to_owned(), None));
     }
     None
 }
 
-fn signed_width_type(ty: &Type) -> Option<u32> {
-    let name = plain_type_path(ty)?.get_ident()?.to_string();
+fn primitive_ident(path: &syn::Path) -> Option<&syn::Ident> {
+    if let Some(name) = path.get_ident() {
+        return Some(name);
+    }
+    if path.leading_colon.is_some()
+        && path
+            .segments
+            .iter()
+            .all(|segment| segment.arguments.is_empty())
+    {
+        let mut segments = path.segments.iter();
+        let prefix = &segments.next()?.ident;
+        let module = &segments.next()?.ident;
+        let name = &segments.next()?.ident;
+        if (prefix == "core" || prefix == "std")
+            && module == "primitive"
+            && segments.next().is_none()
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn signed_width(name: &syn::Ident) -> Option<u32> {
+    let name = name.to_string();
     match name.as_str() {
         "i8" => Some(8),
         "i16" => Some(16),
@@ -642,5 +637,62 @@ trait TypeSpelling {
 impl TypeSpelling for Type {
     fn to_token_stream_string(&self) -> String {
         quote::ToTokens::to_token_stream(self).to_string()
+    }
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    fn abi(spelling: &str, source: &str, verus_profile: bool) -> Option<(String, Option<u32>)> {
+        let ty = syn::parse_str(spelling).unwrap();
+        let file = syn::parse_file(source).unwrap();
+        abi_type(&ty, verus_profile, &file.items)
+    }
+
+    #[trace("FR-015-AC-174")]
+    #[test]
+    fn unrelated_types_and_imports_do_not_shadow_the_selected_abi() {
+        let source = "mod Vec {} mod other { pub struct Standalone; } pub use other::*; use other::Standalone as Option;";
+        for verus_profile in [false, true] {
+            assert_eq!(
+                abi("i64", source, verus_profile),
+                Some(("i64".to_owned(), Some(64)))
+            );
+        }
+        assert_eq!(abi("Vec<i64>", source, false), None);
+        assert_eq!(abi("Option<i64>", source, false), None);
+        assert_eq!(
+            abi("::std::vec::Vec<i64>", source, false),
+            Some(("Vec<i64>".to_owned(), None))
+        );
+    }
+
+    #[trace("FR-015-AC-174")]
+    #[test]
+    fn a_glob_that_can_shadow_the_abi_requires_an_absolute_type() {
+        for source in [
+            "mod other; pub use other::*;",
+            "mod other { pub type i64 = i16; } pub use other::*;",
+        ] {
+            assert_eq!(abi("i64", source, false), None);
+            assert_eq!(
+                abi("::core::primitive::i64", source, false),
+                Some(("i64".to_owned(), Some(64)))
+            );
+        }
+        assert_eq!(abi("Option<i64>", "use other::Type as i64;", false), None);
+    }
+
+    #[trace("FR-015-AC-174")]
+    #[test]
+    fn conditional_or_duplicate_glob_modules_cannot_hide_an_abi_shadow() {
+        for source in [
+            "#[cfg(test)] mod helpers {} #[cfg(not(test))] mod helpers { pub type i64 = i16; } pub use helpers::*;",
+            "mod helpers {} mod helpers { pub type i64 = i32; } pub use helpers::*;",
+        ] {
+            assert_eq!(abi("i64", source, false), None);
+        }
     }
 }

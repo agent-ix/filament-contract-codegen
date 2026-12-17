@@ -7,9 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use syn::{Attribute, Item, UseTree, Visibility};
+use syn::{Attribute, Ident, Item, UseTree, Visibility};
 
-use super::{read_source, shadows_primitive, ResolveCode, ResolveError};
+use super::{read_source, ResolveCode, ResolveError};
 
 pub(super) struct LibrarySource {
     root: PathBuf,
@@ -88,9 +88,6 @@ impl LibrarySource {
             .to_owned();
         for (index, name) in modules.iter().enumerate() {
             let qualified = modules[..=index].join("::");
-            if !verus_profile && shadows_primitive(&selected.items, false) {
-                return Err(error(ResolveCode::InvalidReceiver, qualified));
-            }
             let mut declaration = None;
             for module in selected.items.iter().filter_map(|item| match item {
                 Item::Mod(module) if module.ident == name => Some(module),
@@ -189,7 +186,7 @@ pub(super) fn require_public(visibility: &Visibility, element: &str) -> Result<(
 }
 
 pub(super) fn unresolved(items: &[Item], name: &str, element: &str) -> ResolveError {
-    let code = if items.iter().any(|item| matches!(item, Item::Use(item) if matches!(item.vis, Visibility::Public(_)) && names(&item.tree, name))) {
+    let code = if items.iter().any(|item| matches!(item, Item::Use(item) if matches!(item.vis, Visibility::Public(_)) && import_may_supply(Some(items), item, name))) {
         ResolveCode::Reexport
     } else {
         ResolveCode::InvalidReceiver
@@ -197,17 +194,103 @@ pub(super) fn unresolved(items: &[Item], name: &str, element: &str) -> ResolveEr
     error(code, element)
 }
 
-fn names(tree: &UseTree, name: &str) -> bool {
+/// Test the name that appears in a selected ABI type. Globs in an ancestor module
+/// are outside this lexical scope. For a local inline glob, only the already parsed
+/// declarations can supply names. A glob whose target would require another file
+/// or external crate cannot establish that an unqualified ABI name is unshadowed.
+pub(super) fn can_shadow_type(items: &[Item], name: &Ident) -> bool {
+    let name = name.to_string();
+    items.iter().any(|item| {
+        declares_type(item, &name).is_some()
+            || matches!(item, Item::Use(item) if import_may_supply(Some(items), item, &name))
+            || matches!(item, Item::Macro(item) if item.ident.is_none())
+    })
+}
+
+fn declares_type<'a>(item: &'a Item, name: &str) -> Option<&'a Visibility> {
+    let (ident, visibility) = match item {
+        Item::Type(item) => (&item.ident, &item.vis),
+        Item::Struct(item) => (&item.ident, &item.vis),
+        Item::Enum(item) => (&item.ident, &item.vis),
+        Item::Union(item) => (&item.ident, &item.vis),
+        Item::Mod(item) => (&item.ident, &item.vis),
+        Item::Trait(item) => (&item.ident, &item.vis),
+        Item::TraitAlias(item) => (&item.ident, &item.vis),
+        Item::ExternCrate(item) => (
+            item.rename.as_ref().map_or(&item.ident, |(_, alias)| alias),
+            &item.vis,
+        ),
+        _ => return None,
+    };
+    (module_file_name(&ident.to_string()) == module_file_name(name)).then_some(visibility)
+}
+
+fn import_may_supply(scope: Option<&[Item]>, item: &syn::ItemUse, name: &str) -> bool {
+    let scope = scope.filter(|_| item.leading_colon.is_none());
+    use_can_supply(scope, &item.tree, &mut Vec::new(), name)
+}
+
+fn use_can_supply<'a>(
+    scope: Option<&[Item]>,
+    tree: &'a UseTree,
+    path: &mut Vec<&'a Ident>,
+    name: &str,
+) -> bool {
     match tree {
-        UseTree::Path(path) => match path.tree.as_ref() {
-            UseTree::Name(item) if item.ident == "self" => path.ident == name,
-            branch => names(branch, name),
-        },
-        UseTree::Name(item) => item.ident == name,
-        UseTree::Rename(item) => item.rename == name,
-        UseTree::Glob(_) => true,
-        UseTree::Group(group) => group.items.iter().any(|branch| names(branch, name)),
+        UseTree::Path(item) => {
+            path.push(&item.ident);
+            let matches = use_can_supply(scope, &item.tree, path, name);
+            path.pop();
+            matches
+        }
+        UseTree::Name(item) if item.ident == "self" => {
+            path.last().is_some_and(|ident| *ident == name)
+        }
+        UseTree::Name(item) => module_file_name(&item.ident.to_string()) == module_file_name(name),
+        UseTree::Rename(item) => {
+            module_file_name(&item.rename.to_string()) == module_file_name(name)
+        }
+        UseTree::Glob(_) => scope.is_none_or(|scope| inline_glob_may_supply(scope, path, name)),
+        UseTree::Group(group) => group
+            .items
+            .iter()
+            .any(|branch| use_can_supply(scope, branch, path, name)),
     }
+}
+
+fn inline_glob_may_supply(mut scope: &[Item], mut path: &[&Ident], name: &str) -> bool {
+    if let [head, tail @ ..] = path {
+        if *head == "self" {
+            path = tail;
+        }
+    }
+    if path.is_empty() {
+        return true;
+    }
+    for segment in path {
+        let mut candidates = scope.iter().filter_map(|item| match item {
+            Item::Mod(module) if &module.ident == *segment => Some(module),
+            _ => None,
+        });
+        let Some(module) = candidates.next() else {
+            return true;
+        };
+        if candidates.next().is_some()
+            || linked_attributes(&module.attrs, &module.ident.to_string()).is_err()
+        {
+            return true;
+        }
+        let Some((_, children)) = &module.content else {
+            return true;
+        };
+        scope = children;
+    }
+    scope.iter().any(|item| {
+        declares_type(item, name).is_some_and(|visibility| !matches!(visibility, Visibility::Inherited))
+            // Secondary globs may refer outside this scope. Do not recurse.
+            || matches!(item, Item::Use(item) if !matches!(item.vis, Visibility::Inherited) && import_may_supply(None, item, name))
+            || matches!(item, Item::Macro(item) if item.ident.is_none())
+    })
 }
 
 #[cfg(test)]
@@ -266,6 +349,33 @@ mod tests {
             .unwrap()
             .source
             .contains("struct Nested"));
+    }
+
+    #[trace("FR-015-AC-174")]
+    #[test]
+    fn a_direct_module_takes_precedence_over_an_unrelated_public_glob() {
+        let root = crate_files(
+            "mod other { pub mod spare {} } pub use other::*; pub mod account;",
+            &[("src/account.rs", "pub struct Account;")],
+        );
+        let selected = select(root.path(), &["account"]).unwrap();
+        assert!(selected.source.contains("struct Account"));
+    }
+
+    #[trace("FR-015-AC-174")]
+    #[test]
+    fn names_a_module_available_only_through_a_public_glob() {
+        let root = crate_files(
+            "mod other { pub mod account { pub struct Account; } } pub use other::*;",
+            &[],
+        );
+        assert_refusal(root.path(), &["account"], ResolveCode::Reexport, "account");
+        assert_refusal(
+            root.path(),
+            &["missing"],
+            ResolveCode::InvalidReceiver,
+            "missing",
+        );
     }
 
     #[trace("FR-015-AC-174")]
