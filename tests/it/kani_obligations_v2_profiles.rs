@@ -549,7 +549,8 @@ fn run_with_subject(
 }
 
 /// The one `kani::cover!` of the harness, which Kani attributes to the line of `message` in the
-/// compiled source, is `Satisfied`.
+/// compiled source, is `Satisfied`. `run_with_subject` prepends one crate-alias line before the
+/// harness source, so account for that line when checking Kani's location.
 fn named_cover_satisfied(
     evidence: &KaniExecutionEvidence,
     harness: &KaniV2ClauseObligationHarness,
@@ -560,7 +561,7 @@ fn named_cover_satisfied(
         .contents
         .lines()
         .position(|line| line.contains("kani::cover!") && line.contains(message))
-        .map(|index| u32::try_from(index + 1).expect("line number"));
+        .map(|index| u32::try_from(index + 2).expect("compiled source line number"));
     assert!(line.is_some(), "the harness covers `{message}`");
     let covers = evidence
         .checks
