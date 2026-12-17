@@ -135,6 +135,7 @@ fn confined_user_proof_writes_only_to_staging_and_cannot_reach_network() {
         .args(["build", "--offline", "--target-dir"])
         .arg(&target)
         .current_dir(&proof)
+        .env_remove("RUSTC_WRAPPER")
         .output()
         .unwrap();
     assert!(
