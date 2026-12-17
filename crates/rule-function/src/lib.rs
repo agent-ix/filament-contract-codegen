@@ -214,7 +214,7 @@ pub fn resolve(
     if receiver_arg.reference.is_none()
         || receiver_arg.mutability.is_none()
         || receiver_arg.colon_token.is_some()
-        || signature.generics.params.len() > 0
+        || !signature.generics.params.is_empty()
         || signature.generics.where_clause.is_some()
         || !implementation.attrs.is_empty()
         || !implementation.generics.params.is_empty()
