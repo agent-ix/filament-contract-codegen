@@ -1179,38 +1179,74 @@ impl Twin {
         twin
     }
 
-    /// The same clause with `amount` declared as an unbounded native integer.
-    pub fn with_unbounded_amount_condition(condition: &str) -> Self {
+    /// A bounded `amount` precondition backed by source-located model facts.
+    pub fn with_sourced_amount_precondition_condition(condition: &str) -> Self {
+        const MODEL_SOURCE: &str = "model Bank = \"test/bank\";\n\
+            value type balance_range = Int[0, 5];\n\
+            field Account::balance: Integer;\n\
+            field Account::audit: Integer;\n\
+            operation Account::deposit(amount: balance_range);\n";
+
         let mut twin = Self::with_deposit_declaration(true, false);
         let mut domain: Value = serde_json::from_slice(&twin.domain).expect("domain document");
-        let account = domain["types"]
+        let source_identity = format!("ix://{PACKAGE}/spec");
+        let source_origin = |line, column| {
+            json!({"source": {
+                "sourceIdentity": source_identity.clone(),
+                "path": "spec.fspec",
+                "startLine": line,
+                "startColumn": column,
+            }})
+        };
+        {
+            let account = domain["types"]
+                .as_array_mut()
+                .expect("types")
+                .iter_mut()
+                .find(|ty| ty["identity"] == account_type())
+                .expect("account type");
+            for field in account["fields"].as_array_mut().expect("fields") {
+                field["typeRef"] = json!("ix://filament/native/Integer");
+            }
+            let deposit = account["operations"]
+                .as_array_mut()
+                .expect("operations")
+                .iter_mut()
+                .find(|operation| operation["name"] == "deposit")
+                .expect("deposit operation");
+            deposit["params"][0]["name"] = json!("amount");
+            deposit["params"][0]["identity"] =
+                json!(format!("{}/deposit/amount", account_type()));
+            deposit["params"][0]["typeRef"] = json!(range_type("balance"));
+            deposit["params"][0]["origin"] = source_origin(5, 28);
+        }
+        let range = domain["types"]
             .as_array_mut()
             .expect("types")
             .iter_mut()
-            .find(|ty| ty["identity"] == account_type())
-            .expect("account type");
-        for field in account["fields"].as_array_mut().expect("fields") {
-            field["typeRef"] = json!("ix://filament/native/Integer");
+            .find(|ty| ty["identity"] == range_type("balance"))
+            .expect("balance range");
+        range["origin"] = source_origin(2, 1);
+        for constraint in range["constraints"].as_array_mut().expect("constraints") {
+            let (value, column) = match constraint["keyword"].as_str() {
+                Some("min") => (0, 32),
+                Some("max") => (5, 35),
+                other => panic!("unexpected balance range constraint: {other:?}"),
+            };
+            constraint["operands"]["value"] = json!(value.to_string());
+            constraint["origin"] = source_origin(2, column);
         }
-        let deposit = account["operations"]
-            .as_array_mut()
-            .expect("operations")
-            .iter_mut()
-            .find(|operation| operation["name"] == "deposit")
-            .expect("deposit operation");
-        deposit["params"][0]["name"] = json!("amount");
-        deposit["params"][0]["identity"] = json!(format!("{}/deposit/amount", account_type()));
-        deposit["params"][0]["typeRef"] = json!("ix://filament/native/Integer");
         twin.domain = domain.to_string().into_bytes();
+        let range_line = MODEL_SOURCE.lines().nth(1).expect("range source line");
+        assert_eq!(range_line, "value type balance_range = Int[0, 5];");
+        assert_eq!(range_line.chars().nth(31), Some('0'));
+        assert_eq!(range_line.chars().nth(34), Some('5'));
+        let operation_line = MODEL_SOURCE.lines().nth(4).expect("operation source line");
+        assert_eq!(operation_line, "operation Account::deposit(amount: balance_range);");
+        assert_eq!(operation_line.chars().nth(27), Some('a'));
         twin.unit = unit_source(&[CLAUSES[0]], 0)
             .replace("self.balance >= pre(self.balance)", condition)
             .into_bytes();
-        twin
-    }
-
-    /// The same unbounded amount clause authored as an operation precondition.
-    pub fn with_unbounded_amount_precondition_condition(condition: &str) -> Self {
-        let mut twin = Self::with_unbounded_amount_condition(condition);
         let source = String::from_utf8(twin.unit).expect("native unit");
         let changed = source.replace(
             "post BalanceNeverDrops using v on Bank::Account::deposit",
@@ -2397,11 +2433,7 @@ impl Twin {
             packages: &fsl_model_intake::package_input([self.domain.as_slice()])
                 .expect("the twin domain is a valid package input"),
             dependencies: &DependencyInput::default(),
-            execution_points: if select_division {
-                None
-            } else {
-                Some(&selected)
-            },
+            execution_points: Some(&selected),
             temporal_selections: &[],
             integer_division: division.as_ref(),
             limits: StageLimits::default(),

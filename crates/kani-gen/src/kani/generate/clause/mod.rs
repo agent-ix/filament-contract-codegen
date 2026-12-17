@@ -5107,7 +5107,7 @@ mod machine_integer_exact_agreement_tests {
 
         let has_division = condition.contains(" div ");
         let twin = if has_division {
-            native_twin::Twin::with_unbounded_amount_precondition_condition(condition)
+            native_twin::Twin::with_sourced_amount_precondition_condition(condition)
         } else {
             native_twin::Twin::with_bounded_amount_condition(condition)
                 .with_amount_minimum(minimum)
@@ -5202,10 +5202,10 @@ mod machine_integer_exact_agreement_tests {
         use crate::kani::identity::V2ClauseObligationRecord;
         use std::num::NonZeroU64;
 
-        // An unbounded native parameter avoids the fixture's unlocated generated range while
-        // the selected division law retains its checked operation node.
-        let condition = "amount div 2 >= 1";
-        let twin = native_twin::Twin::with_unbounded_amount_precondition_condition(condition);
+        // Source-located model facts let the selected division law retain both the finite input
+        // range and its checked operation node.
+        let condition = "amount div amount >= 1";
+        let twin = native_twin::Twin::with_sourced_amount_precondition_condition(condition);
         let point = filament_contract_model::ExecutionPoint::Pre {
             operation: filament_contract_model::ExecutionPointName::new("deposit")
                 .expect("operation name"),
