@@ -74,6 +74,8 @@ pub struct FunctionRunRequest<'a> {
     pub user_source: &'a UserSourceSnapshot,
     /// The exact resolved function and Rust field/type spellings from the generated item.
     pub function: &'a ResolvedFunction,
+    /// Error payload type for a linked Rust Result. The resolved return type describes Ok.
+    pub result_error_type: Option<&'a str>,
     /// Named values decoded from the proof's complete playback transcript.
     pub inputs: &'a [NamedInput],
     /// Absolute Cargo executable selected by the caller.
@@ -86,7 +88,7 @@ pub struct FunctionRunRequest<'a> {
     pub cancel: &'a Cancel,
 }
 
-/// A concrete observed scalar returned from the linked user function.
+/// A concrete scalar or Result observed in a linked user-function invocation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
@@ -101,6 +103,10 @@ pub enum ConcreteValue {
     Integer(String),
     /// Unit return.
     Unit,
+    /// A successful Result return and its scalar payload.
+    ResultOk(Box<ConcreteValue>),
+    /// An error Result return and its scalar payload.
+    ResultErr(Box<ConcreteValue>),
 }
 
 /// One named, Rust-typed input or observed value.
@@ -131,7 +137,7 @@ pub struct ConcreteObservation {
     pub pre_state: Vec<NamedConcreteValue>,
     /// Named arguments in Rust declaration order.
     pub arguments: Vec<NamedConcreteValue>,
-    /// Return value, including unit.
+    /// Return value, including unit and either normal Result outcome.
     pub result: NamedConcreteValue,
     /// Receiver fields after the call.
     pub post_state: Vec<NamedConcreteValue>,
@@ -314,6 +320,7 @@ pub fn run_function(
     let result_relative = format!("target/.function-run-result-{run_value}.json");
     let (source, expected) = render_target(
         request.function,
+        request.result_error_type,
         request.inputs,
         &run_value,
         &result_relative,
@@ -553,16 +560,78 @@ struct Expected {
     function: String,
     pre_state: Vec<(String, String)>,
     arguments: Vec<(String, String)>,
-    result: (String, String),
+    result: ResultAbi,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ResultAbi {
+    success: String,
+    error: Option<String>,
+}
+
+impl ResultAbi {
+    #[implements("FR-017-AC-76")]
+    fn new(success: Option<&str>, error: Option<&str>) -> Result<Self, FunctionRunError> {
+        let success = success.unwrap_or("()");
+        if success != "()" && !scalar_type(success) {
+            return Err(refusal(
+                if error.is_some() { success } else { "result" },
+                "linked return type is not a supported scalar",
+            ));
+        }
+        if let Some(error) = error {
+            if error != "()" && !scalar_type(error) {
+                return Err(refusal(
+                    error,
+                    "linked Result error type is not a supported scalar",
+                ));
+            }
+        }
+        Ok(Self {
+            success: success.to_owned(),
+            error: error.map(str::to_owned),
+        })
+    }
+
+    fn rust_type(&self) -> String {
+        self.error.as_ref().map_or_else(
+            || self.success.clone(),
+            |error| format!("Result<{}, {error}>", self.success),
+        )
+    }
+
+    #[implements("FR-017-AC-76")]
+    fn matches(&self, result: &NamedConcreteValue) -> bool {
+        if result.name != "result" || result.rust_type != self.rust_type() {
+            return false;
+        }
+        let (value, rust_type) = match (&result.value, self.error.as_deref()) {
+            (ConcreteValue::ResultOk(value), Some(_)) => (value.as_ref(), self.success.as_str()),
+            (ConcreteValue::ResultErr(value), Some(error)) => (value.as_ref(), error),
+            (value, None) => (value, self.success.as_str()),
+            _ => return false,
+        };
+        match (value, rust_type) {
+            (ConcreteValue::Boolean(_), "bool") | (ConcreteValue::Unit, "()") => true,
+            (ConcreteValue::Integer(text), ty) => signed_width(ty).is_some_and(|width| {
+                text.parse::<i128>().is_ok_and(|value| {
+                    fits_signed_width(value, width) && value.to_string() == *text
+                })
+            }),
+            _ => false,
+        }
+    }
 }
 
 #[implements("FR-017-AC-76", "FR-485-AC-10", "FR-485-AC-13")]
 fn render_target(
     function: &ResolvedFunction,
+    result_error_type: Option<&str>,
     inputs: &[NamedInput],
     run_value: &str,
     result_relative: &str,
 ) -> Result<(String, Expected), FunctionRunError> {
+    let result = ResultAbi::new(function.return_type.as_deref(), result_error_type)?;
     if function.fields.len() != function.receiver_field_count {
         return Err(refusal(
             function.receiver.last().map_or("receiver", String::as_str),
@@ -689,13 +758,7 @@ fn run_linked_function() {
         function: function_path.clone(),
         pre_state: Vec::new(),
         arguments: Vec::new(),
-        result: (
-            "result".to_owned(),
-            function
-                .return_type
-                .clone()
-                .unwrap_or_else(|| "()".to_owned()),
-        ),
+        result,
     };
     for (index, field) in function.fields.iter().enumerate() {
         let ident = format!("field_{index}");
@@ -750,9 +813,17 @@ fn run_linked_function() {
         .join(", ");
     let comma = if arguments.is_empty() { "" } else { ", " };
     let call = format!("::replay_user_crate::{function_path}(&mut receiver{comma}{arguments})");
+    let result_annotation = if let Some(error) = &expected.result.error {
+        format!(
+            ": ::std::result::Result<{}, {error}>",
+            expected.result.success
+        )
+    } else {
+        String::new()
+    };
     writeln!(
         source,
-        "let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {call})) {{ Ok(result) => result, Err(_) => {{ let mut record = String::from({}); push_json_string(&mut record, RUN_VALUE); record.push_str(\",\\\"trust_assumption\\\":\\\"user_code_runs_as_written\\\"}}\"); write_result(RESULT_PATH, &record); return; }} }};",
+        "let result{result_annotation} = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {call})) {{ Ok(result) => result, Err(_) => {{ let mut record = String::from({}); push_json_string(&mut record, RUN_VALUE); record.push_str(\",\\\"trust_assumption\\\":\\\"user_code_runs_as_written\\\"}}\"); write_result(RESULT_PATH, &record); return; }} }};",
         json_string("{\"status\":\"panicked\",\"format\":\"filament.function-run/v1\",\"run_value\":"),
     )
     .ok();
@@ -810,7 +881,7 @@ fn run_linked_function() {
         .ok();
     }
     source.push_str("record.push_str(\"],\\\"result\\\":\");\n");
-    source.push_str(&json_result_expression(function.return_type.as_deref()));
+    source.push_str(&json_result_expression(&expected.result));
     source.push_str("record.push_str(\",\\\"post_state\\\":[\");\n");
     for (index, field) in function.fields.iter().enumerate() {
         if index > 0 {
@@ -856,12 +927,17 @@ fn write_result(path: &str, record: &str) {
 fn push_named(output: &mut String, name: &str, rust_type: &str, kind: &str, value: &str) {
     output.push_str("{\"name\":"); push_json_string(output, name);
     output.push_str(",\"rust_type\":"); push_json_string(output, rust_type);
-    output.push_str(",\"value\":{\"kind\":"); push_json_string(output, kind);
+    output.push_str(",\"value\":");
+    push_value(output, kind, value);
+    output.push('}');
+}
+fn push_value(output: &mut String, kind: &str, value: &str) {
+    output.push_str("{\"kind\":"); push_json_string(output, kind);
     if kind != "unit" { output.push_str(",\"value\":");
         if kind == "integer" { push_json_string(output, value); }
         else { output.push_str(value); }
     }
-    output.push_str("}}");
+    output.push('}');
 }
 fn write_record_bool(output: &mut String, name: &str, rust_type: &str, value: bool) {
     push_named(output, name, rust_type, "boolean", if value { "true" } else { "false" });
@@ -876,18 +952,6 @@ fn write_record_unit(output: &mut String, name: &str, rust_type: &str, _value: (
     );
     if source.len() > MAX_TARGET_SOURCE_BYTES {
         return Err(refusal("target", "generated source exceeds its bound"));
-    }
-    let result_type = function
-        .return_type
-        .clone()
-        .unwrap_or_else(|| "()".to_owned());
-    if result_type == "()" {
-        expected.result = ("result".to_owned(), result_type);
-    } else if !scalar_type(&result_type) {
-        return Err(refusal(
-            "result",
-            "linked return type is not a supported scalar",
-        ));
     }
     Ok((source, expected))
 }
@@ -904,11 +968,32 @@ fn json_value_expression(name: &str, rust_type: &str, expression: &str) -> Strin
     format!("{writer}(&mut record, {name}, {rust_type_literal}, {expression});")
 }
 
-fn json_result_expression(return_type: Option<&str>) -> String {
-    match return_type {
-        None => json_value_expression("result", "()", "result"),
-        Some(ty) => json_value_expression("result", ty, "result"),
-    }
+fn json_result_expression(abi: &ResultAbi) -> String {
+    let Some(error) = &abi.error else {
+        return json_value_expression("result", &abi.success, "result");
+    };
+    let prefix = format!(
+        r#"{{"name":"result","rust_type":{},"value":"#,
+        json_string(&abi.rust_type())
+    );
+    let branch = |tag: &str, ty: &str| {
+        let (kind, payload) = match ty {
+            "()" => ("unit", "\"\""),
+            "bool" => ("boolean", "&_payload.to_string()"),
+            _ => ("integer", "&_payload.to_string()"),
+        };
+        let start = format!(r#"{{"kind":"{tag}","value":"#);
+        format!(
+            "{{ record.push_str({}); push_value(&mut record, {kind:?}, {payload}); record.push('}}'); }}",
+            json_string(&start)
+        )
+    };
+    format!(
+        "record.push_str({}); match result {{ Ok(_payload) => {}, Err(_payload) => {} }} record.push('}}');",
+        json_string(&prefix),
+        branch("result_ok", &abi.success),
+        branch("result_err", error),
+    )
 }
 
 fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ResultRecordIssue> {
@@ -984,8 +1069,7 @@ fn matches_expected(observation: &ConcreteObservation, expected: &Expected) -> b
         && observation.function == expected.function
         && named_match(&observation.pre_state, &expected.pre_state)
         && named_match(&observation.arguments, &expected.arguments)
-        && observation.result.name == expected.result.0
-        && observation.result.rust_type == expected.result.1
+        && expected.result.matches(&observation.result)
         && named_match(&observation.post_state, &expected.pre_state)
 }
 
@@ -1006,9 +1090,7 @@ fn rust_literal(
         ("bool", InputValue::Boolean(value)) => Ok(value.to_string()),
         (ty, InputValue::Integer(value)) if signed_width(ty).is_some() => {
             let width = signed_width(ty).unwrap_or(128);
-            let fits = width == 128
-                || (-(1_i128 << (width - 1))..=(1_i128 << (width - 1)) - 1).contains(value);
-            if fits {
+            if fits_signed_width(*value, width) {
                 Ok(format!("{value}{ty}"))
             } else {
                 Err(refusal(
@@ -1026,6 +1108,10 @@ fn rust_literal(
             "input kind does not match the linked Rust type",
         )),
     }
+}
+
+fn fits_signed_width(value: i128, width: u32) -> bool {
+    width == 128 || (-(1_i128 << (width - 1))..=(1_i128 << (width - 1)) - 1).contains(&value)
 }
 
 fn scalar_type(rust_type: &str) -> bool {
@@ -1167,6 +1253,7 @@ mod tests {
         run_function(&FunctionRunRequest {
             user_source,
             function,
+            result_error_type: None,
             inputs: &inputs(),
             cargo,
             proof_predicted_panic,
@@ -1182,7 +1269,7 @@ mod tests {
             function: "sample::Counter::step".to_owned(),
             pre_state: vec![("count".to_owned(), "i64".to_owned())],
             arguments: vec![("delta".to_owned(), "i64".to_owned())],
-            result: ("result".to_owned(), "bool".to_owned()),
+            result: ResultAbi::new(Some("bool"), None).unwrap(),
         }
     }
 
@@ -1244,6 +1331,7 @@ mod tests {
     fn generated_target_calls_linked_method_and_writes_typed_result_out_of_band() {
         let (source, expected) = render_target(
             &function(),
+            None,
             &inputs(),
             "run-123",
             "target/.function-run-result-run-123.json",
@@ -1314,6 +1402,7 @@ mod tests {
             run_function(&FunctionRunRequest {
                 user_source: &user_source,
                 function: &linked,
+                result_error_type: None,
                 inputs: &inputs(),
                 cargo: Path::new("/not/launched/cargo"),
                 proof_predicted_panic: false,
@@ -1337,7 +1426,7 @@ mod tests {
         let mut values = inputs();
         values[0].value = InputValue::Integer(128);
         assert!(matches!(
-            render_target(&linked, &values, "run-1", "target/result.json"),
+            render_target(&linked, None, &values, "run-1", "target/result.json"),
             Err(FunctionRunError::Refused { name, .. }) if name == "count"
         ));
     }
@@ -1633,14 +1722,17 @@ mod tests {
 
     #[trace("FR-017-AC-76")]
     #[test]
-    fn wrapper_exit_status_does_not_classify_the_linked_child() {
+    fn failed_wrapper_reports_that_the_linked_child_did_not_return() {
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
                 success: false,
                 exit_code: Some(134),
                 signal: None,
             }),
-            None,
+            Some(FunctionRunOutcome::DidNotReturn {
+                exit_code: Some(134),
+                signal: None,
+            }),
         );
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
@@ -1648,7 +1740,10 @@ mod tests {
                 exit_code: None,
                 signal: Some(6),
             }),
-            None,
+            Some(FunctionRunOutcome::DidNotReturn {
+                exit_code: None,
+                signal: Some(6),
+            }),
         );
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
@@ -1690,6 +1785,105 @@ mod tests {
             .create_new(true)
             .open(&path)
             .is_err());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[trace("FR-017-AC-75", "FR-017-AC-76")]
+    #[test]
+    fn confined_runner_preserves_result_payload_and_changed_state() {
+        let user_source = fixture_snapshot();
+        let cargo = std::env::var_os("CARGO").expect("Cargo supplies its executable path");
+        let mut linked = linked_method("step_result");
+        linked.return_type = Some("i64".to_owned());
+        let limits = RunLimits {
+            wall_clock: Duration::from_secs(90),
+            memory_bytes: NonZeroU64::new(1024 * 1024 * 1024).unwrap(),
+            output_bytes: NonZeroUsize::new(4096).unwrap(),
+        };
+        for (delta, value, post_state) in [
+            (
+                2,
+                ConcreteValue::ResultErr(Box::new(ConcreteValue::Integer("1".to_owned()))),
+                "7",
+            ),
+            (
+                -2,
+                ConcreteValue::ResultOk(Box::new(ConcreteValue::Integer("3".to_owned()))),
+                "3",
+            ),
+        ] {
+            let mut inputs = inputs();
+            inputs[1].value = InputValue::Integer(delta);
+            let observed = run_function(&FunctionRunRequest {
+                user_source: &user_source,
+                function: &linked,
+                result_error_type: Some("i8"),
+                inputs: &inputs,
+                cargo: Path::new(&cargo),
+                proof_predicted_panic: false,
+                limits,
+                cancel: &Cancel::new(),
+            })
+            .expect("sandboxed linked call");
+            let FunctionRunOutcome::Completed(observed) = observed else {
+                panic!("Result must be a normal completed return: {observed:?}");
+            };
+            assert_eq!(observed.result.rust_type, "Result<i64, i8>");
+            assert_eq!(observed.result.value, value);
+            assert_eq!(
+                observed.pre_state[0].value,
+                ConcreteValue::Integer("5".to_owned())
+            );
+            assert_eq!(
+                observed.post_state[0].value,
+                ConcreteValue::Integer(post_state.to_owned())
+            );
+        }
+    }
+
+    #[trace("FR-017-AC-76")]
+    #[test]
+    fn result_payload_type_is_validated_before_launch() {
+        let user_source = fixture_snapshot();
+        let refuse = run_function(&FunctionRunRequest {
+            user_source: &user_source,
+            function: &function(),
+            result_error_type: Some("u8"),
+            inputs: &inputs(),
+            cargo: Path::new("/not/launched/cargo"),
+            proof_predicted_panic: false,
+            limits: RunLimits {
+                wall_clock: Duration::from_secs(1),
+                memory_bytes: NonZeroU64::new(1024 * 1024).unwrap(),
+                output_bytes: NonZeroUsize::new(1024).unwrap(),
+            },
+            cancel: &Cancel::new(),
+        });
+        assert!(matches!(refuse, Err(FunctionRunError::Refused { name, .. }) if name == "u8"));
+    }
+
+    #[trace("FR-017-AC-76")]
+    #[test]
+    fn result_record_refuses_a_wrong_payload_kind_or_width() {
+        let path = result_path("result-wrong-payload");
+        let mut expected = expected("run-result");
+        expected.result = ResultAbi::new(Some("bool"), Some("i8")).unwrap();
+        let mut observed = observation("run-result", false);
+        observed.result.rust_type = expected.result.rust_type();
+        for invalid in [
+            ConcreteValue::Boolean(false),
+            ConcreteValue::ResultErr(Box::new(ConcreteValue::Boolean(false))),
+            ConcreteValue::ResultErr(Box::new(ConcreteValue::Integer("128".to_owned()))),
+            ConcreteValue::ResultOk(Box::new(ConcreteValue::Integer("1".to_owned()))),
+        ] {
+            observed.result.value = invalid;
+            write_observation(&path, &observed);
+            assert!(matches!(
+                parse_result(&path, &expected),
+                Err(ResultRecordIssue::Invalid)
+            ));
+        }
         fs::remove_file(path).unwrap();
     }
 
