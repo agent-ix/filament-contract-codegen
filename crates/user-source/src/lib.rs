@@ -206,6 +206,14 @@ pub fn create_confined_launcher(
                 "--ro-bind",
                 "/",
                 "/",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--remount-ro",
+                "/proc",
+                "--remount-ro",
+                "/dev",
                 "--tmpfs",
                 "/run",
                 "--remount-ro",
@@ -237,7 +245,8 @@ pub fn create_confined_launcher(
         let wrapper = proof.join(".proof-launcher");
         let script = format!(
             "#!/bin/sh\nexport CARGO_NET_OFFLINE=true TMPDIR={target} TMP={target} TEMP={target}\nexec \\
-             bwrap --die-with-parent --unshare-net --ro-bind / / --tmpfs /run --remount-ro /run \\
+             bwrap --die-with-parent --unshare-net --ro-bind / / --proc /proc --dev /dev \\
+             --remount-ro /proc --remount-ro /dev --tmpfs /run --remount-ro /run \\
              --bind {proof} {proof} \\
              --bind {target} {target} --chdir {proof} {launcher} \"$@\"\n",
             proof = shell_quote(&proof),
