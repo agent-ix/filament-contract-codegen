@@ -7016,11 +7016,7 @@ fn tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_fra
 #[test]
 fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusals() {
     use capture_recipe::{forbidden_pair, permitted_pair, NativeFrameCaptureError as E};
-    let harness = capture_recipe::forbidden_harness(
-        SMALL_FRAME_CEILINGS,
-        &[model::FIELDS[0].0, model::FIELDS[1].0],
-    )
-    .unwrap();
+    let harness = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS).unwrap();
     let transcript = playback_text(&harness.identity, FORBIDDEN_CHECK, &[5, 0]);
     let limits = filament_contract_codegen::WitnessDecodeLimits {
         bytes: transcript.len(),
@@ -7106,8 +7102,9 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_035_real_kani_frame_counterexample_replays_through_qsl() {
-    let forbidden = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS, &["balance"])
-        .expect("omitting audit cannot narrow the model-complete frame");
+    let forbidden =
+        capture_recipe::forbidden_harness_with_state_fields(SMALL_FRAME_CEILINGS, &["balance"])
+            .expect("omitting audit cannot narrow the model-complete frame");
     let counterexample = falsified(
         prove(&forbidden),
         "changed `audit`, which its frame does not modify",

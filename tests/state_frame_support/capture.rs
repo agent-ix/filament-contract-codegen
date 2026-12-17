@@ -1,6 +1,10 @@
 //! The shared, process-free recipe for capturing the original native Twin frame pair.
 
-use super::{native_twin::{Run, Twin}, subject};
+use super::{
+    model,
+    native_twin::{Run, Twin},
+    subject,
+};
 use filament_contract_codegen::{
     generate_state_frame_obligations, parse_assertion_playback, FrameReplay, FrameReplayError,
     PlaybackRefusal, ProofCeilings, StateFrameHarness, StateFrameIdentity, StateFrameRefusal,
@@ -38,9 +42,15 @@ impl std::error::Error for NativeFrameCaptureError {
 /// The unchanged producer pair followed by its actual native pre-state and post-state.
 pub type NativeFramePair = (FrameReplay, (i64, i64), (i64, i64));
 
+/// Generate the original forbidden frame harness, retaining caller ceilings and unwind four.
+#[implements("FR-017-AC-70")]
+pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, StateFrameRefusal> {
+    forbidden_harness_with_state_fields(ceilings, &[model::FIELDS[0].0, model::FIELDS[1].0])
+}
+
 /// Generate the forbidden frame harness for the supplied caller-known fields.
 #[implements("FR-017-AC-70")]
-pub fn forbidden_harness(
+pub fn forbidden_harness_with_state_fields(
     ceilings: ProofCeilings,
     state_fields: &[&str],
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
