@@ -447,9 +447,7 @@ mod tests {
     #[test]
     fn the_real_launcher_output_parses_and_noise_does_not() {
         assert_eq!(
-            KaniToolVersions::parse(
-                "Kani Rust Verifier 0.68.0 (cargo plugin)\nCBMC 6.11.0\n"
-            ),
+            KaniToolVersions::parse("Kani Rust Verifier 0.68.0 (cargo plugin)\nCBMC 6.11.0\n"),
             KaniToolVersions::Reported {
                 kani: "0.68.0".into(),
                 cbmc: "6.11.0".into()
