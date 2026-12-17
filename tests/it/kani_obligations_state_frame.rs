@@ -10351,13 +10351,13 @@ abstraction Bindings using links {
         };
         assert_eq!(harnesses.len(), 2);
         let evidence = fixture.run(&generated);
+        let first_execution = &evidence.operations[0].proof.execution;
         assert!(
-            matches!(
-                &evidence.operations[0].proof.execution.outcome,
-                KaniRunOutcome::Verified
-            ),
-            "first operation proof did not verify: {:#?}",
-            evidence.operations[0].proof.execution
+            matches!(&first_execution.outcome, KaniRunOutcome::Verified),
+            "first operation proof did not verify: outcome={:?}, exit_code={:?}, diagnostics={:#?}",
+            first_execution.outcome,
+            first_execution.exit_code,
+            first_execution.diagnostics
         );
         assert!(
             matches!(evidence.outcome, KaniRunOutcome::Falsified { .. }),
