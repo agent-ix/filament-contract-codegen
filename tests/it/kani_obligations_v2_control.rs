@@ -1093,7 +1093,7 @@ fn imported_predicate_kani_harness(
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_function_call_checks_arguments_before_a_refusing_body() {
     const REFUSING_DECLARATIONS: &str = concat!(
         "function countdown using v(x: Int[0, 1000]): Int[0, 1000] pure decreases(x) { if x = 0 then 0 else countdown(x - 1) }\n",
@@ -1113,7 +1113,7 @@ fn tc_1456_function_call_checks_arguments_before_a_refusing_body() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_function_call_refuses_unsupported_operator_in_checked_body() {
     const MODULO_BODY: &str = concat!(
         "language \"ix:native\" edition \"1-draft\";\n",
@@ -1142,7 +1142,7 @@ fn tc_1456_function_call_refuses_unsupported_operator_in_checked_body() {
     ), "{refusal:?}");
 }
 
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 #[test]
 fn tc_1456_precondition_function_call_preserves_declaration_identity_and_argument_order() {
     let twin = Twin::with_bounded_other_precondition_condition("before_pair(other, 1)")
@@ -1162,7 +1162,7 @@ fn tc_1456_precondition_function_call_preserves_declaration_identity_and_argumen
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_precondition_predicate_call_emits_its_own_checked_helper() {
     let twin = Twin::with_bounded_other_precondition_condition("UnderOne(other)")
         .with_model_profile_declaration(UNDER_ONE_PREDICATE);
@@ -1174,7 +1174,7 @@ fn tc_1456_precondition_predicate_call_emits_its_own_checked_helper() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_result_function_call_declares_and_lowers_its_amount_argument() {
     let harness = function_call_harness("UnderOne(amount)", UNDER_ONE_PREDICATE);
     let source = &harness.rust.contents;
@@ -1191,7 +1191,7 @@ fn tc_1456_result_function_call_declares_and_lowers_its_amount_argument() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_result_ordered_function_call_emits_its_helper_once() {
     let harness = function_call_harness("before_pair(amount, 1)", ORDERED_FUNCTION);
     let source = &harness.rust.contents;
@@ -1209,7 +1209,7 @@ fn tc_1456_result_ordered_function_call_emits_its_helper_once() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_selected_imported_predicate_lowers_under_its_lock_identity() {
     let harness = imported_predicate_harness("lib::UnderOne(other)");
     let source = &harness.rust.contents;
@@ -1225,7 +1225,7 @@ fn tc_1456_selected_imported_predicate_lowers_under_its_lock_identity() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_same_named_predicates_in_two_libraries_keep_distinct_helpers() {
     const LEFT: &str = concat!(
         "language \"ix:native\" edition \"1-draft\";\n",
@@ -1261,7 +1261,7 @@ fn tc_1456_same_named_predicates_in_two_libraries_keep_distinct_helpers() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_imported_library_can_call_its_own_selected_dependency() {
     let twin = Twin::with_bounded_other_precondition_condition("lib::ViaLeaf(other)");
     let (package, clause) = nested_imported_predicate_package(&twin, "OtherBelowLimit");
@@ -1276,7 +1276,7 @@ fn tc_1456_imported_library_can_call_its_own_selected_dependency() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 #[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
 fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
     let (scratch, harness) = imported_predicate_kani_harness("lib::UnderOne(other)", 0);
@@ -1290,7 +1290,7 @@ fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 #[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
 fn tc_1456_imported_predicate_wrong_case_is_falsified_through_kani() {
     let (scratch, harness) = imported_predicate_kani_harness("lib::UnderOne(other)", 1);
@@ -1304,7 +1304,7 @@ fn tc_1456_imported_predicate_wrong_case_is_falsified_through_kani() {
 }
 
 #[test]
-#[trace("FR-015-AC-186", "TC-025")]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
     let twin = Twin::with_bounded_other_precondition_condition("countdown(other)")
         .with_model_profile_declaration(RECURSIVE_PREDICATE);

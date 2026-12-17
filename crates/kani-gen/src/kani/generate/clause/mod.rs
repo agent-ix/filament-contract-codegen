@@ -1694,7 +1694,7 @@ fn option_tuple_projection(
     option_payload_in(package, view, &option_node.semantic_type) == Some(declaration)
 }
 
-#[implements("FR-015-AC-186", "FR-015-AC-183")]
+#[implements("FR-015-AC-190", "FR-015-AC-183")]
 fn unsupported_condition_operator<'a>(
     view: &ClauseGraphView<'a>,
     condition: &'a CheckedTerm,
@@ -2177,7 +2177,7 @@ mod function_call_refusal_tests {
         ));
     }
 
-    #[ix_trace_rs::trace("FR-015-AC-186", "TC-025")]
+    #[ix_trace_rs::trace("FR-015-AC-190", "TC-025")]
     #[test]
     fn imported_callee_refusal_retains_its_function_name() {
         let (package, _) =
