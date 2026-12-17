@@ -1399,6 +1399,10 @@ impl Twin {
 
     /// Give `amount` a nominal union whose first case has the selected payload type.
     pub fn with_union_amount(self, payload: &str) -> Self {
+        self.with_union_payloads(payload, None, false)
+    }
+
+    fn with_union_payloads(mut self, payload: &str, second: Option<&str>, returns: bool) -> Self {
         let identity = format!("ix://{PACKAGE}/Kind");
         let mut shape = construct("variant_type", "filament.meaning.model.variant-type/v1");
         shape["construct"]["shape"] = json!("enumeration");
@@ -1416,6 +1420,9 @@ impl Twin {
             })
         });
         cases[0]["payloadType"] = json!(payload);
+        if let Some(second) = second {
+            cases[1]["payloadType"] = json!(second);
+        }
         let declaration = json!({
             "identity": identity,
             "displayName": identity,
@@ -1428,7 +1435,55 @@ impl Twin {
             "supertypes": [],
             "variants": cases,
         });
-        self.with_amount_type(vec![shape], vec![declaration], identity)
+        if returns {
+            let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+            domain["constructs"].as_array_mut().unwrap().push(shape);
+            let types = domain["types"].as_array_mut().unwrap();
+            let deposit = types
+                .iter_mut()
+                .find(|ty| ty["identity"] == account_type())
+                .unwrap()["operations"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|operation| operation["name"] == "deposit")
+                .unwrap();
+            deposit["returns"]["typeRef"] = json!(identity);
+            types.push(declaration);
+            self.domain = domain.to_string().into_bytes();
+            self
+        } else {
+            self.with_amount_type(vec![shape], vec![declaration], identity)
+        }
+    }
+
+    /// Use the positive bounded audit domain for A and Boolean for B.
+    pub fn with_finite_payload_union(self, returns: bool) -> Self {
+        let mut twin = self.with_union_payloads(
+            &range_type("audit"),
+            Some("ix://filament/native/Boolean"),
+            returns,
+        );
+        let mut domain: Value = serde_json::from_slice(&twin.domain).expect("domain document");
+        let audit = domain["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["identity"] == range_type("audit"))
+            .unwrap();
+        let minimum = audit["constraints"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|bound| bound["keyword"] == "min")
+            .unwrap();
+        minimum["operands"]["value"] = json!("1");
+        twin.domain = domain.to_string().into_bytes();
+        twin
+    }
+
+    pub fn with_same_payload_union_argument(self) -> Self {
+        self.with_amount_type(Vec::new(), Vec::new(), format!("ix://{PACKAGE}/Kind"))
     }
 
     /// Add a second operation parameter of type Option over the balance range.

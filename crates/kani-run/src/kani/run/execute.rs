@@ -3423,7 +3423,7 @@ pub mod batch_tests {
         let source = format!(
             "// generated header\nmod {module} {{\nfn oracle_clause() -> bool {{ true }}\n#[cfg(kani)]\n#[kani::proof]\nfn check() {{}}\n}}\n"
         );
-        KaniV2ClauseObligationHarness::generated(
+        KaniV2ClauseObligationHarness::generated_for_test(
             identity,
             crate::kani::test_support::fixture_obligation(),
             crate::core::artifact::Artifact::new("src/generated/playback.rs", source),
@@ -4228,7 +4228,7 @@ exit 0
             witness_options: crate::kani::test_support::witness_of(&options),
             options,
         };
-        KaniV2ClauseObligationHarness::generated(
+        KaniV2ClauseObligationHarness::generated_for_test(
             identity,
             crate::kani::test_support::fixture_obligation(),
             Artifact::new(format!("src/generated/{module}.rs"), source),
@@ -4374,7 +4374,7 @@ exit 0
 
         let mut shifted_source = harness.rust.clone();
         shifted_source.contents.insert(0, '\n');
-        let bad = KaniV2ClauseObligationHarness::generated(
+        let bad = KaniV2ClauseObligationHarness::generated_for_test(
             harness.identity.clone(),
             harness.obligation.clone(),
             shifted_source,
@@ -4413,7 +4413,7 @@ exit 0
             .as_mut()
             .unwrap()
             .totality_assertion_line += 1;
-        let bad = KaniV2ClauseObligationHarness::generated(
+        let bad = KaniV2ClauseObligationHarness::generated_for_test(
             bad_identity,
             harness.obligation.clone(),
             harness.rust.clone(),

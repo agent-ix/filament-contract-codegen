@@ -500,6 +500,7 @@ fn shared_rule_function_resolver_retains_width_model_range_and_assumptions() {
         fields: [("versionNumber".to_owned(), field_range)].into(),
         parameters: Default::default(),
         assumed: vec![field_range],
+        nominal_union_abi: false,
     };
     let resolved = filament_codegen_rule_function::resolve(&bound, &root, &facts)
         .expect("the FSL link resolves into the bound Rust crate");
@@ -548,6 +549,7 @@ fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
             fields: [("balance".to_owned(), parameter_range)].into(),
             parameters: [("amount".to_owned(), parameter_range)].into(),
             assumed: vec![parameter_range],
+            nominal_union_abi: false,
         },
     )
     .expect("the checked bank link resolves directly for the shared resolver consumer");

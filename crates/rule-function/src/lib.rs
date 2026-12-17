@@ -33,6 +33,8 @@ pub struct RangeFacts {
     pub parameters: BTreeMap<String, IntegerRange>,
     /// Every range assumption the selected backend will report.
     pub assumed: Vec<IntegerRange>,
+    /// Whether the caller validates a checked nominal enum layout for this linked clause.
+    pub nominal_union_abi: bool,
 }
 
 /// A Rust field selected by the FSL object's binding.
@@ -67,6 +69,17 @@ pub struct ResolvedParameter {
     pub model_range: Option<IntegerRange>,
     /// A finite local struct represented by the parameter's linked Rust ABI.
     pub aggregate: Option<ResolvedAggregate>,
+    /// A local nominal enum passed by value.
+    pub union: Option<ResolvedUnion>,
+}
+
+/// A local public enum with unit or primitive tuple variants.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedUnion {
+    /// The absolute crate-relative type path.
+    pub path: Vec<String>,
+    /// Complete variant names and their tuple component types.
+    pub variants: BTreeMap<String, Vec<String>>,
 }
 
 /// How the operation receives a finite linked struct.
@@ -112,6 +125,8 @@ pub struct ResolvedFunction {
     pub return_type: Option<String>,
     /// The finite linked return struct, when the method returns one.
     pub return_aggregate: Option<ResolvedAggregate>,
+    /// A local nominal enum returned by value.
+    pub return_union: Option<ResolvedUnion>,
     /// Range assumptions the checked lowering path supplied to this resolver.
     pub assumed_ranges: Vec<IntegerRange>,
     /// Original source contents, retained for source-preserving generation.
@@ -368,6 +383,7 @@ fn resolve_source(
         syn::ReturnType::Type(_, ty) => Some(ty.as_ref()),
     };
     let mut return_aggregate = None;
+    let mut return_union = None;
     let result = return_ty
         .filter(|_| allow_fallible)
         .and_then(|ty| result_payloads(ty, items));
@@ -386,19 +402,31 @@ fn resolve_source(
             Some(ty.to_token_stream_string())
         }
         Some(ty) => {
-            let (spelling, _, aggregate) = method_abi(ty, false, items, modules)
-                .ok_or_else(|| fail(ResolveCode::UnsupportedResultAbi, frame.function.as_str()))?;
-            if aggregate
-                .as_ref()
-                .is_some_and(|shape| shape.passing != AggregatePassing::Value)
+            if let Some(union) = ranges
+                .nominal_union_abi
+                .then(|| enum_abi(ty, items, modules))
+                .flatten()
             {
-                return Err(fail(
-                    ResolveCode::UnsupportedResultAbi,
-                    frame.function.as_str(),
-                ));
+                let spelling = ty.to_token_stream_string();
+                return_union = Some(union);
+                Some(spelling)
+            } else {
+                let (spelling, _, aggregate) =
+                    method_abi(ty, false, items, modules).ok_or_else(|| {
+                        fail(ResolveCode::UnsupportedResultAbi, frame.function.as_str())
+                    })?;
+                if aggregate
+                    .as_ref()
+                    .is_some_and(|shape| shape.passing != AggregatePassing::Value)
+                {
+                    return Err(fail(
+                        ResolveCode::UnsupportedResultAbi,
+                        frame.function.as_str(),
+                    ));
+                }
+                return_aggregate = aggregate;
+                Some(spelling)
             }
-            return_aggregate = aggregate;
-            Some(spelling)
         }
     };
     let mut fields = Vec::new();
@@ -435,7 +463,11 @@ fn resolve_source(
             syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some((index, argument)),
             _ => None,
         }).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
-        let (rust_type, rust_width, aggregate) = parameter_abi(&argument.ty, verus_profile, items, modules)
+        let union = (!verus_profile && ranges.nominal_union_abi)
+            .then(|| enum_abi(&argument.ty, items, modules)).flatten();
+        let (rust_type, rust_width, aggregate) = union.as_ref()
+            .map(|_| (argument.ty.to_token_stream_string(), None, None))
+            .or_else(|| parameter_abi(&argument.ty, verus_profile, items, modules))
             .ok_or_else(|| if verus_profile {
                 fail(ResolveCode::InvalidFunction, spelling)
             } else {
@@ -449,6 +481,7 @@ fn resolve_source(
             rust_position,
             model_range: ranges.parameters.get(name.as_str()).copied(),
             aggregate,
+            union,
         })
     }).collect::<Result<Vec<_>, ResolveError>>()?;
     let expected_args = 1 + parameters.len();
@@ -481,6 +514,7 @@ fn resolve_source(
         parameters,
         return_type,
         return_aggregate,
+        return_union,
         assumed_ranges: ranges.assumed.clone(),
         source: selected.source,
         receiver_span: receiver_struct.span().byte_range(),
@@ -633,6 +667,59 @@ fn named_field<'a>(receiver: &'a ItemStruct, name: &str) -> Option<&'a Field> {
             .iter()
             .filter(|field| field.ident.as_ref().is_some_and(|ident| ident == name)),
     )
+}
+
+fn enum_abi(ty: &Type, items: &[Item], modules: &[String]) -> Option<ResolvedUnion> {
+    let name = plain_type_path(ty)?.get_ident()?;
+    let item = unique(items.iter().filter_map(|item| match item {
+        Item::Enum(item) if item.ident == *name => Some(item),
+        _ => None,
+    }))?;
+    if !matches!(item.vis, syn::Visibility::Public(_))
+        || !item.generics.params.is_empty()
+        || item.generics.where_clause.is_some()
+        || item.variants.is_empty()
+        || item
+            .attrs
+            .iter()
+            .any(|attr| !attr.path().is_ident("derive") && !attr.path().is_ident("doc"))
+    {
+        return None;
+    }
+    let mut variants = BTreeMap::new();
+    for variant in &item.variants {
+        if variant.discriminant.is_some()
+            || variant
+                .attrs
+                .iter()
+                .any(|attr| !attr.path().is_ident("doc"))
+        {
+            return None;
+        }
+        let components = match &variant.fields {
+            Fields::Unit => Vec::new(),
+            Fields::Unnamed(fields) if !fields.unnamed.is_empty() => fields
+                .unnamed
+                .iter()
+                .map(|field| {
+                    let (spelling, width) = abi_type(&field.ty, false, items)?;
+                    (field.attrs.iter().all(|attr| attr.path().is_ident("doc"))
+                        && (spelling == "bool" || width.is_some()))
+                    .then_some(spelling)
+                })
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        if variants
+            .insert(variant.ident.to_string(), components)
+            .is_some()
+        {
+            return None;
+        }
+    }
+    let mut path = modules.to_vec();
+    path.push(name.to_string());
+    Some(ResolvedUnion { path, variants })
 }
 
 fn method_abi(

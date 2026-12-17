@@ -134,11 +134,12 @@ fn a_case_binds_finite_payload_components_in_declared_member_order() {
         [ClauseInput {
             name: "s".to_owned(),
             leaf: ClauseLeaf::UnionPayload {
+                parameter_node_id: parameter.clone(),
                 member: "Circle".to_owned(),
                 component: 0,
             },
             side: ClauseInputSide::Parameter,
-            declaring_node_id: Some(parameter.clone()),
+            declaring_node_id: None,
             boolean: false,
             lower: 0,
             upper: 9,

@@ -309,6 +309,442 @@ fn case_harness() -> KaniV2ClauseObligationHarness {
     super::kani_obligations_v2_option::linked_harness(&twin, "check_case")
 }
 
+#[trace("FR-025-AC-19", "FR-025-AC-22", "TC-036")]
+#[test]
+fn tc_036_payload_case_preserves_nullary_wire_and_playback() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification, kani::output::playback::RenderedValue, Playback,
+        V2ClauseArgumentGroup, WitnessDecodeLimits,
+    };
+    use fsl_replay_base::witness::WitnessValue;
+    let harness = case_harness();
+    let [group @ V2ClauseArgumentGroup::Union {
+        parameter,
+        draw,
+        declaration,
+        members,
+        ..
+    }] = harness.identity.argument_groups.as_slice()
+    else {
+        panic!("{:?}", harness.identity.argument_groups);
+    };
+    #[derive(serde::Serialize)]
+    struct LegacyUnion<'a> {
+        kind: &'a str,
+        parameter: &'a str,
+        draw: &'a str,
+        declaration: &'a CheckedNodeId,
+        members: &'a [String],
+    }
+    let legacy = LegacyUnion {
+        kind: "union",
+        parameter,
+        draw,
+        declaration,
+        members,
+    };
+    let old_wire = serde_json::to_string(&legacy).unwrap();
+    assert_eq!(serde_json::to_string(group).unwrap(), old_wire);
+    assert!(harness
+        .rust
+        .contents
+        .contains(&format!("let {draw}: i64 = kani::any();")));
+    assert_eq!(harness.identity.arguments.len(), 1);
+    let entries = harness
+        .identity
+        .state_fields
+        .iter()
+        .map(|field| field.minimum)
+        .chain([1_i64])
+        .map(|value| {
+            (
+                RenderedValue {
+                    boolean: None,
+                    integer: Some(value),
+                },
+                value.to_le_bytes().to_vec(),
+            )
+        })
+        .collect();
+    let path = format!(
+        "{}::{}",
+        harness.identity.module_symbol, harness.identity.harness_symbol
+    );
+    let playback = Playback {
+        source_len: 0,
+        harness: &path,
+        check_text: RESULT_CHECK,
+        check_clause: "",
+        entries,
+    };
+    let limits = WitnessDecodeLimits {
+        bytes: 4096,
+        values: 32,
+    };
+    let values = decode_v2_clause_falsification(&harness, &playback, limits).unwrap();
+    assert!(values.iter().any(|(name, value)| name == parameter
+        && matches!(value,
+        WitnessValue::Union { member, components, .. } if member == "B" && components.is_empty())));
+}
+
+const PAYLOAD_CASE: &str =
+    "result = (let selected = (case amount { A(n): (n >= other and other >= n); B(flag): flag; C: false; }) in selected)";
+const RETURN_CASE: &str =
+    "case result { A(n): if amount <= 0 then (n <= 1 and n >= 1) else (n <= amount and amount <= n); B(flag): false; C: false; }";
+
+#[trace("FR-015-AC-162", "FR-025-AC-22", "TC-025", "TC-036")]
+#[test]
+fn tc_036_payload_case_in_authored_precondition_keeps_the_clause_occurrence() {
+    let twin = Twin::with_bounded_amount_condition(
+        "case amount { A(n): n >= 1; B(flag): flag; C: false; }",
+    )
+    .with_finite_payload_union(false)
+    .with_clause_head("pre BalanceNeverDrops using v on Bank::Account::deposit");
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let harness = negotiate_package(&package, &clause).expect("payload precondition emits a cover");
+    assert_eq!(harness.identity.clause, clause);
+    assert_eq!(
+        harness.identity.kind,
+        filament_contract_codegen::ObligationKind::Precondition
+    );
+    assert!(harness.has_valid_provenance());
+    assert_eq!(harness.identity.arguments.len(), 3);
+}
+
+fn payload_case_twin() -> Twin {
+    Twin::with_bounded_amount_implication_condition(PAYLOAD_CASE)
+        .with_finite_payload_union(false)
+        .with_additional_integer_parameter()
+}
+
+fn returned_payload_case_harness() -> KaniV2ClauseObligationHarness {
+    let twin = Twin::with_bounded_amount_implication_condition(RETURN_CASE)
+        .with_finite_payload_union(true);
+    super::kani_obligations_v2_option::linked_harness(&twin, "return_payload_case")
+}
+
+#[trace("FR-015-AC-162", "FR-025-AC-22", "TC-025", "TC-036")]
+#[test]
+fn tc_036_payload_case_preserves_checked_occurrence_and_sealed_positions() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification, kani::output::playback::RenderedValue, Playback,
+        V2ClauseArgumentGroup, WitnessDecodeLimits,
+    };
+    use fsl_replay_base::witness::WitnessValue;
+    let twin = payload_case_twin();
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let harness = super::kani_obligations_v2_option::linked_harness_with_parameters(
+        &twin,
+        "check_payload_case",
+        "amount to \"amount\", other to \"other\"",
+    );
+    assert!(harness.has_valid_provenance());
+    assert_eq!(harness.identity.clause, clause);
+    assert_eq!(
+        package
+            .structural_key(&clause)
+            .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
+            .as_ref(),
+        Some(harness.obligation.node()),
+    );
+    let [V2ClauseArgumentGroup::Union {
+        draw,
+        parameter_node_id: Some(_),
+        parameter_slot: Some(0),
+        payloads: Some(payloads),
+        ..
+    }] = harness.identity.argument_groups.as_slice()
+    else {
+        panic!("{:?}", harness.identity.argument_groups);
+    };
+    assert_eq!(
+        payloads
+            .iter()
+            .map(|member| member.member.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "B", "C"]
+    );
+    assert!(payloads[2].components.is_empty());
+    let a = &payloads[0].components[0].draw;
+    let b = &payloads[1].components[0].draw;
+    let identifiers = harness
+        .identity
+        .arguments
+        .iter()
+        .map(|argument| argument.identifier.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(identifiers, [draw, a, b, "parameter_other_current"]);
+    let rust = &harness.rust.contents;
+    assert!(
+        rust.contains(&format!(
+            "check_payload_case(&mut linked_state, parameter_other_current, match {draw}"
+        )),
+        "{rust}"
+    );
+    assert!(rust.contains(&format!("{a} >= 1_i64")), "{rust}");
+    assert!(rust.contains(&format!("{a} == 0")), "{rust}");
+    assert!(rust.contains(&format!("|| !{b}")), "{rust}");
+
+    let integer = |value: i64| {
+        (
+            RenderedValue {
+                boolean: None,
+                integer: Some(value),
+            },
+            value.to_le_bytes().to_vec(),
+        )
+    };
+    let boolean = |value: bool| {
+        (
+            RenderedValue {
+                boolean: Some(value),
+                integer: None,
+            },
+            vec![u8::from(value)],
+        )
+    };
+    let path = format!(
+        "{}::{}",
+        harness.identity.module_symbol, harness.identity.harness_symbol
+    );
+    let playback = |tag, a, b, other| {
+        let mut entries = harness
+            .identity
+            .state_fields
+            .iter()
+            .map(|field| integer(field.minimum))
+            .collect::<Vec<_>>();
+        entries.extend([integer(tag), integer(a), boolean(b), integer(other)]);
+        Playback {
+            source_len: 0,
+            harness: &path,
+            check_text: RESULT_CHECK,
+            check_clause: "",
+            entries,
+        }
+    };
+    let limits = WitnessDecodeLimits {
+        bytes: 4096,
+        values: 32,
+    };
+    let decode = |value: &Playback<'_>| decode_v2_clause_falsification(&harness, value, limits);
+    let audit_slot = harness
+        .identity
+        .state_fields
+        .iter()
+        .position(|field| field.field_name == "audit")
+        .unwrap();
+    let amount_slot = harness.identity.state_fields.len() + 1;
+    let mut original = playback(0, 7, false, 5);
+    original.entries[audit_slot] = integer(9);
+    let mut permuted = original.clone();
+    permuted.entries.swap(audit_slot, amount_slot);
+    for (entry, member, components) in [
+        (original, "A", vec![WitnessValue::Integer(7)]),
+        (permuted, "A", vec![WitnessValue::Integer(9)]),
+        (
+            playback(1, 0, true, 9),
+            "B",
+            vec![WitnessValue::Boolean(true)],
+        ),
+        (playback(2, 0, false, 9), "C", vec![]),
+    ] {
+        assert!(decode(&entry).unwrap().iter().any(|(name, value)| {
+            name == "amount"
+                && matches!(value, WitnessValue::Union { member: actual, components: values, .. }
+                if actual == member && values == &components)
+        }));
+    }
+    let valid = playback(1, 0, true, 9);
+    let mut missing = valid.clone();
+    missing.entries.pop();
+    let mut extra = valid.clone();
+    extra.entries.push(integer(0));
+    let mut width = valid.clone();
+    width.entries[harness.identity.state_fields.len() + 2] = integer(1);
+    for invalid in [
+        missing,
+        extra,
+        width,
+        playback(3, 0, false, 9),
+        playback(0, 0, false, 9),
+        playback(1, 7, true, 9),
+        playback(0, 7, true, 9),
+    ] {
+        assert!(decode(&invalid).is_err(), "{invalid:?}");
+    }
+    for tamper in 0..5 {
+        let mut detached = harness.clone();
+        match tamper {
+            0 => detached.identity.argument_groups.clear(),
+            1 => {
+                let V2ClauseArgumentGroup::Union { payloads, .. } =
+                    &mut detached.identity.argument_groups[0]
+                else {
+                    unreachable!()
+                };
+                *payloads = None;
+            }
+            2 => {
+                let V2ClauseArgumentGroup::Union {
+                    payloads: Some(payloads),
+                    ..
+                } = &mut detached.identity.argument_groups[0]
+                else {
+                    unreachable!()
+                };
+                payloads[0].components.clear();
+            }
+            3 => detached.record.contents.push('\n'),
+            _ => detached.rust.contents.push('\n'),
+        }
+        assert!(
+            matches!(decode_v2_clause_falsification(&detached, &valid, limits), Err(error)
+            if error.code == "cg_witness_harness_provenance_mismatch")
+        );
+    }
+    let mut no_layout = harness.identity.clone();
+    no_layout.argument_groups.clear();
+    let detached = KaniV2ClauseObligationHarness::generated_for_test(
+        no_layout,
+        harness.obligation.clone(),
+        harness.rust.clone(),
+        harness.record.clone(),
+    );
+    assert!(!detached.has_valid_provenance());
+}
+
+#[trace("FR-015-AC-162", "FR-025-AC-23", "TC-025", "TC-036")]
+#[test]
+fn tc_036_payload_case_reads_one_actual_return_and_refuses_wrong_component_family() {
+    let harness = returned_payload_case_harness();
+    assert!(harness.has_valid_provenance());
+    assert!(harness.identity.argument_groups.is_empty());
+    assert!(harness
+        .identity
+        .arguments
+        .iter()
+        .all(|draw| !draw.identifier.contains("result")));
+    let rust = &harness.rust.contents;
+    assert_eq!(rust.matches("return_payload_case(").count(), 1, "{rust}");
+    assert!(rust.contains("match &subject_result"), "{rust}");
+    assert!(
+        rust.contains("the returned V2 union payload lies in its admitted domain"),
+        "{rust}"
+    );
+    assert!(rust.contains("let expected ="), "{rust}");
+    let twin = Twin::with_bounded_amount_implication_condition(RETURN_CASE)
+        .with_finite_payload_union(true);
+    assert!(matches!(
+        super::kani_obligations_v2_option::try_linked_harness_with_parameters(
+            &twin, "return_wrong_payload_case", "amount to \"_amount\"",
+        ),
+        Err(UnsupportedObligation::RuleFunction { source })
+            if format!("{:?}", source.code) == "UnsupportedResultAbi"
+    ));
+}
+
+#[trace(
+    "FR-015-AC-162",
+    "FR-025-AC-22",
+    "FR-025-AC-23",
+    "FR-017-AC-63",
+    "TC-025",
+    "TC-036"
+)]
+#[test]
+#[ignore = "installed Kani proof and concrete playback"]
+fn tc_036_installed_payload_union_healthy_and_mutant() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
+    };
+    use fsl_replay_base::witness::WitnessValue;
+    const CLAUSE: &str = r#"
+        case result {
+            A(n): (case amount { A(a): (a <= n and n <= a); B(b): false; C: false; });
+            B(flag): (case amount { A(a): false; B(b): flag = b; C: false; });
+            C: (case amount { A(a): false; B(b): false; C: true; });
+        }
+    "#;
+    const RETURN_CHECK: &str = "the V2 postcondition holds for the produced state";
+    const SUBJECT: &str = r#"
+extern crate self as filament_user_crate;
+pub enum PayloadKind { A(i64), B(bool), C }
+pub struct Account { pub balance: i64, pub audit: i64 }
+impl Account {
+    pub fn map_payload_case(&mut self, amount: PayloadKind) -> PayloadKind {
+        /* BODY */
+    }
+}
+"#;
+    let twin = Twin::with_bounded_amount_implication_condition(CLAUSE)
+        .with_finite_payload_union(true)
+        .with_same_payload_union_argument();
+    let harness = super::kani_obligations_v2_option::linked_harness(&twin, "map_payload_case");
+    let healthy_subject = SUBJECT.replace("/* BODY */", "amount");
+    let healthy = ScratchCrate::new_native(
+        "payload-union-healthy",
+        &format!("{}{healthy_subject}", harness.rust.contents),
+    );
+    let run = run_installed(&healthy, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(run
+        .evidence
+        .checks
+        .iter()
+        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+
+    let mutant_subject = SUBJECT.replace(
+        "/* BODY */",
+        "match amount { PayloadKind::A(7) => PayloadKind::A(8), value => value }",
+    );
+    let mutant = ScratchCrate::new_native(
+        "payload-union-mutant",
+        &format!("{}{mutant_subject}", harness.rust.contents),
+    );
+    let run = run_installed(&mutant, &harness);
+    let counterexample = super::kani_obligations_v2_clause_controls::assert_two_phase_structure(
+        &run,
+        &harness,
+        RETURN_CHECK,
+    );
+    let limits = WitnessDecodeLimits {
+        bytes: 65_536,
+        values: 16,
+    };
+    let playback = parse_assertion_playback(
+        counterexample,
+        harness.identity.harness_symbol.as_str(),
+        harness.identity.module_symbol.as_str(),
+        limits.bytes,
+        limits.values,
+    )
+    .unwrap();
+    let values = decode_v2_clause_falsification(&harness, &playback, limits).unwrap();
+    let Some((
+        _,
+        WitnessValue::Union {
+            member, components, ..
+        },
+    )) = values.iter().find(|(name, _)| name == "amount")
+    else {
+        panic!("{values:?}");
+    };
+    assert_eq!(member, "A");
+    assert_eq!(components, &[WitnessValue::Integer(7)]);
+    let [WitnessValue::Integer(input)] = components.as_slice() else {
+        unreachable!()
+    };
+    let replay = ScratchCrate::new_native("payload-union-replay", &format!(
+        "{mutant_subject}\n#[test] fn replay_return() {{\n\
+         let mut account = Account {{ balance: 0, audit: 1 }};\n\
+         assert!(matches!(account.map_payload_case(PayloadKind::A({input})), PayloadKind::A(8)));\n}}"
+    ));
+    let (passed, output) = replay.host_test("replay_return");
+    assert!(passed, "{output}");
+    println!("Payload playback selected A({input}); the same mutant subject returned A(8)");
+}
+
 fn case_subject(body: &str) -> String {
     format!(
         r#"
@@ -404,7 +840,7 @@ fn tc_025_installed_linked_case_mutant_is_falsified_at_member_b() {
 
 #[trace("FR-015-AC-162", "FR-015-AC-167", "TC-025")]
 #[test]
-fn tc_025_a_case_with_a_data_payload_refuses_at_the_case_node() {
+fn tc_025_a_case_with_an_unbounded_integer_payload_refuses_at_the_case_node() {
     let twin = Twin::with_bounded_amount_implication_condition(
         "result = (case amount { A(n): n >= 0; B: true; C: false; })",
     )
@@ -734,10 +1170,13 @@ abstraction Bindings using links {
             records,
             ..
         } => {
-            assert!(matches!(
-                records[0].disposition,
-                ObligationDisposition::Supported { .. }
-            ), "checked function-call clause disposition: {records:#?}");
+            assert!(
+                matches!(
+                    records[0].disposition,
+                    ObligationDisposition::Supported { .. }
+                ),
+                "checked function-call clause disposition: {records:#?}"
+            );
             v2_clause_harnesses
                 .into_iter()
                 .next()
@@ -1013,14 +1452,17 @@ fn tc_025_decimal_rounding_let_refusal_preserves_its_nested_conversion_identity(
     )));
 
     let refusal = negotiate_packages(&[(&package, &clause)]).remove(0);
-    assert!(matches!(
-        &refusal,
-        Err(UnsupportedObligation::V2ClauseControlNotSupported {
-            operation_identity,
-            reason: V2ClauseControlReason::LetValueNotNativeScalar,
-            ..
-        }) if operation_identity == "filament.op.control.let"
-    ), "the outer let refusal is reported and no clause harness is emitted: {refusal:?}");
+    assert!(
+        matches!(
+            &refusal,
+            Err(UnsupportedObligation::V2ClauseControlNotSupported {
+                operation_identity,
+                reason: V2ClauseControlReason::LetValueNotNativeScalar,
+                ..
+            }) if operation_identity == "filament.op.control.let"
+        ),
+        "the outer let refusal is reported and no clause harness is emitted: {refusal:?}"
+    );
 }
 
 fn run_integer_conversion(label: &str, source: &str, subject: &str, counterexample: Option<i64>) {

@@ -39,7 +39,11 @@ pub enum ClauseLeaf {
     Payload(String),
     /// One finite scalar payload slot of a union parameter, in checked member/component order.
     UnionPayload {
+        /// Checked operation parameter that owns the union value.
+        parameter_node_id: CheckedNodeId,
+        /// Authored union member containing the payload component.
         member: String,
+        /// Zero-based component within that member.
         component: usize,
     },
 }
@@ -947,7 +951,7 @@ struct Reader<'a, 'view> {
     visiting: BTreeSet<CheckedNodeId>,
     visits: usize,
     /// The `let` binders in force, innermost last: the declared name and the binder's number.
-    scopes: Vec<(String, usize)>,
+    scopes: Vec<(String, Option<CheckedNodeId>, usize)>,
     next_binder: usize,
     current_node_id: Option<CheckedNodeId>,
 }
@@ -1239,7 +1243,12 @@ impl Reader<'_, '_> {
         self.scopes
             .iter()
             .rev()
-            .find_map(|(bound, binder)| (*bound == name).then_some(*binder))
+            .find_map(|(bound, checked, binder)| {
+                checked
+                    .as_ref()
+                    .map_or(*bound == name, |checked| checked == id)
+                    .then_some(*binder)
+            })
     }
 
     /// The presence draw and payload leaves of the option parameter `operand` reads, recording
@@ -1392,7 +1401,7 @@ impl Reader<'_, '_> {
         let value = self.term(value, side)?;
         let binder = self.next_binder;
         self.next_binder = self.next_binder.checked_add(1)?;
-        self.scopes.push((name.to_string(), binder));
+        self.scopes.push((name.to_string(), None, binder));
         let body = self.term(body, side);
         self.scopes.pop();
         Some(ClauseTerm::Let {
@@ -1406,13 +1415,19 @@ impl Reader<'_, '_> {
         let (scrutinee, arms) = args.split_first()?;
         let id = reference(scrutinee)?.clone();
         let node = self.node(&id)?;
+        let result_subject = self.result_id.as_ref() == Some(&id);
         if &*node.node_tag != "value"
             || &*node.semantic_form != "parameter"
             || side != ClauseInputSide::Current
-            || !self.allowed_parameters.contains(&id)
+            || (!self.allowed_parameters.contains(&id) && !result_subject)
         {
             return None;
         }
+        let case_side = if result_subject {
+            ClauseInputSide::Result
+        } else {
+            ClauseInputSide::Parameter
+        };
         let semantic_type = node.semantic_type.clone();
         let members = union_members(self.package, self.nodes, &semantic_type)?;
         if members.len() != arms.len() {
@@ -1422,7 +1437,7 @@ impl Reader<'_, '_> {
         let input = ClauseInput {
             name: declaration.name.to_string(),
             leaf: ClauseLeaf::Whole,
-            side: ClauseInputSide::Parameter,
+            side: case_side,
             declaring_node_id: None,
             boolean: false,
             lower: 0,
@@ -1453,7 +1468,12 @@ impl Reader<'_, '_> {
                 (0, []) => None,
                 (1, [binder_term]) => {
                     // An unbounded integer or a non-scalar payload has no finite draw.
-                    Some(union_payload_scalar(self.nodes, binder_term)?)
+                    Some(union_payload_scalar(
+                        self.nodes,
+                        binder_term,
+                        &semantic_type,
+                        &members[position].0,
+                    )?)
                 }
                 _ => return None,
             };
@@ -1480,7 +1500,8 @@ impl Reader<'_, '_> {
                 let binder = self.next_binder;
                 self.next_binder = self.next_binder.checked_add(1)?;
                 arm_binders.push(binder);
-                self.scopes.push((binder_name, binder));
+                self.scopes
+                    .push((binder_name, Some(binder_id.clone()), binder));
             }
             let body = self.term(body, side);
             for _ in 0..arm_binders.len() {
@@ -1491,11 +1512,12 @@ impl Reader<'_, '_> {
                 let input = ClauseInput {
                     name: declaration.name.to_string(),
                     leaf: ClauseLeaf::UnionPayload {
+                        parameter_node_id: id.clone(),
                         member: members[position].0.clone(),
                         component: 0,
                     },
-                    side: ClauseInputSide::Parameter,
-                    declaring_node_id: Some(id.clone()),
+                    side: case_side,
+                    declaring_node_id: None,
                     boolean,
                     lower,
                     upper,
@@ -1624,6 +1646,8 @@ pub fn union_members(
 pub fn union_payload_scalar(
     nodes: &ClauseGraphView<'_>,
     binder: &CheckedTerm,
+    declaration: &CheckedNodeId,
+    member: &str,
 ) -> Option<(bool, i128, i128)> {
     let binder_id = match binder {
         CheckedTerm::Reference { target } => target,
@@ -1634,13 +1658,26 @@ pub fn union_payload_scalar(
         _ => return None,
     };
     let binder_type = &nodes.node(binder_id)?.semantic_type;
-    match nodes.kind(binder_type) {
+    let domain = match nodes.kind(binder_type) {
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) => Some((true, 0, 1)),
         Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)) => {
             let (lower, upper) = integer_bound(nodes.package(), binder_type)?;
             Some((false, lower, upper))
         }
         _ => None,
+    }?;
+    if nodes.kind(declaration) == Some(CheckedNodeKind::Model(ModelForm::VariantType)) {
+        let admitted = nodes
+            .package()
+            .model_variant_payload_member_type(declaration, member)?;
+        let consistent = match admitted {
+            CheckedMemberType::Boolean => domain == (true, 0, 1),
+            CheckedMemberType::IntRange { lower, upper } => domain == (false, lower, upper),
+            _ => false,
+        };
+        consistent.then_some(domain)
+    } else {
+        Some(domain)
     }
 }
 

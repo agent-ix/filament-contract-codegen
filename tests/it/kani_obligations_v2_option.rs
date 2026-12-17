@@ -129,6 +129,14 @@ pub(super) fn linked_harness_with_parameters(
     method: &str,
     parameters: &str,
 ) -> KaniV2ClauseObligationHarness {
+    try_linked_harness_with_parameters(twin, method, parameters).expect("linked clause")
+}
+
+pub(super) fn try_linked_harness_with_parameters(
+    twin: &Twin,
+    method: &str,
+    parameters: &str,
+) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let link = rule_link(twin, method, parameters);
     let item = ObligationItem::V2Clause {
@@ -149,16 +157,21 @@ pub(super) fn linked_harness_with_parameters(
         },
     )
     .unwrap();
+    if let [record] = result.records() {
+        if let ObligationDisposition::Unsupported { reason } = &record.disposition {
+            return Err(reason.clone());
+        }
+    }
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         records,
         ..
     } = result
     else {
-        panic!("option request rejected: {:?}", result.records());
+        panic!("linked request rejected: {:?}", result.records());
     };
     assert_eq!(v2_clause_harnesses.len(), 1, "{records:?}");
-    v2_clause_harnesses.remove(0)
+    Ok(v2_clause_harnesses.remove(0))
 }
 
 /// Keep direct generated-oracle option controls. The product Kani harness is native now, but

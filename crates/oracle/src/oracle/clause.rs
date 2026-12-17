@@ -465,7 +465,9 @@ fn plan_condition(
                 ClauseLeaf::Presence => "_present".to_owned(),
                 ClauseLeaf::Payload(path) if path.is_empty() => "_value".to_owned(),
                 ClauseLeaf::Payload(path) => format!("_value_{path}"),
-                ClauseLeaf::UnionPayload { member, component } => {
+                ClauseLeaf::UnionPayload {
+                    member, component, ..
+                } => {
                     format!("_member_{member}_component_{component}")
                 }
             };
@@ -1042,12 +1044,7 @@ fn lower_in(
             for (member, arm) in arms.iter().enumerate() {
                 let mut inner = scope.to_vec();
                 for (binder, input) in arm.binders.iter().zip(&payloads[member]) {
-                    let source = lower_in(
-                        &ClauseTerm::Input(input.clone()),
-                        names,
-                        plan,
-                        scope,
-                    )?;
+                    let source = lower_in(&ClauseTerm::Input(input.clone()), names, plan, scope)?;
                     inner.push(ScopedBinder {
                         binder: *binder,
                         kind: kind_of(plan, source)?,

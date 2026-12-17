@@ -207,7 +207,9 @@ fn visit(
             let selector = bindings
                 .iter()
                 .find(|binding| {
-                    binding.side == ClauseInputSide::Parameter && binding.name == scrutinee.name
+                    binding.side == scrutinee.side
+                        && binding.name == scrutinee.name
+                        && binding.leaf == ClauseLeaf::Whole
                 })?
                 .symbolic;
             let mut selected = Vec::with_capacity(arms.len());
@@ -228,14 +230,7 @@ fn visit(
                 }
                 let first = arithmetic.len();
                 let value = visit(
-                    &arm.body,
-                    bindings,
-                    &arm_scope,
-                    arithmetic,
-                    overflow,
-                    view,
-                    clause,
-                    helpers,
+                    &arm.body, bindings, &arm_scope, arithmetic, overflow, view, clause, helpers,
                 )?;
                 for probe in &mut arithmetic[first..] {
                     probe.guard = format!("({selector} == {member}_i64) && ({})", probe.guard);
