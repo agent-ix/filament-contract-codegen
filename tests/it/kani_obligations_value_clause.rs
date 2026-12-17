@@ -121,6 +121,7 @@ impl Fixture {
             occurrence: &self.occurrence,
             name: "Growth",
             kind: CheckedRuleKind::ValueClause,
+            typed_values: &[],
         };
         negotiate_kani_obligations(
             crate::generation_context::generation_context!(),

@@ -67,6 +67,95 @@ fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
     }
 }
 
+#[trace("FR-015-AC-181", "TC-025")]
+#[test]
+fn typed_rule_enum_view_joins_the_admitted_variant_type_by_member_identity() {
+    use filament_contract_codegen::{EnumValueView, EnumVariantMapping};
+    use filament_exact::VariantId;
+
+    let (compiled, package) =
+        fixture::compile(ACME_COLORS_COMPARISON_SOURCE, ACME_COLORS_DOMAIN_PACKAGE);
+    let selected_members = fixture::colors(&compiled, &package);
+    let enum_key = selected_members["Red"].variant().owner().clone();
+    let declaration = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            package
+                .structural_key(&node.node_id)
+                .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+                .as_ref()
+                == Some(&enum_key)
+        })
+        .expect("the selected model enum declaration is in the admitted package")
+        .node_id
+        .clone();
+    let structural = package
+        .structural_key(&declaration)
+        .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+        .expect("the admitted enum declaration has an exact structural key");
+    let ordered = false; // `acme/colors` declares its Color enum as unordered.
+    let mapping_names = [("Green", "Pale"), ("Red", "Warm")];
+    let mappings = mapping_names
+        .iter()
+        .map(|(member, variant)| EnumVariantMapping {
+            member: VariantId::new(structural.clone(), *member).expect("member identity"),
+            rust_variant: (*variant).to_owned(),
+        })
+        .collect::<Vec<_>>();
+    let view = EnumValueView {
+        declaration,
+        ordered,
+        members: ["Red", "Green"]
+            .into_iter()
+            .map(|member| selected_members[member].variant())
+            .collect(),
+        mappings,
+    };
+    let domain = view.admit(&package).expect("exact package enum join");
+    assert_eq!(domain.variant_for_rank(0), Some("Warm"));
+    assert_eq!(domain.variant_for_rank(1), Some("Pale"));
+    assert_eq!(domain.ranked_variants().count(), selected_members.len());
+    assert!(domain
+        .validate_rust_enum(&syn::parse_str("pub enum Color { Pale, Warm }").unwrap())
+        .is_ok());
+    let retained = domain.identity();
+    let encoded = serde_json::to_string(&retained).expect("serialize replay enum identity");
+    assert_eq!(
+        serde_json::from_str::<
+            filament_contract_codegen::kani::generate::enum_value::EnumDomainIdentity,
+        >(&encoded)
+        .expect("decode replay enum identity"),
+        retained
+    );
+    let constructor = domain
+        .rust_value_for_rank("Color", "rank")
+        .expect("the selected view emits an exhaustive constructor");
+    let observer = domain
+        .rank_for_rust_value("Color", "value")
+        .expect("the selected view emits an exhaustive observer");
+    assert!(constructor.contains("0 => Color :: Warm"), "{constructor}");
+    assert!(constructor.contains("1 => Color :: Pale"), "{constructor}");
+    assert!(observer.contains("Color :: Warm => 0"), "{observer}");
+    assert!(observer.contains("Color :: Pale => 1"), "{observer}");
+
+    // This independently swapped adapter remains exhaustive and has the same declaration and
+    // rank bounds, but its retained identity differs and rank zero constructs the wrong variant.
+    let mut swapped_view = view.clone();
+    let first_variant = swapped_view.mappings[0].rust_variant.clone();
+    swapped_view.mappings[0].rust_variant = swapped_view.mappings[1].rust_variant.clone();
+    swapped_view.mappings[1].rust_variant = first_variant;
+    let swapped = swapped_view
+        .admit(&package)
+        .expect("the adversarial map is still a total bijection");
+    assert_ne!(retained, swapped.identity());
+    assert_eq!(swapped.variant_for_rank(0), Some("Pale"));
+    assert_ne!(domain.variant_for_rank(0), swapped.variant_for_rank(0));
+
+    drop(compiled);
+}
+
 #[trace("TC-024", "FR-014-AC-2")]
 #[trace("TC-024", "FR-014-AC-6")]
 #[test]

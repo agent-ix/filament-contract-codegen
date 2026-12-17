@@ -1459,6 +1459,7 @@ fn checked_rule_condition_calls_the_resolved_method() {
         occurrence: &claim.record.occurrence,
         name: "BalanceNeverDrops",
         kind: filament_contract_codegen::CheckedRuleKind::Condition,
+        typed_values: &[],
     };
     let item = rule.with_inputs(filament_contract_codegen::CheckedRuleInputs::Condition(
         filament_contract_codegen::CheckedClauseInputs {
@@ -1540,6 +1541,113 @@ fn checked_rule_condition_calls_the_resolved_method() {
     }
 }
 
+#[trace("FR-015-AC-181")]
+#[test]
+fn ordinary_rule_refuses_crossed_typed_views_and_lowers_an_unrelated_sibling() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleInputs, CheckedRuleKind, EnumValueView,
+        ObligationDisposition, SelectedCheckedRule, TypedValueKind, TypedValueSelection,
+        TypedValueSlot, TypedValueView, TypedValueViewRefusal, UnsupportedObligation,
+    };
+
+    let names = ["First", "Second"];
+    let declarations = names.map(|name| (name, "deposit", "balance"));
+    let twin = Twin::build(&model::GRANTED, &declarations, 0);
+    let (package, clause) = twin.emitted_package(names[0]);
+    let links = names.map(|name| checked_rule_deposit_link(&twin, name));
+    let claims = links.each_ref().map(|link| {
+        let origin = link.bound.item.origin();
+        let mut claim = crate::common::v2_claim::claim_for(&package, &clause);
+        claim.record.occurrence.role =
+            filament_contract_model::CheckedOccurrenceRole::from_wire(origin.role().as_str())
+                .unwrap();
+        claim.record.occurrence.ordinal = origin.ordinal();
+        claim
+    });
+    assert_ne!(claims[0].record.occurrence, claims[1].record.occurrence);
+    let selection = TypedValueSelection {
+        package: filament_contract_model::ContractSourceV1 {
+            name: package.name().into(),
+            lock: package.lock().clone(),
+        },
+        occurrence: claims[0].record.occurrence.clone(),
+        slot: TypedValueSlot::Parameter {
+            operation: clause.clone(),
+            position: 0,
+            name: "not-a-selected-parameter".to_owned(),
+        },
+    };
+    let mut wrong_package = selection.clone();
+    wrong_package.package.name = "another-package".into();
+    let mut wrong_occurrence = selection.clone();
+    wrong_occurrence.occurrence = claims[1].record.occurrence.clone();
+    for (selection, expected) in [
+        (wrong_package, TypedValueViewRefusal::SelectionMismatch),
+        (wrong_occurrence, TypedValueViewRefusal::SelectionMismatch),
+        (selection, TypedValueViewRefusal::SlotMismatch),
+    ] {
+        for kind in [
+            TypedValueKind::Boolean,
+            TypedValueKind::Integer {
+                minimum: 0,
+                maximum: 1,
+            },
+            TypedValueKind::Enum(EnumValueView {
+                declaration: clause.clone(),
+                ordered: false,
+                members: Vec::new(),
+                mappings: Vec::new(),
+            }),
+        ] {
+            let views = [TypedValueView {
+                selection: selection.clone(),
+                kind,
+            }];
+            let selected_item = |index: usize, typed_values| {
+                SelectedCheckedRule {
+                    package: &package,
+                    occurrence: &claims[index].record.occurrence,
+                    name: names[index],
+                    kind: CheckedRuleKind::Condition,
+                    typed_values,
+                }
+                .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+                    claim: &claims[index],
+                    link: Some(links[index].as_link()),
+                    dependencies: None,
+                }))
+            };
+            let outcome = negotiate_kani_native_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                    items: &[selected_item(0, &views), selected_item(1, &[])],
+                    unwind: 4,
+                },
+            )
+            .expect("crossed typed authority is a per-item refusal");
+            assert!(
+                matches!(
+                    &outcome.records()[0].disposition,
+                    ObligationDisposition::Unsupported {
+                        reason: UnsupportedObligation::TypedValueView { reason, .. }
+                    } if *reason == expected
+                ),
+                "{:?}",
+                outcome.records()[0]
+            );
+            assert!(
+                matches!(
+                    &outcome.records()[1].disposition,
+                    ObligationDisposition::Supported { .. }
+                ),
+                "{:?}",
+                outcome.records()[1]
+            );
+        }
+    }
+}
+
 #[trace(
     "FR-015-AC-174",
     "FR-015-AC-175",
@@ -1565,6 +1673,7 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
         occurrence: &claim.record.occurrence,
         name: "BalanceNeverDrops",
         kind: CheckedRuleKind::Record,
+        typed_values: &[],
     };
     let record = CheckedRuleInputs::Record(CheckedClauseInputs {
         claim: &claim,
@@ -1895,6 +2004,7 @@ fn checked_rule_clause_identity_unifies_request_forms_and_separates_occurrences(
             occurrence: &claims[index].record.occurrence,
             name: names[index],
             kind: CheckedRuleKind::Condition,
+            typed_values: &[],
         }
         .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
             claim: &claims[index],
@@ -1976,6 +2086,7 @@ fn checked_rule_clause_observes_cancellation_during_lowering() {
         occurrence: &claim.record.occurrence,
         name: "BalanceNeverDrops",
         kind: CheckedRuleKind::Condition,
+        typed_values: &[],
     }
     .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
         claim: &claim,
@@ -9038,6 +9149,7 @@ abstraction Bindings using links {{
                 occurrence: &self.claim.record.occurrence,
                 name: "NonNegative",
                 kind: CheckedRuleKind::Invariant,
+                typed_values: &[],
             };
             let constraint = constraint.as_ref().map(|(node, occurrence)| {
                 filament_contract_codegen::kani::generate::checked_rule::CheckedStateConstraint {

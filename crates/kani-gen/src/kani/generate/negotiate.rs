@@ -82,10 +82,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
-    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
-    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
+    compare_checked_node_ids, ApplicationOperator, CheckedMemberType, CheckedNodeComparisonError,
+    CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedPackageV2,
+    CheckedReferenceTraversalError, CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm,
+    CheckedTraversalBudgetError, CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1,
+    StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -96,6 +97,10 @@ use super::{
         CheckedRuleKind, CheckedRuleRecord, SelectedCheckedRule,
     },
     context::GenerationContext,
+    typed_value::{
+        admit_typed_value, selected_views_work, validate_selected_views, AdmittedTypedValue,
+        AdmittedTypedValueKind, TypedValueSlot, TypedValueViewRefusal,
+    },
 };
 
 use crate::{
@@ -1357,7 +1362,7 @@ fn classify<'a>(
     })
 }
 
-#[implements("FR-015-AC-175", "FR-015-AC-176", "FR-015-AC-177")]
+#[implements("FR-015-AC-175", "FR-015-AC-176", "FR-015-AC-177", "FR-015-AC-181")]
 fn dispatch_checked_rule<'a>(
     rule: SelectedCheckedRule<'a>,
     inputs: CheckedRuleInputs<'a>,
@@ -1368,6 +1373,19 @@ fn dispatch_checked_rule<'a>(
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
+    let typed_values = match admit_selected_rule_values(rule, inputs, context, index)? {
+        Ok(values) => values,
+        Err(reason) => return Ok(refuse_typed_value(rule, reason)),
+    };
+    if typed_values
+        .iter()
+        .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Enum(_)))
+    {
+        return Ok(refuse_typed_value(
+            rule,
+            TypedValueViewRefusal::KindNotLowered,
+        ));
+    }
     let state = match (rule.kind, inputs) {
         (
             CheckedRuleKind::ValueClause,
@@ -1413,6 +1431,12 @@ fn dispatch_checked_rule<'a>(
                 } = &state.subject;
                 source_map.extend(additional.iter().cloned());
             }
+            if let Outcome::LoweredV2Clause(lowered) = &mut state.outcome {
+                lowered.typed_values = typed_values
+                    .iter()
+                    .map(AdmittedTypedValue::identity)
+                    .collect();
+            }
             state.subject = ObligationSubject::CheckedNode {
                 node_id: rule.occurrence.node_id.clone(),
                 source_map,
@@ -1431,6 +1455,167 @@ fn dispatch_checked_rule<'a>(
         ) => return Ok(refuse_checked_rule(rule)),
     };
     Ok(state)
+}
+
+fn refuse_typed_value(rule: SelectedCheckedRule<'_>, reason: TypedValueViewRefusal) -> ItemState {
+    let mut state = refuse_checked_rule(rule);
+    state.outcome = Outcome::Unsupported(UnsupportedObligation::TypedValueView {
+        name: rule.name.to_owned(),
+        occurrence: Box::new(rule.occurrence.clone()),
+        reason,
+    });
+    state
+}
+
+fn admit_selected_rule_values(
+    rule: SelectedCheckedRule<'_>,
+    inputs: CheckedRuleInputs<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<Vec<AdmittedTypedValue>, TypedValueViewRefusal>, KaniObligationError> {
+    if rule.typed_values.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
+    context
+        .work(
+            index,
+            "authenticate selected typed value views",
+            selected_views_work(rule.typed_values),
+        )
+        .map_err(KaniObligationError::Stopped)?;
+    if let Err(reason) = validate_selected_views(rule.typed_values, rule.package, rule.occurrence) {
+        return Ok(Err(reason));
+    }
+    let mut admitted = Vec::new();
+    for view in rule.typed_values {
+        let slot = &view.selection.slot;
+        let Some(member) = selected_rule_member(rule, inputs, slot, context, index)? else {
+            return Ok(Err(TypedValueViewRefusal::SlotMismatch));
+        };
+        match admit_typed_value(
+            rule.typed_values,
+            rule.package,
+            rule.occurrence,
+            slot,
+            &member,
+        ) {
+            Ok(value) => admitted.push(value),
+            Err(reason) => return Ok(Err(reason)),
+        }
+    }
+    Ok(Ok(admitted))
+}
+
+fn selected_rule_member(
+    rule: SelectedCheckedRule<'_>,
+    inputs: CheckedRuleInputs<'_>,
+    slot: &TypedValueSlot,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Option<CheckedMemberType>, KaniObligationError> {
+    use crate::core::ir::checked_term::{application, bound_members, literal, reference};
+    use filament_contract_model::LiteralKind;
+
+    let claim = match inputs {
+        CheckedRuleInputs::Condition(checked)
+        | CheckedRuleInputs::Record(checked)
+        | CheckedRuleInputs::CollectionOperation(checked) => checked.claim,
+        CheckedRuleInputs::Invariant(checked) => checked.claim,
+        _ => return Ok(None),
+    };
+    if claim.record.occurrence != *rule.occurrence {
+        return Ok(None);
+    }
+    let package = rule.package;
+    if let TypedValueSlot::Field { declaration, name } = slot {
+        if !claim.record.state_reads.iter().any(|read| {
+            &read.declaring_node_id == declaration
+                && &read.field_name == name
+                && read.element.is_none()
+        }) {
+            return Ok(None);
+        }
+        let member = package
+            .model_object_fields(declaration)
+            .ok()
+            .and_then(|fields| {
+                fields
+                    .fields()
+                    .iter()
+                    .find(|field| field.declaring_node_id() == declaration && field.name() == name)
+                    .and_then(|field| field.member_type().cloned())
+            })
+            .or_else(|| {
+                package
+                    .model_record_fields(declaration)
+                    .ok()
+                    .and_then(|fields| {
+                        fields
+                            .fields()
+                            .iter()
+                            .find(|field| field.name() == name)
+                            .and_then(|field| field.member_type().cloned())
+                    })
+            });
+        return Ok(member);
+    }
+    let expected_frame = match slot {
+        TypedValueSlot::Parameter { operation, .. } | TypedValueSlot::Result { operation } => {
+            operation
+        }
+        TypedValueSlot::Field { .. } | TypedValueSlot::InvariantField { .. } => return Ok(None),
+    };
+    let Some(state_clause) = package.term(&rule.occurrence.node_id) else {
+        return Ok(None);
+    };
+    let Some([_, anchor, _]) = application(
+        state_clause,
+        ApplicationOperator::StateClause,
+        "filament.op.state.clause",
+    ) else {
+        return Ok(None);
+    };
+    let Some(CheckedTerm::OperationAnchorBody(anchor)) =
+        reference(anchor).and_then(|node| package.term(node))
+    else {
+        return Ok(None);
+    };
+    let Some([receiver, operation_name, frame]) =
+        bound_members(&anchor.members, ["context", "operation", "frame"])
+    else {
+        return Ok(None);
+    };
+    let (Some(receiver), Some(operation_name)) = (
+        reference(receiver),
+        literal(operation_name, LiteralKind::Text),
+    ) else {
+        return Ok(None);
+    };
+    if reference(frame) != Some(expected_frame) {
+        return Ok(None);
+    }
+    let census = context
+        .model_operations(index, package, receiver)
+        .map_err(KaniObligationError::Stopped)?;
+    let Ok(census) = census else {
+        return Ok(None);
+    };
+    let Some(operation) = census
+        .operations()
+        .iter()
+        .find(|operation| operation.name() == operation_name)
+    else {
+        return Ok(None);
+    };
+    Ok(match slot {
+        TypedValueSlot::Parameter { position, name, .. } => operation
+            .parameters()
+            .get(*position as usize)
+            .filter(|parameter| parameter.name() == name)
+            .and_then(|parameter| parameter.member_type().cloned()),
+        TypedValueSlot::Result { .. } => operation.result().flatten().cloned(),
+        _ => None,
+    })
 }
 
 fn checked_rule_source<'a>(
@@ -3872,6 +4057,7 @@ abstraction Bindings using link {
             occurrence: &occurrence,
             name: "inspect",
             kind: CheckedRuleKind::Collection,
+            typed_values: &[],
         };
         let items = [rule.with_inputs(CheckedRuleInputs::Collection {
             quantifier: &quantifiers[0],

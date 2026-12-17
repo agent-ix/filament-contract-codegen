@@ -373,6 +373,7 @@ fn lower(
 
     Ok(LoweredV2Clause {
         dependencies: lowered.dependencies.clone(),
+        typed_values: lowered.typed_values.clone(),
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
         kind: ObligationKind::Invariant,
@@ -634,6 +635,7 @@ pub(super) fn render(
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: ScalarIntegerRepresentation::Native,
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),

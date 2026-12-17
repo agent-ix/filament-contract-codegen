@@ -827,6 +827,7 @@ fn render_proof(
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: ScalarIntegerRepresentation::Native,
         native_integer_selection: plan.oracle.native_integer_selection.clone(),
+        typed_values: Vec::new(),
         ceilings: request.ceilings,
         package: package.clone(),
         clause: occurrence.node_id.clone(),

@@ -356,6 +356,7 @@ fn checked_rule_collection_operation_retains_the_resolved_subject() {
         occurrence: &claim.record.occurrence,
         name: "CollectionReady",
         kind: CheckedRuleKind::Collection,
+        typed_values: &[],
     };
     let generate = |link| {
         let item = rule.with_inputs(CheckedRuleInputs::CollectionOperation(

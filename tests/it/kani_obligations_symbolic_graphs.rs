@@ -608,6 +608,7 @@ fn checked_rule_graph_retains_the_selected_argument_path() {
         occurrence: &selection,
         name: "Graph",
         kind: CheckedRuleKind::Graph,
+        typed_values: &[],
     };
     let items = [
         rule.with_inputs(CheckedRuleInputs::Graph {

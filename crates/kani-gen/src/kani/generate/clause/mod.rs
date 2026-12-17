@@ -72,6 +72,7 @@ use crate::{
 
 pub(in crate::kani::generate) struct LoweredV2Clause {
     dependencies: Vec<ProofDependencyEdge>,
+    pub(super) typed_values: Vec<super::typed_value::TypedValueIdentity>,
     pub(super) package: ContractSourceV1,
     pub(super) node_id: CheckedNodeId,
     kind: ObligationKind,
@@ -663,6 +664,7 @@ fn lower_with_census<'a>(
     );
     Ok(LoweredV2Clause {
         dependencies: Vec::new(),
+        typed_values: Vec::new(),
         package: package_identity,
         node_id: clause.clone(),
         kind,
@@ -2441,6 +2443,7 @@ pub(in crate::kani::generate) fn render_clause(
             crate::kani::identity::ScalarIntegerRepresentation::General
         },
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -2777,6 +2780,7 @@ fn render_result_postcondition(
             crate::kani::identity::ScalarIntegerRepresentation::General
         },
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -2960,6 +2964,7 @@ fn render_result_postcondition_machine(
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: crate::kani::identity::ScalarIntegerRepresentation::Native,
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -3213,6 +3218,7 @@ fn render_state_postcondition(
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: crate::kani::identity::ScalarIntegerRepresentation::Native,
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),
@@ -3450,6 +3456,7 @@ fn render_postcondition(
         proof_execution_state: ProofExecutionState::NotRun,
         integer_representation: crate::kani::identity::ScalarIntegerRepresentation::Native,
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
+        typed_values: lowered.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: lowered.node_id.clone(),

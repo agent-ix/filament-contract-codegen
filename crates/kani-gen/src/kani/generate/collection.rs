@@ -684,6 +684,7 @@ pub(super) fn render_collection_operation(
         proof_execution_state: lowered.dependencies.proof_execution_state(),
         integer_representation: ScalarIntegerRepresentation::General,
         native_integer_selection: None,
+        typed_values: Vec::new(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: collection.function_id.clone(),

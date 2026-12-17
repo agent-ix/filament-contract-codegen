@@ -79,6 +79,7 @@ pub fn named_state_frame_harness(
             },
             property,
             obligation: fixture_obligation(),
+            typed_values: Vec::new(),
             state_fields: Vec::new(),
             domains: Vec::new(),
             unranged: Vec::new(),

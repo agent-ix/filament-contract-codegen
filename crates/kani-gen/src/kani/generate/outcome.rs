@@ -441,6 +441,15 @@ pub fn serialize_traversal_budget<S: Serializer>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum UnsupportedObligation {
+    /// A typed view could not be joined to an exact selected slot and lowered.
+    TypedValueView {
+        /// The checked rule's name.
+        name: String,
+        /// The exact selected occurrence.
+        occurrence: Box<RequirementOccurrence>,
+        /// The typed admission failure.
+        reason: crate::kani::generate::typed_value::TypedValueViewRefusal,
+    },
     /// The selected rule family has no generator for this request.
     CheckedRule {
         /// The checked rule family.

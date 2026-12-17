@@ -1620,6 +1620,7 @@ fn render(
         scope: scope.clone(),
         property,
         obligation: obligation.clone(),
+        typed_values: Vec::new(),
         state_fields: implementation
             .fields
             .iter()

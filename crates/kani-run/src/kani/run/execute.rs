@@ -4170,6 +4170,7 @@ exit 0
             proof_execution_state: snapshot.proof_execution_state(),
             integer_representation: ScalarIntegerRepresentation::General,
             native_integer_selection: None,
+            typed_values: Vec::new(),
             ceilings,
             package,
             clause: id("clause"),
