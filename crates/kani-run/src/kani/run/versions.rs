@@ -186,6 +186,7 @@ fn probe_version(
         return Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
             started: false,
             launch: BoundedLaunch {
+                started: false,
                 launcher: None,
                 outcome: LaunchOutcome::Cancelled { source },
                 memory: MemoryObservation::default(),
@@ -198,6 +199,7 @@ fn probe_version(
         return Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
             started: false,
             launch: BoundedLaunch {
+                started: false,
                 launcher: None,
                 outcome: LaunchOutcome::TimedOut,
                 memory: MemoryObservation::default(),
@@ -246,13 +248,13 @@ fn probe_version(
         ))),
         LaunchOutcome::Cancelled { .. } => {
             Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
-                started: launch.launcher.is_some(),
+                started: launch.started,
                 launch,
             }))
         }
         LaunchOutcome::TimedOut if caller_deadline_limited => {
             Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
-                started: launch.launcher.is_some(),
+                started: launch.started,
                 launch,
             }))
         }

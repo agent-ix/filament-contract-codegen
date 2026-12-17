@@ -426,10 +426,23 @@ fn parse_verus_versions(stdout: &[u8]) -> Option<ToolVersionSet> {
     };
     Some(ToolVersionSet::new([
         component("Version:", "Verus", recognized_verus_release)?,
-        component("Toolchain:", "Rust toolchain", |release| {
-            release == SUPPORTED_VERUS_RUST_TOOLCHAIN
-        })?,
+        component("Toolchain:", "Rust toolchain", recognized_rust_toolchain)?,
     ]))
+}
+
+fn recognized_rust_toolchain(value: &str) -> bool {
+    let Some((version, target)) = value.split_once('-') else {
+        return false;
+    };
+    let version_parts = version.split('.').collect::<Vec<_>>();
+    version_parts.len() >= 3
+        && version_parts.iter().all(|part| {
+            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
+        })
+        && !target.is_empty()
+        && target.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+        })
 }
 
 fn version_component<'a>(versions: &'a ToolVersionSet, component: &str) -> Option<&'a str> {
@@ -2008,10 +2021,16 @@ abstraction A using v {
             result.outcome,
             VerusRunOutcome::ToolUnavailable {
                 expected: supported_verus_versions(),
-                observed: vec![ToolVersionSet::new([
-                    ToolVersion::new("Verus", "0.2026.11.03.deadbee"),
-                    ToolVersion::new("Rust toolchain", SUPPORTED_VERUS_RUST_TOOLCHAIN),
-                ])],
+                observed: vec![
+                    ToolVersionSet::new([
+                        ToolVersion::new("Verus", "0.2026.11.03.deadbee"),
+                        ToolVersion::new("Rust toolchain", SUPPORTED_VERUS_RUST_TOOLCHAIN),
+                    ]),
+                    ToolVersionSet::new([
+                        ToolVersion::new("Verus", "0.2026.11.03.deadbee"),
+                        ToolVersion::new("Rust toolchain", SUPPORTED_VERUS_RUST_TOOLCHAIN),
+                    ]),
+                ],
             }
         );
         assert!(result.record.is_none());

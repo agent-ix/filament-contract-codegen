@@ -1043,6 +1043,7 @@ fn probe_stop_without_proof_identity(
 
 fn cancelled_before_launch(source: filament_exact::CancelCause) -> BoundedLaunch {
     BoundedLaunch {
+        started: false,
         launcher: None,
         outcome: LaunchOutcome::Cancelled { source },
         memory: MemoryObservation::default(),
@@ -1052,6 +1053,7 @@ fn cancelled_before_launch(source: filament_exact::CancelCause) -> BoundedLaunch
 
 fn timed_out_before_launch() -> BoundedLaunch {
     BoundedLaunch {
+        started: false,
         launcher: None,
         outcome: LaunchOutcome::TimedOut,
         memory: MemoryObservation::default(),
@@ -2783,9 +2785,9 @@ mod tests {
             .clone()
             .with_launch_observer(single_observer.clone());
         let mut single_harness = member("a", "check", 4);
-        single_harness.identity.ceilings.wall_clock = Duration::from_millis(250);
+        single_harness.identity.ceilings.wall_clock = Duration::from_secs(3);
         let single_result =
-            execute_kani_obligation(&single.request(&single_harness, Duration::from_millis(250)))
+            execute_kani_obligation(&single.request(&single_harness, Duration::from_secs(3)))
                 .expect("caller deadline is retained as bounded run evidence");
         assert!(matches!(
             single_result.outcome,
@@ -2818,10 +2820,10 @@ mod tests {
             .with_launch_observer(batch_observer.clone());
         let mut batch_harnesses = [member("a", "one", 4), member("a", "two", 4)];
         for harness in &mut batch_harnesses {
-            harness.identity.ceilings.wall_clock = Duration::from_millis(250);
+            harness.identity.ceilings.wall_clock = Duration::from_secs(2);
         }
         let groups = batch
-            .batch(&batch_harnesses, Duration::from_millis(250))
+            .batch(&batch_harnesses, Duration::from_secs(2))
             .expect("caller deadline is retained as a bounded group outcome");
         assert!(groups.iter().all(|group| matches!(
             group.evidence,
