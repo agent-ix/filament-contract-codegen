@@ -21,7 +21,7 @@ fn precondition_job_uses_the_fsl_selected_occurrence_and_entry_values() {
     let prepared = crate::common::v2_claim::claim_for(&package, &clause);
     let job = prepared.job();
     assert_eq!(job.package(), package.package());
-    assert_eq!(job.claim().node(), package.structural_key(&clause).as_ref().unwrap());
+    assert_eq!(job.claim().node(), &crate::common::v2_claim::resolved_key(&package, &clause));
     assert!(!job.entries().values().is_empty(), "FSL supplied typed entries");
 
     let outcome = generate_checked_rule(
@@ -112,7 +112,7 @@ fn fsl_identity_and_occurrence_are_carried_from_the_selected_source() {
     let (package, clause) = selected_precondition();
     let prepared = crate::common::v2_claim::claim_for(&package, &clause);
     let job = prepared.job();
-    assert_eq!(job.claim().node(), package.structural_key(&clause).as_ref().unwrap());
+    assert_eq!(job.claim().node(), &crate::common::v2_claim::resolved_key(&package, &clause));
     assert_eq!(job.claim(), prepared.occurrence());
     assert_eq!(job.obligation(), prepared.obligation());
 

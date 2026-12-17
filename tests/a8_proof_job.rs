@@ -5,6 +5,8 @@ mod generation_context {
 }
 
 mod common {
+    use filament_contract_codegen::ProofCeilings;
+
     #[path = "proof_ceilings.rs"]
     pub mod proof_ceilings;
     #[path = "v2_claim.rs"]
@@ -22,9 +24,8 @@ mod kani_obligations_state_frame {
     }
 }
 
-mod test_invocation {
-    include!("common/test_invocation.rs");
-}
+#[path = "common/test_invocation.rs"]
+mod test_invocation;
 
 pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {
     test_invocation::test_invocation_ref()

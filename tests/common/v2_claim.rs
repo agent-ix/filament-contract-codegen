@@ -106,10 +106,12 @@ impl SourceBackedPackage {
         clauses
             .iter()
             .map(|node| {
-                let key = self
+                let checked_key = self
                     .package
                     .structural_key(node)
                     .expect("the selected checked node has its emitted key");
+                let key = checked_node_key(checked_key)
+                    .expect("the selected structural key is representable as a source key");
                 let source_selected = model_input
                     .state_clauses
                     .iter()
@@ -131,7 +133,7 @@ impl SourceBackedPackage {
                 )
                 .expect("the selected clause is located from its source");
                 let site_key = &located.site.node;
-                assert_eq!(&key, site_key, "the emitted node is the source-selected clause");
+                assert_eq!(key, *site_key, "the emitted node is the source-selected clause");
                 assert_eq!(
                     located.package, self.package_bytes,
                     "the source replay emits the retained package bytes"
@@ -200,6 +202,23 @@ impl SourceBackedPackage {
             })
             .collect()
     }
+}
+
+fn checked_node_key(id: &CheckedNodeId) -> Option<NodeKey> {
+    let path = id
+        .path
+        .iter()
+        .map(|segment| match segment {
+            CheckedNodePathSegment::Name(name) => Some(PathSegment::Text(name.to_string())),
+            CheckedNodePathSegment::Node(child) => {
+                Some(PathSegment::Node(checked_node_key(child)?))
+            }
+            CheckedNodePathSegment::Index(_)
+            | CheckedNodePathSegment::Operand(_)
+            | CheckedNodePathSegment::Dependency { .. } => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    NodeKey::new(id.package.to_string(), path, id.ordinal).ok()
 }
 
 impl Deref for SourceBackedPackage {

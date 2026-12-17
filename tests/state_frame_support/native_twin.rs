@@ -587,7 +587,7 @@ impl Twin {
 
     /// A source-authored invariant over `Vault::balance`, parallel to the Account invariant.
     pub fn with_vault_balance_invariant() -> Self {
-        let mut twin = Self::with_vault_declaring_balance();
+        let mut twin = Self::new().with_vault_declaring_balance();
         let source = String::from_utf8(twin.unit).expect("native unit");
         let changed = source.replace(
             "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }",
@@ -2447,7 +2447,7 @@ impl Twin {
     pub fn emitted_package_with_unread_variant_audit(
         &self,
         clause: &str,
-    ) -> (CheckedPackageV2, CheckedNodeId) {
+    ) -> (crate::common::v2_claim::SourceBackedPackage, CheckedNodeId) {
         let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let mut variant = construct("variant_type", "filament.meaning.model.variant-type/v1");
         variant["construct"]["shape"] = json!("enumeration");
