@@ -824,10 +824,33 @@ fn start(
         request.installation.require_executable()?;
     }
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        request
+        match request
             .installation
-            .require_memory_enforcement()
-            .map_err(|detail| KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })?;
+            .require_memory_enforcement(request.cancel, deadline)
+            .map_err(|detail| KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })?
+        {
+            Ok(()) => {}
+            Err(filament_process_runner::memory::PreflightStop::Cancelled(source)) => {
+                return Ok((
+                    cancelled_before_launch(source),
+                    applied,
+                    not_probed_versions(),
+                ));
+            }
+            Err(filament_process_runner::memory::PreflightStop::TimedOut) => {
+                return Ok((timed_out_before_launch(), applied, not_probed_versions()));
+            }
+        }
+        if let Some(source) = request.cancel.cause() {
+            return Ok((
+                cancelled_before_launch(source),
+                applied,
+                not_probed_versions(),
+            ));
+        }
+        if deadline.is_some_and(|until| Instant::now() >= until) {
+            return Ok((timed_out_before_launch(), applied, not_probed_versions()));
+        }
         let versions = KaniToolVersions::of(request.installation, request.cancel);
         if let Some(source) = request.cancel.cause() {
             return Ok((
@@ -915,6 +938,15 @@ fn cancelled_before_launch(source: filament_exact::CancelCause) -> BoundedLaunch
     BoundedLaunch {
         launcher: None,
         outcome: LaunchOutcome::Cancelled { source },
+        memory: MemoryObservation::default(),
+        memory_stop: None,
+    }
+}
+
+fn timed_out_before_launch() -> BoundedLaunch {
+    BoundedLaunch {
+        launcher: None,
+        outcome: LaunchOutcome::TimedOut,
         memory: MemoryObservation::default(),
         memory_stop: None,
     }
@@ -1676,6 +1708,12 @@ fn capture_collision(
             KaniExecutionRefusal::MemoryEnforcementFailed { detail },
         );
     }
+    if let Some(MemoryStop::ExceededTeardownUnconfirmed { detail, .. }) = launch.memory_stop {
+        return capture_refused(
+            error,
+            KaniExecutionRefusal::MemoryEnforcementFailed { detail },
+        );
+    }
     if let Err(refusal) = report {
         return capture_refused(error, KaniExecutionRefusal::Report(refusal));
     }
@@ -1902,6 +1940,11 @@ fn launch_memory_stop(
 ) -> Result<Option<Concluded>, KaniExecutionRefusal> {
     match memory_stop {
         Some(MemoryStop::Exceeded { .. }) => Ok(Some(Concluded::MemoryExhausted)),
+        Some(MemoryStop::ExceededTeardownUnconfirmed { detail, .. }) => {
+            Err(KaniExecutionRefusal::MemoryEnforcementFailed {
+                detail: detail.clone(),
+            })
+        }
         Some(MemoryStop::ObservationFailed { detail }) => {
             Err(KaniExecutionRefusal::MemoryEnforcementFailed {
                 detail: detail.clone(),
@@ -1914,6 +1957,11 @@ fn launch_memory_stop(
 fn memory_stop_outcome(memory_stop: &Option<MemoryStop>) -> Option<LaunchOutcome> {
     match memory_stop {
         Some(MemoryStop::Exceeded { .. }) => Some(LaunchOutcome::MemoryLimitExceeded),
+        Some(MemoryStop::ExceededTeardownUnconfirmed { detail, .. }) => {
+            Some(LaunchOutcome::MemoryObservationFailed {
+                detail: detail.clone(),
+            })
+        }
         Some(MemoryStop::ObservationFailed { detail }) => {
             Some(LaunchOutcome::MemoryObservationFailed {
                 detail: detail.clone(),

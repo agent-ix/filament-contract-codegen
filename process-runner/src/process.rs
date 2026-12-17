@@ -244,6 +244,9 @@ fn run_bounded_process_with_owners(
     })?;
     let (outcome, completed_streams) = match run.memory_stop {
         Some(MemoryStop::Exceeded { .. }) => (ProcessOutcome::MemoryLimitExceeded, None),
+        Some(MemoryStop::ExceededTeardownUnconfirmed { detail, .. }) => {
+            (ProcessOutcome::MemoryObservationFailed { detail }, None)
+        }
         Some(MemoryStop::ObservationFailed { detail }) => {
             (ProcessOutcome::MemoryObservationFailed { detail }, None)
         }
@@ -321,7 +324,7 @@ mod tests {
     }
 
     impl ProcessGroupMemorySource for OverMemoryLimit {
-        fn resident_bytes(&self, process_group: u32) -> io::Result<u64> {
+        fn resident_bytes(&self, process_group: u32, _scope: &std::path::Path) -> io::Result<u64> {
             self.samples.fetch_add(1, Ordering::Relaxed);
             *self.process_group.lock().expect("group lock") = Some(process_group);
             Ok(self.resident_bytes)
@@ -330,7 +333,7 @@ mod tests {
 
     #[trace("FR-045-AC-3", "TC-059")]
     #[test]
-    fn memory_over_limit_stops_and_reaps_the_owned_process_group() {
+    fn sampled_rss_does_not_enforce_the_hard_scope_limit() {
         let sampler = Arc::new(OverMemoryLimit {
             samples: AtomicUsize::new(0),
             resident_bytes: 1025,
@@ -339,11 +342,13 @@ mod tests {
         let owners = LaunchOwners::real().with_process_group_memory(sampler.clone());
         let mut bounds = limits(1, 64);
         bounds.wall_clock = Duration::from_secs(5);
-        bounds.memory_bytes = Some(NonZeroU64::new(1024).expect("memory cap is positive"));
+        bounds.memory_bytes = Some(
+            NonZeroU64::new(1024 * 1024 * 1024).expect("memory cap is positive"),
+        );
         let run = run_bounded_process_with_owners(
             ProcessRequest {
                 executable: "/bin/sleep".into(),
-                arguments: vec!["30".into()],
+                arguments: vec!["0.1".into()],
                 stdin: vec![],
                 limits: bounds,
                 cancel: Cancel::new(),
@@ -354,7 +359,7 @@ mod tests {
 
         assert!(run.started);
         assert!(sampler.samples.load(Ordering::Relaxed) > 0);
-        assert!(matches!(run.outcome, ProcessOutcome::MemoryLimitExceeded));
+        assert!(matches!(run.outcome, ProcessOutcome::Completed { .. }));
         let group = sampler
             .process_group
             .lock()

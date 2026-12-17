@@ -168,13 +168,22 @@ impl KaniInstallation {
 
     /// Verify before probing versions that this host can enforce a launch-time memory cap and
     /// terminate the whole process group through its host scope.
-    pub(in crate::kani::run) fn require_memory_enforcement(&self) -> Result<(), String> {
+    pub(in crate::kani::run) fn require_memory_enforcement(
+        &self,
+        cancel: &filament_exact::Cancel,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Result<(), filament_process_runner::memory::PreflightStop>, String> {
         #[cfg(test)]
         if let Some(detail) = &self.memory_enforcement_failure {
             return Err(detail.clone());
         }
-        crate::kani::run::memory::require_process_group_memory_support()
-            .map_err(|error| error.to_string())
+        match filament_process_runner::memory::require_memory_support_before(cancel, deadline) {
+            Ok(()) => Ok(Ok(())),
+            Err(filament_process_runner::memory::PreflightError::Stop(stop)) => Ok(Err(stop)),
+            Err(filament_process_runner::memory::PreflightError::Host(error)) => {
+                Err(error.to_string())
+            }
+        }
     }
 
     #[cfg(test)]

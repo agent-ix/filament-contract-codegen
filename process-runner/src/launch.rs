@@ -214,6 +214,8 @@ pub struct BoundedLaunch {
 pub enum MemoryStop {
     /// Process-group resident memory exceeded the selected limit.
     Exceeded { resident_bytes: u64 },
+    /// The memory limit was exceeded, but terminal scope teardown could not be confirmed.
+    ExceededTeardownUnconfirmed { resident_bytes: u64, detail: String },
     /// The host could not confirm the memory scope's result or whole-group teardown.
     ObservationFailed { detail: String },
 }
@@ -358,15 +360,19 @@ pub fn run_bounded_launcher_with_memory_limit(
         harnesses,
         memory_limit_bytes.map(NonZeroU64::get),
     )?;
-    let memory = match run.memory_peak_bytes {
-        Some(peak_resident_bytes) => MemoryObservation {
-            source: Some("process_group_rss".to_owned()),
-            peak_resident_bytes: Some(peak_resident_bytes),
-        },
-        None => match run.launcher {
+    let memory = if memory_limit_bytes.is_some() {
+        run.memory_peak_bytes
+            .map_or_else(MemoryObservation::default, |peak_resident_bytes| {
+                MemoryObservation {
+                    source: Some("process_group_rss".to_owned()),
+                    peak_resident_bytes: Some(peak_resident_bytes),
+                }
+            })
+    } else {
+        match run.launcher {
             Some(launcher) => MemoryObservation::observe(owners.peak.as_ref(), launcher),
             None => MemoryObservation::default(),
-        },
+        }
     };
     Ok(BoundedLaunch {
         launcher: run.launcher,
@@ -422,9 +428,32 @@ fn run_monitored_with(
             source,
         }));
     }
-    let (mut command, memory_scope) = match memory_limit_bytes {
+    let (mut command, memory_unit) = match memory_limit_bytes {
         Some(limit) => {
-            crate::memory::require_process_group_memory_support()?;
+            match crate::memory::require_memory_support_before(cancel, deadline) {
+                Ok(()) => {}
+                Err(crate::memory::PreflightError::Stop(
+                    crate::memory::PreflightStop::Cancelled(source),
+                )) => {
+                    return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
+                        source,
+                    }));
+                }
+                Err(crate::memory::PreflightError::Stop(
+                    crate::memory::PreflightStop::TimedOut,
+                )) => {
+                    return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
+                }
+                Err(crate::memory::PreflightError::Host(error)) => return Err(error),
+            }
+            if let Some(source) = observed_cancellation(cancel) {
+                return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
+                    source,
+                }));
+            }
+            if deadline.is_some_and(|until| Instant::now() >= until) {
+                return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
+            }
             let (command, unit) = crate::memory::memory_limited_command(command, limit)?;
             (command, Some(unit))
         }
@@ -438,6 +467,75 @@ fn run_monitored_with(
     let mut child = spawn_process_group(command)
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
+    let memory_scope = match (memory_unit.as_deref(), memory_limit_bytes) {
+        (Some(unit), Some(limit)) => {
+            match crate::memory::confirm_memory_scope(unit, limit, cancel, deadline) {
+                Ok(scope) => Some(scope),
+                Err(error) => {
+                    let (detail, interrupted) = match error {
+                        crate::memory::PreflightError::Host(error) => (
+                            format!("could not confirm active launch-time memory scope: {error}"),
+                            None,
+                        ),
+                        crate::memory::PreflightError::Stop(
+                            crate::memory::PreflightStop::Cancelled(source),
+                        ) => (
+                            "memory-scope confirmation was interrupted by caller cancellation"
+                                .to_owned(),
+                            Some(LaunchOutcome::Cancelled { source }),
+                        ),
+                        crate::memory::PreflightError::Stop(
+                            crate::memory::PreflightStop::TimedOut,
+                        ) => (
+                            "memory-scope confirmation reached the caller deadline".to_owned(),
+                            Some(LaunchOutcome::TimedOut),
+                        ),
+                    };
+                    let cleanup = crate::memory::kill_memory_scope_by_unit(unit);
+                    owners.teardown.signal_group(child.as_mut());
+                    let _ = owners.teardown.reap(child.as_mut());
+                    if let Err(cleanup) = cleanup {
+                        let detail =
+                            format!("{detail}; scope teardown could not be confirmed: {cleanup}");
+                        return Ok(SharedLaunch {
+                            outcome: LaunchOutcome::MemoryObservationFailed {
+                                detail: detail.clone(),
+                            },
+                            started: true,
+                            launcher: Some(launcher),
+                            input_failure: None,
+                            partial_stdout: None,
+                            partial_stderr: None,
+                            memory_stop: Some(MemoryStop::ObservationFailed { detail }),
+                            memory_peak_bytes: None,
+                        });
+                    }
+                    let (outcome, memory_stop) = match interrupted {
+                        Some(outcome) => (outcome, None),
+                        None => (
+                            LaunchOutcome::MemoryObservationFailed {
+                                detail: detail.clone(),
+                            },
+                            Some(MemoryStop::ObservationFailed {
+                                detail: detail.clone(),
+                            }),
+                        ),
+                    };
+                    return Ok(SharedLaunch {
+                        outcome,
+                        started: true,
+                        launcher: Some(launcher),
+                        input_failure: None,
+                        partial_stdout: None,
+                        partial_stderr: None,
+                        memory_stop,
+                        memory_peak_bytes: None,
+                    });
+                }
+            }
+        }
+        _ => None,
+    };
     let (Some(stdout), Some(stderr)) = (child.stdout().take(), child.stderr().take()) else {
         owners.teardown.signal_group(child.as_mut());
         let _ = owners.teardown.reap(child.as_mut());
@@ -483,14 +581,14 @@ fn run_monitored_with(
         cancel,
         memory_limit_bytes,
         owners.process_group_memory.as_ref(),
-        memory_scope.as_deref(),
+        memory_scope.as_ref(),
     );
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
     // reserves the group id (FR-017-AC-68).
     let scope_teardown_error = memory_scope
-        .as_deref()
-        .and_then(|unit| crate::memory::kill_memory_scope(unit).err());
+        .as_ref()
+        .and_then(|scope| crate::memory::kill_memory_scope(scope).err());
     owners.teardown.signal_group(child.as_mut());
     let reaped = owners.teardown.reap(child.as_mut());
     flags.stop.store(true, Ordering::Release);
@@ -540,12 +638,30 @@ fn run_monitored_with(
             None
         }
     };
-    if memory_stop.is_none() {
-        if let Some(error) = scope_teardown_error {
-            memory_stop = Some(MemoryStop::ObservationFailed {
+    if let Some(error) = scope_teardown_error {
+        memory_stop = Some(match memory_stop {
+            Some(MemoryStop::Exceeded { resident_bytes }) => {
+                MemoryStop::ExceededTeardownUnconfirmed {
+                    resident_bytes,
+                    detail: format!(
+                        "memory limit was exceeded but terminal scope teardown failed: {error}"
+                    ),
+                }
+            }
+            Some(MemoryStop::ExceededTeardownUnconfirmed {
+                resident_bytes,
+                detail,
+            }) => MemoryStop::ExceededTeardownUnconfirmed {
+                resident_bytes,
+                detail: format!("{detail}; teardown confirmation also failed: {error}"),
+            },
+            Some(MemoryStop::ObservationFailed { detail }) => MemoryStop::ObservationFailed {
+                detail: format!("{detail}; scope teardown confirmation failed: {error}"),
+            },
+            None => MemoryStop::ObservationFailed {
                 detail: format!("could not stop the memory-limited process group: {error}"),
-            });
-        }
+            },
+        });
     }
     let reaped =
         reaped.map_err(|error| staged_error(LaunchFailurePhase::Wait, error, shared_process))?;
@@ -553,6 +669,11 @@ fn run_monitored_with(
     if let Some(memory_stop) = &memory_stop {
         let outcome = match memory_stop {
             MemoryStop::Exceeded { .. } => LaunchOutcome::MemoryLimitExceeded,
+            MemoryStop::ExceededTeardownUnconfirmed { detail, .. } => {
+                LaunchOutcome::MemoryObservationFailed {
+                    detail: detail.clone(),
+                }
+            }
             MemoryStop::ObservationFailed { detail } => LaunchOutcome::MemoryObservationFailed {
                 detail: detail.clone(),
             },
@@ -684,7 +805,7 @@ fn wait_until(
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
     memory_source: &dyn ProcessGroupMemorySource,
-    memory_scope: Option<&str>,
+    memory_scope: Option<&crate::memory::MemoryScope>,
 ) -> io::Result<WaitResult> {
     let pid = i32::try_from(child.id())
         .ok()
@@ -696,14 +817,40 @@ fn wait_until(
         if failed.load(Ordering::Acquire)
             || deadline.is_some_and(|deadline| Instant::now() >= deadline)
         {
+            sample_scope_peak(
+                child.id(),
+                memory_scope,
+                memory_source,
+                &mut memory_peak_bytes,
+            );
+            let conclusion = scope_stop_conclusion(
+                memory_scope,
+                child.id(),
+                memory_source,
+                &mut memory_peak_bytes,
+                WaitConclusion::TimedOut,
+            );
             return Ok(WaitResult {
-                conclusion: WaitConclusion::TimedOut,
+                conclusion,
                 memory_peak_bytes,
             });
         }
         if let Some(source) = observed_cancellation(cancel) {
+            sample_scope_peak(
+                child.id(),
+                memory_scope,
+                memory_source,
+                &mut memory_peak_bytes,
+            );
+            let conclusion = scope_stop_conclusion(
+                memory_scope,
+                child.id(),
+                memory_source,
+                &mut memory_peak_bytes,
+                WaitConclusion::Cancelled { source },
+            );
             return Ok(WaitResult {
-                conclusion: WaitConclusion::Cancelled { source },
+                conclusion,
                 memory_peak_bytes,
             });
         }
@@ -712,8 +859,21 @@ fn wait_until(
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
             Ok(Some(_)) => {
-                if let Some(unit) = memory_scope {
-                    match crate::memory::memory_scope_oom_killed(unit) {
+                sample_scope_peak(
+                    child.id(),
+                    memory_scope,
+                    memory_source,
+                    &mut memory_peak_bytes,
+                );
+                if let Some(scope) = memory_scope {
+                    match crate::memory::memory_scope_oom_killed(scope, || {
+                        sample_scope_peak(
+                            child.id(),
+                            Some(scope),
+                            memory_source,
+                            &mut memory_peak_bytes,
+                        );
+                    }) {
                         Ok(true) => {
                             return Ok(WaitResult {
                                 conclusion: WaitConclusion::MemoryLimitExceeded {
@@ -740,21 +900,56 @@ fn wait_until(
             }
             Ok(None) => {
                 if memory_limit_bytes.is_some() {
-                    match memory_source.resident_bytes(child.id()) {
-                        Ok(resident_bytes) => {
-                            memory_peak_bytes = Some(
-                                memory_peak_bytes
-                                    .map_or(resident_bytes, |peak: u64| peak.max(resident_bytes)),
-                            );
-                        }
-                        Err(_) => {}
-                    }
+                    sample_scope_peak(
+                        child.id(),
+                        memory_scope,
+                        memory_source,
+                        &mut memory_peak_bytes,
+                    );
                 }
             }
             Err(Errno::INTR) => {}
             Err(errno) => return Err(errno.into()),
         }
         thread::sleep(LAUNCHER_POLL_INTERVAL);
+    }
+}
+
+fn sample_scope_peak(
+    launcher: u32,
+    scope: Option<&crate::memory::MemoryScope>,
+    source: &dyn ProcessGroupMemorySource,
+    peak: &mut Option<u64>,
+) {
+    let Some(scope) = scope else {
+        return;
+    };
+    scope.observe_oom_kill_count();
+    if let Ok(resident_bytes) = source.resident_bytes(launcher, &scope.path) {
+        *peak = Some((*peak).map_or(resident_bytes, |current| current.max(resident_bytes)));
+    }
+}
+
+fn scope_stop_conclusion(
+    scope: Option<&crate::memory::MemoryScope>,
+    launcher: u32,
+    source: &dyn ProcessGroupMemorySource,
+    peak: &mut Option<u64>,
+    fallback: WaitConclusion,
+) -> WaitConclusion {
+    let Some(scope) = scope else {
+        return fallback;
+    };
+    match crate::memory::memory_scope_oom_killed(scope, || {
+        sample_scope_peak(launcher, Some(scope), source, peak);
+    }) {
+        Ok(true) => WaitConclusion::MemoryLimitExceeded {
+            resident_bytes: (*peak).unwrap_or_default(),
+        },
+        Ok(false) => fallback,
+        Err(error) => WaitConclusion::MemoryObservationFailed {
+            detail: error.to_string(),
+        },
     }
 }
 
@@ -1922,7 +2117,7 @@ mod tests {
     }
 
     impl ProcessGroupMemorySource for SequenceMemory {
-        fn resident_bytes(&self, _process_group: u32) -> io::Result<u64> {
+        fn resident_bytes(&self, _launcher: u32, _scope: &std::path::Path) -> io::Result<u64> {
             let index = self.index.fetch_add(1, Ordering::Relaxed);
             Ok(self.readings[index.min(self.readings.len() - 1)])
         }
@@ -1944,13 +2139,13 @@ mod tests {
 
     #[trace("FR-028-AC-3", "FR-028-AC-21", "TC-039")]
     #[test]
-    fn hard_host_memory_scope_enforces_the_ceiling_and_rss_remains_evidence_only() {
+    fn hard_host_memory_scope_confirms_the_exact_ceiling_and_records_rss_evidence() {
         let owners = owners_with_memory_readings(vec![2, 7, 3, 5]);
         let mut command = Command::new("sh");
-        command.arg("-c").arg("sleep 0.2");
+        command.arg("-c").arg("sleep 5");
         let completed = run_bounded_launcher_with_memory_limit(
             command,
-            Duration::from_secs(2),
+            Duration::from_secs(10),
             NonZeroUsize::MIN,
             None,
             &Cancel::new(),
@@ -1958,34 +2153,16 @@ mod tests {
             NonZeroU64::new(1024 * 1024 * 1024),
         )
         .unwrap();
-        assert!(matches!(completed.outcome, LaunchOutcome::Completed { .. }));
+        assert!(
+            matches!(completed.outcome, LaunchOutcome::Completed { .. }),
+            "real memory-scoped launch did not complete: {:?}",
+            completed.outcome
+        );
         assert_eq!(
             completed.memory.source.as_deref(),
             Some("process_group_rss")
         );
         assert_eq!(completed.memory.peak_resident_bytes, Some(7));
-
-        let owners = owners_with_memory_readings(vec![4, 11]);
-        let mut command = Command::new("sh");
-        command.arg("-c").arg("sleep 5");
-        let stopped = run_bounded_launcher_with_memory_limit(
-            command,
-            Duration::from_secs(2),
-            NonZeroUsize::MIN,
-            None,
-            &Cancel::new(),
-            &owners,
-            NonZeroU64::new(1),
-        )
-        .unwrap();
-        assert!(matches!(
-            stopped.outcome,
-            LaunchOutcome::MemoryLimitExceeded
-        ));
-        assert!(matches!(
-            stopped.memory_stop,
-            Some(MemoryStop::Exceeded { .. })
-        ));
     }
 
     /// On a timeout, and on a launcher that exits on its own, the group is signalled before the

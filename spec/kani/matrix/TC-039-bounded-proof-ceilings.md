@@ -88,15 +88,17 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
 
 23. Run a launcher stand-in whose report states the harness entry with exit status `out_of_memory`
     and a stand-in killed by SIGKILL that writes no report. Read the existing report-based outcomes.
-24. Run a launcher stand-in that exits with a verified report, through `PeakMemorySource` injected
-    with a source named `test_peak_source` that returns 123456789 bytes, then one reporting 1048576
-    KiB; read the normalized source and peak in evidence.
-25. Start the public proof entry with a launcher that writes a successful report and then exceeds
-    its requested cap inside the launch-time host memory group. Check a request below 16 GiB and
-    one above it: the applied ceilings are respectively the exact identity value and exactly 16
-    GiB. In each case the host cap is active from process start, the whole process group and its
-    descendants are stopped, the process group's maximum RSS sample through teardown is recorded,
-    and settlement is `Inconclusive(MemoryExhausted)` with no report-derived checks or verdict.
+24. Historical peak-source conversion control: run a launcher stand-in that exits with a verified
+    report through `PeakMemorySource` injected with a source named `test_peak_source` returning
+    123456789 bytes, then one returning 1048576 KiB; read the normalized source and peak. This
+    checks unit conversion only, not active Codegen memory-scope enforcement.
+25. Exercise real scope enforcement in the process-runner control, confirming the exact launch-time
+    cgroup cap, the maximum cgroup RSS sample collected through teardown, whole-unit teardown, and
+    terminal scope evidence. Separately start the public proof
+    entry with a launcher that writes a successful report and inject the observed memory stop after
+    launch. Check a request below 16 GiB and one above it: the applied ceilings are respectively
+    the exact identity value and exactly 16 GiB. In each public-path case, require descendant
+    teardown, `Inconclusive(MemoryExhausted)`, and no report-derived checks or verdict.
 26. Make the host memory preflight unavailable and call a proof entry with a launcher that records
     every invocation. Require a typed refusal and no version or proof invocation. Then run separate
     launchers with only Kani mismatched and only CBMC mismatched; each is refused with the observed
@@ -163,17 +165,22 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     `out_of_memory`, and its terminal value is `Incomplete(ResourceExhausted)`; it is not `TimedOut`
     and not a verdict. The SIGKILLed run with no report is `NoVerdict` with terminal value `Failed`,
     not `Incomplete(ResourceExhausted)` (FR-028-AC-25, FR-029-AC-34). The classification half passes
-    on main as of this specification; the control that the runner measures nothing is step 25.
-24. With the first source, the evidence records exactly 123456789 bytes and the name
+    on main as of this specification. Step 24 is retained as historical peak-unit conversion only;
+    step 25 verifies current real-scope enforcement and the public injected-stop settlement path.
+24. Historical conversion: with the first source, the evidence records exactly 123456789 bytes and the name
     `test_peak_source`; with the KiB source it records exactly 1073741824 bytes (a mutant that stores
     1048576 fails); with the source returning nothing it records no peak (the member is absent or
     null, not zero), and the run is not refused and classifies as it otherwise would. A peak taken
     from the launcher process's own resident size, an estimate, or a zero fails this step
-    (FR-028-AC-21).
-25. The over-limit launch is killed and returned as `Inconclusive(MemoryExhausted)` with the
-    observed process-group peak.
-26. An unavailable memory monitor yields `MemoryEnforcementUnavailable` and leaves the invocation
-    marker absent; version mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
+    (historical adapter behavior; this does not verify active AC-21 enforcement).
+25. The process-runner control confirms real scope enforcement, records the maximum cgroup RSS
+    sample collected through teardown, and confirms terminal scope teardown. In the public-path
+    injected-stop control, the applied ceiling and typed incomplete settlement are recorded,
+    descendants are torn down, and the success report contributes no checks or verdict.
+26. An unavailable host controller or inability to confirm the launched scope yields
+    `MemoryEnforcementUnavailable` and leaves the invocation marker absent. Missing optional RSS
+    evidence alone is recorded as absent and does not imply host-capability refusal. Version
+    mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
 27. Successful evidence records the Kani/CBMC pair from `tools/kani-toolchain.mk` and the exact
     applied ceiling selected by `min(identity ceiling, 16 GiB)`.
 

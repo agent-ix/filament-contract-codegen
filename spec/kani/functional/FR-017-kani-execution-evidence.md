@@ -843,20 +843,20 @@ The paired runner retains the complete staged path and byte set across Kani and 
 
 The private observer is an isolated, unpublished resolver-2 package. Its explicit `ir791_native` example loads the retained harness at `../lib.rs`. Only the observer dev-dependency edge enables the exact kernel's `test-support` feature; the production package stays feature-free. Each staged lock is freshly resolved offline, independently of the other, and both name the owning runtime and exact packages at their authoritative repositories with matching within-run package versions. The bounded native command executes from the sealed root with its target directory outside the snapshot. The adapter reads the real meter's limits, counters and ordered charge log. The runner removes the private snapshot before returning the receipt; a cleanup failure is exposed read-only through `cleanup_diagnostic()` without changing the verdict or retained entries. The receipt retains exact supplied and meter-used `ScalarLimits`, and a mismatch is `NativeResult` / `EnvironmentFault` with no receipt.
 
-### Source changes (IR-1510, ADR-007)
+### Historical source changes (IR-1510, ADR-007)
 
-IR-1510 made these changes: FR-028-AC-25 is the only memory classification; `MemoryExhausted`,
-`BatchMemoryExhausted`, `MemoryObservationFailed`, `MemoryMechanismUnavailable` and the
-The current runner applies a host-enforced memory ceiling to admitted Kani launches as specified by
-FR-028-AC-21. The earlier IR-1510 removal of the procfs sampler and bubblewrap recipe did not
-remove the newer Codegen memory policy.
-planned under IR-917 and never had a `MemoryExhausted` outcome); `namespace.rs`, the bubblewrap
-recipe, the pidfd confirmation and the procfs sampler are deleted, with the two tests tagged
-FR-017-AC-55 and the tests that carried FR-028-AC-3 and FR-028-AC-21 for the old mechanism; and the
-structural scan of FR-017-AC-67 runs in `make ci`. The runner no longer makes a prepared source tree
-read-only for the backend (there is no sandbox): the `source_directory` argument of the read-only
-entry now only selects `--lib`, and the caller's environment owns any read-only mount. The staged
-scalar snapshot comparison (`scalar.rs`) remains the guard that a run left the tree unchanged.
+At that historical point, FR-028-AC-25 was the only memory classification. IR-1510 removed the
+obsolete `MemoryExhausted`, `BatchMemoryExhausted`, `MemoryObservationFailed` and
+`MemoryMechanismUnavailable` variants; the portable backend planned under IR-917 had not landed
+and never had a `MemoryExhausted` outcome. It also deleted `namespace.rs`, the bubblewrap recipe,
+the pidfd confirmation, the procfs sampler and their old-mechanism tests, while the structural
+scan of FR-017-AC-67 became part of `make ci`. The runner no longer makes a prepared source tree
+read-only for the backend: `source_directory` on the read-only entry selects `--lib`, while a
+caller-owned environment supplies any read-only mount. The staged scalar snapshot comparison
+(`scalar.rs`) remains the guard that a run left the tree unchanged.
+
+Current memory policy is specified separately in FR-028-AC-21: Codegen applies a launch-time
+systemd memory scope and whole-scope teardown, subject to the host capability preflight.
 
 ## Constraints
 
