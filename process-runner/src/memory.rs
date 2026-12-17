@@ -502,16 +502,20 @@ fn memory_scope_oom_killed_with(
     teardown(sample_during_teardown)?;
     // The cgroup may disappear at teardown; only evidence sampled while it existed is retained.
     let current_oom_kills = scope.observed_oom_kills.load(Ordering::Relaxed);
-    let result = terminal_result()?;
-    match result.as_str() {
-        "oom-kill" => Ok(true),
-        "success" | "signal" if current_oom_kills > 0 => Ok(true),
-        "success" | "signal" => Err(io::Error::other(
-            "signal termination lacked authoritative memory exhaustion evidence",
-        )),
-        _ => Err(io::Error::other(
-            "host did not provide a terminal memory-scope result",
-        )),
+    let result = terminal_result();
+    if result.as_ref().is_ok_and(|result| result == "oom-kill") || current_oom_kills > 0 {
+        return Ok(true);
+    }
+    match result {
+        Ok(result) if result == "success" || result == "signal" => Err(io::Error::other(format!(
+            "signal termination lacked authoritative memory exhaustion evidence (Result={result})"
+        ))),
+        Ok(result) => Err(io::Error::other(format!(
+            "host returned unsupported terminal memory-scope result {result:?}"
+        ))),
+        Err(error) => Err(io::Error::other(format!(
+            "terminal memory-scope result was unavailable and no OOM counter was observed: {error}"
+        ))),
     }
 }
 
@@ -586,12 +590,7 @@ fn cgroup_empty(path: &Path) -> io::Result<bool> {
 
 pub(super) fn confirm_terminal_memory_scope(scope: &MemoryScope) -> io::Result<()> {
     let output = bounded_output(
-        Command::new("systemctl").args([
-            "--user",
-            "show",
-            "--property=ActiveState,Result",
-            &scope.unit,
-        ]),
+        Command::new("systemctl").args(["--user", "show", "--property=ActiveState", &scope.unit]),
         None,
     )
     .map_err(preflight_io)?;
@@ -601,12 +600,9 @@ pub(super) fn confirm_terminal_memory_scope(scope: &MemoryScope) -> io::Result<(
             .lines()
             .find_map(|line| line.strip_prefix(&format!("{key}=")))
     };
-    if !output.status.success()
-        || !matches!(property("ActiveState"), Some("inactive" | "failed"))
-        || !matches!(property("Result"), Some("success" | "oom-kill" | "signal"))
-    {
+    if !output.status.success() || !matches!(property("ActiveState"), Some("inactive" | "failed")) {
         return Err(io::Error::other(
-            "host did not confirm terminal memory-scope state and result",
+            "host did not confirm terminal memory-scope state",
         ));
     }
     Ok(())
@@ -918,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn observed_oom_counter_confirms_signal_termination() {
+    fn observed_oom_counter_confirms_signal_when_result_is_unavailable() {
         let scope = MemoryScope {
             unit: "fresh.scope".to_owned(),
             path: PathBuf::new(),
@@ -928,13 +924,13 @@ mod tests {
             &scope,
             &mut || {},
             |_| Ok(()),
-            || Ok("signal".to_owned()),
+            || Err(io::Error::other("systemd Result unavailable")),
         )
         .unwrap());
     }
 
     #[test]
-    fn signal_without_authoritative_oom_evidence_is_refused() {
+    fn signal_without_oom_evidence_or_result_is_refused() {
         let scope = MemoryScope {
             unit: "fresh.scope".to_owned(),
             path: PathBuf::new(),
@@ -944,12 +940,10 @@ mod tests {
             &scope,
             &mut || {},
             |_| Ok(()),
-            || Ok("success".to_owned()),
+            || Err(io::Error::other("systemd Result unavailable")),
         )
         .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("lacked authoritative memory exhaustion evidence"));
+        assert!(error.to_string().contains("systemd Result unavailable"));
     }
 
     #[test]
