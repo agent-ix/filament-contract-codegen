@@ -1889,25 +1889,28 @@ pub(in crate::kani::generate) fn render_clause(
             },
         )
     } else {
+        let condition = if lowered.native_integer {
+            let expected = native_precondition_expression.as_deref().ok_or_else(|| {
+                UnsupportedObligation::V2ClauseConditionNotRendered {
+                    node_id: lowered.node_id.clone(),
+                }
+            })?;
+            format!(
+                "({}) && ({expected})",
+                native_completion_prefix.as_deref().unwrap_or("true")
+            )
+        } else if direct_boolean {
+            "outcome".to_owned()
+        } else {
+            format!(
+                "matches!(outcome, {})",
+                outcome_pattern(false, OutcomeKind::CompletedTrue)
+            )
+        };
         (
             "precondition",
             Cover {
-                condition: ExprText::new(if lowered.native_integer {
-                    format!(
-                        "({}) && ({})",
-                        native_completion_prefix.as_deref().unwrap_or("true"),
-                        native_precondition_expression
-                            .as_deref()
-                            .expect("native precondition expression was prepared")
-                    )
-                } else if direct_boolean {
-                    "outcome".to_owned()
-                } else {
-                    format!(
-                        "matches!(outcome, {})",
-                        outcome_pattern(false, OutcomeKind::CompletedTrue)
-                    )
-                })?,
+                condition: ExprText::new(condition)?,
                 message: "the V2 precondition is satisfiable within admitted input bounds"
                     .to_owned(),
             },
