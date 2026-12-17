@@ -769,7 +769,12 @@ fn kani_crate_for_harness(
     harness: &KaniV2ClauseObligationHarness,
     subject_body: &str,
 ) -> ScratchCrate {
-    let lib = format!("{}{}", harness.rust.contents, subject_module(subject_body));
+    let lib = format!(
+        "{}{}{}",
+        harness.rust.contents,
+        super::kani_obligations_v2_clause_controls::linked_account_module(),
+        subject_module(subject_body)
+    );
     ScratchCrate::new(label, &lib, None)
 }
 
