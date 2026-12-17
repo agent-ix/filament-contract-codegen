@@ -1272,7 +1272,7 @@ fn tc_1456_imported_integer_narrow_checks_a_literal_in_its_selected_package() {
 
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
-fn tc_1456_imported_non_integer_conversion_keeps_its_typed_refusal() {
+fn tc_1456_imported_decimal_formula_refuses_at_its_unsupported_comparison() {
     const LIBRARY: &str = concat!(
         "language \"ix:native\" edition \"1-draft\";\n",
         "profile v = \"filament.value.complete/v1\";\n",
@@ -1294,9 +1294,9 @@ fn tc_1456_imported_non_integer_conversion_keeps_its_typed_refusal() {
             operation_identity,
             operator_node_id: Some(node),
             ..
-        }) if operation_identity == "filament.op.numeric.convert"
+        }) if operation_identity == "filament.op.decimal.ge"
             && node.package.as_ref() == "test/function-library"
-    ), "expected an exact imported numeric-convert refusal, got {result:?}");
+    ), "expected the imported Decimal comparison refusal, got {result:?}");
 }
 
 #[test]
