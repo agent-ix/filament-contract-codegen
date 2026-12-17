@@ -4487,7 +4487,7 @@ mod machine_integer_exact_agreement_tests {
     #[test]
     fn division_undefined_refutes_the_own_precondition_and_retains_its_checked_locus() {
         let partial = rendered_native_precondition_harness_with_bounds(
-            "10 / amount > 1",
+            "amount / amount >= 1",
             0,
             5,
             |_| {},
@@ -4508,7 +4508,7 @@ mod machine_integer_exact_agreement_tests {
         assert!(partial.has_valid_provenance());
 
         let total = rendered_native_precondition_harness_with_bounds(
-            "10 / amount > 1",
+            "amount / amount >= 1",
             1,
             5,
             |_| {},
@@ -4519,6 +4519,18 @@ mod machine_integer_exact_agreement_tests {
             .contents
             .contains("the V2 precondition is satisfiable within admitted input bounds"));
         assert!(total.has_valid_provenance());
+    }
+
+    #[test]
+    fn direct_boolean_precondition_has_no_undefined_path_or_marker() {
+        let harness = rendered_native_precondition_harness("true", |_| {});
+        assert!(harness.undefined_evaluation_markers().is_empty());
+        assert!(!harness.rust.contents.contains("undefined-evaluation:"));
+        assert!(harness
+            .rust
+            .contents
+            .contains("the V2 precondition is satisfiable within admitted input bounds"));
+        assert!(harness.has_valid_provenance());
     }
 
     #[trace("FR-038-AC-4", "TC-025")]
