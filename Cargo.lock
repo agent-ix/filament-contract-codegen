@@ -842,6 +842,7 @@ dependencies = [
  "filament-codegen-user-source",
  "filament-exact",
  "filament-process-runner",
+ "ix-trace-rs",
  "serde",
  "serde_json",
  "syn 2.0.119",
