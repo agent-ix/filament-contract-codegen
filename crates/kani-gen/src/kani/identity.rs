@@ -726,13 +726,27 @@ impl KaniV2ClauseObligationHarness {
         rust: Artifact,
         record: Artifact,
     ) -> Self {
+        let draw_count = identity
+            .arguments
+            .len()
+            .checked_add(identity.boolean_draws.len())
+            .and_then(|count| count.checked_add(identity.state_fields.len()));
+        let mut stop_assertion_markers = premise_stop_markers(&rust.contents);
+        for marker in &mut stop_assertion_markers {
+            marker.locus = Some(identity.clause.clone());
+            marker.harness_path = Some(format!(
+                "{}::{}",
+                identity.module_symbol, identity.harness_symbol
+            ));
+            marker.draw_count = draw_count;
+        }
         Self {
             generated_identity: identity.clone(),
             generated_obligation: obligation.clone(),
             generated_rust: rust.clone(),
             generated_record: record.clone(),
-            stop_assertion_markers: premise_stop_markers(&rust.contents),
-            generated_stop_assertion_markers: premise_stop_markers(&rust.contents),
+            generated_stop_assertion_markers: stop_assertion_markers.clone(),
+            stop_assertion_markers,
             undefined_evaluation_markers: Vec::new(),
             generated_undefined_evaluation_markers: Vec::new(),
             assumption_list: KaniAssumptionList::NoAssumptionList,

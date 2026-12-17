@@ -4479,8 +4479,17 @@ exit 0
         };
         assert!(matches!(
             require_stop_assertions_in_crate(&request),
-            Err(KaniExecutionRefusal::HarnessNotInCrate { .. })
+            Err(KaniExecutionRefusal::HarnessProvenanceMismatch { .. })
         ));
+        assert_eq!(
+            generated_line_in_library(
+                &duplicate,
+                &harness.rust.contents,
+                harness.stop_assertion_markers()[0].line,
+            ),
+            None,
+            "an ambiguous source mapping cannot produce a report line"
+        );
     }
 
     #[trace("FR-017-AC-61", "TC-027")]
