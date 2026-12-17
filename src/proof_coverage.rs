@@ -26,6 +26,25 @@ pub enum ProofTool {
     Neither,
 }
 
+/// Roadmap conditions that qualify a row's first selected tool.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolCondition {
+    /// Kani covers native integer division through 8 bits; wider cases use Verus.
+    IntegerDivisionWidth,
+    /// Fraction comparisons use Verus with hints; Kani is limited to small comparisons.
+    FractionComparisonSize,
+    /// Cents use Kani or Verus as integers; `rust_decimal` is open to measurement without Exact.
+    DecimalRepresentation,
+    /// The quantity carrier chooses the route; its proof cost remains open to measurement.
+    QuantityCarrierMeasurement,
+    /// Small collection sizes use Kani; larger sizes use Verus.
+    CollectionCardinality,
+    /// The roadmap leaves feasibility open pending measurement; Kani is this row's first candidate.
+    OpenMeasurementKaniFirst,
+    /// No condition changes the selected tool for this row.
+    Unconditional,
+}
+
 /// The source-derived status of Codegen's current handling for a coverage row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CodeStatus {
@@ -57,6 +76,8 @@ pub struct CoverageRow {
     pub items: &'static [&'static str],
     /// Roadmap-selected tool.
     pub tool: ProofTool,
+    /// Qualification on the roadmap's first selected tool.
+    pub tool_condition: ToolCondition,
     /// Status read from the current Codegen source.
     pub status: CodeStatus,
     /// A real, named Kani test when Codegen has one for this area.
@@ -75,11 +96,19 @@ macro_rules! row {
             kind: CoverageKind::$kind,
             items: &[$($item),+],
             tool: ProofTool::$tool,
+            tool_condition: ToolCondition::Unconditional,
             status: CodeStatus::$status,
             harness: $harness,
             source: $source,
         }
     };
+}
+
+impl CoverageRow {
+    const fn with_tool_condition(mut self, condition: ToolCondition) -> Self {
+        self.tool_condition = condition;
+        self
+    }
 }
 
 /// The single current inventory of proof tool, Codegen status and optional real-harness evidence.
@@ -101,7 +130,15 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Kani, Partial,
         harness("integer_division_harness", "native_constant_divisor_8_bit_div_truncating_verifies"),
         "crates/kani-gen/src/kani/generate/scalar/division.rs";
-        "filament.op.integer.div", "filament.op.integer.rem", "filament.op.integer.mod"),
+        "filament.op.integer.div").with_tool_condition(ToolCondition::IntegerDivisionWidth),
+    row!(Operation, Kani, Partial,
+        harness("integer_division_harness", "native_constant_divisor_8_bit_rem_truncating_verifies"),
+        "crates/kani-gen/src/kani/generate/scalar/division.rs";
+        "filament.op.integer.rem").with_tool_condition(ToolCondition::IntegerDivisionWidth),
+    row!(Operation, Kani, Partial,
+        harness("integer_division_harness", "native_constant_divisor_8_bit_mod_verifies"),
+        "crates/kani-gen/src/kani/generate/scalar/division.rs";
+        "filament.op.integer.mod").with_tool_condition(ToolCondition::IntegerDivisionWidth),
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/scalar.rs; crates/kani-gen/src/kani/generate/mod.rs";
         "filament.op.integer.eq", "filament.op.integer.ne", "filament.op.integer.lt",
         "filament.op.integer.le", "filament.op.integer.gt", "filament.op.integer.ge"),
@@ -111,41 +148,55 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     // Fractions use Verus with hints; the roadmap keeps Kani only for small comparisons.
     row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.rational.eq", "filament.op.rational.ne", "filament.op.rational.lt",
-        "filament.op.rational.le", "filament.op.rational.gt", "filament.op.rational.ge"),
+        "filament.op.rational.le", "filament.op.rational.gt", "filament.op.rational.ge")
+        .with_tool_condition(ToolCondition::FractionComparisonSize),
     // Decimal values stored as whole units use the integer route; rust_decimal remains open to
     // Kani measurement without Exact. Kani is the default first measurement in the roadmap.
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.decimal.negate", "filament.op.decimal.add", "filament.op.decimal.sub",
-        "filament.op.decimal.mul", "filament.op.decimal.div", "filament.op.numeric.convert_rounding"),
+        "filament.op.decimal.mul", "filament.op.decimal.div", "filament.op.numeric.convert_rounding")
+        .with_tool_condition(ToolCondition::DecimalRepresentation),
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.decimal.eq", "filament.op.decimal.ne", "filament.op.decimal.lt",
-        "filament.op.decimal.le", "filament.op.decimal.gt", "filament.op.decimal.ge"),
+        "filament.op.decimal.le", "filament.op.decimal.gt", "filament.op.decimal.ge")
+        .with_tool_condition(ToolCondition::DecimalRepresentation),
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.quantity.add", "filament.op.quantity.sub", "filament.op.quantity.negate",
         "filament.op.quantity.mul", "filament.op.quantity.div", "filament.op.quantity.pow",
-        "filament.op.quantity.scale", "filament.op.quantity.scale_div"),
+        "filament.op.quantity.scale", "filament.op.quantity.scale_div")
+        .with_tool_condition(ToolCondition::QuantityCarrierMeasurement),
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.quantity.eq", "filament.op.quantity.ne", "filament.op.quantity.lt",
-        "filament.op.quantity.le", "filament.op.quantity.gt", "filament.op.quantity.ge"),
+        "filament.op.quantity.le", "filament.op.quantity.gt", "filament.op.quantity.ge")
+        .with_tool_condition(ToolCondition::QuantityCarrierMeasurement),
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/frame.rs";
-        "filament.op.quantity.convert"),
+        "filament.op.quantity.convert").with_tool_condition(ToolCondition::QuantityCarrierMeasurement),
     // Floating arithmetic is open to measurement; the roadmap's first candidate is Kani.
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
         "filament.op.ieee.float32.add", "filament.op.ieee.float32.sub", "filament.op.ieee.float32.mul",
         "filament.op.ieee.float32.div", "filament.op.ieee.float32.sqrt", "filament.op.ieee.float32.fma",
         "filament.op.ieee.float32.negate", "filament.op.ieee.float64.add", "filament.op.ieee.float64.sub",
         "filament.op.ieee.float64.mul", "filament.op.ieee.float64.div", "filament.op.ieee.float64.sqrt",
-        "filament.op.ieee.float64.fma", "filament.op.ieee.float64.negate"),
+        "filament.op.ieee.float64.fma", "filament.op.ieee.float64.negate")
+        .with_tool_condition(ToolCondition::OpenMeasurementKaniFirst),
     row!(Operation, Kani, KernelOnly,
         harness("float_scalar_harness", "kani_numeric_equal_asked_as_bit_identical_is_falsified"),
         "crates/kani-gen/src/kani/generate/float_scalar.rs";
-        "filament.op.ieee.numeric_equal", "filament.op.ieee.total_order", "filament.op.ieee.bit_identical"),
+        "filament.op.ieee.numeric_equal"),
+    row!(Operation, Kani, KernelOnly,
+        harness("float_scalar_harness", "kani_total_order_asked_as_bit_identical_is_falsified"),
+        "crates/kani-gen/src/kani/generate/float_scalar.rs";
+        "filament.op.ieee.total_order"),
+    row!(Operation, Kani, KernelOnly,
+        harness("float_scalar_harness", "kani_bit_identical_asked_as_numeric_equal_is_falsified"),
+        "crates/kani-gen/src/kani/generate/float_scalar.rs";
+        "filament.op.ieee.bit_identical"),
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs";
         "filament.op.ieee.to_float32", "filament.op.ieee.to_float64", "filament.op.ieee.to_rational",
         "filament.op.ieee.from_exact"),
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.text.eq", "filament.op.text.ne", "filament.op.text.lt", "filament.op.text.le",
-        "filament.op.text.gt", "filament.op.text.ge"),
+        "filament.op.text.gt", "filament.op.text.ge").with_tool_condition(ToolCondition::OpenMeasurementKaniFirst),
     row!(Operation, Neither, NotImplemented, None, "crates/oracle/src/oracle/scalar/derive.rs";
         "filament.op.text.size"),
     row!(Operation, Neither, NotImplemented, None, "crates/oracle/src/oracle/scalar/derive.rs";
@@ -166,8 +217,22 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
         "filament.op.json_object.eq", "filament.op.json_object.ne"),
     row!(Operation, Kani, KernelOnly,
         harness("enum_scalar_harness", "kani_eq_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
-        "filament.op.enum.eq", "filament.op.enum.ne", "filament.op.enum.lt", "filament.op.enum.le",
-        "filament.op.enum.gt", "filament.op.enum.ge"),
+        "filament.op.enum.eq"),
+    row!(Operation, Kani, KernelOnly,
+        harness("enum_scalar_harness", "kani_ne_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
+        "filament.op.enum.ne"),
+    row!(Operation, Kani, KernelOnly,
+        harness("enum_scalar_harness", "kani_lt_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
+        "filament.op.enum.lt"),
+    row!(Operation, Kani, KernelOnly,
+        harness("enum_scalar_harness", "kani_le_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
+        "filament.op.enum.le"),
+    row!(Operation, Kani, KernelOnly,
+        harness("enum_scalar_harness", "kani_gt_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
+        "filament.op.enum.gt"),
+    row!(Operation, Kani, KernelOnly,
+        harness("enum_scalar_harness", "kani_ge_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
+        "filament.op.enum.ge"),
     row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
         "filament.op.step_identity.eq", "filament.op.step_identity.ne", "filament.op.step_identity.project"),
     row!(Operation, Kani, KernelOnly, None, "crates/kani-gen/src/kani/generate/shadow.rs";
@@ -191,25 +256,35 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Kani, Partial,
         harness("kani_obligations_v2_control", "tc_025_installed_if_healthy_subject_verifies"),
         "crates/kani-gen/src/kani/generate/clause/mod.rs";
-        "filament.op.control.if", "filament.op.control.case", "filament.op.control.let"),
+        "filament.op.control.if"),
+    row!(Operation, Kani, Partial,
+        harness("kani_obligations_v2_control", "tc_025_installed_let_healthy_subject_verifies"),
+        "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.control.let"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
+        "filament.op.control.case"),
     row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs";
         "filament.op.collection.sequence", "filament.op.collection.set", "filament.op.collection.bag",
-        "filament.op.collection.ordered_set", "filament.op.collection.convert"),
+        "filament.op.collection.ordered_set", "filament.op.collection.convert")
+        .with_tool_condition(ToolCondition::CollectionCardinality),
     row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs";
         "filament.op.collection.map", "filament.op.collection.filter", "filament.op.collection.sequence.drop_first",
         "filament.op.collection.ordered_set.drop_first", "filament.op.collection.remove_one",
         "filament.op.collection.flat_map", "filament.op.collection.flatten", "filament.op.collection.fold",
-        "filament.op.collection.reduce", "filament.op.collection.seq"),
+        "filament.op.collection.reduce", "filament.op.collection.seq")
+        .with_tool_condition(ToolCondition::CollectionCardinality),
     row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs";
         "filament.op.collection.count", "filament.op.collection.only", "filament.op.collection.size",
-        "filament.op.collection.contains"),
+        "filament.op.collection.contains").with_tool_condition(ToolCondition::CollectionCardinality),
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/collection.rs";
-        "filament.op.collection.forall", "filament.op.collection.exists"),
+        "filament.op.collection.forall", "filament.op.collection.exists")
+        .with_tool_condition(ToolCondition::CollectionCardinality),
     row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs";
         "filament.op.collection.sum.integer", "filament.op.collection.sum.rational",
         "filament.op.collection.sum.decimal", "filament.op.collection.sum.float32",
         "filament.op.collection.sum.float64", "filament.op.collection.sum.quantity",
-        "filament.op.collection.sum.carried_quantity"),
+        "filament.op.collection.sum.carried_quantity")
+        .with_tool_condition(ToolCondition::CollectionCardinality),
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/graph.rs";
         "filament.op.model.deref"),
     row!(Operation, Kani, Refused, None, "crates/kani-gen/src/kani/generate/graph.rs";
@@ -217,7 +292,9 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Kani, Partial,
         harness("kani_obligations_symbolic_graphs", "real_kani_unique_end_claim_verifies_with_its_cover"),
         "crates/kani-gen/src/kani/generate/graph.rs";
-        "filament.op.model.reaches", "filament.op.model.reaches_field"),
+        "filament.op.model.reaches"),
+    row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/graph.rs";
+        "filament.op.model.reaches_field"),
     row!(Operation, Kani, Partial, None, "crates/kani-gen/src/kani/generate/graph.rs";
         "filament.op.model.lookup", "filament.op.model.all_instances"),
     row!(Operation, Neither, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
@@ -255,6 +332,10 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_invariant_with_its_cover_satisfied"),
         "crates/kani-gen/src/kani/generate/clause/mod.rs"; "invariant"),
+    row!(ClauseKind, Kani, Partial,
+        harness("kani_obligations_v2_clause_controls", "tc_036_real_kani_runner_verifies_an_in_domain_produced_result"),
+        "crates/kani-gen/src/kani/generate/constrained.rs";
+        "postcondition-with-result"),
     row!(ClauseKind, Kani, Partial, None, "crates/kani-gen/src/kani/generate/constrained.rs";
         "state-constraint"),
     row!(ClauseKind, Kani, Partial,
@@ -287,20 +368,29 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "boolean"),
     row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "bounded-integer-i64"),
     row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/negotiate.rs"; "unbounded-integer"),
-    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "rational"),
+    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "rational")
+        .with_tool_condition(ToolCondition::FractionComparisonSize),
     // Same cents versus rust_decimal distinction as the decimal operation rows above.
-    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "decimal"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "decimal")
+        .with_tool_condition(ToolCondition::DecimalRepresentation),
+    row!(ValueType, Kani, KernelOnly,
+        harness("float_scalar_harness", "kani_total_order_asked_as_bit_identical_is_falsified"),
+        "crates/kani-gen/src/kani/generate/float_scalar.rs"; "float32")
+        .with_tool_condition(ToolCondition::OpenMeasurementKaniFirst),
     row!(ValueType, Kani, KernelOnly,
         harness("float_scalar_harness", "kani_numeric_equal_asked_as_bit_identical_is_falsified"),
-        "crates/kani-gen/src/kani/generate/float_scalar.rs"; "float32-float64"),
-    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "text"),
+        "crates/kani-gen/src/kani/generate/float_scalar.rs"; "float64")
+        .with_tool_condition(ToolCondition::OpenMeasurementKaniFirst),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "text")
+        .with_tool_condition(ToolCondition::OpenMeasurementKaniFirst),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "string"),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "bytes"),
     row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "json-object"),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "uuid"),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "timestamp"),
     row!(ValueType, Neither, NotImplemented, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "duration-not-in-ir"),
-    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "quantity"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "quantity")
+        .with_tool_condition(ToolCondition::QuantityCarrierMeasurement),
     row!(ValueType, Kani, KernelOnly,
         harness("enum_scalar_harness", "kani_eq_verifies"), "crates/kani-gen/src/kani/generate/enum_scalar.rs";
         "enum"),
@@ -309,8 +399,10 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(ValueType, Kani, KernelOnly, None, "crates/kani-gen/src/kani/generate/shadow.rs"; "record-value"),
     row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "union"),
     row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/graph.rs"; "reference-identity"),
-    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs"; "set-bag"),
-    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/collection.rs"; "sequence-ordered-set"),
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs"; "set-bag")
+        .with_tool_condition(ToolCondition::CollectionCardinality),
+    row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/collection.rs"; "sequence-ordered-set")
+        .with_tool_condition(ToolCondition::CollectionCardinality),
     row!(ValueType, Neither, NotImplemented, None, "crates/kani-gen/src/kani/generate/collection.rs"; "map-not-in-ir"),
     row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/collection.rs"; "nested-values"),
     row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/graph.rs"; "clock-clock-reference-dimension-unit"),
