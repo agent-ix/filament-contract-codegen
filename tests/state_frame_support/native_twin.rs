@@ -1179,6 +1179,27 @@ impl Twin {
         twin
     }
 
+    /// The same clause with `amount` declared as an unbounded native integer.
+    pub fn with_unbounded_amount_condition(condition: &str) -> Self {
+        let mut twin = Self::with_bounded_amount_condition(condition);
+        let mut domain: Value = serde_json::from_slice(&twin.domain).expect("domain document");
+        let account = domain["types"]
+            .as_array_mut()
+            .expect("types")
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let deposit = account["operations"]
+            .as_array_mut()
+            .expect("operations")
+            .iter_mut()
+            .find(|operation| operation["name"] == "deposit")
+            .expect("deposit operation");
+        deposit["params"][0]["typeRef"] = json!("ix://filament/native/Integer");
+        twin.domain = domain.to_string().into_bytes();
+        twin
+    }
+
     /// The same twin with `declaration` appended to its unit source, whose header profile is
     /// replaced by the model profile an operation body needs.
     pub fn with_model_profile_declaration(mut self, declaration: &str) -> Self {
