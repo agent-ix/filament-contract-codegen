@@ -5216,9 +5216,9 @@ mod machine_integer_exact_agreement_tests {
             .expect("one selected precondition with checked division");
         let view = ClauseGraphView::new(&package);
         let expected_locus = integer_division_locus(
-            &read_clause(&clause, &view)
-                .expect("the checked clause reads")
-                .term,
+            &read_clause(&clause, &view).unwrap_or_else(|error| {
+                panic!("the checked precondition clause reads: {error:?}")
+            }).term,
         )
         .expect("the checked division node is retained");
         let claim = V2ClauseObligationClaim {
