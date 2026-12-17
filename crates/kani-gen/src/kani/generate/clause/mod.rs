@@ -5204,7 +5204,7 @@ mod machine_integer_exact_agreement_tests {
 
         // Source-located model facts let the selected division law retain both the finite input
         // range and its checked operation node.
-        let condition = "amount div amount >= 1";
+        let condition = "amount div 2 >= 1";
         let twin = native_twin::Twin::with_sourced_amount_precondition_condition(condition);
         let point = filament_contract_model::ExecutionPoint::Pre {
             operation: filament_contract_model::ExecutionPointName::new("deposit")
