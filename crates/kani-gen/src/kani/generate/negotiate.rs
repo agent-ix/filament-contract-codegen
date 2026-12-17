@@ -869,6 +869,57 @@ pub(in crate::kani::generate) fn same_anchor_preconditions(
         .collect()
 }
 
+pub(in crate::kani::generate) fn same_anchor_preconditions_with_context(
+    package: &CheckedPackageV2,
+    postcondition: &CheckedNodeId,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Vec<CheckedNodeId>, KaniObligationError> {
+    let Some(CheckedTerm::Application { arguments, .. }) = package.term(postcondition) else {
+        return Ok(Vec::new());
+    };
+    let Some(CheckedTerm::Reference { target: anchor }) = arguments.get(1) else {
+        return Ok(Vec::new());
+    };
+    let mut siblings = Vec::new();
+    for node in &package.resolved_graph().nodes {
+        context
+            .work(
+                index,
+                "scan admitted package for same-anchor Kani preconditions",
+                1 + node.node_id.path.len() as u128,
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        let Some(CheckedTerm::Application { operation, arguments, .. }) = package.term(&node.node_id)
+        else {
+            continue;
+        };
+        if operation.state_clause_kind().ok().flatten() != Some(StateClauseKind::Precondition)
+            || !matches!(arguments.get(1), Some(CheckedTerm::Reference { target }) if target == anchor)
+        {
+            continue;
+        }
+        context
+            .index_entry(
+                index,
+                "retain admitted same-anchor Kani precondition",
+                CheckedTraversalFootprint {
+                    logical_units: 1,
+                    owned_bytes: std::mem::size_of::<CheckedNodeId>() as u128
+                        + node.node_id.path.len() as u128,
+                },
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        siblings
+            .try_reserve_exact(1)
+            .map_err(|_| KaniObligationError::CheckedSelectionAllocation {
+                requested: std::mem::size_of::<CheckedNodeId>() + node.node_id.path.len(),
+            })?;
+        siblings.push(node.node_id.clone());
+    }
+    Ok(siblings)
+}
+
 fn refuse_unrendered_postcondition_siblings(
     context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
@@ -1699,17 +1750,12 @@ fn same_anchor_sibling_reads(
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<Vec<V2ClauseRead>, KaniObligationError> {
-    let siblings = same_anchor_preconditions(rule.package, &rule.occurrence.node_id);
-    context
-        .index_entry(
-            index,
-            "index Kani sibling preconditions for typed views",
-            CheckedTraversalFootprint {
-                logical_units: siblings.len() as u128,
-                owned_bytes: (siblings.len() * std::mem::size_of::<CheckedNodeId>()) as u128,
-            },
-        )
-        .map_err(KaniObligationError::Stopped)?;
+    let siblings = same_anchor_preconditions_with_context(
+        rule.package,
+        &rule.occurrence.node_id,
+        context,
+        index,
+    )?;
     let mut reads = Vec::new();
     for sibling in &siblings {
         context
@@ -1749,7 +1795,13 @@ fn same_anchor_sibling_reads(
                         },
                     )
                     .map_err(KaniObligationError::Stopped)?;
-                reads.push(read.clone());
+                if !reads.iter().any(|prior: &V2ClauseRead| {
+                    prior.declaring_node_id == read.declaring_node_id
+                        && prior.field_name == read.field_name
+                        && prior.element == read.element
+                }) {
+                    reads.push(read.clone());
+                }
             }
         }
     }
@@ -1841,13 +1893,13 @@ fn push_required_enum_field(
         return Ok(());
     };
     if matches!(member, CheckedMemberType::Variant(_)) {
-        required.push((
-            TypedValueSlot::Field {
-                declaration: read.declaring_node_id.clone(),
-                name: read.field_name.clone(),
-            },
-            member,
-        ));
+        let slot = TypedValueSlot::Field {
+            declaration: read.declaring_node_id.clone(),
+            name: read.field_name.clone(),
+        };
+        if !required.iter().any(|(prior, _)| prior == &slot) {
+            required.push((slot, member));
+        }
     }
     Ok(())
 }
@@ -1871,18 +1923,72 @@ fn required_clause_enum_slots(
         return Ok(Vec::new());
     }
     let mut required = Vec::new();
-    for read in &claim.record.state_reads {
-        context
-            .work(
+    if let CheckedRuleInputs::Invariant(invariant) = inputs {
+        for read in &claim.record.state_reads {
+            context
+                .work(
+                    index,
+                    "read selected Kani invariant fields for typed views",
+                    1 + read.field_name.len() as u128 + read.declaring_node_id.path.len() as u128,
+                )
+                .map_err(KaniObligationError::Stopped)?;
+            if read.element.is_some() {
+                continue;
+            }
+            let Some(member) = selected_model_field_member(
+                rule.package,
+                &read.declaring_node_id,
+                &read.field_name,
+                context,
                 index,
-                "read selected Kani state fields for typed views",
-                1 + read.field_name.len() as u128 + read.declaring_node_id.path.len() as u128,
-            )
-            .map_err(KaniObligationError::Stopped)?;
-        push_required_enum_field(rule, read, &mut required, context, index)?;
-    }
-    for read in same_anchor_sibling_reads(rule, request, context, index)? {
-        push_required_enum_field(rule, &read, &mut required, context, index)?;
+            )?
+            else {
+                continue;
+            };
+            if !matches!(member, CheckedMemberType::Variant(_)) {
+                continue;
+            }
+            for operation in invariant.operations {
+                for side in [InvariantSide::Pre, InvariantSide::Post] {
+                    let slot = TypedValueSlot::InvariantField {
+                        operation: operation.operation.clone(),
+                        declaration: read.declaring_node_id.clone(),
+                        side,
+                        name: read.field_name.clone(),
+                    };
+                    if !required.iter().any(|(prior, _)| prior == &slot) {
+                        context
+                            .index_entry(
+                                index,
+                                "retain operation-bound Kani invariant enum view",
+                                CheckedTraversalFootprint {
+                                    logical_units: 1,
+                                    owned_bytes: std::mem::size_of::<TypedValueSlot>() as u128
+                                        + read.field_name.len() as u128
+                                        + read.declaring_node_id.path.len() as u128
+                                        + operation.operation.path.len() as u128,
+                                },
+                            )
+                            .map_err(KaniObligationError::Stopped)?;
+                        required.push((slot, member.clone()));
+                    }
+                }
+            }
+        }
+    } else {
+        for read in &claim.record.state_reads {
+            context
+                .work(
+                    index,
+                    "read selected Kani state fields for typed views",
+                    1 + read.field_name.len() as u128 + read.declaring_node_id.path.len() as u128,
+                )
+                .map_err(KaniObligationError::Stopped)?;
+            push_required_enum_field(rule, read, &mut required, context, index)?;
+        }
+        for read in same_anchor_sibling_reads(rule, request, context, index)? {
+            push_required_enum_field(rule, &read, &mut required, context, index)?;
+        }
     }
 
     if let Some((receiver, operation_name, frame)) =
@@ -1911,7 +2017,18 @@ fn required_clause_enum_slots(
                         .enumerate()
                         .find(|(_, candidate)| candidate.name() == parameter.name)
                     {
-                        if let Some(CheckedMemberType::Variant(_)) = selected.member_type() {
+                        let slot_exists = rule.typed_values.iter().any(|view| {
+                            matches!(
+                                &view.selection.slot,
+                                TypedValueSlot::Parameter { operation, position: slot_position, name }
+                                    if operation == &frame
+                                        && *slot_position as usize == position
+                                        && name == selected.name()
+                            )
+                        });
+                        if slot_exists
+                            && matches!(selected.member_type(), Some(CheckedMemberType::Variant(_)))
+                        {
                             required.push((
                                 TypedValueSlot::Parameter {
                                     operation: frame.clone(),
@@ -3855,6 +3972,37 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    #[trace("FR-015-AC-177")]
+    fn same_anchor_sibling_census_charges_a_no_match_scan() {
+        use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
+        use filament_exact::Cancel;
+
+        let twin = linked_twin::Twin::with_balance_condition("self.balance >= 0");
+        let (package, postcondition) = twin.emitted_package("BalanceNeverDrops");
+        assert!(same_anchor_preconditions(&package, &postcondition).is_empty());
+        let cancel = Cancel::new();
+        let mut budget = NativeJoinBudget::new(0, 1024);
+        let result = same_anchor_preconditions_with_context(
+            &package,
+            &postcondition,
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(
+                    CheckedTraversalBudgetError::Exhausted { locus, .. }
+                )) if locus == GenerationContext::locus(
+                    0,
+                    "scan admitted package for same-anchor Kani preconditions"
+                )
+            ),
+            "a no-match census must charge the package scan: {result:?}"
+        );
+    }
 
     #[trace("FR-015-AC-77", "FR-015-AC-174", "FR-038-AC-4")]
     #[test]

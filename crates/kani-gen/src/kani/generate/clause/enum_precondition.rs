@@ -28,6 +28,12 @@ pub(super) fn lower(
         .collect::<BTreeMap<_, _>>();
     let condition = crate::core::ir::clause::read_clause_with_enums(clause, view, &enum_shapes)
         .ok_or_else(refusal)?;
+    // The native clause cover currently stores draws as i64. Until its ABI carries a
+    // distinct bool draw, do not emit a Rust expression whose checked Boolean input is
+    // represented by that integer ABI.
+    if condition.inputs.iter().any(|input| input.boolean) {
+        return Err(refusal().into());
+    }
     let mut inputs = Vec::with_capacity(condition.inputs.len());
     for input in &condition.inputs {
         let (name, state_field, slot_domain) = match input.side {
