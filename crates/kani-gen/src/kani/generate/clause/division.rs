@@ -1,6 +1,7 @@
 //! V2 clause native term lowering, including checked plain-i128 division.
 
 use super::*;
+use crate::kani::generate::enum_value::EnumRustAdapter;
 
 pub(super) fn native_term(
     term: &ClauseTerm,

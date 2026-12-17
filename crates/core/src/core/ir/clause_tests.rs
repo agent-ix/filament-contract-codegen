@@ -20,6 +20,7 @@ fn reader<'a, 'view>(
     allowed: &[&CheckedNodeId],
     scopes: Vec<(String, usize)>,
 ) -> Reader<'a, 'view> {
+    static ENUMS: BTreeMap<CheckedNodeId, filament_exact::EnumShape> = BTreeMap::new();
     Reader {
         package,
         nodes,
@@ -27,6 +28,7 @@ fn reader<'a, 'view>(
         current_node_id: None,
         result_id: None,
         allowed_parameters: allowed.iter().map(|id| (*id).clone()).collect(),
+        enums: &ENUMS,
         inputs: BTreeSet::new(),
         visiting: BTreeSet::new(),
         visits: 0,

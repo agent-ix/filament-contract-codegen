@@ -603,7 +603,8 @@ pub use kani::generate::checked_rule::{
 };
 pub use kani::generate::context::GenerationContext;
 pub use kani::generate::enum_value::{
-    EnumDomain, EnumDomainIdentity, EnumValueView, EnumValueViewRefusal, EnumVariantMapping,
+    EnumDomain, EnumDomainIdentity, EnumRustAdapter, EnumValueView, EnumValueViewRefusal,
+    EnumVariantMapping,
 };
 pub use kani::generate::frame::{
     generate_state_frame_obligations, StateFrameObligations, StateFrameRequest,

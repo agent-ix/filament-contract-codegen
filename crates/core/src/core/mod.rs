@@ -35,6 +35,7 @@ pub mod source_map;
 // The driver's typed per-occurrence requirement-record input.
 // Implements: FR-022
 pub mod requirement;
+pub mod typed_value;
 
 // Target-owned scratch allocation shared by subsystem unit tests.
 #[cfg(any(test, feature = "test-support"))]

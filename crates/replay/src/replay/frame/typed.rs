@@ -1,7 +1,7 @@
 //! Retained draw schema for typed frame playback.
 
 use super::*;
-use crate::kani::generate::typed_value::{TypedValueKindIdentity, TypedValueSlot};
+use crate::core::typed_value::{TypedValueKindIdentity, TypedValueSlot};
 
 pub(super) struct Draw {
     pub name: String,

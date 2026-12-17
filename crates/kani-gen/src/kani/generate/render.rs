@@ -5,6 +5,7 @@ pub(super) mod constrained;
 pub(super) mod shadow;
 
 use super::{
+    enum_value::EnumRustAdapter,
     outcome::UnsupportedObligation,
     spec::{
         Argument, CollectionElement, CollectionSpec, FrameArgumentKind, FrameAssertion, FrameField,

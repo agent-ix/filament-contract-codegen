@@ -228,7 +228,7 @@ pub struct V2ClauseObligationIdentity {
     pub native_integer_selection: Option<crate::core::native_integer::NativeIntegerSelection>,
     /// Exact authenticated typed value views selected for this rule item's ABI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub typed_values: Vec<crate::kani::generate::typed_value::TypedValueIdentity>,
+    pub typed_values: Vec<crate::core::typed_value::TypedValueIdentity>,
     /// Backend resource ceilings.
     pub ceilings: ProofCeilings,
     /// Admitted package identity.
@@ -1526,7 +1526,7 @@ pub struct StateFrameIdentity {
     pub obligation: ObligationIdentity,
     /// Exact authenticated typed value views selected for this frame item's ABI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub typed_values: Vec<crate::kani::generate::typed_value::TypedValueIdentity>,
+    pub typed_values: Vec<crate::core::typed_value::TypedValueIdentity>,
     /// Every state field the harness draws, in draw order: the order of the harness's
     /// `kani::any()` calls, hence of the values a playback of it holds. It is what the decoder
     /// types a playback by; `domains` lists the ranged fields only and `property`'s lists are

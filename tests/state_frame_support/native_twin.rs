@@ -2587,7 +2587,7 @@ impl Twin {
         &self,
         invocation: &Invocation,
         run: &Run,
-        selected_values: &[filament_contract_codegen::TypedValueIdentity],
+        selected_values: &[filament_codegen_core::core::typed_value::TypedValueIdentity],
     ) -> Result<FrameReplay, FrameReplayError> {
         self.try_frame_replay_core(
             ("Account", "deposit"),
@@ -2612,7 +2612,7 @@ impl Twin {
             filament_contract_codegen::WitnessDecodeLimits,
             filament_contract_codegen::WitnessDecodeLimits,
         ),
-        selected_values: &[filament_contract_codegen::TypedValueIdentity],
+        selected_values: &[filament_codegen_core::core::typed_value::TypedValueIdentity],
         edit: impl FnOnce(&mut Option<SelectedFrameTarget>, &mut OccurrenceKey, &mut CheckedPackageV2),
     ) -> Result<FrameReplay, FrameReplayError> {
         let (limits, parse_limits) = limits;

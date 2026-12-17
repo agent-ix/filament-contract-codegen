@@ -120,6 +120,7 @@ fn funded_model_frame_fields_stop_after_the_graph_index() {
             &request,
             role,
             obligation,
+            None,
             &mut GenerationContext::new(&mut complete, &cancel),
             0,
         )
@@ -133,6 +134,7 @@ fn funded_model_frame_fields_stop_after_the_graph_index() {
             &request,
             role,
             obligation,
+            None,
             &mut GenerationContext::new(&mut budget, &cancel),
             0,
         );

@@ -70,7 +70,7 @@ fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
 #[trace("FR-015-AC-181", "TC-025")]
 #[test]
 fn typed_rule_enum_view_joins_the_admitted_variant_type_by_member_identity() {
-    use filament_contract_codegen::{EnumValueView, EnumVariantMapping};
+    use filament_contract_codegen::{EnumRustAdapter, EnumValueView, EnumVariantMapping};
     use filament_exact::VariantId;
 
     let (compiled, package) =

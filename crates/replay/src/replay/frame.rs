@@ -44,9 +44,9 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use crate::{
+    core::typed_value::TypedValueIdentity,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
-        generate::typed_value::TypedValueIdentity,
         identity::{ObligationBinding, StateFrameIdentity, StateFrameProperty, StateUnrangedField},
         output::playback::{Playback, WitnessDecodeLimits},
         terminal::ReplaySettlement,
