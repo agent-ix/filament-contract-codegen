@@ -701,10 +701,25 @@ impl LinkedClause {
         &self,
         body: &mut Vec<Statement>,
         object: &str,
+        budget: &mut Budget<'_>,
     ) -> Result<(), UnsupportedObligation> {
         for invariant in &self.receiver_invariants {
+            invariant.fund_rebinding_scan(budget).map_err(|reason| {
+                UnsupportedObligation::TypeInvariant {
+                    operation: self.resolved.function.model_operation.clone(),
+                    reason,
+                }
+            })?;
+            let condition_bytes = linked_state_rebound_len(&invariant.condition, object);
+            invariant
+                .fund_additional_rendering(budget, condition_bytes)
+                .map_err(|reason| UnsupportedObligation::TypeInvariant {
+                    operation: self.resolved.function.model_operation.clone(),
+                    reason,
+                })?;
+            let condition = rebind_linked_state_root(&invariant.condition, object);
             body.push(Statement::Assume {
-                condition: expression(invariant.condition.replace("linked_state", object))?,
+                condition: expression(condition)?,
             });
         }
         Ok(())
@@ -947,6 +962,63 @@ impl LinkedClause {
             }
         }
         Ok(())
+    }
+}
+
+fn rebind_linked_state_root(condition: &str, object: &str) -> String {
+    let mut rebound = String::with_capacity(condition.len());
+    let mut start = 0;
+    for (index, _) in condition.match_indices("linked_state") {
+        if !is_linked_state_root(condition, index) {
+            continue;
+        }
+        let after = index + "linked_state".len();
+        rebound.push_str(&condition[start..index]);
+        rebound.push_str(object);
+        start = after;
+    }
+    if start == 0 {
+        return condition.to_owned();
+    }
+    rebound.push_str(&condition[start..]);
+    rebound
+}
+
+fn linked_state_rebound_len(condition: &str, object: &str) -> usize {
+    let replacements = condition
+        .match_indices("linked_state")
+        .filter(|(index, _)| is_linked_state_root(condition, *index))
+        .count();
+    let additional = object
+        .len()
+        .saturating_sub("linked_state".len())
+        .saturating_mul(replacements);
+    condition.len().saturating_add(additional)
+}
+
+fn is_linked_state_root(condition: &str, index: usize) -> bool {
+    let preceding = condition[..index].chars().next_back();
+    let after = index + "linked_state".len();
+    !preceding.is_some_and(|character| {
+        character == '.' || character.is_ascii_alphanumeric() || character == '_'
+    }) && condition.as_bytes().get(after) == Some(&b'.')
+}
+
+#[cfg(test)]
+mod linked_state_rebinding_tests {
+    use super::rebind_linked_state_root;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-196-AC-8")]
+    #[test]
+    fn rebinding_changes_only_the_object_root() {
+        assert_eq!(
+            rebind_linked_state_root(
+                "linked_state.linked_state >= 0 && linked_state.balance <= 5",
+                "preservation_other_state"
+            ),
+            "preservation_other_state.linked_state >= 0 && preservation_other_state.balance <= 5"
+        );
     }
 }
 

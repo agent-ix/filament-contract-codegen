@@ -462,6 +462,15 @@ pub enum UnsupportedObligation {
         /// The checked invariant, precondition, postcondition, or frame that could not be read.
         node_id: CheckedNodeId,
     },
+    /// The selected state constraint's population census cannot establish whether a peer exists.
+    InvariantConstraintPopulation {
+        /// The operation being proved.
+        operation: String,
+        /// The selected state constraint.
+        node_id: CheckedNodeId,
+        /// The population whose bound is absent or unreadable.
+        population: String,
+    },
     /// A selected state constraint is not a current, unpointed constraint of this invariant context.
     InvariantConstraintSelection {
         /// The selected invariant's checked name.

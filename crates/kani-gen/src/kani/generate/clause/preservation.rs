@@ -1,8 +1,9 @@
 //! Bound operation preservation of one checked context invariant.
 
 use filament_contract_model::{
-    CheckedModelOperation, CheckedNodeId, CheckedOccurrence, CheckedPackageV2,
-    CheckedTraversalFootprint,
+    CheckedModelOperation, CheckedModelPopulationCatalogError,
+    CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits, CheckedNodeId,
+    CheckedOccurrence, CheckedTraversalFootprint,
 };
 use ix_trace_rs::implements;
 
@@ -65,14 +66,7 @@ impl LoweredV2Clause {
                 },
             )
             .map_err(KaniObligationError::Stopped)?;
-        let generated = lower(
-            self,
-            view,
-            operation,
-            entry,
-            clauses,
-            &mut context.traversal(),
-        );
+        let generated = lower(self, view, operation, entry, clauses, context, index);
         context
             .work(index, form, 0)
             .map_err(KaniObligationError::Stopped)?;
@@ -86,7 +80,8 @@ fn lower(
     operation: &CheckedModelOperation<'_>,
     entry: CheckedInvariantOperationLink<'_>,
     clauses: PreservationClauses<'_>,
-    budget: &mut super::invariant::Budget<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
 ) -> Result<LoweredV2Clause, UnsupportedObligation> {
     let package = view.package();
     let refuse = |node_id: &CheckedNodeId| UnsupportedObligation::InvariantOperationPredicate {
@@ -126,24 +121,38 @@ fn lower(
         result,
         parameters,
     };
-    let linked = super::link::LinkedClause::bind(package, &signature, budget, |facts| {
-        entry.link.resolve_for_operation(
-            package,
-            entry.operation,
-            operation,
-            operation.context(),
-            facts,
-        )
-    })?;
+    let linked = {
+        let mut budget = context.traversal();
+        super::link::LinkedClause::bind(package, &signature, &mut budget, |facts| {
+            entry.link.resolve_for_operation(
+                package,
+                entry.operation,
+                operation,
+                operation.context(),
+                facts,
+            )
+        })?
+    };
     let mut body = Vec::new();
     let mut arguments = Vec::new();
     let fields = linked.draw_fields(&mut body, &[]);
     let mut playback_inputs = linked.preservation_input_fields();
-    let other_object = if let Some((constraint, occurrence)) = clauses.constraint {
-        another_object_may_exist(package, constraint, occurrence, operation.name(), budget)?
-    } else {
-        false
-    };
+    // A pointwise constraint must hold for the receiver and for any other object of its type.
+    // Draw one arbitrary peer only when the admitted population census proves one may exist.
+    let other_object = clauses
+        .constraint
+        .map(|(constraint, occurrence)| {
+            another_object_may_exist(
+                package,
+                constraint,
+                occurrence,
+                operation.name(),
+                context,
+                index,
+            )
+        })
+        .transpose()?
+        .unwrap_or(false);
     let other_fields = if other_object {
         let other_fields =
             linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field");
@@ -247,7 +256,11 @@ fn lower(
     }
     linked.assume_type_invariants(&mut body, &mut arguments)?;
     if other_fields.is_some() {
-        linked.assume_receiver_type_invariants_for(&mut body, "preservation_other_state")?;
+        linked.assume_receiver_type_invariants_for(
+            &mut body,
+            "preservation_other_state",
+            &mut context.traversal(),
+        )?;
     }
     playback_inputs.extend(linked.preservation_aggregate_inputs());
     let missing_selected =
@@ -411,80 +424,187 @@ fn lower(
     })
 }
 
-/// Whether admitted populations can contain a second object whose type is the operation context.
-/// One symbolic representative suffices because the only admitted expressions read their own
-/// object's fields; a population of any larger size adds no distinct pointwise evaluation.
+/// Decide whether a pointwise state constraint needs one symbolic peer. When the census sum is
+/// below two, the selected-model catalog must be complete with respect to the census; otherwise
+/// a missing population bound could change the answer and generation refuses by identity.
 #[implements("FR-196-AC-8")]
 fn another_object_may_exist(
-    package: &CheckedPackageV2,
+    package: &filament_contract_model::CheckedPackageV2,
     constraint: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
     operation: &str,
-    budget: &mut super::invariant::Budget<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
 ) -> Result<bool, UnsupportedObligation> {
-    let unavailable = || UnsupportedObligation::InvariantOperationPredicate {
+    let refuse = |population: String| UnsupportedObligation::InvariantConstraintPopulation {
         operation: operation.to_owned(),
         node_id: constraint.clone(),
+        population,
     };
-    let data = package.checked_term_data().ok_or_else(unavailable)?;
-    let Some(domains) = data
-        .clause_population_domains
-        .iter()
-        .find(|row| &row.clause == constraint && &row.occurrence == occurrence)
-    else {
-        return Err(unavailable());
-    };
-    let locus = filament_contract_model::NativeJoinLocus {
-        source: filament_contract_model::NativeJoinLocusSource::Package,
-        form: "preservation_population_domain",
-    };
-    for _ in &domains.domains {
-        super::invariant::work(budget, locus, 1).map_err(|reason| {
-            UnsupportedObligation::TypeInvariant {
-                operation: operation.to_owned(),
-                reason,
+    let data = package
+        .checked_term_data()
+        .ok_or_else(|| refuse("constraint population census".to_owned()))?;
+    let mut rows = data.clause_population_domains.iter();
+    let mut selected = None;
+    for row in &mut rows {
+        context
+            .work(index, "census state-constraint populations", 1)
+            .map_err(|_| refuse("constraint population census".to_owned()))?;
+        if &row.clause == constraint && &row.occurrence == occurrence {
+            if selected.is_some() {
+                return Err(refuse("duplicate constraint population census".to_owned()));
             }
-        })?;
+            selected = Some(row);
+        }
     }
-    population_maxima_allow_other_object(
-        domains
-            .domains
-            .iter()
-            .map(|domain| domain.maximum.as_deref()),
-    )
-    .ok_or_else(unavailable)
-}
+    let Some(census) = selected else {
+        return Err(refuse("constraint population census".to_owned()));
+    };
 
-fn population_maxima_allow_other_object<'a>(
-    maxima: impl IntoIterator<Item = Option<&'a str>>,
-) -> Option<bool> {
-    let mut one_slot = false;
-    let mut another_slot = false;
-    for maximum in maxima {
-        match maximum {
-            None => another_slot = true,
-            Some(maximum) => {
-                if maximum.is_empty() {
-                    return None;
-                }
-                let canonical = maximum.trim_start_matches('0');
-                if !maximum.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return None;
-                }
-                match canonical {
-                    "" => {}
-                    "0" => {}
-                    "1" if one_slot => another_slot = true,
-                    "1" => one_slot = true,
-                    value if value.len() > 1 || value.as_bytes()[0] >= b'2' => {
-                        another_slot = true;
-                    }
-                    _ => return None,
+    let mut total = 0u8;
+    for domain in &census.domains {
+        context
+            .work(index, "sum state-constraint populations", 1)
+            .map_err(|_| refuse(domain.population.to_string()))?;
+        match domain.maximum.as_deref() {
+            None => return Ok(true),
+            Some(value) => {
+                let Some(maximum) = canonical_population_maximum(value) else {
+                    return Err(refuse(domain.population.to_string()));
+                };
+                total = total.saturating_add(maximum.min(2));
+                if total >= 2 {
+                    return Ok(true);
                 }
             }
         }
     }
-    Some(another_slot)
+
+    // The census cannot decide below two unless every catalog population is represented. The
+    // existing catalog reader returns no partial value, so fund each bounded attempt in the
+    // caller's shared ledger before invoking it, doubling the exact limits until it completes.
+    let mut work_limit = 1_u64;
+    let mut entry_limit = 1_u64;
+    let catalog = loop {
+        let retained_bytes = catalog_storage_bound(work_limit, entry_limit);
+        context
+            .work(
+                index,
+                "read selected-model population catalog",
+                u128::from(work_limit),
+            )
+            .map_err(|_| refuse("selected model population catalog".to_owned()))?;
+        context
+            .index_entry(
+                index,
+                "read selected-model population catalog",
+                CheckedTraversalFootprint {
+                    logical_units: retained_bytes,
+                    owned_bytes: retained_bytes,
+                },
+            )
+            .map_err(|_| refuse("selected model population catalog".to_owned()))?;
+        match package.selected_model_population_catalog(CheckedModelPopulationCatalogLimits {
+            work: work_limit,
+            entries: entry_limit,
+        }) {
+            Ok(catalog) => break catalog,
+            Err(CheckedModelPopulationCatalogError::Limit { kind, locus, .. }) => {
+                let next_work = (work_limit.saturating_mul(2)).min(16_384);
+                let next_entries = (entry_limit.saturating_mul(2)).min(8_192);
+                let can_grow = match kind {
+                    CheckedModelPopulationCatalogLimitKind::Work => next_work > work_limit,
+                    CheckedModelPopulationCatalogLimitKind::Entries => next_entries > entry_limit,
+                };
+                if !can_grow {
+                    return Err(refuse(
+                        locus.population.unwrap_or(locus.model_identity).to_owned(),
+                    ));
+                }
+                work_limit = next_work;
+                entry_limit = next_entries;
+            }
+            Err(error) => {
+                let population = match error {
+                    CheckedModelPopulationCatalogError::MissingMembers { locus }
+                    | CheckedModelPopulationCatalogError::UnresolvedMember { locus, .. } => {
+                        locus.population.unwrap_or(locus.model_identity).to_owned()
+                    }
+                    CheckedModelPopulationCatalogError::MissingRoot { model_identity } => {
+                        model_identity.to_owned()
+                    }
+                    CheckedModelPopulationCatalogError::Limit { .. } => {
+                        unreachable!("catalog limits are handled by the retry branch")
+                    }
+                };
+                return Err(refuse(population));
+            }
+        }
+    };
+
+    let mut domain_index = 0;
+    for root in catalog.roots() {
+        for population in root.populations() {
+            let catalog_key = (root.model_identity(), population.original_identity());
+            let mut covered = false;
+            while let Some(domain) = census.domains.get(domain_index) {
+                context
+                    .work(index, "match state-constraint census population", 1)
+                    .map_err(|_| refuse(population.original_identity().to_owned()))?;
+                let domain_key = (domain.model.as_ref(), domain.population.as_ref());
+                match domain_key.cmp(&catalog_key) {
+                    std::cmp::Ordering::Less => domain_index += 1,
+                    std::cmp::Ordering::Equal => {
+                        domain_index += 1;
+                        covered = true;
+                        break;
+                    }
+                    std::cmp::Ordering::Greater => break,
+                }
+            }
+            if !covered {
+                return Err(refuse(population.original_identity().to_owned()));
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn catalog_storage_bound(work: u64, entries: u64) -> u128 {
+    let descriptor_bytes = [
+        std::mem::size_of::<filament_contract_model::CheckedSelectedModelPopulations>(),
+        std::mem::size_of::<filament_contract_model::CheckedModelPopulation>(),
+        std::mem::size_of::<filament_contract_model::CheckedModelPopulationMember>(),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    let work = u128::from(work);
+    let entries = u128::from(entries);
+    // Each of the catalog's descriptor vectors can start at four slots and grow by doubling.
+    // Four slots per charged entry covers the capacity across every nested vector.
+    let descriptors = entries.saturating_mul(4 * descriptor_bytes as u128);
+    // Catalog work pays for both copied identity strings and one key per member. The key's
+    // EffectiveId stores it in a fresh vector, so allow three more slots for each payable key.
+    let key_bytes = std::mem::size_of::<filament_exact::OriginalDeclarationKey>() as u128;
+    let keys = entries.min(work / key_bytes);
+    let spare_keys = keys.saturating_mul(3 * key_bytes);
+    descriptors.saturating_add(work).saturating_add(spare_keys)
+}
+
+fn canonical_population_maximum(value: &str) -> Option<u8> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let canonical = value.trim_start_matches('0');
+    if canonical.is_empty() {
+        return Some(0);
+    }
+    if canonical.len() > 1 || canonical.as_bytes()[0] >= b'2' {
+        Some(2)
+    } else {
+        canonical.as_bytes()[0].checked_sub(b'0')
+    }
 }
 
 pub(super) fn render(
@@ -552,43 +672,79 @@ pub(super) fn render(
 }
 
 #[cfg(test)]
-mod population_tests {
-    use super::population_maxima_allow_other_object;
+mod tests {
+    use super::another_object_may_exist;
+    use crate::kani::generate::context::GenerationContext;
+    use filament_contract_model::{
+        CheckedSelectedModelPopulations, CheckedTraversalBudgetError, CheckedTraversalFootprint,
+        NativeJoinBudget, NativeJoinChargeKind,
+    };
+    use filament_exact::Cancel;
     use ix_trace_rs::trace;
 
     #[trace("FR-196-AC-8")]
     #[test]
-    fn an_other_object_requires_two_finite_slots_or_an_unbounded_population() {
-        assert_eq!(population_maxima_allow_other_object([]), Some(false));
-        assert_eq!(
-            population_maxima_allow_other_object([Some("0"), Some("1")]),
-            Some(false)
-        );
-        assert_eq!(
-            population_maxima_allow_other_object([Some("1")]),
-            Some(false)
-        );
-        assert_eq!(
-            population_maxima_allow_other_object([Some("1"), Some("1")]),
-            Some(true)
-        );
-        assert_eq!(
-            population_maxima_allow_other_object([Some("2")]),
-            Some(true)
-        );
-        assert_eq!(
-            population_maxima_allow_other_object([Some("0002")]),
-            Some(true)
-        );
-        assert_eq!(population_maxima_allow_other_object([None]), Some(true));
-        assert_eq!(
-            population_maxima_allow_other_object([Some("invalid")]),
-            None
-        );
-        assert_eq!(
-            population_maxima_allow_other_object([None, Some("invalid")]),
-            None
-        );
-        assert_eq!(population_maxima_allow_other_object([Some("")]), None);
+    fn singleton_population_catalog_admits_exact_shared_storage() {
+        let twin = super::super::native_twin::Twin::with_preservation_contract("self.balance >= 0")
+            .with_preservation_constraint("self.balance >= 1")
+            .without_populations();
+        let (package, node) = twin.emitted_package("PreservationDomain");
+        let census = package
+            .checked_term_data()
+            .expect("selected constraint term data")
+            .clause_population_domains
+            .iter()
+            .find(|census| census.clause == node)
+            .expect("selected constraint census");
+        assert!(census.domains.is_empty());
+
+        let cancel = Cancel::new();
+        let prior_storage = 17;
+        // One root, no child vectors or copied identity. The initial root vector reserves four
+        // descriptors and the catalog allowance includes one work unit.
+        let catalog_storage = 4 * std::mem::size_of::<CheckedSelectedModelPopulations>() as u64 + 1;
+        let exact = prior_storage + catalog_storage;
+        for storage_limit in [exact, exact - 1] {
+            let mut budget = NativeJoinBudget::new(64, storage_limit);
+            let mut context = GenerationContext::new(&mut budget, &cancel);
+            context
+                .index_entry(
+                    0,
+                    "prior request storage",
+                    CheckedTraversalFootprint {
+                        logical_units: prior_storage.into(),
+                        owned_bytes: prior_storage.into(),
+                    },
+                )
+                .expect("the shared budget admits earlier request storage");
+            let result = another_object_may_exist(
+                &package,
+                &node,
+                &census.occurrence,
+                "deposit",
+                &mut context,
+                1,
+            );
+            let boundary = context.work(1, "finish request", 0);
+            if storage_limit == exact {
+                assert_eq!(result, Ok(false));
+                assert_eq!(boundary, Ok(()));
+                assert_eq!(budget.consumed().storage, exact);
+            } else {
+                assert!(result.is_err());
+                assert!(
+                    matches!(
+                        boundary,
+                        Err(CheckedTraversalBudgetError::Exhausted { denied, bound, paid, locus })
+                            if denied.kind == NativeJoinChargeKind::Storage
+                                && denied.amount == u128::from(catalog_storage)
+                                && bound == storage_limit
+                                && paid.storage == prior_storage
+                                && locus == GenerationContext::locus(1, "read selected-model population catalog")
+                    ),
+                    "{boundary:?}"
+                );
+            }
+        }
     }
 }

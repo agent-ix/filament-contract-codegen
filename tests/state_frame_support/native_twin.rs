@@ -1932,6 +1932,49 @@ impl Twin {
         self
     }
 
+    /// Give the fixture's `accounts` population an authored maximum.
+    pub fn with_account_population_bound(mut self, maximum: u64) -> Self {
+        let mut source = String::from_utf8(self.unit).expect("checked fixture source");
+        source.push_str(&format!(
+            "bound AccountCount on Bank::accounts [{maximum}]\n"
+        ));
+        self.unit = source.into_bytes();
+        self
+    }
+
+    /// Add an independent population whose objects do not conform to `Account`.
+    pub fn with_archive_population(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let archive = format!("ix://{PACKAGE}/Archive");
+        domain["types"].as_array_mut().expect("types").push(json!({
+            "identity": archive,
+            "displayName": archive,
+            "kind": {"module": PACKAGE, "name": "object_type"},
+            "roles": [],
+            "origin": generated(&archive),
+            "constraints": [],
+            "extensions": [],
+            "unknownPolicy": "reject",
+            "supertypes": [],
+            "fields": [],
+            "operations": [],
+        }));
+        let archives = format!("ix://{PACKAGE}/archives");
+        domain["populations"]
+            .as_array_mut()
+            .expect("populations")
+            .push(json!({
+                "identity": archives,
+                "displayName": archives,
+                "kind": {"module": PACKAGE, "name": "population"},
+                "members": [archive],
+                "extent": "closed",
+                "origin": generated(&archives),
+            }));
+        self.domain = domain.to_string().into_bytes();
+        self
+    }
+
     /// Source names of every population declared by this twin's selected model.
     pub fn population_names(&self) -> Vec<String> {
         serde_json::from_slice::<Value>(&self.domain).expect("domain document")["populations"]

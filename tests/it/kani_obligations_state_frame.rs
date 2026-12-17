@@ -8481,6 +8481,10 @@ abstraction Bindings using links {{
             &self,
             links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
         ) -> KaniObligationOutcome {
+            self.generate_selected(links, Some(self.state_constraint()))
+        }
+
+        fn state_constraint(&self) -> (CheckedNodeId, CheckedOccurrence) {
             let node = self
                 .package
                 .resolved_graph()
@@ -8507,7 +8511,7 @@ abstraction Bindings using links {{
                     ordinal: source.ordinal,
                 })
                 .expect("constraint occurrence has a source map");
-            self.generate_selected(links, Some((node, occurrence)))
+            (node, occurrence)
         }
 
         fn generate_selected(
@@ -8599,48 +8603,6 @@ abstraction Bindings using links {{
                 },
             )
             .expect("multiple selected preservation constraints negotiate")
-        }
-
-        fn population_maxima(&self) -> Vec<String> {
-            let node = self.package.resolved_graph().nodes.iter().find_map(|node| {
-                let CheckedTerm::Application { operation, .. } =
-                    self.package.term(&node.node_id)?
-                else {
-                    return None;
-                };
-                (operation.state_clause_kind().ok().flatten()
-                    == Some(filament_contract_model::StateClauseKind::Constraint))
-                .then(|| node.node_id.clone())
-            });
-            let Some(node) = node else {
-                return Vec::new();
-            };
-            let occurrence = self
-                .package
-                .source_map()
-                .iter()
-                .find(|source| {
-                    source.node_id == node
-                        && source.role == filament_contract_model::CheckedOccurrenceRole::Claim
-                })
-                .map(|source| CheckedOccurrence {
-                    role: source.role.clone(),
-                    ordinal: source.ordinal,
-                });
-            let (Some(data), Some(occurrence)) = (self.package.checked_term_data(), occurrence)
-            else {
-                return Vec::new();
-            };
-            data.clause_population_domains
-                .iter()
-                .find(|row| row.clause == node && row.occurrence == occurrence)
-                .map(|row| {
-                    row.domains
-                        .iter()
-                        .map(|domain| domain.maximum.as_deref().unwrap_or("unbounded").to_owned())
-                        .collect()
-                })
-                .unwrap_or_default()
         }
 
         fn run(
@@ -8794,7 +8756,6 @@ abstraction Bindings using links {{
             "if amount > 0 { self.balance -= 1; Ok(amount) } else { Ok(amount) }",
             "self.balance + 1 >= 1",
         );
-        assert_eq!(fixture.population_maxima(), ["unbounded"]);
         let generated = fixture.generate_with_constraint(&[&fixture.links[0], &fixture.links[1]]);
         let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
         else {
@@ -8828,6 +8789,9 @@ abstraction Bindings using links {{
             .rust
             .contents
             .contains("preservation_other_state.balance"));
+        assert!(transfer.rust.contents.contains(
+            "kani::assume(((i128::from(preservation_other_state.balance) + 1_i128) >= 1_i128))"
+        ));
         assert_eq!(
             transfer
                 .rust
@@ -8866,14 +8830,19 @@ abstraction Bindings using links {{
                     && source.role == constraint.occurrence.role
                     && source.ordinal == constraint.occurrence.ordinal)
         ));
-        let undefined = transfer
+        let first_undefined = transfer
             .rust
             .contents
             .find(&constraint.undefined_assertion)
             .expect("undefined check occurs");
-        let completion_assume = transfer.rust.contents[undefined..]
+        let last_undefined = transfer
+            .rust
+            .contents
+            .rfind(&constraint.undefined_assertion)
+            .expect("peer undefined check occurs");
+        let completion_assume = transfer.rust.contents[first_undefined..]
             .find("kani::assume(")
-            .map(|position| position + undefined)
+            .map(|position| position + first_undefined)
             .expect("undefined candidates are pruned before the operation");
         let completion_end = transfer.rust.contents[completion_assume..]
             .find(");")
@@ -8890,8 +8859,28 @@ abstraction Bindings using links {{
             .contents
             .find("transfer(")
             .expect("operation call remains");
+        let receiver_constraint = transfer
+            .rust
+            .contents
+            .find("kani::assume(((i128::from(linked_state.balance) + 1_i128) >= 1_i128))")
+            .expect("receiver constraint is assumed only after its definedness check");
+        let peer_constraint = transfer
+            .rust
+            .contents
+            .find(
+                "kani::assume(((i128::from(preservation_other_state.balance) + 1_i128) >= 1_i128))",
+            )
+            .expect("peer constraint is assumed only after its definedness check");
         assert!(completion_statement.contains("&&") && completion_statement.contains("||"));
-        assert!(undefined < completion_assume && completion_assume < cover && cover < call);
+        assert!(
+            first_undefined < last_undefined
+                && last_undefined < completion_assume
+                && last_undefined < receiver_constraint
+                && last_undefined < peer_constraint
+                && receiver_constraint < cover
+                && peer_constraint < cover
+                && cover < call
+        );
     }
 
     #[trace("FR-196-AC-8")]
@@ -8903,7 +8892,6 @@ abstraction Bindings using links {{
                 .without_populations(),
             "Ok(amount)",
         );
-        assert!(fixture.population_maxima().is_empty());
         let links = [&fixture.links[0], &fixture.links[1]];
         let generated = fixture.generate_with_constraint(&links);
         let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
@@ -8913,6 +8901,84 @@ abstraction Bindings using links {{
         assert!(harnesses
             .iter()
             .all(|harness| { !harness.rust.contents.contains("preservation_other_state") }));
+    }
+
+    #[trace("FR-196-AC-8")]
+    #[test]
+    fn selected_constraint_bounded_census_checks_catalog_only_below_two() {
+        use filament_contract_codegen::kani::identity::InvariantPreservationObject;
+
+        for (maximum, with_archives) in [(1, false), (1, true), (2, true)] {
+            let twin = Twin::with_preservation_contract("self.balance >= 0")
+                .with_preservation_constraint("self.balance >= 1")
+                .with_account_population_bound(maximum);
+            let twin = if with_archives {
+                twin.with_archive_population()
+            } else {
+                twin
+            };
+            let fixture = Fixture::from_twin(twin, "Ok(amount)");
+            let (node, occurrence) = fixture.state_constraint();
+            let census = fixture
+                .package
+                .checked_term_data()
+                .expect("checked term data")
+                .clause_population_domains
+                .iter()
+                .find(|row| row.clause == node && row.occurrence == occurrence)
+                .expect("selected constraint census");
+            let [accounts] = census.domains.as_slice() else {
+                panic!("only accounts can contribute to the constraint census");
+            };
+            assert_eq!(accounts.population.as_ref(), "ix://test/bank/accounts");
+            assert_eq!(
+                accounts.maximum.as_deref(),
+                Some(maximum.to_string().as_str())
+            );
+
+            let generated = fixture.generate_selected(
+                &[&fixture.links[0], &fixture.links[1]],
+                Some((node.clone(), occurrence)),
+            );
+            if maximum == 1 && with_archives {
+                assert!(generated.checked_rule_harness(0).is_none());
+                assert!(
+                    matches!(
+                        &generated.records()[0].disposition,
+                        ObligationDisposition::Unsupported {
+                            reason: UnsupportedObligation::InvariantConstraintPopulation {
+                                operation,
+                                node_id,
+                                population,
+                            },
+                        } if operation == "deposit" && node_id == &node
+                            && population == "ix://test/bank/archives"
+                    ),
+                    "{:?}",
+                    generated.records()[0].disposition
+                );
+            } else {
+                let Some(CheckedRuleHarness::Invariant(harnesses)) =
+                    generated.checked_rule_harness(0)
+                else {
+                    panic!(
+                        "bounded census should lower: {:?}",
+                        generated.records()[0].disposition
+                    );
+                };
+                assert_eq!(harnesses.len(), 2);
+                for harness in harnesses {
+                    let peer_draws = harness
+                        .preservation_link()
+                        .expect("owner playback retains the symbolic draws")
+                        .inputs
+                        .iter()
+                        .filter(|input| input.object == Some(InvariantPreservationObject::Other))
+                        .count();
+                    assert_eq!(peer_draws, usize::from(maximum == 2));
+                }
+            }
+        }
     }
 
     #[trace("FR-196-AC-8")]
@@ -8962,7 +9028,6 @@ abstraction Bindings using links {{
             twin,
             "if amount > 0 { self.balance -= 1; Ok(amount) } else { Ok(amount) }",
         );
-        assert_eq!(fixture.population_maxima(), ["unbounded"]);
         let constraint_node = fixture
             .package
             .resolved_graph()

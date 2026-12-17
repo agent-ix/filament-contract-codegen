@@ -91,6 +91,23 @@ impl LinkedInvariant {
         work(budget, self.locus, bytes as u128)?;
         own(budget, self.locus, bytes)
     }
+
+    pub(in crate::kani::generate) fn fund_additional_rendering(
+        &self,
+        budget: &mut Budget<'_>,
+        condition_bytes: usize,
+    ) -> Result<(), TypeInvariantRefusal> {
+        let bytes = condition_bytes.saturating_mul(2);
+        work(budget, self.locus, bytes as u128)?;
+        own(budget, self.locus, bytes)
+    }
+
+    pub(in crate::kani::generate) fn fund_rebinding_scan(
+        &self,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), TypeInvariantRefusal> {
+        work(budget, self.locus, self.condition.len() as u128)
+    }
 }
 
 pub(in crate::kani::generate) fn member_invariant_type(
