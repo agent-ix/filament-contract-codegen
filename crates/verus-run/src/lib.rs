@@ -309,7 +309,7 @@ fn run_source_with(
             exit_code,
             &stdout,
             &stderr,
-            verify_module.result_scope(),
+            &verify_module,
             &target,
             &lib,
             artifact.generated_source,
@@ -330,10 +330,12 @@ fn recognized_verus_release(version: &str) -> bool {
     year.len() == 4
         && year.chars().all(|character| character.is_ascii_digit())
         && month.len() == 2
+        && month.chars().all(|character| character.is_ascii_digit())
         && month
             .parse::<u8>()
             .is_ok_and(|month| (1..=12).contains(&month))
         && day.len() == 2
+        && day.chars().all(|character| character.is_ascii_digit())
         && day.parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
         && revision.len() == 7
         && revision
@@ -1130,9 +1132,11 @@ abstraction A using v {
         let original = "pub mod store { pub struct Version { pub number: i64 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }\n";
         let generated = "use ::vstd::prelude::*;\n::vstd::prelude::verus! {\npub mod store {\n    pub struct Version { pub number: i64 }\n    impl Version {\n        pub fn attempt_update(&mut self) -> bool { true }\n    }\n}\n}\n";
         let function = vec!["store".into(), "Version".into(), "attempt_update".into()];
-        let target_line = selected_function_lines(generated, "store::Version::attempt_update")
-            .map(|lines| *lines.start())
-            .unwrap_or(1);
+        let selection = VerifyModuleSelection::from_function(&function).unwrap();
+        let target_line =
+            selected_function_lines(generated, &selection, "store::Version::attempt_update")
+                .map(|lines| *lines.start())
+                .unwrap_or(1);
         let (path, digest) = fixture(original);
         let generated = generated.to_owned();
         let stderr = stderr.to_owned();
@@ -1746,6 +1750,41 @@ abstraction A using v {
     #[test]
     #[ignore = "requires selected installed Verus executable via CODEGEN_TEST_VERUS"]
     #[trace("FR-059-AC-10", "TC-073")]
+    fn real_verus_inline_root_failure_keeps_module_selection() {
+        let original = "pub mod root { pub struct Version { pub number: i64 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }\n";
+        let (path, digest) = fixture(original);
+        let generated = "use ::vstd::prelude::*;\n::vstd::prelude::verus! {\npub mod root {\n    pub struct Version { pub number: i64 }\n    impl Version {\n        pub fn attempt_update(&mut self) -> bool\n            ensures(false)\n        {\n            true\n        }\n    }\n}\n}\n";
+        let function = vec!["root".into(), "Version".into(), "attempt_update".into()];
+        assert_eq!(
+            VerifyModuleSelection::from_function(&function),
+            Some(VerifyModuleSelection::InlineModule("root".to_owned()))
+        );
+        let executable = std::env::var_os("CODEGEN_TEST_VERUS")
+            .expect("CODEGEN_TEST_VERUS points to the selected absolute Verus executable");
+        let result = run_source_with(
+            executable.into(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: generated,
+            },
+            limits(Duration::from_secs(30)),
+            Cancel::new(),
+            execute,
+            Instant::now,
+        );
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::ObligationFailed { .. }),
+            "{result:?}"
+        );
+        assert!(result.record.is_some());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires selected installed Verus executable via CODEGEN_TEST_VERUS"]
+    #[trace("FR-059-AC-10", "TC-073")]
     fn real_verus_compiler_error_has_explicit_rustc_metadata() {
         let original = "pub mod store { pub struct Version { pub number: i64 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }\n";
         let (path, digest) = fixture(original);
@@ -1809,7 +1848,7 @@ abstraction A using v {
             exit_code,
             &stdout,
             &stderr,
-            "store",
+            &VerifyModuleSelection::InlineModule("store".to_owned()),
             function,
             &source_path,
             generated,
@@ -1876,33 +1915,40 @@ abstraction A using v {
     fn unrecognized_version_token_refuses_before_proof() {
         use std::cell::Cell;
 
-        let (path, digest) = fixture("fn identity() {}\n");
-        let function = vec!["root".into(), "identity".into()];
-        let started_proof = Cell::new(false);
-        let start = Instant::now();
-        let result = run_source_with(
-            executable(),
-            ArtifactSource {
-                source_path: &path,
-                source_sha256: &digest,
-                function: &function,
-                generated_source: "fn identity() {}",
-            },
-            limits(Duration::from_secs(10)),
-            Cancel::new(),
-            |_, args, _, _| {
-                if args == [OsString::from("--version")] {
-                    Ok((Some(0), b"Version: nightly".to_vec(), vec![]))
-                } else {
-                    started_proof.set(true);
-                    Ok((Some(0), output_json(1, 0, false), vec![]))
-                }
-            },
-            || start,
-        );
-        assert!(matches!(result.outcome, VerusRunOutcome::Refused { .. }));
-        assert!(result.record.is_none());
-        assert!(!started_proof.get());
+        for invalid_version in ["nightly", "0.2026.+1.03.deadbee"] {
+            let (path, digest) = fixture("fn identity() {}\n");
+            let function = vec!["root".into(), "identity".into()];
+            let started_proof = Cell::new(false);
+            let start = Instant::now();
+            let result = run_source_with(
+                executable(),
+                ArtifactSource {
+                    source_path: &path,
+                    source_sha256: &digest,
+                    function: &function,
+                    generated_source: "fn identity() {}",
+                },
+                limits(Duration::from_secs(10)),
+                Cancel::new(),
+                |_, args, _, _| {
+                    if args == [OsString::from("--version")] {
+                        Ok((
+                            Some(0),
+                            format!("Version: {invalid_version}").into_bytes(),
+                            vec![],
+                        ))
+                    } else {
+                        started_proof.set(true);
+                        Ok((Some(0), output_json(1, 0, false), vec![]))
+                    }
+                },
+                || start,
+            );
+            assert!(matches!(result.outcome, VerusRunOutcome::Refused { .. }));
+            assert!(result.record.is_none());
+            assert!(!started_proof.get());
+            fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]
@@ -1918,7 +1964,7 @@ abstraction A using v {
         ));
 
         let obligation_json = completion_json(1, true, true);
-        let crossed_diagnostic = "error: postcondition not satisfied\n --> $STAGED:$LINE:20\n\nerror: resource limit (rlimit) exceeded\n";
+        let crossed_diagnostic = "error: postcondition not satisfied\n --> $STAGED:$LINE:20\nwarning: resource limit (rlimit) exceeded\n";
         assert!(matches!(
             run_completion_at_runner_seam(obligation_json.clone(), crossed_diagnostic).outcome,
             VerusRunOutcome::ObligationFailed { obligation }
@@ -1981,6 +2027,28 @@ abstraction A using v {
             .outcome,
             VerusRunOutcome::Refused { .. }
         ));
+
+        assert!(matches!(
+            run_completion_at_runner_seam(completion_json(0, true, false), "error[E0308]:\n")
+                .outcome,
+            VerusRunOutcome::Refused { .. }
+        ));
+    }
+
+    #[test]
+    #[trace("FR-059-AC-10", "TC-073")]
+    fn generated_span_lookup_distinguishes_crate_root_from_inline_root() {
+        let source = "::vstd::prelude::verus! {\npub fn attempt_update() {}\npub mod root {\n    impl Version {\n        pub fn attempt_update() {}\n    }\n}\n}";
+        let crate_root = VerifyModuleSelection::CrateRoot;
+        let inline_root = VerifyModuleSelection::InlineModule("root".to_owned());
+        let crate_span = selected_function_lines(source, &crate_root, "root::attempt_update")
+            .expect("crate-root target uses the sentinel path");
+        let inline_span =
+            selected_function_lines(source, &inline_root, "root::Version::attempt_update")
+                .expect("inline module named root remains in the target path");
+        assert_ne!(crate_span, inline_span);
+        assert_eq!(crate_span, 2..=2);
+        assert_eq!(inline_span, 5..=5);
     }
 
     #[test]
@@ -2323,12 +2391,14 @@ fn classify_verification_completion(
     exit_code: Option<i32>,
     stdout: &[u8],
     stderr: &[u8],
-    verify_module: &str,
+    verify_module: &VerifyModuleSelection,
     selected_function: &str,
     staged_source_path: &Path,
     generated_source: &str,
 ) -> VerusRunOutcome {
-    if exit_code == Some(0) && recognized_success(stdout, verify_module, selected_function) {
+    if exit_code == Some(0)
+        && recognized_success(stdout, verify_module.result_scope(), selected_function)
+    {
         return VerusRunOutcome::Proved;
     }
 
@@ -2340,7 +2410,8 @@ fn classify_verification_completion(
         && selected_proof_result(&summary, selected_function)
         && summary["verus"]["version"] == SUPPORTED_VERUS_VERSION
     {
-        let target_lines = selected_function_lines(generated_source, selected_function);
+        let target_lines =
+            selected_function_lines(generated_source, verify_module, selected_function);
         if let Some(target_lines) = target_lines {
             let diagnostics = selected_error_diagnostics(stderr, staged_source_path, &target_lines);
             if let Some(diagnostic) = diagnostics
@@ -2395,13 +2466,15 @@ fn selected_proof_result(summary: &serde_json::Value, selected_function: &str) -
 
 fn selected_function_lines(
     generated_source: &str,
+    verify_module: &VerifyModuleSelection,
     selected_function: &str,
 ) -> Option<RangeInclusive<usize>> {
     let target = selected_function.split("::").collect::<Vec<_>>();
-    let target = if target.first() == Some(&"root") {
-        target.get(1..)?
-    } else {
-        target.as_slice()
+    let target = match verify_module {
+        VerifyModuleSelection::CrateRoot if target.first() == Some(&"root") => target.get(1..)?,
+        VerifyModuleSelection::CrateRoot | VerifyModuleSelection::InlineModule(_) => {
+            target.as_slice()
+        }
     };
     let function = *target.last()?;
     let owners = &target[..target.len().checked_sub(1)?];
@@ -2591,10 +2664,9 @@ fn obligation_diagnostic(diagnostic: &str) -> Option<String> {
 }
 
 fn solver_resource_limit_diagnostic(diagnostic: &str) -> Option<String> {
-    let line = diagnostic
-        .lines()
-        .find(|line| line.contains("resource limit (rlimit) exceeded"))?;
-    Some(line.trim().to_owned())
+    let headline = diagnostic.lines().next()?.trim();
+    (headline.starts_with("error:") && headline.contains("resource limit (rlimit) exceeded"))
+        .then(|| headline.to_owned())
 }
 
 fn compiler_diagnostic(stderr: &[u8]) -> Option<String> {
@@ -2603,13 +2675,15 @@ fn compiler_diagnostic(stderr: &[u8]) -> Option<String> {
         .lines()
         .map(str::trim)
         .find(|line| {
-            let Some(code) = line
+            let Some((code, message)) = line
                 .strip_prefix("error[E")
-                .and_then(|rest| rest.split_once("]:").map(|(code, _)| code))
+                .and_then(|rest| rest.split_once("]:"))
             else {
                 return false;
             };
-            !code.is_empty() && code.chars().all(|character| character.is_ascii_digit())
+            !code.is_empty()
+                && code.chars().all(|character| character.is_ascii_digit())
+                && !message.trim().is_empty()
         })
         .map(str::to_owned)
 }

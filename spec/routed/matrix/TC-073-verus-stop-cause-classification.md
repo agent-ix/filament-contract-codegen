@@ -22,21 +22,27 @@ promoting malformed output to evidence.
    resource-limit diagnostic has a source location inside that function's
    generated span. Confirm `Incomplete(SolverResourceLimit)`.
 2. Through the classifier seam, pair a source-located selected
-   `postcondition not satisfied` block with a separate unlocated rlimit error.
-   Confirm `ObligationFailed`, not `Incomplete`. Missing selected target data,
-   malformed note arrays, or an error block without a matching generated
+   `postcondition not satisfied` block with an adjacent warning or note
+   containing rlimit text. Confirm it remains `ObligationFailed`, not
+   `Incomplete`; only the error headline/message can carry the rlimit marker.
+   Missing selected target data, malformed note arrays, or an error block
+   without a matching generated
    source location must return `Refused`.
 3. Run the pinned verifier on a generated-source type mismatch. Confirm the
    actual pre-proof output has coherent compiler-stage metadata and a Rust
    `error[E<digits>]:` diagnostic, and returns `CompilationFailed` without a
    target-detail entry. Through the seam, confirm a generic verifier error
    heading, missing version metadata, and missing Rust compiler diagnostic
-   each return `Refused`.
+   each return `Refused`. A heading-only `error[E0308]:` also returns
+   `Refused`, while a nonempty Rust compiler message returns
+   `CompilationFailed`.
 4. Probe a recognized different release identifier matching
-   `0.YYYY.MM.DD.<7 hexadecimal revision characters>`. Confirm typed
+   `0.YYYY.MM.DD.<7 hexadecimal revision characters>` with exactly two ASCII
+   digits for month and day. Confirm typed
    `UnsupportedVersion` contains the expected and observed strings and that
    proof does not start. A successful probe with an arbitrary token such as
-   `nightly` or malformed release is `Refused` before proof. Run the public
+   `nightly` or a signed month component such as `+1` is `Refused` before
+   proof. Run the public
    runner with a nonexistent executable and confirm `MissingTool`.
 5. Distinguish the runner's wall-clock deadline as `TimedOut`. Exercise caller
    cancellation and output, memory, and input limit/unread process outcomes;
@@ -45,6 +51,10 @@ promoting malformed output to evidence.
    source-located selected-target evidence or recognized compiler metadata.
    Confirm these return `Refused`, never `Proved`, `ObligationFailed`,
    `CompilationFailed`, or `Incomplete`.
+7. Use a real source-located failure in an inline module literally named
+   `root`. Confirm the runner's typed inline-module selection retains that
+   module in generated-span lookup and classifies the selected failure as
+   `ObligationFailed`, rather than confusing it with the crate-root sentinel.
 
 ## Expected Results
 
