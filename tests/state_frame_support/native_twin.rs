@@ -585,6 +585,19 @@ impl Twin {
         self
     }
 
+    /// A source-authored invariant over `Vault::balance`, parallel to the Account invariant.
+    pub fn with_vault_balance_invariant() -> Self {
+        let mut twin = Self::with_vault_declaring_balance();
+        let source = String::from_utf8(twin.unit).expect("native unit");
+        let changed = source.replace(
+            "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }",
+            "invariant BalanceNonnegative using v on Bank::Vault at current { self.balance >= 0 }",
+        );
+        assert_ne!(changed, source, "the invariant selects the Vault owner");
+        twin.unit = changed.into_bytes();
+        twin
+    }
+
     /// FSL-emitted postcondition package whose operation declares one `other` parameter.
     pub fn with_deposit_parameter() -> Self {
         Self::with_deposit_declaration(true, false)
@@ -1009,6 +1022,17 @@ impl Twin {
             changed, source,
             "the precondition replaced the postcondition"
         );
+        twin.unit = changed.into_bytes();
+        twin
+    }
+
+    /// The same source-authored precondition over `audit`, retaining the clause identity and
+    /// operation while changing the checked field slot.
+    pub fn with_audit_field_precondition() -> Self {
+        let mut twin = Self::with_balance_field_precondition();
+        let source = String::from_utf8(twin.unit).expect("native unit");
+        let changed = source.replace("self.balance >= 0", "self.audit >= 0");
+        assert_ne!(changed, source, "the selected field read is replaced");
         twin.unit = changed.into_bytes();
         twin
     }

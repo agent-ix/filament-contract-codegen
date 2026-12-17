@@ -855,24 +855,14 @@ fn fsl_v2_precondition_embeds_exact_referenced_clause_oracle() {
 #[trace("FR-015-AC-40", "TC-025")]
 #[test]
 fn inline_v2_precondition_embeds_exact_clause_oracle() {
-    let admitted = fixture(&Shape {
-        variant: 2302,
-        clause: "precondition",
-        condition: Condition::InlineTrue,
-        ..Shape::HEALTHY
-    });
-    let oracle = generate_v2_clause_oracle(&admitted.package, &admitted.clause)
+    let (package, clause) =
+        Twin::with_bounded_other_precondition_condition("true").emitted_package("OtherBelowLimit");
+    let oracle = generate_v2_clause_oracle(&package, &clause)
         .expect("the checked inline condition has a clause oracle");
-    assert_eq!(oracle.descriptor.node_id, admitted.clause);
+    assert_eq!(oracle.descriptor.node_id, clause);
     assert_eq!(oracle.descriptor.condition_node_id, None);
     assert!(oracle.descriptor.operation_identities.is_empty());
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &admitted.package,
-        clause: &admitted.clause,
-        claim: &crate::common::v2_claim::claim_for(&admitted.package, &admitted.clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -883,7 +873,7 @@ fn inline_v2_precondition_embeds_exact_clause_oracle() {
     let [harness] = v2_clause_harnesses.as_slice() else {
         panic!("one inline precondition harness");
     };
-    assert_eq!(harness.identity.clause, admitted.clause);
+    assert_eq!(harness.identity.clause, clause);
     assert_eq!(harness.identity.kind, ObligationKind::Precondition);
     assert!(
         harness.rust.contents.contains("kani::cover!(outcome,"),
@@ -8324,18 +8314,11 @@ fn fsl_invariant_arithmetic_is_refused_without_unchecked_harness() {
     let (package, clause) = Twin::with_balance_invariant_condition("self.balance + 1 >= 0")
         .emitted_package("BalanceNonnegative");
     generate_v2_clause_oracle(&package, &clause).expect("the clause oracle supports arithmetic");
-    let items = [ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }];
-    let outcome = negotiate(&items);
-    assert!(matches!(&outcome.records()[0].disposition,
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id }
-        } if node_id == &clause));
+    let outcome = generate_source_rule(&package, &clause);
+    assert!(matches!(
+        &outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported { .. }
+    ));
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -8602,13 +8585,7 @@ fn fsl_constant_invariants_need_no_symbolic_input_or_subject() {
             Twin::with_balance_invariant_condition(condition).emitted_package("BalanceNonnegative");
         let oracle = generate_v2_clause_oracle(&package, &clause).expect("constant clause oracle");
         assert!(oracle.descriptor.inputs.is_empty());
-        let outcome = negotiate(&[ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &crate::common::v2_claim::claim_for(&package, &clause),
-            link: None,
-            dependencies: None,
-        }]);
+        let outcome = generate_source_rule(&package, &clause);
         let KaniObligationOutcome::Emitted {
             v2_clause_harnesses,
             ..

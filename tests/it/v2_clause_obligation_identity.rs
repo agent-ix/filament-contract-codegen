@@ -205,3 +205,34 @@ fn a_producer_occurrence_not_present_in_the_admitted_package_is_refused() {
             if v2_clause_harnesses.is_empty()
     ));
 }
+
+#[trace("FR-015-AC-48", "TC-025")]
+#[test]
+fn independently_produced_field_member_path_mismatch_is_named() {
+    let (target_package, target_clause) =
+        Twin::with_balance_field_precondition().emitted_package("BalanceAboveFloor");
+    let target = crate::common::v2_claim::claim_for(&target_package, &target_clause);
+    let (source_package, source_clause) =
+        Twin::with_audit_field_precondition().emitted_package("BalanceAboveFloor");
+    let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
+
+    let outcome = generate_crossed(target_package.package(), &target, &source);
+    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Members);
+}
+
+#[trace("FR-015-AC-48", "TC-025")]
+#[test]
+fn independently_produced_declaring_owner_mismatch_is_named() {
+    let (target_package, target_clause) =
+        Twin::with_vault_balance_invariant().emitted_package("BalanceNonnegative");
+    let target = crate::common::v2_claim::claim_for(&target_package, &target_clause);
+    let (source_package, source_clause) =
+        Twin::with_balance_invariant().emitted_package("BalanceNonnegative");
+    let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
+
+    let outcome = generate_crossed(target_package.package(), &target, &source);
+    assert!(matches!(
+        projection_difference(&outcome),
+        EntryValueDifference::FieldOwner | EntryValueDifference::Declaration
+    ));
+}

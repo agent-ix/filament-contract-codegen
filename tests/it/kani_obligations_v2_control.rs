@@ -677,45 +677,17 @@ const UNDER_ONE_PREDICATE: &str =
 const RECURSIVE_PREDICATE: &str = "function countdown using v(x: Int[0, 1000]): Boolean pure decreases(x) { if x = 0 then true else countdown(x - 1) }\n";
 
 fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObligationHarness {
-    use std::num::NonZeroU64;
-
     let twin = Twin::with_bounded_amount_result_postcondition(1000, condition)
         .with_model_profile_declaration(declaration);
-    let relation = r#"
-profile links = "filament.model.complete/v1";
-abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
-    population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
-}
-"#;
-    let link = super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
-        &twin,
-        "BalanceNeverDrops",
-        relation,
-        std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/state_frame_support"
-        )),
-    );
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&clause));
-    let outcome = filament_contract_codegen::negotiate_kani_native_obligations(
+    let prepared = crate::common::v2_claim::claim_for(&package, &clause);
+    let job = prepared.job();
+    let outcome = filament_contract_codegen::generate_checked_rule(
         crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: ProofCeilings {
-                memory_bytes: NonZeroU64::new(16 * 1024 * 1024 * 1024).unwrap(),
-                wall_clock: std::time::Duration::from_secs(30 * 60),
-            },
-            items: &[ObligationItem::V2Clause {
-                package: &package,
-                clause: &clause,
-                claim: &claims[0],
-                link: Some(link.as_link()),
-                dependencies: None,
-            }],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
+        &job,
+        None,
+        ceilings(),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
     )
     .expect("the checked call clause negotiates");
     match outcome {
