@@ -111,11 +111,7 @@ fn fixture_with_invariant_table(
         );
         filament_canonical::to_vec(&wire, filament_canonical::Limits::new(1 << 20)).unwrap()
     };
-    match CheckedPackageV2::read(
-        &package,
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-    ) {
+    match CheckedPackageV2::read(&package, CheckedPackageReadLimits::bounded(), &evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => *package,
         other => panic!("strict reader must admit FSL emission for {body}: {other:?}"),
     }
@@ -445,25 +441,9 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
 
 #[test]
 #[ignore = "kani lane: run through ix-build with installed Kani"]
-#[trace(
-    "TC-025",
-    "FR-015-AC-181",
-    "FR-015-AC-182",
-    "FR-015-AC-183",
-    "FR-015-AC-185"
-)]
+#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-185")]
 fn linked_collection_expressions_verify_and_falsify_user_results() {
-    use filament_contract_codegen::kani::run::user_source::{
-        execute_kani_user_proof, KaniUserProofRequest,
-    };
-    use filament_contract_codegen::{KaniExecutableHarness, KaniInstallation, KaniRunOutcome};
-    let installation = KaniInstallation::discover().expect("installed Kani");
-    let manifest = std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/it/kani_collection_user_crate/Cargo.toml"
-    ));
-    let document = result_document();
-    for &(name, body) in [
+    verify_linked_collection_controls(&[
         (
             "range",
             "convert<Integer>(result) = size(seq(i in 0 .. 1: i))",
@@ -517,7 +497,36 @@ fn linked_collection_expressions_verify_and_falsify_user_results() {
             "convert",
             "let s: Sequence<Integer>[0,3] = sequence[0,2] in convert<Integer>(result) = size(convert<OrderedSet<Integer>[0,3]>(s))",
         ),
-    ].iter().chain(UNORDERED_COLLECTION_CLAUSES).chain(NESTED_COLLECTION_CLAUSES) {
+    ]);
+}
+
+#[test]
+#[ignore = "kani lane: run through ix-build with installed Kani"]
+#[trace("TC-025", "FR-015-AC-182", "FR-015-AC-185")]
+fn linked_unordered_collection_expressions_verify_and_falsify_user_results() {
+    verify_linked_collection_controls(UNORDERED_COLLECTION_CLAUSES);
+}
+
+#[test]
+#[ignore = "kani lane: run through ix-build with installed Kani"]
+#[trace("TC-025", "FR-015-AC-183", "FR-015-AC-185")]
+fn linked_nested_collection_expressions_verify_and_falsify_user_results() {
+    verify_linked_collection_controls(NESTED_COLLECTION_CLAUSES);
+}
+
+fn verify_linked_collection_controls(cases: &[(&str, &str)]) {
+    use filament_contract_codegen::kani::run::user_source::{
+        execute_kani_user_proof, KaniUserProofRequest,
+    };
+    use filament_contract_codegen::{KaniExecutableHarness, KaniInstallation, KaniRunOutcome};
+    let installation = KaniInstallation::discover().expect("installed Kani");
+    let manifest = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/it/kani_collection_user_crate/Cargo.toml"
+    ));
+    let document = result_document();
+    let mut failures = Vec::new();
+    for &(name, body) in cases {
         let package = fixture_with_body(&document, "type Total = Integer;", body);
         for wrong in [false, true] {
             let ids = clauses(&package);
@@ -534,14 +543,42 @@ fn linked_collection_expressions_verify_and_falsify_user_results() {
             .unwrap_or_else(|error| panic!("{name}: {error}"));
             let verdict = &evidence.execution.outcome;
             eprintln!("{name} wrong={wrong} unwind={unwind}: {verdict:?}");
-            assert!(
-                matches!(
-                    (wrong, verdict),
-                    (false, KaniRunOutcome::Verified) | (true, KaniRunOutcome::Falsified { .. })
-                ),
-                "{name} wrong={wrong}: {evidence:?}"
-            );
+            if !matches!(
+                (wrong, verdict),
+                (false, KaniRunOutcome::Verified) | (true, KaniRunOutcome::Falsified { .. })
+            ) {
+                failures.push(format!("{name} wrong={wrong}: {evidence:?}"));
+            }
         }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-182", "FR-015-AC-183")]
+fn linked_unordered_and_nested_collections_execute_authored_conditions() {
+    let document = result_document();
+    for &(name, body) in UNORDERED_COLLECTION_CLAUSES
+        .iter()
+        .chain(NESTED_COLLECTION_CLAUSES)
+    {
+        let package = fixture_with_body(&document, "", body);
+        let harness = postcondition(negotiate(&package, &clauses(&package)));
+        let executable = Executable::compile(&harness);
+        let healthy = executable.run("healthy", "3,0,1,2,1,2,2,1", "0,1,2");
+        assert!(
+            healthy.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&healthy.stderr)
+        );
+        let wrong = executable.run("wrong-result", "3,0,1,2,1,2,2,1", "0,1,2");
+        assert!(
+            !wrong.status.success()
+                && String::from_utf8_lossy(&wrong.stderr)
+                    .contains("the produced state satisfies the authored collection postcondition"),
+            "{name}: {}",
+            String::from_utf8_lossy(&wrong.stderr)
+        );
     }
 }
 
@@ -761,7 +798,7 @@ fn step(&mut self, limit: i64, enabled: bool) {
             if action == "collection-kind" { ty = filament_exact::CollectionType::new(filament_exact::CollectionKind::Sequence, ty.element().clone(), ty.bound()); }
             *items = filament_exact::from_admitted(ty, values);
         }
-        "healthy" | "result-domain" => {},
+        "healthy" | "result-domain" | "wrong-result" => {},
         _ => panic!("unknown subject action"),
     }
 }
@@ -772,7 +809,7 @@ fn step(&mut self, limit: i64, enabled: bool) {
             let (ty, value) = match result.domain {
                 filament_contract_codegen::CollectionElementIdentity::Boolean => ("bool", "true"),
                 filament_contract_codegen::CollectionElementIdentity::Integer { .. } => {
-                    ("i64", "if action == \"result-domain\" { 99 } else { 2 }")
+                    ("i64", "match action.as_str() { \"result-domain\" => 99, \"wrong-result\" => 1, _ => 2 }")
                 }
             };
             let subject = subject.replace(
