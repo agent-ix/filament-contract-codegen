@@ -779,11 +779,14 @@ impl HarnessSpec {
     pub(super) fn new_collection_operation(
         path: HarnessPath,
         operation: CollectionOperationSpec,
-        unwind: u32,
+        unwind: impl Into<KaniUnwind>,
         solver: KaniSolver,
     ) -> Result<Self, HarnessSpecError> {
-        if !(1..=MAX_OBLIGATION_UNWIND).contains(&unwind) {
-            return Err(HarnessSpecError::InvalidUnwind(unwind));
+        let unwind = unwind.into();
+        if !unwind.is_valid(MAX_OBLIGATION_UNWIND) {
+            return Err(HarnessSpecError::InvalidUnwind(
+                unwind.explicit_bound().unwrap_or(0),
+            ));
         }
         let maximums = operation
             .identity

@@ -690,12 +690,16 @@ pub(super) fn validate(
             let required = maximum_iterations.checked_add(1).ok_or_else(|| {
                 failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
             })?;
-            if required > u64::from(request.unwind) {
+            if request
+                .unwind
+                .explicit_bound()
+                .is_some_and(|bound| required > u64::from(bound))
+            {
                 return Err(UnsupportedObligation::CollectionClaimNotRendered {
                     node_id: node_id.clone(),
                     reason: CollectionUnsupportedReason::UnwindBelowCollectionBound {
                         required,
-                        supplied: request.unwind,
+                        supplied: request.unwind.explicit_bound().unwrap_or(0),
                     },
                 });
             }
