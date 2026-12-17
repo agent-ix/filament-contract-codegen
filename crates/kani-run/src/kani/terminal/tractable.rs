@@ -21,8 +21,8 @@ use crate::{
             harness::KaniExecutableHarness,
         },
         tractability::{
-            ClauseFeatures, Decision, InputBound, IntegerRoute, OperationWidth, StaleNotTractable,
-            TractabilityDecider,
+            ClauseFeatures, Decision, InputBound, IntegerDivisionProfile, IntegerRoute,
+            OperationWidth, StaleNotTractable, TractabilityDecider,
         },
     },
     oracle::clause::interval_bits,
@@ -130,11 +130,40 @@ pub fn refuse_if_not_tractable(
         .iter()
         .map(|argument| interval_bits(i128::from(argument.minimum), i128::from(argument.maximum)))
         .max();
+    let divisor_constant = matches!(
+        identity.operation_identity.as_str(),
+        "filament.op.integer.div" | "filament.op.integer.rem" | "filament.op.integer.mod"
+    )
+    .then(|| {
+        identity
+            .arguments
+            .get(1)
+            .is_some_and(|argument| argument.minimum == argument.maximum)
+    });
+    let division_profile = match identity
+        .division_scalar
+        .as_ref()
+        .and_then(|division| division.profile.as_deref())
+    {
+        Some("filament.value.integer-division.truncating/v1") => {
+            Some(IntegerDivisionProfile::Truncating)
+        }
+        Some("filament.value.integer-division.floor/v1") => Some(IntegerDivisionProfile::Floor),
+        Some("filament.value.integer-division.euclidean/v1") => {
+            Some(IntegerDivisionProfile::Euclidean)
+        }
+        None if identity.operation_identity == "filament.op.integer.mod" => {
+            Some(IntegerDivisionProfile::Euclidean)
+        }
+        _ => None,
+    };
     let features = ClauseFeatures::new(
         route,
         vec![OperationWidth {
             operation_id: identity.operation_identity.clone(),
             bits,
+            divisor_constant,
+            division_profile,
         }],
         identity
             .arguments
