@@ -1411,7 +1411,8 @@ fn route_records(
                 ObligationDisposition::Supported { harness_symbol } => {
                     harnesses.remove(harness_symbol)
                 }
-                ObligationDisposition::RequiresBound { .. }
+                ObligationDisposition::SupportedInvariant { .. }
+                | ObligationDisposition::RequiresBound { .. }
                 | ObligationDisposition::Unsupported { .. }
                 | ObligationDisposition::InvalidRequest { .. } => None,
             };

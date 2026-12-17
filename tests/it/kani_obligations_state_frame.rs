@@ -8337,3 +8337,303 @@ fn main() {
     );
     eprintln!("{stops}");
 }
+
+mod invariant_preservation {
+    use super::*;
+    use filament_contract_codegen::{
+        kani::{
+            generate::outcome::InvariantOperationLinkReason,
+            run::user_source::{
+                execute_kani_invariant_proof, prepare_kani_invariant_playback,
+                KaniInvariantProofRequest, KaniInvariantReplayError, KaniPreservationInputValue,
+            },
+        },
+        CheckedInvariantInputs, CheckedInvariantOperationLink, CheckedRuleHarness,
+        CheckedRuleInputs, CheckedRuleKind, KaniInconclusiveReason, OwnedRuleFunctionLink,
+        SelectedCheckedRule, WitnessDecodeLimits,
+    };
+
+    struct Fixture {
+        user: super::super::scratch_crate::TemporaryDirectory,
+        package: CheckedPackageV2,
+        claim: filament_contract_codegen::V2ClauseObligationClaim,
+        links: [(CheckedNodeId, OwnedRuleFunctionLink); 2],
+    }
+
+    impl Fixture {
+        fn new(transfer_precondition: &str, transfer_body: &str) -> Self {
+            let user = super::super::scratch_crate::TemporaryDirectory::new("ir1673-preservation");
+            fs::write(
+                user.path.join("Cargo.toml"),
+                "[package]\nname = 'bank'\nversion = '0.0.0'\nedition = '2021'\n",
+            )
+            .unwrap();
+            fs::write(
+                user.path.join("src/lib.rs"),
+                format!(
+                    "pub struct Account {{ pub balance: i64 }}
+                 impl Account {{
+                     pub fn deposit(&mut self) {{}}
+                     pub fn transfer(&mut self, amount: i64) -> Result<i64, u8> {{ {transfer_body} }}
+                 }}"
+                ),
+            )
+            .unwrap();
+            let twin = Twin::with_preservation_contract(transfer_precondition);
+            let (package, invariant) = twin.emitted_package("NonNegative");
+            let claim = crate::common::v2_claim::claim_for(&package, &invariant);
+            let links = ["DepositContract", "TransferContract"].map(|clause| {
+                let link = Self::link(&user.path, &twin, clause);
+                let frame = Self::frame(&package, &link);
+                (frame, link)
+            });
+            Self {
+                user,
+                package,
+                claim,
+                links,
+            }
+        }
+
+        fn link(path: &std::path::Path, twin: &Twin, clause: &str) -> OwnedRuleFunctionLink {
+            capture_recipe::bound_link::link_for(
+                twin,
+                clause,
+                r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
+    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount");
+}
+"#,
+                path,
+            )
+        }
+
+        fn frame(package: &CheckedPackageV2, link: &OwnedRuleFunctionLink) -> CheckedNodeId {
+            let selected = link
+                .bound
+                .bindings
+                .iter()
+                .find_map(|(_, binding)| match binding {
+                    fsl_semantics::check::CheckedBinding::Frame(frame) => frame.frame_nodes(),
+                    _ => None,
+                })
+                .expect("contract link has an operation frame");
+            package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .find(|node| {
+                    package
+                        .structural_key(&node.node_id)
+                        .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+                        .is_some_and(|key| key == selected.frame())
+                })
+                .expect("emitted package has the same frame")
+                .node_id
+                .clone()
+        }
+
+        fn generate(
+            &self,
+            links: &[&(CheckedNodeId, OwnedRuleFunctionLink)],
+        ) -> KaniObligationOutcome {
+            let operations = links
+                .iter()
+                .map(|(frame, link)| CheckedInvariantOperationLink {
+                    operation: frame,
+                    link: link.as_link(),
+                })
+                .collect::<Vec<_>>();
+            let rule = SelectedCheckedRule {
+                package: &self.package,
+                occurrence: &self.claim.record.occurrence,
+                name: "NonNegative",
+                kind: CheckedRuleKind::Invariant,
+            };
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                        KANI_TIMEOUT,
+                    ),
+                    items: &[rule.with_inputs(CheckedRuleInputs::Invariant(
+                        CheckedInvariantInputs {
+                            claim: &self.claim,
+                            operations: &operations,
+                            dependencies: None,
+                        },
+                    ))],
+                    unwind: 4,
+                },
+            )
+            .expect("preservation negotiation completes")
+        }
+
+        fn run(
+            &self,
+            generated: &KaniObligationOutcome,
+        ) -> filament_contract_codegen::kani::run::user_source::KaniInvariantProofEvidence {
+            execute_kani_invariant_proof(&KaniInvariantProofRequest {
+                generated,
+                item_index: 0,
+                manifest_path: &self.user.path.join("Cargo.toml"),
+                installation: &KaniInstallation::discover().expect("installed Kani"),
+                cancel: &filament_exact::Cancel::new(),
+                home_directory: None,
+            })
+            .expect("the staged invariant proof runs")
+        }
+    }
+
+    #[trace("FR-015-AC-176")]
+    #[test]
+    fn missing_operation_refuses_the_retained_invariant() {
+        let fixture = Fixture::new("self.balance >= 0", "Ok(amount)");
+        let generated = fixture.generate(&[&fixture.links[0]]);
+        assert!(generated.checked_rule_harness(0).is_none());
+        assert!(
+            matches!(
+                &generated.records()[0].disposition,
+                ObligationDisposition::Unsupported { reason: UnsupportedObligation::InvariantOperationLink {
+                    operation, reason: InvariantOperationLinkReason::Missing, ..
+                } } if operation == "transfer"
+            ),
+            "{:?}",
+            generated.records()[0].disposition
+        );
+    }
+
+    #[trace("FR-015-AC-176")]
+    #[test]
+    fn foreign_operation_refuses_the_retained_invariant() {
+        let fixture = Fixture::new("self.balance >= 0", "Ok(amount)");
+        let twin = Twin::with_preservation_contract("self.balance >= 0")
+            .with_source_identity("test:foreign-invariant-operations");
+        let (package, _) = twin.emitted_package("NonNegative");
+        let foreign_link = Fixture::link(&fixture.user.path, &twin, "TransferContract");
+        let foreign = (Fixture::frame(&package, &foreign_link), foreign_link);
+        let generated = fixture.generate(&[&fixture.links[0], &foreign]);
+        assert!(generated.checked_rule_harness(0).is_none());
+        assert!(
+            matches!(
+                &generated.records()[0].disposition,
+                ObligationDisposition::Unsupported { reason: UnsupportedObligation::InvariantOperationLink {
+                    operation, reason: InvariantOperationLinkReason::Foreign, ..
+                } } if operation == "transfer"
+            ),
+            "{:?}",
+            generated.records()[0].disposition
+        );
+    }
+
+    #[trace("FR-015-AC-179")]
+    #[test]
+    #[ignore = "kani lane: run through ix-build with installed Kani"]
+    fn only_the_second_operation_breaks_the_invariant_on_err() {
+        let fixture = Fixture::new(
+            "self.balance >= 0 and amount > 0",
+            "if amount > 0 { self.balance = -1; Err(1) } else { Ok(amount) }",
+        );
+        // The request order is deliberately reversed. The result follows the checked census.
+        let generated = fixture.generate(&[&fixture.links[1], &fixture.links[0]]);
+        let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
+        else {
+            panic!(
+                "invariant did not lower: {:?}",
+                generated.records()[0].disposition
+            );
+        };
+        assert_eq!(harnesses.len(), 2);
+        assert_ne!(
+            harnesses[0].identity.module_symbol,
+            harnesses[1].identity.module_symbol
+        );
+        assert!(harnesses
+            .iter()
+            .all(|harness| harness.obligation == fixture.claim.obligation));
+        let evidence = fixture.run(&generated);
+        assert_eq!(evidence.operations[0].operation.name, "deposit");
+        assert_eq!(
+            evidence.operations[0].proof.execution.outcome,
+            KaniRunOutcome::Verified
+        );
+        assert_eq!(evidence.operation.as_ref().unwrap().name, "transfer");
+        assert!(
+            matches!(evidence.outcome, KaniRunOutcome::Falsified { ref counterexample }
+            if counterexample.contains("invariant") && counterexample.contains("transfer")),
+            "{evidence:?}"
+        );
+        let limits = WitnessDecodeLimits {
+            bytes: 8192,
+            values: 16,
+        };
+        let replay = |index| {
+            prepare_kani_invariant_playback(
+                &generated,
+                index,
+                &fixture.claim.obligation,
+                &evidence,
+                limits,
+            )
+        };
+        assert!(matches!(
+            replay(1),
+            Err(KaniInvariantReplayError::ItemMismatch)
+        ));
+        let prepared = replay(0).expect("exact operation prepared for owner playback");
+        assert_eq!(prepared.operation.name, "transfer");
+        assert_eq!(prepared.link.resolved.error_type.as_deref(), Some("u8"));
+        assert_eq!(
+            prepared.link.resolved.function.return_type.as_deref(),
+            Some("i64")
+        );
+        assert_eq!(prepared.inputs.len(), 2);
+        assert_eq!(prepared.inputs[0].name, "balance");
+        assert!(matches!(
+            prepared.inputs[0].value,
+            KaniPreservationInputValue::Integer(0..=5)
+        ));
+        assert_eq!(prepared.inputs[1].name, "amount");
+        assert!(matches!(
+            prepared.inputs[1].value,
+            KaniPreservationInputValue::Integer(1..=10)
+        ));
+        let different_obligation =
+            ObligationIdentity::new(fixture.claim.obligation.node().clone(), None, 99);
+        assert!(matches!(
+            prepare_kani_invariant_playback(
+                &generated,
+                0,
+                &different_obligation,
+                &evidence,
+                limits
+            ),
+            Err(KaniInvariantReplayError::ItemMismatch),
+        ));
+    }
+
+    #[trace("FR-015-AC-179")]
+    #[test]
+    #[ignore = "kani lane: run through ix-build with installed Kani"]
+    fn an_operation_without_admitted_state_makes_the_item_vacuous() {
+        let fixture = Fixture::new("self.balance > 5", "Ok(amount)");
+        let generated = fixture.generate(&[&fixture.links[0], &fixture.links[1]]);
+        let evidence = fixture.run(&generated);
+        assert_eq!(evidence.operations.len(), 2);
+        assert_eq!(
+            evidence.operations[0].proof.execution.outcome,
+            KaniRunOutcome::Verified
+        );
+        assert_eq!(evidence.operation.unwrap().name, "transfer");
+        assert_eq!(
+            evidence.outcome,
+            KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::VacuousProof,
+            }
+        );
+    }
+}

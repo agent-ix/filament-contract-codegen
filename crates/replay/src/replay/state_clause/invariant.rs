@@ -137,6 +137,7 @@ impl InvariantReplayInputs<'_> {
         if identity.kind != ObligationKind::Invariant
             || identity.collection_precondition.is_some()
             || identity.collection_operation.is_some()
+            || identity.preservation_operation.is_some()
         {
             return Err(StateClauseReplayError::NotInvariantHarness);
         }

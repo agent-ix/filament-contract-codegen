@@ -200,7 +200,14 @@ pub fn resolve(
     user_crate: &Path,
     ranges: &RangeFacts,
 ) -> Result<ResolvedFunction, ResolveError> {
-    resolve_source(bound, LibrarySource::from_verus(user_crate)?, ranges, true)
+    resolve_source(
+        bound,
+        LibrarySource::from_verus(user_crate)?,
+        ranges,
+        true,
+        false,
+    )
+    .map(|selection| selection.function)
 }
 
 /// Resolve the authored implementation that a staged Kani proof calls through its library dependency.
@@ -209,7 +216,38 @@ pub fn resolve_in_crate(
     user_crate: &Path,
     ranges: &RangeFacts,
 ) -> Result<ResolvedFunction, ResolveError> {
-    resolve_source(bound, LibrarySource::from_crate(user_crate)?, ranges, false)
+    resolve_source(
+        bound,
+        LibrarySource::from_crate(user_crate)?,
+        ranges,
+        false,
+        false,
+    )
+    .map(|selection| selection.function)
+}
+
+/// One preservation target and the optional Rust Result ABI around its model result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedPreservationFunction {
+    /// The ordinary resolved link. Its return type describes the success value.
+    pub function: ResolvedFunction,
+    /// Authored error payload type when the operation returns a Rust Result.
+    pub error_type: Option<String>,
+}
+
+/// Resolve a preservation target, which can return a `Result` around the model result.
+pub fn resolve_in_crate_for_preservation(
+    bound: &BoundItem,
+    user_crate: &Path,
+    ranges: &RangeFacts,
+) -> Result<ResolvedPreservationFunction, ResolveError> {
+    resolve_source(
+        bound,
+        LibrarySource::from_crate(user_crate)?,
+        ranges,
+        false,
+        true,
+    )
 }
 
 fn resolve_source(
@@ -217,7 +255,8 @@ fn resolve_source(
     library: LibrarySource,
     ranges: &RangeFacts,
     verus_profile: bool,
-) -> Result<ResolvedFunction, ResolveError> {
+    allow_fallible: bool,
+) -> Result<ResolvedPreservationFunction, ResolveError> {
     let fail = |code, element: &str| source::error(code, element);
     let frames: Vec<_> = bound
         .bindings
@@ -329,7 +368,12 @@ fn resolve_source(
         syn::ReturnType::Type(_, ty) => Some(ty.as_ref()),
     };
     let mut return_aggregate = None;
-    let return_type = match return_ty {
+    let result = return_ty
+        .filter(|_| allow_fallible)
+        .and_then(|ty| result_payloads(ty, items));
+    let success_ty = result.map(|(success, _)| success);
+    let error_type = result.map(|(_, error)| error.to_token_stream_string());
+    let return_type = match success_ty.or(return_ty) {
         None => None,
         Some(Type::Tuple(unit)) if !verus_profile && unit.elems.is_empty() => None,
         Some(ty) if verus_profile => {
@@ -420,7 +464,7 @@ fn resolve_source(
     if verus_profile && parameters.is_empty() != return_type.is_some() {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
-    Ok(ResolvedFunction {
+    let function = ResolvedFunction {
         model_operation: operation.operation.as_str().to_owned(),
         declaring_object: fsl_semantics::model::key::object_type_node_key(&operation.declaring)
             .map_err(|_| {
@@ -446,7 +490,37 @@ fn resolve_source(
         mutable_receiver: receiver_arg.mutability.is_some(),
         single_field_receiver,
         receiver_field_count,
+    };
+    Ok(ResolvedPreservationFunction {
+        function,
+        error_type,
     })
+}
+
+fn result_payloads<'a>(ty: &'a Type, items: &[Item]) -> Option<(&'a Type, &'a Type)> {
+    let path = plain_type_path(ty)?;
+    let segment = path.segments.last()?;
+    let mut names = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string());
+    let standard = match names.next()?.as_str() {
+        "Result" => names.next().is_none() && !can_shadow_type(items, &segment.ident),
+        "core" | "std" => names.eq(["result", "Result"]),
+        _ => false,
+    };
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    if !standard || args.args.len() != 2 {
+        return None;
+    }
+    match (args.args.first()?, args.args.last()?) {
+        (syn::GenericArgument::Type(success), syn::GenericArgument::Type(error)) => {
+            Some((success, error))
+        }
+        _ => None,
+    }
 }
 
 fn read_source(path: &Path) -> Result<String, ResolveCode> {

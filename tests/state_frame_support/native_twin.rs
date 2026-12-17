@@ -576,6 +576,57 @@ impl Twin {
         twin
     }
 
+    /// A complete two-operation preservation fixture with an optional transfer guard.
+    pub fn with_preservation_contract(transfer_precondition: &str) -> Self {
+        let mut twin = Self::with_bank_invariants(
+            &[
+                ("NonNegative", "self.balance >= 0"),
+                ("AtMostFive", "self.balance <= 5"),
+            ],
+            (-10, 10),
+        );
+        let mut document: Value = serde_json::from_slice(&twin.domain).expect("domain document");
+        let account = document["types"]
+            .as_array_mut()
+            .expect("model types")
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account declaration");
+        let transfer = account["operations"]
+            .as_array_mut()
+            .expect("model operations")
+            .iter_mut()
+            .find(|operation| operation["name"] == "transfer")
+            .expect("transfer declaration");
+        let amount = format!("{}/transfer/amount", account_type());
+        transfer["params"] = json!([{
+            "identity": amount,
+            "name": "amount",
+            "typeRef": range_type("balance"),
+            "presence": "required",
+            "nullable": false,
+            "defaultKind": "none",
+            "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
+            "origin": generated(&amount),
+        }]);
+        transfer["returns"] = json!({
+            "typeRef": range_type("balance"),
+            "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
+            "nullable": false,
+        });
+        twin.domain = document.to_string().into_bytes();
+        let mut source = String::from_utf8(twin.unit).expect("checked fixture source");
+        source.push_str("post DepositContract using v on Bank::Account::deposit { self.balance >= pre(self.balance) }\n");
+        source.push_str(&format!(
+            "pre TransferContract using v on Bank::Account::transfer {{ {transfer_precondition} }}\n"
+        ));
+        source.push_str(
+            "post TransferEnsures using v on Bank::Account::transfer { self.balance >= 0 }\n",
+        );
+        twin.unit = source.into_bytes();
+        twin
+    }
+
     /// The `test/bank` domain package of the V2 pre/post/invariant profile: `Account` declares
     /// `balance: Int[balance]`, its operation `withdraw` takes `amount: Int[0, 100]` and its
     /// frame modifies `balance`. The unit authors a precondition, a postcondition and an

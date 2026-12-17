@@ -1,7 +1,8 @@
 //! Checked model domains and the shared Rust implementation link for a clause call.
 
 use filament_codegen_rule_function::{
-    AggregatePassing, IntegerRange, RangeFacts, ResolveCode, ResolvedAggregate,
+    AggregatePassing, IntegerRange, RangeFacts, ResolveCode, ResolveError, ResolvedAggregate,
+    ResolvedPreservationFunction,
 };
 use filament_contract_model::{
     CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
@@ -14,8 +15,8 @@ use ix_trace_rs::implements;
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
 use super::{
     binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
-    MachineScalar, ScalarObligationArgument, StateRead, Statement, UnsupportedObligation,
-    V2ClauseObligationClaim, V2ClauseStateField,
+    MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
+    UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
 };
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
@@ -23,11 +24,13 @@ use crate::kani::{
         check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
         RuleFunctionLink,
     },
-    identity::ObligationKind,
+    identity::{InvariantPreservationInput, ObligationKind},
 };
 
 pub(super) struct LinkedClause {
     pub(super) function: String,
+    pub(super) fallible: bool,
+    pub(super) resolved: std::sync::Arc<ResolvedPreservationFunction>,
     receiver: String,
     fields: Vec<Field>,
     parameters: Vec<Parameter>,
@@ -89,6 +92,24 @@ impl LoweredV2Clause {
             )
         })?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, &signature.operation))?;
+        self.linked = Some(LinkedClause::bind(package, signature, budget, |facts| {
+            link.resolve_for_occurrence(package, &claim.record.occurrence, facts)
+                .map(|function| ResolvedPreservationFunction {
+                    function,
+                    error_type: None,
+                })
+        })?);
+        Ok(())
+    }
+}
+
+impl LinkedClause {
+    pub(super) fn bind(
+        package: &CheckedPackageV2,
+        signature: &ResultPostcondition,
+        budget: &mut Budget<'_>,
+        resolve: impl FnOnce(&RangeFacts) -> Result<ResolvedPreservationFunction, ResolveError>,
+    ) -> Result<Self, UnsupportedObligation> {
         let invariant_refused = |reason| UnsupportedObligation::TypeInvariant {
             operation: signature.operation.clone(),
             reason,
@@ -120,8 +141,7 @@ impl LoweredV2Clause {
             }
         }
         let wrap = |source| UnsupportedObligation::RuleFunction { source };
-        let resolved = match link.resolve_for_occurrence(package, &claim.record.occurrence, &facts)
-        {
+        let selection = match resolve(&facts) {
             Ok(resolved) => resolved,
             Err(source) => {
                 let refused_slot = match source.code {
@@ -149,8 +169,9 @@ impl LoweredV2Clause {
                 return Err(wrap(source));
             }
         };
-        check_declaring_object(package, &signature.declaring, &resolved).map_err(wrap)?;
-        check_receiver_object(package, &signature.context, &resolved).map_err(wrap)?;
+        let resolved = &selection.function;
+        check_declaring_object(package, &signature.declaring, resolved).map_err(wrap)?;
+        check_receiver_object(package, &signature.context, resolved).map_err(wrap)?;
         if resolved.model_operation != signature.operation {
             return Err(refuse(
                 ResolveCode::WrongSelection,
@@ -357,8 +378,9 @@ impl LoweredV2Clause {
                     .map_err(invariant_refused)?;
             }
         }
-        self.linked = Some(LinkedClause {
+        Ok(Self {
             function: crate_path(&resolved.function),
+            fallible: selection.error_type.is_some(),
             receiver,
             fields,
             parameters,
@@ -366,10 +388,12 @@ impl LoweredV2Clause {
             argument_invariants,
             receiver_invariants,
             result_invariants,
-        });
-        Ok(())
+            resolved: std::sync::Arc::new(selection),
+        })
     }
+}
 
+impl LoweredV2Clause {
     pub(super) fn linked(&self) -> Result<&LinkedClause, UnsupportedObligation> {
         if let Some(refusal) = &self.link_refusal {
             return Err(refusal.clone());
@@ -485,18 +509,24 @@ impl LinkedClause {
             ));
         }
         if let Some(result) = &self.result {
-            result.assert_domains(body, "subject_result")?;
+            result.assert_domains(body, "subject_result", self.fallible)?;
         }
         for (index, parameter) in self.parameters.iter().enumerate() {
             if let Some(aggregate) = &parameter.aggregate {
                 if aggregate.passing == AggregatePassing::Mutable {
-                    aggregate.assert_domains(body, &format!("linked_argument_{index}"))?;
+                    aggregate.assert_domains(body, &format!("linked_argument_{index}"), false)?;
                 }
             }
         }
         for invariant in self.output_invariants() {
             body.push(Statement::ProducedResultDomainAssert {
-                condition: expression(&invariant.condition)?,
+                condition: expression(
+                    if invariant.attribution.slot == TypeInvariantSlot::Result {
+                        self.result_predicate(&invariant.condition)
+                    } else {
+                        invariant.condition.clone()
+                    },
+                )?,
                 message: invariant.message(),
             });
         }
@@ -510,6 +540,62 @@ impl LinkedClause {
                 .argument_invariants
                 .iter()
                 .any(|argument| !argument.forms.is_empty())
+    }
+
+    pub(super) fn result_predicate(&self, condition: &str) -> String {
+        result_predicate(condition, self.fallible)
+    }
+
+    pub(super) fn receiver_field(
+        &self,
+        declaring: &CheckedNodeId,
+        name: &str,
+        boolean: bool,
+    ) -> Option<String> {
+        let field = self.fields.iter().find(|field| {
+            &field.declaring == declaring && field.model == name && field.width.is_none() == boolean
+        })?;
+        Some(format!("linked_state.{}", field.rust))
+    }
+
+    pub(super) fn preservation_input_fields(&self) -> Vec<InvariantPreservationInput> {
+        self.fields
+            .iter()
+            .map(|field| InvariantPreservationInput {
+                name: field.model.clone(),
+                field: None,
+                receiver: true,
+                primitive: KaniPrimitiveType::I64,
+                boolean: field.width.is_none(),
+                bounds: (field.range.lower, field.range.upper),
+            })
+            .collect()
+    }
+
+    pub(super) fn preservation_aggregate_inputs(
+        &self,
+    ) -> impl Iterator<Item = InvariantPreservationInput> + '_ {
+        self.parameters.iter().flat_map(|parameter| {
+            parameter
+                .aggregate
+                .iter()
+                .flat_map(|aggregate| &aggregate.fields)
+                .map(|field| {
+                    let boolean = field.width.is_none();
+                    InvariantPreservationInput {
+                        name: parameter.model.clone(),
+                        field: Some(field.model.clone()),
+                        receiver: false,
+                        primitive: if boolean {
+                            KaniPrimitiveType::Boolean
+                        } else {
+                            KaniPrimitiveType::I64
+                        },
+                        boolean,
+                        bounds: (field.range.lower, field.range.upper),
+                    }
+                })
+        })
     }
 
     fn input_invariants(&self) -> impl Iterator<Item = &LinkedInvariant> {
@@ -664,14 +750,18 @@ impl Aggregate {
         &self,
         body: &mut Vec<Statement>,
         value: &str,
+        fallible: bool,
     ) -> Result<(), UnsupportedObligation> {
         for field in &self.fields {
             if field.width.is_some() {
                 let observed = format!("i128::from({value}.{})", field.rust);
                 body.push(Statement::ProducedResultDomainAssert {
-                    condition: expression(format!(
-                        "{observed} >= {}_i128 && {observed} <= {}_i128",
-                        field.range.lower, field.range.upper,
+                    condition: expression(result_predicate(
+                        &format!(
+                            "{observed} >= {}_i128 && {observed} <= {}_i128",
+                            field.range.lower, field.range.upper,
+                        ),
+                        fallible,
                     ))?,
                     message: "the produced V2 aggregate field lies in its admitted domain"
                         .to_owned(),
@@ -679,6 +769,14 @@ impl Aggregate {
             }
         }
         Ok(())
+    }
+}
+
+fn result_predicate(condition: &str, fallible: bool) -> String {
+    if fallible {
+        format!("match &subject_result {{ Ok(subject_result) => {condition}, Err(_) => true }}")
+    } else {
+        condition.to_owned()
     }
 }
 
