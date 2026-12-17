@@ -466,9 +466,9 @@ fn proof_coverage_inventory_rejects_verus_leaf_under_disabled_intermediate_file(
     assert!(!module_is_registered(disabled_tests_file, "proof").unwrap());
     assert!(has_test_and_ignore(&proof_file, test_name).unwrap());
     assert!(
-        module_is_registered(verus_crate_root, "tests").unwrap()
+        !(module_is_registered(verus_crate_root, "tests").unwrap()
             && module_is_registered(disabled_tests_file, "proof").unwrap()
-            && has_test_and_ignore(&proof_file, test_name).unwrap(),
+            && has_test_and_ignore(&proof_file, test_name).unwrap()),
         "the Verus proof leaf is not evidence when an intermediate module file is cfg-disabled"
     );
 }
