@@ -72,13 +72,48 @@ pub const CRATE_NAME_TOO_LONG_CODE: &str = "kani_crate_name_too_long";
 /// Product-wide Kani memory ceiling (16 GiB).
 pub const KANI_MEMORY_LIMIT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
-// Kani 0.68 writes metadata beside rustc's object output basename. Cargo and rustc append a
-// disambiguator, and Kani replaces the object extension with its metadata extension. Reserve
-// 64 bytes for those generated suffixes below the POSIX 255-byte filename component limit.
+// Kani 0.68's per-harness model path is
+// `base_name.file_stem() + "_" + instance.mangled_name() + artifact_extension`
+// (kani-compiler/src/kani_middle/metadata.rs). The longest writer extension is
+// `.pretty_name_map.json`. The rustc object stem includes Cargo's 17-byte
+// `-C extra-filename`; its path and the mangled symbol both include the Cargo library name.
+// Reserve a possible `lib` prefix, the 12-byte Rust v0 crate disambiguator and path/length
+// markers. The generated module and harness bounds come from kani-gen.
 const KANI_OUTPUT_COMPONENT_MAX_BYTES: usize = 255;
-const KANI_OUTPUT_SUFFIX_RESERVE_BYTES: usize = 64;
-const KANI_MAX_CARGO_LIB_NAME_BYTES: usize =
-    KANI_OUTPUT_COMPONENT_MAX_BYTES - KANI_OUTPUT_SUFFIX_RESERVE_BYTES;
+const KANI_CARGO_EXTRA_FILENAME_MAX_BYTES: usize = 17;
+const KANI_RUSTC_OBJECT_PREFIX_MAX_BYTES: usize = 3;
+const KANI_RUST_V0_PATH_OVERHEAD_MAX_BYTES: usize = 28;
+const KANI_HARNESS_FILENAME_SEPARATOR_BYTES: usize = 1;
+const KANI_LONGEST_ARTIFACT_EXTENSION_BYTES: usize = ".pretty_name_map.json".len();
+// The longest V2 invariant module is an 11-byte conservative stem, a 10-hex identity digest,
+// an optional 12-byte constraint marker plus 10-hex digest, and a 4-byte operation marker plus
+// 10-hex digest. The corresponding operation harness is `preserve_` plus its 10-hex digest.
+const KANI_V2_CLAUSE_MODULE_MAX_BYTES: usize = 11 + 10 + 12 + 10 + 4 + 10;
+const KANI_V2_CLAUSE_HARNESS_MAX_BYTES: usize = 9 + 10;
+// In Rust v0 mangling, both the crate output stem and the mangled symbol include the crate name.
+// Use the maximum module/harness symbols and leave a full byte for odd boundary parity.
+const KANI_MAX_CARGO_LIB_NAME_BYTES: usize = (KANI_OUTPUT_COMPONENT_MAX_BYTES
+    - KANI_CARGO_EXTRA_FILENAME_MAX_BYTES
+    - KANI_RUSTC_OBJECT_PREFIX_MAX_BYTES
+    - KANI_HARNESS_FILENAME_SEPARATOR_BYTES
+    - KANI_RUST_V0_PATH_OVERHEAD_MAX_BYTES
+    - KANI_LONGEST_ARTIFACT_EXTENSION_BYTES
+    - KANI_V2_CLAUSE_MODULE_MAX_BYTES
+    - KANI_V2_CLAUSE_HARNESS_MAX_BYTES)
+    / 2;
+
+#[cfg(test)]
+fn kani_harness_filename_component_bytes(cargo_lib_name_bytes: usize) -> usize {
+    KANI_RUSTC_OBJECT_PREFIX_MAX_BYTES
+        + cargo_lib_name_bytes
+        + KANI_CARGO_EXTRA_FILENAME_MAX_BYTES
+        + KANI_HARNESS_FILENAME_SEPARATOR_BYTES
+        + cargo_lib_name_bytes
+        + KANI_V2_CLAUSE_MODULE_MAX_BYTES
+        + KANI_V2_CLAUSE_HARNESS_MAX_BYTES
+        + KANI_RUST_V0_PATH_OVERHEAD_MAX_BYTES
+        + KANI_LONGEST_ARTIFACT_EXTENSION_BYTES
+}
 
 /// One execution of one harness in a crate the caller wrote.
 pub struct KaniExecutionRequest<'a> {
@@ -2395,6 +2430,20 @@ mod tests {
                 && maximum_bytes == KANI_MAX_CARGO_LIB_NAME_BYTES
         ));
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn cargo_name_budget_covers_the_composed_kani_filename_boundary() {
+        let long_label_fixture = "ir1509_clause_controls_ir1546_parameter_shadow_healthy";
+        assert_eq!(long_label_fixture.len(), KANI_MAX_CARGO_LIB_NAME_BYTES);
+        assert_eq!(
+            kani_harness_filename_component_bytes(KANI_MAX_CARGO_LIB_NAME_BYTES),
+            KANI_OUTPUT_COMPONENT_MAX_BYTES - 1
+        );
+        assert!(
+            kani_harness_filename_component_bytes(KANI_MAX_CARGO_LIB_NAME_BYTES + 1)
+                > KANI_OUTPUT_COMPONENT_MAX_BYTES
+        );
     }
 
     const TEST_VERSION_OUTPUT: &str =
