@@ -392,19 +392,12 @@ fn result_document() -> Value {
 }
 
 #[test]
-#[trace(
-    "TC-025",
-    "FR-015-AC-181",
-    "FR-015-AC-182",
-    "FR-015-AC-183",
-    "FR-015-AC-184"
-)]
+#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-182", "FR-015-AC-184")]
 fn linked_bounded_collection_expressions_generate_from_fsl() {
     let document = result_document();
     for &(name, body) in FLAT_COLLECTION_CLAUSES
         .iter()
         .chain(UNORDERED_COLLECTION_CLAUSES)
-        .chain(NESTED_COLLECTION_CLAUSES)
     {
         let package = fixture_with_body(&document, "type Total = Integer;", body);
         let ids = clauses(&package);
@@ -420,30 +413,24 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
         let harness = postcondition(outcome);
         let context = harness.identity.collection_operation.as_ref().expect(name);
         assert!(context.quantifier_id.is_none(), "{name}");
-        let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
-            expression,
-            ..
-        } = &context.condition
-        else {
-            panic!("{name} must lower as a linked collection expression");
-        };
-        match name {
-            "seq" => {
-                assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
-                assert!(!expression.contains("range_value"), "{expression}");
-                assert!(harness
-                    .rust
-                    .contents
-                    .contains("let field_0_occurrences: &[i64] = match field_0_len"));
-                assert!(harness
-                    .rust
-                    .contents
-                    .contains("field_0_len <= 2 || field_0_items[2] != field_0_items[1]"));
-            }
-            "set" | "bag" => {
-                assert!(expression.contains("form_small_integers("), "{expression}");
-            }
-            _ => {}
+        if name == "seq" {
+            let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
+                expression,
+                ..
+            } = &context.condition
+            else {
+                panic!("the admitted range must lower as a linked expression");
+            };
+            assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
+            assert!(!expression.contains("range_value"), "{expression}");
+            assert!(harness
+                .rust
+                .contents
+                .contains("let field_0_occurrences = match field_0_len"));
+            assert!(harness
+                .rust
+                .contents
+                .contains("field_0_len <= 2 || field_0_items[2] != field_0_items[1]"));
         }
         assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
         assert!(!harness
@@ -533,10 +520,29 @@ fn linked_unordered_collection_expressions_verify_and_falsify_user_results() {
 }
 
 #[test]
-#[ignore = "kani lane: run through ix-build with installed Kani"]
-#[trace("TC-025", "FR-015-AC-183", "FR-015-AC-185")]
-fn linked_nested_collection_expressions_verify_and_falsify_user_results() {
-    verify_linked_collection_controls(NESTED_COLLECTION_CLAUSES);
+#[trace("TC-025", "FR-015-AC-185")]
+fn linked_nested_collection_expressions_are_refused() {
+    use filament_contract_codegen::CollectionUnsupportedReason::ExpressionNotSupported;
+
+    let document = result_document();
+    for &(name, body) in NESTED_COLLECTION_CLAUSES {
+        let package = fixture_with_body(&document, "", body);
+        let outcome = negotiate(&package, &clauses(&package));
+        assert!(
+            matches!(
+                outcome.records()[0].disposition,
+                ObligationDisposition::Unsupported {
+                    reason: UnsupportedObligation::CollectionClaimNotRendered {
+                        reason: ExpressionNotSupported { .. },
+                        ..
+                    }
+                }
+            ),
+            "{name}: {:?}",
+            outcome.records()
+        );
+        assert!(outcome.checked_rule_harness(0).is_none(), "{name}");
+    }
 }
 
 fn verify_linked_collection_controls(cases: &[(&str, &str)]) {
@@ -580,13 +586,10 @@ fn verify_linked_collection_controls(cases: &[(&str, &str)]) {
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-182", "FR-015-AC-183")]
-fn linked_unordered_and_nested_collections_execute_authored_conditions() {
+#[trace("TC-025", "FR-015-AC-182")]
+fn linked_unordered_collections_execute_authored_conditions() {
     let document = result_document();
-    for &(name, body) in UNORDERED_COLLECTION_CLAUSES
-        .iter()
-        .chain(NESTED_COLLECTION_CLAUSES)
-    {
+    for &(name, body) in UNORDERED_COLLECTION_CLAUSES {
         let package = fixture_with_body(&document, "", body);
         let harness = postcondition(negotiate(&package, &clauses(&package)));
         let executable = Executable::compile(&harness);
@@ -636,10 +639,6 @@ fn linked_unordered_state_fields_preserve_kind_and_occurrences() {
         let harness = postcondition(negotiate(&package, &clauses(&package)));
         let context = harness.identity.collection_operation.as_ref().unwrap();
         assert_eq!(context.fields[0].collection_kind, Some(kind));
-        assert!(harness
-            .rust
-            .contents
-            .contains("form_small_integers(type_field_0(), field_0_occurrences)"));
         let executable = Executable::compile(&harness);
         let healthy = executable.run_at_cover(draws, canonical_order);
         assert!(

@@ -179,16 +179,13 @@ pub(super) fn lower(
 
 impl Planner<'_, '_> {
     fn layout(&self, type_id: &CheckedNodeId) -> Lowering<Layout> {
-        self.layout_with_depth(type_id, 0)
+        self.layout_for(type_id, false)
     }
 
-    fn layout_with_depth(&self, type_id: &CheckedNodeId, depth: usize) -> Lowering<Layout> {
+    fn layout_for(&self, type_id: &CheckedNodeId, collection_element: bool) -> Lowering<Layout> {
         let failure = || unsupported(type_id, "value_type");
         let node = self.graph.index.node(type_id).ok_or_else(failure)?;
         let term = self.graph.index.term(node).ok_or_else(failure)?;
-        if depth >= 256 {
-            return Err(failure());
-        }
         let interval = |name| {
             let CheckedTerm::Literal { value, .. } = binding(aggregate_members(term)?, name)?
             else {
@@ -234,7 +231,7 @@ impl Planner<'_, '_> {
                     carrier: Some(carrier),
                 })
             }
-            "collection_bounds" => {
+            "collection_bounds" if !collection_element => {
                 let base = self
                     .graph
                     .index
@@ -261,7 +258,7 @@ impl Planner<'_, '_> {
                 };
                 Ok(Layout::Collection {
                     kind,
-                    element: Box::new(self.layout_with_depth(target, depth + 1)?),
+                    element: Box::new(self.layout_for(target, true)?),
                     minimum: bounds.0,
                     maximum: bounds.1,
                 })
@@ -528,22 +525,6 @@ impl Planner<'_, '_> {
         Ok((binding, body?))
     }
 
-    fn literal_integer(&self, operand: &CheckedTerm) -> Option<i64> {
-        let term = match operand {
-            CheckedTerm::Reference { target } => self.graph.package.term(target)?,
-            term => term,
-        };
-        let CheckedTerm::Literal {
-            value_kind: LiteralKind::Integer,
-            value,
-            ..
-        } = term
-        else {
-            return None;
-        };
-        value.as_str()?.parse().ok()
-    }
-
     /// Count a literal range whose body returns its checked index unchanged.
     fn identity_range_length(&self, source: &CheckedTerm) -> Option<u64> {
         let range = match source {
@@ -578,7 +559,22 @@ impl Planner<'_, '_> {
         {
             return None;
         }
-        let (low, high) = (self.literal_integer(low)?, self.literal_integer(high)?);
+        let endpoint = |term: &CheckedTerm| {
+            let term = match term {
+                CheckedTerm::Reference { target } => self.graph.package.term(target)?,
+                term => term,
+            };
+            let CheckedTerm::Literal {
+                value_kind: LiteralKind::Integer,
+                value,
+                ..
+            } = term
+            else {
+                return None;
+            };
+            value.as_str()?.parse::<i64>().ok()
+        };
+        let (low, high) = (endpoint(low)?, endpoint(high)?);
         let length = u64::try_from((i128::from(high) - i128::from(low) + 1).max(0)).ok()?;
         let Layout::Collection {
             kind: "Sequence",
@@ -615,29 +611,13 @@ impl Planner<'_, '_> {
         let ty = || layout.collection_type().ok_or_else(failure);
         match (operator, args) {
             ("sequence" | "ordered_set" | "set" | "bag", values) => {
-                let element = self.scan(id, operator, layout)?;
-                let plans = values
+                self.scan(id, operator, layout)?;
+                let values = values
                     .iter()
                     .map(|value| self.term(id, value, state).map(|plan| plan.rust))
-                    .collect::<Lowering<Vec<_>>>()?;
-                if matches!(element, Layout::Integer(_)) {
-                    let integers = values
-                        .iter()
-                        .map(|value| self.literal_integer(value).map(i64_literal))
-                        .collect::<Option<Vec<_>>>();
-                    if let Some(integers) = integers {
-                        return Ok(format!(
-                            "form_small_integers({}, &[{}])?",
-                            ty()?,
-                            integers.join(", ")
-                        ));
-                    }
-                }
-                Ok(format!(
-                    "form_value({}, vec![{}])?",
-                    ty()?,
-                    plans.join(", ")
-                ))
+                    .collect::<Lowering<Vec<_>>>()?
+                    .join(", ");
+                Ok(format!("form_value({}, vec![{values}])?", ty()?))
             }
             ("size", [source]) => {
                 let plan = self.term(id, source, state)?;
@@ -716,28 +696,6 @@ impl Planner<'_, '_> {
                     _ => Err(failure()),
                 }
             }
-            ("flatten", [source]) => {
-                let source = self.term(id, source, state)?;
-                let element = self.scan(id, operator, &source.layout)?;
-                self.flat_bound(id, &source.layout, &element, layout)?;
-                Ok(format!(
-                    "flat_map_value({}, &({}), Some)?",
-                    ty()?,
-                    source.rust
-                ))
-            }
-            ("flat_map", [source, binder]) => {
-                let source = self.term(id, source, state)?;
-                let element = self.scan(id, operator, &source.layout)?;
-                let (binding, mapped) = self.binder(id, binder, element, state)?;
-                self.flat_bound(id, &source.layout, &mapped.layout, layout)?;
-                Ok(format!(
-                    "flat_map_value({}, &({}), |{binding}| Some({}))?",
-                    ty()?,
-                    source.rust,
-                    mapped.rust
-                ))
-            }
             ("contains" | "remove_one", [source, probe]) => {
                 let source = self.term(id, source, state)?;
                 let probe = self.term(id, probe, state)?.rust;
@@ -762,26 +720,6 @@ impl Planner<'_, '_> {
             ("reduce", [source, binder]) => self.fold(id, operator, source, binder, None, state),
             _ => Err(failure()),
         }
-    }
-
-    #[implements("FR-015-AC-183", "FR-015-AC-184")]
-    fn flat_bound(
-        &mut self,
-        id: &CheckedNodeId,
-        outer: &Layout,
-        inner: &Layout,
-        result: &Layout,
-    ) -> Lowering<()> {
-        let failure = || unsupported(id, "flatten_bounds");
-        let (Layout::Collection { maximum: outer, .. }, Layout::Collection { maximum: inner, .. }) =
-            (outer, inner)
-        else {
-            return Err(failure());
-        };
-        let visits = outer.checked_mul(*inner).ok_or_else(failure)?;
-        self.maximum_iterations = self.maximum_iterations.max(*outer).max(*inner).max(visits);
-        self.scan(id, "flatten", result)?;
-        Ok(())
     }
 
     fn fold(

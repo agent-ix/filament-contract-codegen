@@ -16,13 +16,6 @@ fn as_integer_value(value: Integer) -> Value {
     Value::Integer(value)
 }
 
-fn form_small_integers(ty: CollectionType, values: &[i64]) -> Option<Value> {
-    match filament_exact::from_admitted_small_ints(ty, values, &mut meter()).ok()? {
-        Outcome::Completed(value) => Some(value),
-        _ => None,
-    }
-}
-
 fn form_value(ty: CollectionType, elements: Vec<Value>) -> Option<Value> {
     if elements
         .iter()
@@ -270,19 +263,6 @@ fn sum_pair(ty: &ValueType, left: Value, right: Value) -> Option<Value> {
         }
         _ => None,
     }
-}
-
-fn flat_map_value(
-    ty: CollectionType,
-    source: &Value,
-    mut body: impl FnMut(Value) -> Option<Value>,
-) -> Option<Value> {
-    let mut output = Vec::new();
-    for value in collection(source).elements() {
-        let inner = body(value.clone())?;
-        output.extend(collection(&inner).elements().iter().cloned());
-    }
-    form_value(ty, output)
 }
 
 fn quantify_value(
