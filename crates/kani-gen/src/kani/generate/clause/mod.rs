@@ -909,6 +909,32 @@ fn read_state_postcondition(
                         && leaf.boolean == input.boolean
                         && (leaf.lower, leaf.upper) == (input.lower, input.upper)
                 }),
+                ClauseLeaf::UnionPayload { member, component } => {
+                    if *component != 0 {
+                        false
+                    } else if let Some((declaration, members)) = signature
+                        .parameters
+                        .iter()
+                        .find(|parameter| parameter.name == input.name)
+                        .and_then(|parameter| parameter.union.as_ref())
+                    {
+                        members.iter().any(|known| known == member)
+                            && match view
+                                .package()
+                                .model_variant_payload_member_type(declaration, member)
+                            {
+                                Some(CheckedMemberType::Boolean) => {
+                                    input.boolean && (input.lower, input.upper) == (0, 1)
+                                }
+                                Some(CheckedMemberType::IntRange { lower, upper }) => {
+                                    !input.boolean && (input.lower, input.upper) == (lower, upper)
+                                }
+                                _ => false,
+                            }
+                    } else {
+                        false
+                    }
+                }
                 ClauseLeaf::Whole => false,
             };
             if !admitted {
@@ -1459,7 +1485,9 @@ fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
             } => {
                 pending.extend([condition.as_ref(), then.as_ref(), other.as_ref()]);
             }
-            ClauseTerm::Case { scrutinee, arms } => {
+            ClauseTerm::Case {
+                scrutinee, arms, ..
+            } => {
                 names.insert(scrutinee.name.as_str());
                 pending.extend(arms.iter().map(|arm| &arm.body));
             }
