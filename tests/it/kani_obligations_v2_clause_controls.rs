@@ -1023,7 +1023,20 @@ pub(crate) fn assert_two_phase_structure<'a>(
         evidence.ceilings, proof.ceilings,
         "equal ceilings across the phases"
     );
-    assert_eq!(evidence.ceilings, harness.identity.ceilings);
+    assert_eq!(
+        evidence.ceilings.memory_bytes.get(),
+        harness
+            .identity
+            .ceilings
+            .memory_bytes
+            .get()
+            .min(filament_contract_codegen::kani::run::execute::KANI_MEMORY_LIMIT_BYTES),
+        "the runner applies the smaller of the requested and product memory ceilings"
+    );
+    assert_eq!(
+        evidence.ceilings.wall_clock, harness.identity.ceilings.wall_clock,
+        "the requested wall-clock ceiling is applied"
+    );
     assert_eq!(
         proof.outcome,
         KaniRunOutcome::Inconclusive {
