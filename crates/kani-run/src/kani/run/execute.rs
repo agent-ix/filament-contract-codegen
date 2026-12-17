@@ -2548,9 +2548,35 @@ mod tests {
                 .unwrap()
                 .lines()
                 .count(),
-            1,
-            "the launch reuses the pair validated before it"
+            2,
+            "both independent probes of the selected launcher must agree before proof launch"
         );
+    }
+
+    /// Two individually plausible probes cannot disagree and still launch proof.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "TC-039")]
+    #[test]
+    fn disagreement_between_kani_version_probes_is_refused_before_proof() {
+        let stand_in = StandIn::scaffold("kani-version-probe-disagreement");
+        stand_in.install_with_second_versions("exit 0", Some("0.67.0"), Some(PINNED_CBMC_VERSION));
+        let harness = member("version", "check", 3);
+        stand_in.containing(&[&harness]);
+        let result = execute_kani_obligation(&stand_in.request(&harness, T));
+        assert!(matches!(
+            result,
+            Err(KaniExecutionRefusal::ToolVersionMismatch {
+                observed: KaniToolVersions::Disagreed { first, second }
+            }) if first.versions().iter().any(|version| version.component() == "Kani" && version.release() == PINNED_KANI_VERSION)
+                && second.versions().iter().any(|version| version.component() == "Kani" && version.release() == "0.67.0")
+        ));
+        assert_eq!(
+            fs::read_to_string(stand_in.directory.join("version-calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        assert!(!stand_in.directory.join("calls").exists());
     }
 
     /// An unsupported host is refused before version probing or proof launch.
@@ -3256,8 +3282,15 @@ pub mod batch_tests {
     /// What a launcher stand-in does before anything else: it records that it ran and what it was
     /// given, and finds the report path (its last argument) and the harnesses it was asked for.
     const PROLOGUE: &str = r#"if [ "$1" = --version ]; then
+  if [ -e "$VERSION_CALLS" ]; then
+    observed_kani="${POLICY_KANI_SECOND:-$POLICY_KANI}"
+    observed_cbmc="${POLICY_CBMC_SECOND:-$POLICY_CBMC}"
+  else
+    observed_kani="$POLICY_KANI"
+    observed_cbmc="$POLICY_CBMC"
+  fi
   printf 'VERSION\n' >> "$VERSION_CALLS"
-  printf 'Kani Rust Verifier %s (cargo plugin)\nCBMC %s (cbmc-%s)\n' "$POLICY_KANI" "$POLICY_CBMC" "$POLICY_CBMC"
+  printf 'Kani Rust Verifier %s (cargo plugin)\nCBMC %s (cbmc-%s)\n' "$observed_kani" "$observed_cbmc" "$observed_cbmc"
   exit 0
 fi
 printf 'RUN\n' >> "$CALLS"
@@ -3339,14 +3372,26 @@ exit 0
 
         /// Installs the launcher: the prologue, then `body`.
         pub(super) fn install(&self, body: &str) {
+            self.install_with_second_versions(body, None, None);
+        }
+
+        /// Installs a launcher whose second version response may differ from its first.
+        pub(super) fn install_with_second_versions(
+            &self,
+            body: &str,
+            kani: Option<&str>,
+            cbmc: Option<&str>,
+        ) {
             write_launcher(
                 &self.installation.launcher,
                 &format!(
-                    "CALLS='{}'\nVERSION_CALLS='{}'\nPOLICY_KANI='{}'\nPOLICY_CBMC='{}'\n{PROLOGUE}{body}\n",
+                    "CALLS='{}'\nVERSION_CALLS='{}'\nPOLICY_KANI='{}'\nPOLICY_CBMC='{}'\nPOLICY_KANI_SECOND='{}'\nPOLICY_CBMC_SECOND='{}'\n{PROLOGUE}{body}\n",
                     self.directory.join("calls").display(),
                     self.directory.join("version-calls").display(),
                     PINNED_KANI_VERSION,
                     PINNED_CBMC_VERSION,
+                    kani.unwrap_or(PINNED_KANI_VERSION),
+                    cbmc.unwrap_or(PINNED_CBMC_VERSION),
                 ),
             );
         }

@@ -13,10 +13,13 @@ use std::{
 };
 
 use filament_exact::Cancel;
+use filament_process_runner::version::{
+    check_supported_versions, ToolVersion, ToolVersionSet, VersionCheckError,
+};
 use serde::Serialize;
 
 use super::{
-    launch::{LaunchOutcome, run_bounded_launcher},
+    launch::{run_bounded_launcher, LaunchOutcome},
     tool::KaniInstallation,
 };
 
@@ -39,6 +42,13 @@ pub enum KaniToolVersions {
         /// The CBMC release. The solver the run names is linked into this CBMC build, so this is
         /// also the solver's version.
         cbmc: String,
+    },
+    /// Two successful launcher probes returned different component versions.
+    Disagreed {
+        /// Complete version set reported by the first probe.
+        first: ToolVersionSet,
+        /// Complete version set reported by the second probe.
+        second: ToolVersionSet,
     },
     /// The launcher did not report them.
     Unreported {
@@ -81,8 +91,8 @@ impl KaniToolVersions {
         }
     }
 
-    /// The releases the installation's launcher reports. A successful probe is remembered for the
-    /// launcher file it came from (path, size and modification time), so a clone given another
+    /// Two matching successful probes of the installation's launcher are remembered for the
+    /// launcher file they came from (path, size and modification time), so a clone given another
     /// launcher, or a launcher replaced on disk, is probed again; a failed probe is never
     /// remembered.
     pub fn of(installation: &KaniInstallation, cancel: &Cancel) -> Self {
@@ -113,36 +123,73 @@ impl KaniToolVersions {
     /// another run records. It runs in the launcher's own directory, so a launcher that writes
     /// to a relative path never writes into the caller's working directory.
     fn probe(installation: &KaniInstallation, cancel: &Cancel) -> Self {
-        let mut command = Command::new(&installation.launcher);
-        command.arg("--version");
-        command.current_dir(
-            installation
-                .launcher
-                .parent()
-                .filter(|directory| !directory.as_os_str().is_empty())
-                .map_or_else(std::env::temp_dir, Path::to_path_buf),
-        );
-        let failed = || Self::Unreported {
-            reason: KaniToolVersionsAbsence::ProbeFailed,
-        };
-        match run_bounded_launcher(
-            command,
-            PROBE_BUDGET,
-            NonZeroUsize::MIN,
-            None,
-            cancel,
-            installation.owners(),
-        ) {
-            Ok(launch) => match launch.outcome {
-                LaunchOutcome::Completed {
-                    exited_successfully: true,
-                    streams,
-                    ..
-                } => Self::parse(&streams.merged_text()),
-                _ => failed(),
-            },
-            Err(_) => failed(),
+        let supported = [ToolVersionSet::new([
+            ToolVersion::new("Kani", PINNED_KANI_VERSION),
+            ToolVersion::new("CBMC", PINNED_CBMC_VERSION),
+        ])];
+        match check_supported_versions(&supported, || {
+            let mut command = Command::new(&installation.launcher);
+            command.arg("--version");
+            command.current_dir(
+                installation
+                    .launcher
+                    .parent()
+                    .filter(|directory| !directory.as_os_str().is_empty())
+                    .map_or_else(std::env::temp_dir, Path::to_path_buf),
+            );
+            match run_bounded_launcher(
+                command,
+                PROBE_BUDGET,
+                NonZeroUsize::MIN,
+                None,
+                cancel,
+                installation.owners(),
+            ) {
+                Ok(launch) => match launch.outcome {
+                    LaunchOutcome::Completed {
+                        exited_successfully: true,
+                        streams,
+                        ..
+                    } => match Self::parse(&streams.merged_text()) {
+                        Self::Reported { kani, cbmc } => Ok(ToolVersionSet::new([
+                            ToolVersion::new("Kani", kani),
+                            ToolVersion::new("CBMC", cbmc),
+                        ])),
+                        Self::Unreported { reason } => Err(reason),
+                        Self::Disagreed { .. } => unreachable!("single probe cannot disagree"),
+                    },
+                    _ => Err(KaniToolVersionsAbsence::ProbeFailed),
+                },
+                Err(_) => Err(KaniToolVersionsAbsence::ProbeFailed),
+            }
+        }) {
+            Ok(versions)
+            | Err(VersionCheckError::Unsupported {
+                observed: versions, ..
+            }) => Self::from_version_set(versions),
+            Err(VersionCheckError::ProbesDisagree { first, second }) => {
+                Self::Disagreed { first, second }
+            }
+            Err(VersionCheckError::Probe { source, .. }) => Self::Unreported { reason: source },
         }
+    }
+
+    fn from_version_set(versions: ToolVersionSet) -> Self {
+        let kani = versions
+            .versions()
+            .iter()
+            .find(|version| version.component() == "Kani")
+            .expect("Kani probe parser includes Kani")
+            .release()
+            .to_owned();
+        let cbmc = versions
+            .versions()
+            .iter()
+            .find(|version| version.component() == "CBMC")
+            .expect("Kani probe parser includes CBMC")
+            .release()
+            .to_owned();
+        Self::Reported { kani, cbmc }
     }
 }
 

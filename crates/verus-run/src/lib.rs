@@ -15,7 +15,10 @@ use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use filament_codegen_verus_gen::VerusArtifact;
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest,
+    run_bounded_process_with_env_removed, ProcessLimits, ProcessOutcome, ProcessRequest,
+};
+use filament_process_runner::version::{
+    check_supported_versions, ToolVersion, ToolVersionSet, VersionCheckError,
 };
 use ix_trace_rs::implements;
 #[cfg(test)]
@@ -26,6 +29,8 @@ use syn::visit::Visit;
 
 /// Verus release accepted by this runner.
 pub const SUPPORTED_VERUS_VERSION: &str = "0.2026.11.02.8bf68ee";
+/// Rust toolchain selected by this Verus release.
+pub const SUPPORTED_VERUS_RUST_TOOLCHAIN: &str = "1.99.1-x86_64-unknown-linux-gnu";
 
 /// Finite resource ceilings applied to both the version probe and verification run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,6 +88,7 @@ impl VerifyModuleSelection {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerusRunRecord {
     pub version: String,
+    pub rust_toolchain: String,
     pub executable: PathBuf,
     pub arguments: Vec<OsString>,
     pub selected_function: String,
@@ -106,6 +112,11 @@ pub enum VerusRunOutcome {
     UnsupportedVersion {
         expected_version: String,
         observed_version: String,
+    },
+    /// Version probes disagreed or named an untested Verus/toolchain pair.
+    ToolUnavailable {
+        expected: Vec<ToolVersionSet>,
+        observed: Vec<ToolVersionSet>,
     },
     /// Verus reported a Rust compilation error before proof obligations ran.
     CompilationFailed {
@@ -213,51 +224,60 @@ fn run_source_with(
     let lib = staged.path().join("lib.rs");
     let generated_source_sha256: [u8; 32] =
         Sha256::digest(artifact.generated_source.as_bytes()).into();
-    let probe = execute(
-        &executable,
-        vec![OsString::from("--version")],
-        with_remaining_at(limits, deadline, now()),
-        cancel.clone(),
-    );
-    let (probe_code, probe_out, probe_err) = match probe {
-        Ok(v) => v,
-        Err(outcome) => {
-            return VerusRunResult {
-                record: None,
-                outcome,
-            }
+    let supported = supported_verus_versions();
+    let versions = check_supported_versions(&supported, || {
+        let (probe_code, probe_out, probe_err) = execute(
+            &executable,
+            vec![OsString::from("--version")],
+            with_remaining_at(limits, deadline, now()),
+            cancel.clone(),
+        )?;
+        if probe_code != Some(0) {
+            return Err(VerusRunOutcome::Refused {
+                reason: "Verus version probe did not exit successfully".into(),
+            });
         }
-    };
-    if probe_code != Some(0) {
-        return refused("Verus version probe did not exit successfully");
-    }
-    let version_lines = std::str::from_utf8(&probe_out)
-        .ok()
-        .into_iter()
-        .flat_map(str::lines)
-        .map(str::trim)
-        .filter_map(|line| line.strip_prefix("Version:"))
-        .map(str::trim)
-        .collect::<Vec<_>>();
-    let version = match version_lines.as_slice() {
-        [version] if recognized_verus_release(version) => (*version).to_owned(),
-        _ => {
-            return refused(format!(
+        parse_verus_versions(&probe_out).ok_or_else(|| VerusRunOutcome::Refused {
+            reason: format!(
                 "unrecognized Verus version response: stdout={:?}, stderr={:?}",
                 String::from_utf8_lossy(&probe_out),
                 String::from_utf8_lossy(&probe_err)
-            ));
+            ),
+        })
+    });
+    let versions = match versions {
+        Ok(versions) => versions,
+        Err(VersionCheckError::Probe { source, .. }) => {
+            return VerusRunResult {
+                record: None,
+                outcome: source,
+            }
+        }
+        Err(VersionCheckError::ProbesDisagree { first, second }) => {
+            return VerusRunResult {
+                record: None,
+                outcome: VerusRunOutcome::ToolUnavailable {
+                    expected: supported,
+                    observed: vec![first, second],
+                },
+            }
+        }
+        Err(VersionCheckError::Unsupported {
+            supported,
+            observed,
+        }) => {
+            return VerusRunResult {
+                record: None,
+                outcome: VerusRunOutcome::ToolUnavailable {
+                    expected: supported,
+                    observed: vec![observed],
+                },
+            }
         }
     };
-    if version != SUPPORTED_VERUS_VERSION {
-        return VerusRunResult {
-            record: None,
-            outcome: VerusRunOutcome::UnsupportedVersion {
-                expected_version: SUPPORTED_VERUS_VERSION.to_owned(),
-                observed_version: version,
-            },
-        };
-    }
+    let version = version_component(&versions, "Verus").expect("supported Verus release");
+    let rust_toolchain = version_component(&versions, "Rust toolchain")
+        .expect("supported Rust toolchain release");
     let source_after_probe = match read_bounded_source(artifact.source_path) {
         Ok(source) => source,
         Err(reason) => {
@@ -290,7 +310,8 @@ fn run_source_with(
         OsString::from("--output-json"),
     ]);
     let record = VerusRunRecord {
-        version,
+        version: version.to_owned(),
+        rust_toolchain: rust_toolchain.to_owned(),
         executable: executable.clone(),
         arguments: arguments.clone(),
         selected_function: target.clone(),
@@ -341,6 +362,52 @@ fn recognized_verus_release(version: &str) -> bool {
         && revision
             .chars()
             .all(|character| character.is_ascii_hexdigit())
+}
+
+fn supported_verus_versions() -> Vec<ToolVersionSet> {
+    vec![ToolVersionSet::new([
+        ToolVersion::new("Verus", SUPPORTED_VERUS_VERSION),
+        ToolVersion::new("Rust toolchain", SUPPORTED_VERUS_RUST_TOOLCHAIN),
+    ])]
+}
+
+fn parse_verus_versions(stdout: &[u8]) -> Option<ToolVersionSet> {
+    let stdout = std::str::from_utf8(stdout).ok()?;
+    let component = |prefix: &str, name: &str, validate: fn(&str) -> bool| {
+        let values = stdout
+            .lines()
+            .map(str::trim)
+            .filter_map(|line| line.strip_prefix(prefix))
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        let [value] = values.as_slice() else {
+            return None;
+        };
+        let mut fields = value.split_whitespace();
+        let release = fields.next()?;
+        let annotation = fields.collect::<Vec<_>>().join(" ");
+        if (!annotation.is_empty()
+            && annotation != "(overridden by environment variable RUSTUP_TOOLCHAIN)")
+            || !validate(release)
+        {
+            return None;
+        }
+        Some(ToolVersion::new(name, release))
+    };
+    Some(ToolVersionSet::new([
+        component("Version:", "Verus", recognized_verus_release)?,
+        component("Toolchain:", "Rust toolchain", |release| {
+            release == SUPPORTED_VERUS_RUST_TOOLCHAIN
+        })?,
+    ]))
+}
+
+fn version_component<'a>(versions: &'a ToolVersionSet, component: &str) -> Option<&'a str> {
+    versions
+        .versions()
+        .iter()
+        .find(|version| version.component() == component)
+        .map(ToolVersion::release)
 }
 
 fn stage_artifact(contents: &[u8]) -> std::io::Result<tempfile::TempDir> {
@@ -1155,7 +1222,7 @@ abstraction A using v {
                 if args == [OsString::from("--version")] {
                     Ok((
                         Some(0),
-                        format!("Verus\n  Version: {SUPPORTED_VERUS_VERSION}\n").into_bytes(),
+                        format!("Verus\n  Version: {SUPPORTED_VERUS_VERSION}\n  Toolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN} (overridden by environment variable RUSTUP_TOOLCHAIN)\n").into_bytes(),
                         vec![],
                     ))
                 } else {
@@ -1200,7 +1267,7 @@ abstraction A using v {
                     elapsed.set(Duration::from_secs(30));
                     Ok((
                         Some(0),
-                        format!("Version: {SUPPORTED_VERUS_VERSION}").into_bytes(),
+                        format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(),
                         vec![],
                     ))
                 } else {
@@ -1226,6 +1293,12 @@ abstraction A using v {
         assert_eq!(result.outcome, VerusRunOutcome::Proved);
         assert_eq!(observed[0].1, Duration::from_secs(60));
         assert_eq!(observed[1].1, Duration::from_secs(30));
+        assert_eq!(observed[2].1, Duration::from_secs(30));
+        assert_eq!(observed.len(), 3, "two version probes precede proof launch");
+        assert_eq!(
+            result.record.as_ref().unwrap().rust_toolchain,
+            SUPPORTED_VERUS_RUST_TOOLCHAIN
+        );
         let _ = fs::remove_file(path);
     }
 
@@ -1251,7 +1324,7 @@ abstraction A using v {
                 if args == [OsString::from("--version")] {
                     Ok((
                         Some(0),
-                        format!("Version: {SUPPORTED_VERUS_VERSION}").into_bytes(),
+                        format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(),
                         vec![],
                     ))
                 } else {
@@ -1332,7 +1405,7 @@ abstraction A using v {
                     .unwrap();
                 Ok((
                     Some(0),
-                    format!("Version: {SUPPORTED_VERUS_VERSION}").into_bytes(),
+                    format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(),
                     vec![],
                 ))
             },
@@ -1436,7 +1509,7 @@ abstraction A using v {
                 fs::write(&path, "fn f() { } // changed\n").unwrap();
                 Ok((
                     Some(0),
-                    format!("Version: {SUPPORTED_VERUS_VERSION}").into_bytes(),
+                    format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(),
                     vec![],
                 ))
             },
@@ -1874,6 +1947,7 @@ abstraction A using v {
         let (path, digest) = fixture("fn identity() {}\n");
         let function = vec!["root".into(), "identity".into()];
         let started_proof = Cell::new(false);
+        let probes = Cell::new(0);
         let start = Instant::now();
         let result = run_source_with(
             executable(),
@@ -1887,9 +1961,10 @@ abstraction A using v {
             Cancel::new(),
             |_, args, _, _| {
                 if args == [OsString::from("--version")] {
+                    probes.set(probes.get() + 1);
                     Ok((
                         Some(0),
-                        b"Verus\n  Version: 0.2026.11.03.deadbee\n".to_vec(),
+                        format!("Verus\n  Version: 0.2026.11.03.deadbee\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}\n").into_bytes(),
                         vec![],
                     ))
                 } else {
@@ -1901,13 +1976,80 @@ abstraction A using v {
         );
         assert_eq!(
             result.outcome,
-            VerusRunOutcome::UnsupportedVersion {
-                expected_version: SUPPORTED_VERUS_VERSION.to_owned(),
-                observed_version: "0.2026.11.03.deadbee".to_owned(),
+            VerusRunOutcome::ToolUnavailable {
+                expected: supported_verus_versions(),
+                observed: vec![ToolVersionSet::new([
+                    ToolVersion::new("Verus", "0.2026.11.03.deadbee"),
+                    ToolVersion::new("Rust toolchain", SUPPORTED_VERUS_RUST_TOOLCHAIN),
+                ])],
             }
         );
         assert!(result.record.is_none());
+        assert_eq!(probes.get(), 2);
         assert!(!started_proof.get());
+    }
+
+    #[test]
+    #[trace("FR-059-AC-10", "TC-073")]
+    fn disagreeing_version_probes_refuse_with_both_observations() {
+        use std::cell::Cell;
+
+        let (path, digest) = fixture("fn identity() {}\n");
+        let function = vec!["root".into(), "identity".into()];
+        let probes = Cell::new(0);
+        let started_proof = Cell::new(false);
+        let result = run_source_with(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: "fn identity() {}",
+            },
+            limits(Duration::from_secs(10)),
+            Cancel::new(),
+            |_, args, _, _| {
+                if args == [OsString::from("--version")] {
+                    probes.set(probes.get() + 1);
+                    let toolchain = if probes.get() == 1 {
+                        SUPPORTED_VERUS_RUST_TOOLCHAIN
+                    } else {
+                        "1.98.1-x86_64-unknown-linux-gnu"
+                    };
+                    Ok((
+                        Some(0),
+                        format!(
+                            "Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {toolchain}"
+                        )
+                        .into_bytes(),
+                        vec![],
+                    ))
+                } else {
+                    started_proof.set(true);
+                    Ok((Some(0), output_json(1, 0, false), vec![]))
+                }
+            },
+            Instant::now,
+        );
+        assert!(matches!(
+            result.outcome,
+            VerusRunOutcome::ToolUnavailable { expected, observed }
+                if expected == supported_verus_versions()
+                    && observed == vec![
+                        ToolVersionSet::new([
+                            ToolVersion::new("Verus", SUPPORTED_VERUS_VERSION),
+                            ToolVersion::new("Rust toolchain", SUPPORTED_VERUS_RUST_TOOLCHAIN),
+                        ]),
+                        ToolVersionSet::new([
+                            ToolVersion::new("Verus", SUPPORTED_VERUS_VERSION),
+                            ToolVersion::new("Rust toolchain", "1.98.1-x86_64-unknown-linux-gnu"),
+                        ]),
+                    ]
+        ));
+        assert_eq!(probes.get(), 2);
+        assert!(result.record.is_none());
+        assert!(!started_proof.get());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1934,7 +2076,7 @@ abstraction A using v {
                     if args == [OsString::from("--version")] {
                         Ok((
                             Some(0),
-                            format!("Version: {invalid_version}").into_bytes(),
+                            format!("Version: {invalid_version}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(),
                             vec![],
                         ))
                     } else {
@@ -2315,7 +2457,11 @@ fn execute(
         },
         cancel,
     };
-    let run = run_bounded_process(request).map_err(|error| VerusRunOutcome::Refused {
+    let run = run_bounded_process_with_env_removed(
+        request,
+        &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")],
+    )
+    .map_err(|error| VerusRunOutcome::Refused {
         reason: format!("bounded process failed: {error}"),
     })?;
     match run.outcome {

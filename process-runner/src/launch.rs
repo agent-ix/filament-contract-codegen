@@ -311,9 +311,13 @@ pub(super) fn run_bounded_process_internal(
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
     owners: &LaunchOwners,
+    env_remove: &[&std::ffi::OsStr],
 ) -> io::Result<SharedLaunch> {
     let mut command = Command::new(executable);
     command.args(arguments);
+    for variable in env_remove {
+        command.env_remove(variable);
+    }
     run_monitored_with(
         command,
         wall_clock,
