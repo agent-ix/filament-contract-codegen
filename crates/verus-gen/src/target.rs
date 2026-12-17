@@ -4,7 +4,9 @@ use std::{ops::Range, path::Path};
 
 use filament_checked::model::observation::Observation;
 use filament_codegen_core::core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES};
-use filament_codegen_rule_function::{resolve, IntegerRange, RangeFacts, ResolvedFunction};
+use filament_codegen_rule_function::{
+    resolve, IntegerRange, RangeFacts, ResolveCode, ResolvedFunction,
+};
 use fsl_foundation::source::provenance::SourceRegion;
 use fsl_package::BoundItem;
 use ix_trace_rs::implements;
@@ -59,13 +61,24 @@ pub(super) fn annotate(
         };
         range_facts
             .parameters
-            .insert(parameter.rust_name.clone(), parameter_range);
+            .insert(parameter.name.clone(), parameter_range);
         range_facts.assumed.push(parameter_range);
     }
     let invalid_function = || invalid_rust_binding(bound.item.to_string().as_str(), root, locus);
-    let resolved = resolve(bound, root, &range_facts)
-        .map_err(|error| invalid_rust_binding(&error.element, root, locus))?;
-    if resolved.parameters.len() != usize::from(field.parameter.is_some()) {
+    let resolved = resolve(bound, root, &range_facts).map_err(|error| match error.code {
+        ResolveCode::SourceRead => VerusItemRefusal::SourceRead {
+            path: root.to_owned(),
+            cause: std::io::Error::new(std::io::ErrorKind::InvalidData, error.element),
+        },
+        ResolveCode::SourceTooLarge => VerusItemRefusal::SourceTooLarge {
+            path: root.to_owned(),
+            limit: MAX_GENERATED_SOURCE_BYTES,
+        },
+        _ => invalid_rust_binding(&error.element, root, locus),
+    })?;
+    if resolved.parameters.len() != usize::from(field.parameter.is_some())
+        || !resolved.mutable_receiver
+    {
         return Err(invalid_rust_binding(
             resolved.function.join("::").as_str(),
             root,
@@ -152,18 +165,18 @@ fn checked_inhabitant(
         .find(|candidate| candidate.rust_name == *field_name)
         .ok_or_else(missing)?;
     let bits = resolved_field.rust_width;
-    let limit = 1_i128 << (bits.min(64) - 1);
+    let limit = 1_i128 << (bits - 1);
     if i128::from(range.lower) < -limit || i128::from(range.upper) >= limit {
         return Err(unsupported(Unsupported::InexactIntegerRepresentation));
-    }
-    if bits != 64 {
-        return Err(unsupported(Unsupported::RustStorage));
     }
     if !resolved.single_field_receiver || !(range.lower..=range.upper).contains(&0) {
         return Err(unsupported(Unsupported::ReceiverInhabitant));
     }
     Ok(ReceiverInhabitant {
-        initializer: format!("{} {{ {field_name}: 0_i64 }}", resolved.receiver.join("::")),
+        initializer: format!(
+            "{} {{ {field_name}: 0_i{bits} }}",
+            resolved.receiver.join("::")
+        ),
         model_value: 0,
     })
 }

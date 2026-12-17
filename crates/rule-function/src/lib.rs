@@ -3,10 +3,11 @@
 
 //! Resolves an admitted FSL rule binding to its concrete Rust function.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
+use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use fsl_package::BoundItem;
-use fsl_semantics::check::{AbstractionKey, CheckedBinding};
+use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
 use syn::{spanned::Spanned, Field, Fields, ImplItem, Item, ItemImpl, ItemStruct, Type};
 
 /// Inclusive integer range from an admitted model declaration.
@@ -51,6 +52,8 @@ pub struct ResolvedParameter {
     pub rust_name: String,
     /// Rust type spelling.
     pub rust_type: String,
+    /// Signed Rust integer width, in bits.
+    pub rust_width: u32,
     /// Checked model range, if this parameter participates in numeric lowering.
     pub model_range: Option<IntegerRange>,
 }
@@ -91,6 +94,8 @@ pub struct ResolvedFunction {
 pub enum ResolveCode {
     /// The user crate source could not be read.
     SourceRead,
+    /// The user crate source exceeded the bounded reader limit.
+    SourceTooLarge,
     /// The selected item did not contain one unambiguous frame and object binding.
     MissingBinding,
     /// The Rust path or its lexical form was invalid.
@@ -132,12 +137,8 @@ pub fn resolve(
             user_crate.display().to_string().as_str(),
         ));
     }
-    let source = fs::read_to_string(user_crate).map_err(|_| {
-        fail(
-            ResolveCode::SourceRead,
-            user_crate.display().to_string().as_str(),
-        )
-    })?;
+    let source = read_source(user_crate)
+        .map_err(|code| fail(code, user_crate.display().to_string().as_str()))?;
     let tree = syn::parse_file(&source).map_err(|_| {
         fail(
             ResolveCode::InvalidFunction,
@@ -166,6 +167,9 @@ pub fn resolve(
     let [object] = objects.as_slice() else {
         return Err(fail(ResolveCode::MissingBinding, "object type"));
     };
+    if frame.receiver != RustReceiver::SelfValue {
+        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+    }
     let function = path_components(frame.function.as_str())
         .ok_or_else(|| fail(ResolveCode::InvalidPath, frame.function.as_str()))?;
     let (method_name, receiver) = function
@@ -206,6 +210,7 @@ pub fn resolve(
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     };
     if receiver_arg.reference.is_none()
+        || receiver_arg.mutability.is_none()
         || receiver_arg.colon_token.is_some()
         || signature.generics.params.len() > 0
         || signature.generics.where_clause.is_some()
@@ -225,12 +230,15 @@ pub fn resolve(
         syn::ReturnType::Default => None,
         syn::ReturnType::Type(_, ty) => Some(ty.as_ref()),
     };
-    let return_type = return_ty.map(ToString::to_string);
+    let return_type = return_ty.map(TypeSpelling::to_token_stream_string);
     let mut fields = Vec::new();
     for (model_name, rust_field) in &object.fields {
         let rust_name = rust_field.as_str();
         let field = named_field(receiver_struct, rust_name)
             .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
+        if !field.attrs.is_empty() {
+            return Err(fail(ResolveCode::InvalidField, rust_name));
+        }
         let rust_width =
             signed_width(field).ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
         fields.push(ResolvedField {
@@ -240,7 +248,8 @@ pub fn resolve(
             model_range: ranges.fields.get(model_name.as_str()).copied(),
         });
     }
-    let fields_len = fields.len();
+    let single_field_receiver =
+        matches!(&receiver_struct.fields, Fields::Named(fields) if fields.named.len() == 1);
     let parameters = frame.parameters.iter().map(|(name, rust_name)| {
         let spelling = rust_name.as_str();
         let argument = signature.inputs.iter().filter_map(|arg| match arg {
@@ -251,16 +260,24 @@ pub fn resolve(
             model_name: name.as_str().to_owned(),
             rust_name: spelling.to_owned(),
             rust_type: argument.ty.to_token_stream_string(),
-            model_range: ranges.parameters.get(spelling).copied(),
+            rust_width: signed_width_type(&argument.ty)
+                .ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?,
+            model_range: ranges.parameters.get(name.as_str()).copied(),
         })
     }).collect::<Result<Vec<_>, ResolveError>>()?;
     let expected_args = 1 + parameters.len();
     if signature.inputs.len() != expected_args {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
+    if signature.inputs.iter().any(|argument| match argument {
+        syn::FnArg::Typed(argument) => !argument.attrs.is_empty(),
+        syn::FnArg::Receiver(argument) => !argument.attrs.is_empty(),
+    }) {
+        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+    }
     let plain_return =
         return_ty.is_none_or(|ty| plain_type_path(ty).is_some_and(|path| path.is_ident("bool")));
-    if !plain_return {
+    if !plain_return || parameters.is_empty() != return_type.is_some() {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
     Ok(ResolvedFunction {
@@ -276,8 +293,24 @@ pub fn resolve(
         body_span: method.block.span().byte_range(),
         return_type_span: return_ty.map(|ty| ty.span().byte_range()),
         mutable_receiver: receiver_arg.mutability.is_some(),
-        single_field_receiver: fields_len == 1,
+        single_field_receiver,
     })
+}
+
+fn read_source(path: &Path) -> Result<String, ResolveCode> {
+    if !path.is_absolute() {
+        return Err(ResolveCode::SourceRead);
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|_| ResolveCode::SourceRead)?
+        .take((MAX_GENERATED_SOURCE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ResolveCode::SourceRead)?;
+    if bytes.len() > MAX_GENERATED_SOURCE_BYTES {
+        return Err(ResolveCode::SourceTooLarge);
+    }
+    String::from_utf8(bytes).map_err(|_| ResolveCode::SourceRead)
 }
 
 fn path_components(spelling: &str) -> Option<Vec<String>> {
@@ -344,27 +377,31 @@ fn inherent_method<'a>(
     type_name: &str,
     method_name: &str,
 ) -> Option<(&'a ItemImpl, &'a syn::ImplItemFn)> {
-    unique(items.iter().flat_map(|item| {
-        let implementation = match item {
-            Item::Impl(implementation)
-                if implementation.trait_.is_none()
-                    && plain_type_path(&implementation.self_ty)
-                        .is_some_and(|path| path.is_ident(type_name)) =>
-            {
-                Some(implementation)
-            }
-            _ => None,
-        }?;
-        implementation
-            .items
+    unique(
+        items
             .iter()
-            .filter_map(move |item| match item {
-                ImplItem::Fn(method) if method.sig.ident == method_name => {
-                    Some((implementation, method))
+            .filter_map(|item| match item {
+                Item::Impl(implementation)
+                    if implementation.trait_.is_none()
+                        && plain_type_path(&implementation.self_ty)
+                            .is_some_and(|path| path.is_ident(type_name)) =>
+                {
+                    Some(implementation)
                 }
                 _ => None,
             })
-    }))
+            .flat_map(|implementation| {
+                implementation
+                    .items
+                    .iter()
+                    .filter_map(move |item| match item {
+                        ImplItem::Fn(method) if method.sig.ident == method_name => {
+                            Some((implementation, method))
+                        }
+                        _ => None,
+                    })
+            }),
+    )
 }
 
 fn plain_type_path(ty: &Type) -> Option<&syn::Path> {
@@ -387,7 +424,11 @@ fn named_field<'a>(receiver: &'a ItemStruct, name: &str) -> Option<&'a Field> {
 }
 
 fn signed_width(field: &Field) -> Option<u32> {
-    let name = plain_type_path(&field.ty)?.get_ident()?.to_string();
+    signed_width_type(&field.ty)
+}
+
+fn signed_width_type(ty: &Type) -> Option<u32> {
+    let name = plain_type_path(ty)?.get_ident()?.to_string();
     match name.as_str() {
         "i8" => Some(8),
         "i16" => Some(16),

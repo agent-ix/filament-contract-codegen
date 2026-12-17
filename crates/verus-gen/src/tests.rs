@@ -92,9 +92,9 @@ fn package_from_identity_with_models(
     path: &str,
     additional_models: &[&str],
 ) -> CheckedPackage {
-    let mut models = vec![
-        filament_specification::published_file(MODEL_PATH).expect("published ConfigVersion model"),
-    ];
+    let mut models =
+        vec![filament_specification::published_file(MODEL_PATH)
+            .expect("published ConfigVersion model")];
     models.extend(additional_models.iter().map(|model| {
         filament_specification::published_file(model).expect("published secondary model")
     }));
@@ -152,7 +152,7 @@ abstraction A using v {{
 }
 
 fn withdrawal_model_with_amount_lower(amount_lower: i64) -> Vec<u8> {
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     let package = "test/bank";
     let account = "ix://test/bank/Account";
     let population = "ix://test/bank/accounts";
@@ -477,6 +477,48 @@ fn generated(package: &CheckedPackage, root: &Path) -> VerusArtifact {
         &mut Allowance::new(None),
     )
     .expect("generated selected Verus postcondition")
+}
+
+#[trace("FR-059-AC-2", "FR-059-AC-3")]
+#[test]
+fn shared_rule_function_resolver_retains_width_model_range_and_assumptions() {
+    let package = fixture();
+    let selected = occurrence(&package, "VersionAdvances");
+    let bound = bindings(&package, &selected);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(
+        &root,
+        "pub mod store { pub struct Version { pub number: i16 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }",
+    )
+    .unwrap();
+    let field_range = filament_codegen_rule_function::IntegerRange {
+        lower: -120,
+        upper: 120,
+    };
+    let facts = filament_codegen_rule_function::RangeFacts {
+        fields: [("versionNumber".to_owned(), field_range)].into(),
+        parameters: Default::default(),
+        assumed: vec![field_range],
+    };
+    let resolved = filament_codegen_rule_function::resolve(&bound, &root, &facts)
+        .expect("the FSL link resolves into the bound Rust crate");
+    assert_eq!(resolved.function, ["store", "Version", "attempt_update"]);
+    assert_eq!(resolved.receiver, ["store", "Version"]);
+    assert_eq!(resolved.fields.len(), 1);
+    assert_eq!(resolved.fields[0].rust_name, "number");
+    assert_eq!(resolved.fields[0].rust_width, 16);
+    assert_eq!(resolved.fields[0].model_range, Some(field_range));
+    assert!(resolved.parameters.is_empty());
+    assert_eq!(resolved.return_type.as_deref(), Some("bool"));
+    assert_eq!(resolved.assumed_ranges, [field_range]);
+    assert!(resolved.mutable_receiver);
+    let artifact = generate_verus_operation_contract(
+        post_request(&package, &selected, &bound, &root),
+        &mut Allowance::new(None),
+    )
+    .expect("Verus generation uses the shared resolver for a narrow Rust field");
+    assert!(artifact.inhabitant().initializer.contains("number: 0_i16"));
 }
 
 #[trace("FR-059-AC-8")]
