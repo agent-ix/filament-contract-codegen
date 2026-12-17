@@ -229,7 +229,7 @@ pub struct RoutedGeneration {
     origin_digest: Option<[u8; 32]>,
     /// Kani options supplied for this generation, retained to reject cache records from a
     /// different subject or execution bound even when a particular output does not embed them.
-    kani_unwind: Option<u32>,
+    kani_unwind: Option<filament_codegen_kani_gen::kani::abi::KaniUnwind>,
     kani_ceilings: Option<crate::kani::identity::ProofCeilings>,
 }
 

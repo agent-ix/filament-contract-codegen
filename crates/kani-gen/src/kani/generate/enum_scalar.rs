@@ -44,7 +44,7 @@ pub struct EnumScalarRequest<'a> {
     /// Resource ceilings the backend must run under.
     pub ceilings: ProofCeilings,
     /// The loop unwind bound of the harness.
-    pub unwind: u32,
+    pub unwind: crate::kani::abi::KaniUnwind,
     /// The routed item's FSL occurrence; `None` for a direct request.
     pub requirement_occurrence: Option<&'a crate::core::requirement::RequirementOccurrence>,
     /// Whether the routed item carries a path condition, which this row does not lower.
