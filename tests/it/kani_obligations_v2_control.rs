@@ -1490,6 +1490,15 @@ fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
     let harness = recursive_function_harness();
     let mut identity = harness.identity.clone();
     identity.unwind = filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3);
+    let set_unwind_option = |options: &mut Vec<String>| {
+        let index = options
+            .windows(2)
+            .position(|pair| pair[0] == "--unwind")
+            .expect("the generated harness has an explicit unwind option");
+        options[index + 1] = "3".to_owned();
+    };
+    set_unwind_option(&mut identity.options);
+    set_unwind_option(&mut identity.witness_options);
     let under_unwound = KaniV2ClauseObligationHarness::generated(
         identity,
         harness.obligation.clone(),
