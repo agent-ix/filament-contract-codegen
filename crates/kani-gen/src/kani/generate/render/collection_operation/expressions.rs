@@ -16,6 +16,13 @@ fn as_integer_value(value: Integer) -> Value {
     Value::Integer(value)
 }
 
+fn form_small_integers(ty: CollectionType, values: &[i64]) -> Option<Value> {
+    match filament_exact::from_admitted_small_ints(ty, values, &mut meter()).ok()? {
+        Outcome::Completed(value) => Some(value),
+        _ => None,
+    }
+}
+
 fn form_value(ty: CollectionType, elements: Vec<Value>) -> Option<Value> {
     if elements
         .iter()

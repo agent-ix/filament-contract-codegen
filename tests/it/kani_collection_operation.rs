@@ -420,24 +420,30 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
         let harness = postcondition(outcome);
         let context = harness.identity.collection_operation.as_ref().expect(name);
         assert!(context.quantifier_id.is_none(), "{name}");
-        if name == "seq" {
-            let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
-                expression,
-                ..
-            } = &context.condition
-            else {
-                panic!("the admitted range must lower as a linked expression");
-            };
-            assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
-            assert!(!expression.contains("range_value"), "{expression}");
-            assert!(harness
-                .rust
-                .contents
-                .contains("let field_0_occurrences = match field_0_len"));
-            assert!(harness
-                .rust
-                .contents
-                .contains("field_0_len <= 2 || field_0_items[2] != field_0_items[1]"));
+        let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
+            expression,
+            ..
+        } = &context.condition
+        else {
+            panic!("{name} must lower as a linked collection expression");
+        };
+        match name {
+            "seq" => {
+                assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
+                assert!(!expression.contains("range_value"), "{expression}");
+                assert!(harness
+                    .rust
+                    .contents
+                    .contains("let field_0_occurrences: &[i64] = match field_0_len"));
+                assert!(harness
+                    .rust
+                    .contents
+                    .contains("field_0_len <= 2 || field_0_items[2] != field_0_items[1]"));
+            }
+            "set" | "bag" => {
+                assert!(expression.contains("form_small_integers("), "{expression}");
+            }
+            _ => {}
         }
         assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
         assert!(!harness
@@ -630,6 +636,10 @@ fn linked_unordered_state_fields_preserve_kind_and_occurrences() {
         let harness = postcondition(negotiate(&package, &clauses(&package)));
         let context = harness.identity.collection_operation.as_ref().unwrap();
         assert_eq!(context.fields[0].collection_kind, Some(kind));
+        assert!(harness
+            .rust
+            .contents
+            .contains("form_small_integers(type_field_0(), field_0_occurrences)"));
         let executable = Executable::compile(&harness);
         let healthy = executable.run_at_cover(draws, canonical_order);
         assert!(
