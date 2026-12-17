@@ -2,6 +2,7 @@
 
 pub(super) mod invariant;
 mod link;
+pub(super) mod value;
 
 #[cfg(test)]
 #[allow(dead_code, clippy::duplicate_mod)]
@@ -445,7 +446,7 @@ fn lower_with_census<'a>(
                 || oracle.descriptor.inputs.len() == 1
         }
         ObligationKind::Invariant => true,
-        ObligationKind::Frame => false,
+        ObligationKind::Frame | ObligationKind::ValueClause => false,
     };
     if state_postcondition.is_none()
         && (!input_count_supported
@@ -466,7 +467,7 @@ fn lower_with_census<'a>(
                     ObligationKind::Invariant => {
                         input.name.starts_with("current_") && input.state_field.is_some()
                     }
-                    ObligationKind::Frame => false,
+                    ObligationKind::Frame | ObligationKind::ValueClause => false,
                 };
                 !supported
                     || (input.boolean
@@ -660,6 +661,16 @@ fn refuse_if_not_tractable(
     let Ok(widths) = clause_operation_widths(clause, view) else {
         return Ok(());
     };
+    refuse_clause_features(clause, oracle, widths, route, decider)
+}
+
+fn refuse_clause_features(
+    clause: &CheckedNodeId,
+    oracle: &V2ClauseOracle,
+    widths: Vec<(String, Option<u32>)>,
+    route: IntegerRoute,
+    decider: &dyn TractabilityDecider,
+) -> Result<(), UnsupportedObligation> {
     let features = ClauseFeatures::new(
         route,
         widths
@@ -1527,7 +1538,17 @@ fn unsupported_checked_clause_operator(
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    let mut terms = vec![(condition, None::<&CheckedNodeId>)];
+    unsupported_condition_operator(view, condition, None, &parameters, false)
+}
+
+fn unsupported_condition_operator(
+    view: &ClauseGraphView<'_>,
+    condition: &CheckedTerm,
+    node: Option<&CheckedNodeId>,
+    parameters: &[CheckedNodeId],
+    value_clause: bool,
+) -> Option<ClauseRefusal> {
+    let mut terms = vec![(condition, node)];
     let mut visited = BTreeSet::new();
     let mut visits = 0;
     while let Some((term, node)) = terms.pop() {
@@ -1576,7 +1597,7 @@ fn unsupported_checked_clause_operator(
                     }
                 }
                 if matches!(identity, CONTROL_LET | CONTROL_IF | CONTROL_CASE) {
-                    match control_operands(view, identity, arguments, &parameters) {
+                    match control_operands(view, identity, arguments, parameters) {
                         Ok(operands) => {
                             terms.extend(operands.into_iter().rev().map(|term| (term, None)));
                             continue;
@@ -1590,7 +1611,13 @@ fn unsupported_checked_clause_operator(
                         }
                     }
                 }
-                if !supported_clause_operator(identity) {
+                if !supported_clause_operator(identity)
+                    && !(value_clause
+                        && matches!(
+                            identity,
+                            "filament.op.integer.div" | "filament.op.numeric.narrow"
+                        ))
+                {
                     return Some(ClauseRefusal::Operator(identity.to_owned()));
                 }
                 terms.extend(arguments.iter().rev().map(|term| (term, None)));
@@ -2243,6 +2270,7 @@ pub(in crate::kani::generate) fn render_clause(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        value_clause: None,
         kind: lowered.kind,
         requires: Vec::new(),
         oracle_symbol: if lowered.native_integer {
@@ -2576,6 +2604,7 @@ fn render_result_postcondition(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        value_clause: None,
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
         oracle_symbol: "oracle_clause".to_owned(),
@@ -2755,6 +2784,7 @@ fn render_result_postcondition_machine(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        value_clause: None,
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
         oracle_symbol: "native_expectation".to_owned(),
@@ -3003,6 +3033,7 @@ fn render_state_postcondition(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        value_clause: None,
         kind: ObligationKind::Postcondition,
         requires: state
             .requires
@@ -3236,6 +3267,7 @@ fn render_postcondition(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        value_clause: None,
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
         oracle_symbol: if lowered.native_integer {
@@ -3443,6 +3475,7 @@ fn native_term(
     overflow: &mut Option<String>,
 ) -> Option<NativeTerm> {
     match term {
+        ClauseTerm::IntegerDivision { .. } => None,
         ClauseTerm::Binder { binder } => scope
             .iter()
             .rev()

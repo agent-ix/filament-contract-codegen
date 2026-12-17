@@ -31,6 +31,7 @@ fn evidence(method: &ConstrainedMethodIdentity) -> ConstrainedBackendEvidence {
             ceilings: method.ceilings,
             memory: MemoryObservation::default(),
             symbolic_arguments: vec![],
+            value_clause: None,
             kind: None,
             harness_path: "constrained::search".into(),
             launcher_path: "unit-conversion".into(),

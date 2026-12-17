@@ -552,12 +552,12 @@ pub use kani::terminal::{
     scalar_run_terminal_value, ReplaySettlement, ScalarSettlement, TerminalPairError,
 };
 pub use routed::capability::{
-    negotiate_backend_provider, negotiate_contract_package, negotiate_item,
-    project_contract_package_incomplete, project_contract_package_refusal, BackendId, BackendKind,
-    BackendProviderEnvelope, Candidates, ContractItemSettlement, ContractNegotiationError,
-    ContractPackageIncompleteProjection, ContractPackageRefusalProjection, EnvelopeRefusal,
-    ItemSettlement, KaniForm, RequestItem, RequestedKind, BACKEND_PROVIDER_CONTRACT,
-    CAPABILITY_VOCABULARY,
+    negotiate_backend_provider, negotiate_backend_provider_with_context,
+    negotiate_contract_package, negotiate_item, project_contract_package_incomplete,
+    project_contract_package_refusal, BackendId, BackendKind, BackendProviderEnvelope, Candidates,
+    ContractItemSettlement, ContractNegotiationError, ContractPackageIncompleteProjection,
+    ContractPackageRefusalProjection, EnvelopeRefusal, ItemSettlement, KaniForm, RequestItem,
+    RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
 };
 pub use routed::generate::{
     generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,

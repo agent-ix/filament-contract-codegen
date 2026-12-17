@@ -1,0 +1,829 @@
+//! Bounded Boolean clauses over source callable parameters.
+
+use super::{
+    append_arithmetic_probes, binding, expression, native_expected_expression, native_term,
+    refuse_clause_features, unsupported_condition_operator, ArithmeticProbe, ClauseRefusal,
+    NativeBinding, NativeTerm,
+};
+use crate::{
+    core::{
+        canonical::{content_digest, preimage_value},
+        ir::checked_term::reference,
+        ir::clause::{
+            integer_bound, read_value_clause, union_members, ClauseGraphView, ClauseInput,
+            ClauseInputSide, ClauseLeaf, ClauseTerm,
+        },
+        requirement::RequirementOccurrence,
+    },
+    kani::{
+        abi::{KaniPrimitiveType, KaniSolver, SCALAR_HARNESS_LIMITS},
+        census::{dependency_readiness, ProofExecutionState},
+        generate::{
+            context::GenerationContext,
+            outcome::{
+                InvalidObligationItem, KaniObligationError, KaniObligationRequest,
+                UnsupportedObligation,
+            },
+            record::{harness_path, record},
+            render,
+            spec::{Argument, Cover, HarnessSpec, Init, LetBinding, ProofKind, Statement},
+        },
+        identity::{
+            KaniV2ClauseObligationHarness, ObligationKind, ScalarIntegerRepresentation,
+            ScalarObligationArgument, SymbolicArgumentBounds, SymbolicBounds,
+            V2ClauseObligationIdentity, ValueClauseScope, V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
+        },
+        tractability::{IntegerRoute, TractabilityDecider},
+    },
+    oracle::clause::{
+        generate_native_value_clause_oracle, interval_bits, V2ClauseOracle, V2ClauseRefusal,
+    },
+};
+use filament_contract_model::{
+    BoundedDomainForm, CheckedBindingNameKind, CheckedBodyLocationOrigin, CheckedCallable,
+    CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
+    CheckedTraversalFootprint, ContractSourceV1, ScalarTypeForm,
+};
+use fsl_package::ObligationIdentity;
+use ix_trace_rs::implements;
+use std::collections::BTreeMap;
+
+const WORK: &str = "resolve value-clause source callable";
+const SCOPE: &str = "The proof checks the expression for every assignment in the listed inclusive parameter ranges. It calls and certifies no user Rust implementation.";
+const HARNESS: &str = "prove_value_clause";
+
+pub(in crate::kani::generate) struct ValueClausePlan {
+    declaration: CheckedNodeId,
+    oracle: V2ClauseOracle,
+    metered: bool,
+    machine_expression: Option<String>,
+    arithmetic: Vec<ArithmeticProbe>,
+    union_members: BTreeMap<String, Vec<String>>,
+}
+
+pub(in crate::kani::generate) struct LoweredValueClause {
+    plan: ValueClausePlan,
+    occurrence: RequirementOccurrence,
+    package: ContractSourceV1,
+    obligation: ObligationIdentity,
+    module: String,
+}
+
+pub(in crate::kani::generate) enum ValueClauseRefusal {
+    Invalid(InvalidObligationItem),
+    Unsupported(UnsupportedObligation),
+}
+
+// The inline machine route substitutes let bindings. Use the shared plan's
+// step functions for control flow to keep evaluation and source size bounded.
+fn can_inline(term: &ClauseTerm) -> bool {
+    match term {
+        ClauseTerm::Boolean(_) | ClauseTerm::Integer(_) | ClauseTerm::Input(_) => true,
+        ClauseTerm::Operation { arguments, .. } => arguments.iter().all(can_inline),
+        _ => false,
+    }
+}
+
+fn not_rendered(root: &CheckedNodeId) -> UnsupportedObligation {
+    UnsupportedObligation::V2ValueClauseNotRendered {
+        node_id: root.clone(),
+    }
+}
+
+/// Authenticate the expression and exact occurrence before resolving its source callable.
+fn check_form(
+    view: &ClauseGraphView<'_>,
+    root: &CheckedNodeId,
+    role: &CheckedOccurrenceRole,
+) -> Result<(), InvalidObligationItem> {
+    let node = view.node(root).ok_or(InvalidObligationItem::UnknownNode)?;
+    if !matches!(view.kind(root), Some(CheckedNodeKind::Expression(_))) {
+        return Err(InvalidObligationItem::ValueClauseNotExpression);
+    }
+    let mut type_id = &node.semantic_type;
+    if matches!(view.kind(type_id), Some(CheckedNodeKind::BoundedDomain(_))) {
+        type_id = &view
+            .node(type_id)
+            .ok_or(InvalidObligationItem::ValueClauseNotBoolean)?
+            .semantic_type;
+    }
+    if view.kind(type_id) != Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) {
+        return Err(InvalidObligationItem::ValueClauseNotBoolean);
+    }
+    if !matches!(
+        role,
+        CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
+    ) {
+        return Err(InvalidObligationItem::ValueClauseOccurrenceMismatch);
+    }
+    Ok(())
+}
+
+const INDEX: &str = "index Kani value-clause owners";
+
+// Both checked entry points retain one view and a source-owner index per package.
+// The source map is keyed by node and occurrence. The declaration fallback is
+// keyed by its referenced body, so payload/control roots need no sidecar row.
+type OccurrenceKey<'a> = (&'a CheckedOccurrenceRole, u64);
+type SourceEntries<'a> = BTreeMap<OccurrenceKey<'a>, &'a CheckedSourceMapEntry>;
+
+pub(in crate::kani::generate) struct PackageLookup<'a> {
+    view: ClauseGraphView<'a>,
+    sources: BTreeMap<&'a CheckedNodeId, SourceEntries<'a>>,
+    declarations: BTreeMap<&'a CheckedNodeId, Vec<&'a CheckedSourceMapEntry>>,
+    owners: BTreeMap<(&'a CheckedNodeId, OccurrenceKey<'a>), Vec<&'a CheckedNodeId>>,
+}
+
+impl<'a> PackageLookup<'a> {
+    pub(in crate::kani::generate) fn new(
+        package: &'a CheckedPackageV2,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<Self, CheckedTraversalBudgetError> {
+        let view = ClauseGraphView::try_new(package, || {
+            index_entry::<(&CheckedNodeId, &CheckedSemanticNodeV2, CheckedNodeKind)>(context, index)
+        })?;
+        let mut lookup = Self {
+            view,
+            sources: BTreeMap::new(),
+            declarations: BTreeMap::new(),
+            owners: BTreeMap::new(),
+        };
+        for entry in package.source_map() {
+            index_entry::<(&CheckedNodeId, OccurrenceKey<'_>, &CheckedSourceMapEntry)>(
+                context, index,
+            )?;
+            lookup
+                .sources
+                .entry(&entry.node_id)
+                .or_default()
+                .insert((&entry.role, entry.ordinal), entry);
+            if entry.role != CheckedOccurrenceRole::Declaration
+                || !matches!(
+                    lookup.view.kind(&entry.node_id),
+                    Some(CheckedNodeKind::Function(_))
+                )
+            {
+                continue;
+            }
+            let Some(CheckedTerm::Aggregate { members, .. }) = package.term(&entry.node_id) else {
+                continue;
+            };
+            for member in members {
+                context.charge(index, INDEX)?;
+                let CheckedTerm::Binding { name, value, .. } = member else {
+                    continue;
+                };
+                if name.kind() != CheckedBindingNameKind::Body {
+                    continue;
+                }
+                if let Some(body) = reference(value) {
+                    index_entry::<(&CheckedNodeId, &CheckedSourceMapEntry)>(context, index)?;
+                    lookup.declarations.entry(body).or_default().push(entry);
+                }
+            }
+        }
+        for row in package
+            .checked_term_data()
+            .into_iter()
+            .flat_map(|data| &data.body_locations)
+        {
+            index_entry::<(&CheckedNodeId, OccurrenceKey<'_>, &CheckedNodeId)>(context, index)?;
+            let CheckedBodyLocationOrigin::FunctionBody { function, .. } = &row.location.origin;
+            lookup
+                .owners
+                .entry((
+                    &row.application,
+                    (&row.occurrence.role, row.occurrence.ordinal),
+                ))
+                .or_default()
+                .push(function);
+        }
+        Ok(lookup)
+    }
+
+    /// Authenticate the exact Boolean occurrence against the admitted source table.
+    #[implements("FR-019-AC-55")]
+    pub(in crate::kani::generate) fn select(
+        &self,
+        root: &CheckedNodeId,
+        occurrence: &CheckedOccurrence,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<Result<&'a CheckedSourceMapEntry, InvalidObligationItem>, CheckedTraversalBudgetError>
+    {
+        context.charge(index, WORK)?;
+        if let Err(refusal) = check_form(&self.view, root, &occurrence.role) {
+            return Ok(Err(refusal));
+        }
+        // Admission already joined the source table to the graph's occurrence set.
+        Ok(self
+            .sources
+            .get(root)
+            .and_then(|entries| entries.get(&(&occurrence.role, occurrence.ordinal)))
+            .copied()
+            .ok_or(InvalidObligationItem::ValueClauseOccurrenceMismatch))
+    }
+
+    /// Join only the selected expression's source occurrences and possible owners.
+    /// `source_callable` authenticates the declaration and its ordered parameters.
+    fn callable(
+        &self,
+        source: &CheckedSourceMapEntry,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<Option<CheckedCallable>, CheckedTraversalBudgetError> {
+        let root = &source.node_id;
+        context.charge(index, WORK)?;
+        let mut found = None;
+        for declaration in self.declarations.get(root).into_iter().flatten() {
+            context.charge(index, WORK)?;
+            if contains_regions(declaration, source, context, index)?
+                && !agree_on_owner(&mut found, &declaration.node_id)
+            {
+                return Ok(None);
+            }
+        }
+        context.charge(index, WORK)?;
+        let Some(entries) = self.sources.get(root) else {
+            return Ok(None);
+        };
+        for ((role, ordinal), entry) in entries {
+            context.charge(index, WORK)?;
+            let is_selected = **role == source.role && *ordinal == source.ordinal;
+            if !is_selected {
+                if **role != CheckedOccurrenceRole::Expression {
+                    continue;
+                }
+                context.work(
+                    index,
+                    WORK,
+                    entry.regions.len().min(source.regions.len()) as u128,
+                )?;
+                if entry.regions != source.regions {
+                    continue;
+                }
+            }
+            for owner in self
+                .owners
+                .get(&(root, (*role, *ordinal)))
+                .into_iter()
+                .flatten()
+            {
+                context.charge(index, WORK)?;
+                if !agree_on_owner(&mut found, owner) {
+                    return Ok(None);
+                }
+            }
+        }
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        let work_limit = context.budget.work_limit() - context.budget.consumed().work;
+        match self.view.package().source_callable(found, work_limit) {
+            Ok(read) => {
+                context.work(index, WORK, read.work().into())?;
+                Ok(read
+                    .callable()
+                    .filter(|callable| callable.body == *root)
+                    .cloned())
+            }
+            Err(refusal) => {
+                context.work(index, WORK, refusal.work.into())?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn index_entry<T>(
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<(), CheckedTraversalBudgetError> {
+    context.index_entry(
+        index,
+        INDEX,
+        CheckedTraversalFootprint {
+            logical_units: 2,
+            owned_bytes: std::mem::size_of::<T>() as u128,
+        },
+    )
+}
+
+fn contains_regions(
+    declaration: &CheckedSourceMapEntry,
+    source: &CheckedSourceMapEntry,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<bool, CheckedTraversalBudgetError> {
+    for body in &source.regions {
+        let mut contains = false;
+        for region in &declaration.regions {
+            context.charge(index, WORK)?;
+            if body.source == region.source && region.start <= body.start && body.end <= region.end
+            {
+                contains = true;
+                break;
+            }
+        }
+        if !contains {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn agree_on_owner<'a>(found: &mut Option<&'a CheckedNodeId>, candidate: &'a CheckedNodeId) -> bool {
+    *found.get_or_insert(candidate) == candidate
+}
+
+fn parameter_input(
+    view: &ClauseGraphView<'_>,
+    root: &CheckedNodeId,
+    parameter: &CheckedNodeId,
+    unions: &mut BTreeMap<String, Vec<String>>,
+) -> Result<ClauseInput, UnsupportedObligation> {
+    let package = view.package();
+    let refused = || UnsupportedObligation::V2ValueClauseParameterNotBounded {
+        node_id: root.clone(),
+        parameter: parameter.clone(),
+    };
+    let declared = package
+        .parameter_declaration(parameter)
+        .map_err(|_| refused())?;
+    let type_id = &view.node(parameter).ok_or_else(refused)?.semantic_type;
+    let kind = view.kind(type_id);
+    let boolean = kind == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
+    let (lower, upper) = if boolean {
+        (0, 1)
+    } else if kind
+        == Some(CheckedNodeKind::BoundedDomain(
+            BoundedDomainForm::IntegerRange,
+        ))
+    {
+        integer_bound(package, type_id).ok_or_else(refused)?
+    } else {
+        let members = union_members(package, view, type_id)
+            .filter(|members| members.iter().all(|(_, arity)| *arity == 0))
+            .ok_or_else(refused)?;
+        let maximum = i128::try_from(members.len()).map_err(|_| refused())? - 1;
+        unions.insert(
+            declared.name.to_string(),
+            members.into_iter().map(|(name, _)| name).collect(),
+        );
+        (0, maximum)
+    };
+    check_machine_population(root, parameter, lower, upper)?;
+    Ok(ClauseInput {
+        name: declared.name.to_string(),
+        leaf: ClauseLeaf::Whole,
+        side: ClauseInputSide::Parameter,
+        declaring_node_id: None,
+        boolean,
+        lower,
+        upper,
+    })
+}
+
+fn check_machine_population(
+    root: &CheckedNodeId,
+    parameter: &CheckedNodeId,
+    lower: i128,
+    upper: i128,
+) -> Result<(), UnsupportedObligation> {
+    if lower > upper {
+        return Err(UnsupportedObligation::V2ValueClauseEmptyRange {
+            node_id: root.clone(),
+            parameter: parameter.clone(),
+        });
+    }
+    i64::try_from(lower)
+        .and(i64::try_from(upper))
+        .map_err(
+            |_| UnsupportedObligation::V2ValueClauseParameterNotBounded {
+                node_id: root.clone(),
+                parameter: parameter.clone(),
+            },
+        )?;
+    Ok(())
+}
+
+fn operator_refusal(root: &CheckedNodeId, refusal: ClauseRefusal) -> UnsupportedObligation {
+    match refusal {
+        ClauseRefusal::Operator(operation_identity) => {
+            UnsupportedObligation::V2ClauseOperatorNotSupported {
+                node_id: root.clone(),
+                operation_identity,
+            }
+        }
+        ClauseRefusal::Control {
+            reason,
+            operation_identity,
+            node,
+        } => UnsupportedObligation::V2ClauseControlNotSupported {
+            node_id: root.clone(),
+            control_node_id: node.unwrap_or_else(|| root.clone()),
+            operation_identity,
+            reason,
+        },
+        ClauseRefusal::Option {
+            reason,
+            detail,
+            node,
+        } => UnsupportedObligation::OptionNotLowered {
+            node_id: root.clone(),
+            option_node_id: node.unwrap_or_else(|| root.clone()),
+            reason,
+            detail,
+        },
+    }
+}
+
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+fn plan(
+    view: &ClauseGraphView<'_>,
+    declaration: &CheckedNodeId,
+    root: &CheckedNodeId,
+    parameters: &[CheckedNodeId],
+) -> Result<ValueClausePlan, UnsupportedObligation> {
+    let term = view
+        .package()
+        .term(root)
+        .ok_or_else(|| not_rendered(root))?;
+    if let Some(refusal) = unsupported_condition_operator(view, term, Some(root), parameters, true)
+    {
+        return Err(operator_refusal(root, refusal));
+    }
+    let mut union_members = BTreeMap::new();
+    let inputs = parameters
+        .iter()
+        .map(|parameter| parameter_input(view, root, parameter, &mut union_members))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut condition =
+        read_value_clause(root, view, parameters).ok_or_else(|| not_rendered(root))?;
+    if condition.inputs.iter().any(|read| !inputs.contains(read)) {
+        return Err(not_rendered(root));
+    }
+    condition.inputs = inputs;
+    let expression_term = condition.term.clone();
+    let (oracle, metered) =
+        generate_native_value_clause_oracle(root, condition).map_err(|refusal| match refusal {
+            V2ClauseRefusal::NativeCapability { .. } => {
+                UnsupportedObligation::NativeV2ClauseCapability { refusal }
+            }
+            V2ClauseRefusal::OperatorNotSupported { operation_identity } => {
+                UnsupportedObligation::V2ClauseOperatorNotSupported {
+                    node_id: root.clone(),
+                    operation_identity,
+                }
+            }
+            _ => not_rendered(root),
+        })?;
+    let bindings = oracle
+        .descriptor
+        .inputs
+        .iter()
+        .map(|input| NativeBinding::parameter(&input.declared_name, &input.name))
+        .collect::<Vec<_>>();
+    let mut arithmetic = Vec::new();
+    let machine_expression = if can_inline(&expression_term) {
+        native_term(&expression_term, &bindings, &[], &mut arithmetic, &mut None)
+            .and_then(NativeTerm::boolean)
+    } else {
+        None
+    };
+    Ok(ValueClausePlan {
+        declaration: declaration.clone(),
+        oracle,
+        metered,
+        machine_expression,
+        arithmetic,
+        union_members,
+    })
+}
+
+/// Plan routed settlement through the same reader as generation.
+pub(in crate::kani::generate) fn preflight(
+    lookup: &PackageLookup<'_>,
+    source: &CheckedSourceMapEntry,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<(), UnsupportedObligation>, CheckedTraversalBudgetError> {
+    let root = &source.node_id;
+    let Some(callable) = lookup.callable(source, context, index)? else {
+        return Ok(Err(not_rendered(root)));
+    };
+    let filament_contract_model::CheckedCallableIdentity::Function(declaration) = callable.identity
+    else {
+        return Ok(Err(not_rendered(root)));
+    };
+    Ok(plan(&lookup.view, &declaration, root, &callable.parameters).map(|_| ()))
+}
+
+pub(in crate::kani::generate) fn lower(
+    lookup: &PackageLookup<'_>,
+    source: &CheckedSourceMapEntry,
+    selected_declaration: &CheckedNodeId,
+    decider: &dyn TractabilityDecider,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<ValueClausePlan, ValueClauseRefusal>, KaniObligationError> {
+    let root = &source.node_id;
+    let Some(callable) = lookup
+        .callable(source, context, index)
+        .map_err(KaniObligationError::Stopped)?
+    else {
+        return Ok(Err(ValueClauseRefusal::Unsupported(not_rendered(root))));
+    };
+    let filament_contract_model::CheckedCallableIdentity::Function(declaration) = callable.identity
+    else {
+        return Ok(Err(ValueClauseRefusal::Unsupported(not_rendered(root))));
+    };
+    if &declaration != selected_declaration {
+        return Ok(Err(ValueClauseRefusal::Invalid(
+            InvalidObligationItem::ValueClauseCallableMismatch,
+        )));
+    }
+    Ok(plan(&lookup.view, &declaration, root, &callable.parameters)
+        .and_then(|plan| {
+            let widths = plan
+                .oracle
+                .native_integer_selection
+                .as_ref()
+                .into_iter()
+                .flat_map(|selection| &selection.operations)
+                .map(|step| {
+                    let width = step
+                        .operands
+                        .iter()
+                        .filter_map(|operand| {
+                            Some(interval_bits(
+                                operand.lower.parse().ok()?,
+                                operand.upper.parse().ok()?,
+                            ))
+                        })
+                        .max();
+                    (step.operation_identity.clone(), width)
+                })
+                .collect();
+            refuse_clause_features(root, &plan.oracle, widths, IntegerRoute::Native, decider)?;
+            Ok(plan)
+        })
+        .map_err(ValueClauseRefusal::Unsupported))
+}
+
+impl ValueClausePlan {
+    pub(in crate::kani::generate) fn bind(
+        self,
+        occurrence: &RequirementOccurrence,
+        package: ContractSourceV1,
+        obligation: &ObligationIdentity,
+    ) -> Result<LoweredValueClause, UnsupportedObligation> {
+        let preimage = preimage_value(&(&package, occurrence, &self.declaration))
+            .map_err(|_| UnsupportedObligation::RenderFailed)?;
+        let digest = content_digest(&preimage).map_err(|_| UnsupportedObligation::RenderFailed)?;
+        let suffix = digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Ok(LoweredValueClause {
+            plan: self,
+            occurrence: occurrence.clone(),
+            package,
+            obligation: obligation.clone(),
+            module: format!("kob_value_clause_{suffix}"),
+        })
+    }
+}
+
+pub(in crate::kani::generate) fn render_with_context(
+    context: &mut GenerationContext<'_>,
+    index: usize,
+    request: &KaniObligationRequest<'_>,
+    lowered: &LoweredValueClause,
+) -> Result<Result<KaniV2ClauseObligationHarness, UnsupportedObligation>, KaniObligationError> {
+    let units = lowered.plan.oracle.source.len().div_ceil(256)
+        + lowered.plan.oracle.descriptor.inputs.len()
+        + lowered.plan.arithmetic.len();
+    context
+        .work(index, "render value-clause proof", units as u128)
+        .map_err(KaniObligationError::Stopped)?;
+    context.render(index, "render value-clause proof", || {
+        render_proof(request, lowered)
+    })
+}
+
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+fn render_proof(
+    request: &KaniObligationRequest<'_>,
+    lowered: &LoweredValueClause,
+) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
+    let LoweredValueClause {
+        plan,
+        occurrence,
+        package,
+        obligation,
+        module,
+    } = lowered;
+    let use_oracle = plan.machine_expression.is_none();
+    let mut body = Vec::new();
+    let mut parameters = Vec::new();
+    let mut arguments = Vec::new();
+    let mut oracle_arguments = Vec::new();
+    let mut reachable = Vec::new();
+    for input in &plan.oracle.descriptor.inputs {
+        let minimum =
+            i64::try_from(input.lower).map_err(|_| UnsupportedObligation::RenderFailed)?;
+        let maximum =
+            i64::try_from(input.upper).map_err(|_| UnsupportedObligation::RenderFailed)?;
+        let ty = if input.boolean {
+            KaniPrimitiveType::Boolean
+        } else {
+            KaniPrimitiveType::I64
+        };
+        let mut then = Vec::new();
+        if !input.boolean {
+            let name = format!("domain_{}", reachable.len());
+            then.push(LetBinding {
+                name: name.clone(),
+                ty: None,
+                mutable: false,
+                init: Init::Expression(expression(format!(
+                    "{} >= {} && {} <= {}",
+                    input.name,
+                    crate::kani::abi::i64_literal(minimum),
+                    input.name,
+                    crate::kani::abi::i64_literal(maximum),
+                ))?),
+            });
+            reachable.push(name);
+        }
+        if use_oracle && !input.boolean {
+            then.push(LetBinding {
+                name: input.name.clone(),
+                ty: None,
+                mutable: false,
+                init: Init::Expression(expression(format!(
+                    "nx::NativeInteger::new(i128::from({}))",
+                    input.name
+                ))?),
+            });
+        }
+        body.push(Statement::Input {
+            name: input.name.clone(),
+            ty,
+            domain: (input.lower, input.upper),
+            then,
+        });
+        arguments.push(ScalarObligationArgument {
+            identifier: input.name.clone(),
+            minimum,
+            maximum,
+        });
+        parameters.push(SymbolicArgumentBounds {
+            identifier: input.declared_name.clone(),
+            bounds: if input.boolean {
+                SymbolicBounds::Boolean
+            } else {
+                SymbolicBounds::Integer { minimum, maximum }
+            },
+        });
+        if use_oracle {
+            oracle_arguments.push(if input.boolean {
+                Argument::Value(input.name.clone())
+            } else {
+                Argument::Borrow(input.name.clone())
+            });
+        }
+    }
+    body.push(Statement::CoverHere);
+    let condition = if let Some(expected) = &plan.machine_expression {
+        let completed = append_arithmetic_probes(&mut body, &plan.arithmetic)?;
+        let expected = native_expected_expression(expected)?;
+        body.push(binding(
+            "clause_holds",
+            Init::Expression(expression(format!("({completed}) && ({expected})"))?),
+            false,
+        ));
+        "clause_holds"
+    } else {
+        if plan.metered {
+            body.push(binding(
+                "meter",
+                Init::ScalarMeter(SCALAR_HARNESS_LIMITS),
+                true,
+            ));
+            oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
+        }
+        body.push(Statement::Call {
+            result: "clause_outcome".to_owned(),
+            callee: "oracle_clause".to_owned(),
+            args: oracle_arguments,
+        });
+        if plan.metered {
+            "matches!(clause_outcome, Ok(true))"
+        } else {
+            "clause_outcome"
+        }
+    };
+    body.push(Statement::Assert {
+        condition: expression(condition)?,
+        message: V2_VALUE_CLAUSE_ASSERTION_MESSAGE.to_owned(),
+    });
+    let path = harness_path(module, HARNESS)?;
+    let covers = vec![Cover {
+        condition: expression(if reachable.is_empty() {
+            "matches!((), ())".to_owned()
+        } else {
+            reachable.join(" && ")
+        })?,
+        message: "the value clause's admitted parameter population is reachable".to_owned(),
+    }];
+    let spec = if use_oracle {
+        HarnessSpec::new(
+            SCOPE.to_owned(),
+            path,
+            plan.oracle.source.clone(),
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    } else {
+        HarnessSpec::new_without_oracle(
+            SCOPE.to_owned(),
+            path,
+            ProofKind::Proof,
+            body,
+            covers,
+            request.unwind,
+            KaniSolver::Cadical,
+        )?
+    };
+    let rust = render::render(&spec)?;
+    let identity = V2ClauseObligationIdentity {
+        dependencies: Vec::new(),
+        readiness: dependency_readiness(&[]),
+        proof_execution_state: ProofExecutionState::NotRun,
+        integer_representation: ScalarIntegerRepresentation::Native,
+        native_integer_selection: plan.oracle.native_integer_selection.clone(),
+        ceilings: request.ceilings,
+        package: package.clone(),
+        clause: occurrence.node_id.clone(),
+        collection_precondition: None,
+        collection_operation: None,
+        value_clause: Some(ValueClauseScope {
+            declaration: plan.declaration.clone(),
+            occurrence: occurrence.clone(),
+            parameters,
+            union_members: plan.union_members.clone(),
+            meaning: SCOPE,
+        }),
+        kind: ObligationKind::ValueClause,
+        requires: Vec::new(),
+        oracle_symbol: if use_oracle {
+            "oracle_clause"
+        } else {
+            "clause_holds"
+        }
+        .to_owned(),
+        subject_path: String::new(),
+        arguments,
+        state_fields: Vec::new(),
+        module_symbol: spec.path().module.clone(),
+        harness_symbol: spec.path().harness.clone(),
+        solver: spec.solver(),
+        unwind: spec.unwind(),
+        options: spec.options().to_vec(),
+        witness_options: spec.witness_options().to_vec(),
+    };
+    let record = record(module, &identity, &rust)?;
+    Ok(KaniV2ClauseObligationHarness::generated(
+        identity,
+        obligation.clone(),
+        rust,
+        record,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[trace("TC-030", "FR-019-AC-55")]
+    #[test]
+    fn value_clause_empty_population_is_refused_before_rendering() {
+        let id: CheckedNodeId = serde_json::from_value(serde_json::json!({
+            "package": "value-clause-test", "path": ["root"], "ordinal": 0,
+        }))
+        .expect("checked test identity");
+        assert!(matches!(
+            check_machine_population(&id, &id, 1, 0),
+            Err(UnsupportedObligation::V2ValueClauseEmptyRange { .. })
+        ));
+        assert!(check_machine_population(&id, &id, 0, 0).is_ok());
+    }
+}

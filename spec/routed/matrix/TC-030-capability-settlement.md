@@ -412,8 +412,20 @@ reduce AC-25's scope.
 
 For FR-019-AC-55, admit the checked package of `function Small using v(n: Int[0, 9]): Boolean pure { n <= 9 }`
 under the routed lowering profile and settle three items through the public negotiation
-entry: the body root as `V2ValueClause` at its `claim` or `declaration` occurrence (`unsupported`,
-`V2ValueClauseNotRendered`); the same node as `V2ScalarClaim` (`ScalarResultMissing`, no scalar result selection,
+entry: the body root as `V2ValueClause` at its `claim` or `declaration` occurrence (`supported`); the same node as `V2ScalarClaim` (`ScalarResultMissing`, no scalar result selection,
 unchanged); and the same node as `V2ValueClause` at an `expression` occurrence
 (`ValueClauseOccurrenceMismatch`). Then settle an absent node, a non-`expression` node and a
 non-Boolean function root, each with its own typed refusal.
+
+Generate value-clause proofs through the typed Codegen entry for `n + 1 > n` and `n + 1 < 256`
+over `n: Int[0, 255]`. Run installed Kani to verify the first and refute the second with concrete
+playback at `n = 255`. Check that declared parameters are drawn in order even if unused, that an
+authored zero-divisor branch returns its Boolean result, and that empty and unsupported domains
+produce typed refusals with no harness. Check that proof scope records the inclusive ranges and
+identifies the checked expression as the subject, with no Rust implementation call.
+
+Settle a guarded, checked `convert<Int[0,9]>(n)` inside a Boolean value clause and exercise the
+typed generation entry for that clause. Both report `V2ClauseOperatorNotSupported` with
+`filament.op.numeric.narrow` because the operand is a parameter. Settle two distinct clauses from
+one package with the caller budget funded for one package lookup. Both items settle with the
+shared lookup, and a tighter budget stops the second item with its exact typed denial.
