@@ -31,7 +31,7 @@ pub(super) fn lower(
     // The native clause cover currently stores draws as i64. Until its ABI carries a
     // distinct bool draw, do not emit a Rust expression whose checked Boolean input is
     // represented by that integer ABI.
-    if condition.inputs.iter().any(|input| input.boolean) {
+    if !native_inputs_have_supported_types(&condition.inputs) {
         return Err(refusal().into());
     }
     let mut inputs = Vec::with_capacity(condition.inputs.len());
@@ -195,4 +195,31 @@ pub(super) fn lower(
         module_symbol,
         harness_symbol: "cover_precondition".to_owned(),
     })
+}
+
+fn native_inputs_have_supported_types(inputs: &[ClauseInput]) -> bool {
+    !inputs.iter().any(|input| input.boolean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_boolean_and_enum_native_cover_inputs_are_refused() {
+        let input = |name: &str, boolean| ClauseInput {
+            name: name.to_owned(),
+            leaf: ClauseLeaf::Whole,
+            side: ClauseInputSide::Parameter,
+            declaring_node_id: None,
+            boolean,
+            lower: 0,
+            upper: 1,
+        };
+        assert!(native_inputs_have_supported_types(&[input("enum_rank", false)]));
+        assert!(!native_inputs_have_supported_types(&[
+            input("enum_rank", false),
+            input("enabled", true),
+        ]));
+    }
 }
