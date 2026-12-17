@@ -618,7 +618,11 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
         ));
     }
 
-    let outside_zero = package_from_withdrawal_with_amount_lower(&source, 1);
+    let outside_zero_source = source.replace(
+        "amount to \"amount\" means Int[0, 100]",
+        "amount to \"amount\" means Int[1, 100]",
+    );
+    let outside_zero = package_from_withdrawal_with_amount_lower(&outside_zero_source, 1);
     let post = occurrence(&outside_zero, "Debited");
     let pre = occurrence(&outside_zero, "CanAfford");
     let post_bindings = bindings(&outside_zero, &post);
