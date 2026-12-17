@@ -1757,6 +1757,14 @@ pub(in crate::kani::generate) fn render_clause(
             });
             reachable.push(domain);
         }
+        if lowered.native_integer && input.name != input.declared_name {
+            then.push(LetBinding {
+                name: input.declared_name.clone(),
+                ty: None,
+                mutable: false,
+                init: Init::Expression(expression(&input.name)?),
+            });
+        }
         if !lowered.native_integer {
             then.push(LetBinding {
                 name: input.name.clone(),
