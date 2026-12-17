@@ -1420,21 +1420,11 @@ fn tc_031_generated_function_crate_matches_independent_fr485_session() {
         &aliases,
         &format!("pub const SOURCE: &str = {SOURCE:?};\n"),
     );
-    let codegen_dependency = format!(
-        "filament-contract-codegen = {{ path = {:?} }}",
-        env!("CARGO_MANIFEST_DIR"),
-    );
-    let artifacts = generated.artifacts.iter().map(|artifact| {
-        let contents = if artifact.path == "Cargo.toml" {
-            artifact.contents.replace(
-                "filament-contract-codegen = { git = \"https://github.com/agent-ix/filament-contract-codegen\", branch = \"main\" }",
-                &codegen_dependency,
-            )
-        } else {
-            artifact.contents.clone()
-        };
-        (artifact.path.clone(), contents)
-    }).collect::<Vec<_>>();
+    let artifacts = generated
+        .artifacts
+        .iter()
+        .map(|artifact| (artifact.path.clone(), artifact.contents.clone()))
+        .collect::<Vec<_>>();
     super::exact_scalar_agreement::run_agreement_cases(
         "exact-function-fr485-parity",
         artifacts
@@ -1466,25 +1456,25 @@ fn tc_031_generated_imported_owner_matches_independent_fr485_session() {
              pub const IMPORTER_SOURCE: &str = {IMPORTER_SOURCE:?};\n"
         ),
     );
-    let codegen_dependency = format!(
-        "filament-contract-codegen = {{ path = {:?} }}",
-        env!("CARGO_MANIFEST_DIR"),
-    );
-    let artifacts = generated.artifacts.iter().map(|artifact| {
-        let contents = if artifact.path == "Cargo.toml" {
-            artifact.contents.replace(
-                "filament-contract-codegen = { git = \"https://github.com/agent-ix/filament-contract-codegen\", branch = \"main\" }",
-                &codegen_dependency,
-            ).replacen(
-                &format!("name = {:?}", filament_contract_codegen::EXACT_FUNCTION_CRATE_NAME),
-                &format!("name = {IMPORTED_CRATE:?}"),
-                1,
-            )
-        } else {
-            artifact.contents.clone()
-        };
-        (artifact.path.clone(), contents)
-    }).collect::<Vec<_>>();
+    let artifacts = generated
+        .artifacts
+        .iter()
+        .map(|artifact| {
+            let contents = if artifact.path == "Cargo.toml" {
+                artifact.contents.replacen(
+                    &format!(
+                        "name = {:?}",
+                        filament_contract_codegen::EXACT_FUNCTION_CRATE_NAME
+                    ),
+                    &format!("name = {IMPORTED_CRATE:?}"),
+                    1,
+                )
+            } else {
+                artifact.contents.clone()
+            };
+            (artifact.path.clone(), contents)
+        })
+        .collect::<Vec<_>>();
     super::exact_scalar_agreement::run_agreement_cases(
         "exact-function-imported-fr485-parity",
         artifacts
@@ -1683,16 +1673,14 @@ fn tc_057_generated_checked_invariant_guards_use_checked_owner_inputs() {
             )
         })
         .collect::<String>();
-    let codegen_dependency = format!(
-        "filament-contract-codegen = {{ path = {:?} }}",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let mut artifacts = generated.artifacts.iter().map(|artifact| {
-        let contents = if artifact.path == "Cargo.toml" {
-            artifact.contents.replace("filament-contract-codegen = { git = \"https://github.com/agent-ix/filament-contract-codegen\", branch = \"main\" }", &codegen_dependency)
-        } else { artifact.contents.clone() };
-        (artifact.path.clone(), contents)
-    }).collect::<Vec<_>>();
+    let mut artifacts = generated
+        .artifacts
+        .iter()
+        .map(|artifact| {
+            let contents = artifact.contents.clone();
+            (artifact.path.clone(), contents)
+        })
+        .collect::<Vec<_>>();
     let source = artifacts
         .iter()
         .find(|(path, _)| path == "src/lib.rs")

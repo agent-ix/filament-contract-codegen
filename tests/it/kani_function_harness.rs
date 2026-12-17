@@ -198,20 +198,13 @@ fn write_harness(label: &str, harness: &KaniFunctionHarness, supplement: &str) -
     for artifact in &harness.artifacts {
         let contents = if artifact.path == "Cargo.toml" {
             // One package name per label, so a shared target never reuses a sibling's artifact.
-            let manifest = artifact.contents.replacen(
+            artifact.contents.replacen(
                 &format!(
                     "name = \"{}\"",
                     filament_contract_codegen::EXACT_FUNCTION_CRATE_NAME
                 ),
                 &format!("name = \"{label}\""),
                 1,
-            );
-            manifest.replace(
-                "filament-contract-codegen = { git = \"https://github.com/agent-ix/filament-contract-codegen\", branch = \"main\" }",
-                &format!(
-                    "filament-contract-codegen = {{ path = {:?} }}",
-                    env!("CARGO_MANIFEST_DIR")
-                ),
             )
         } else if artifact.path == "src/lib.rs" {
             format!("{}\n{supplement}\n", artifact.contents)
@@ -368,34 +361,6 @@ fn kani_probe() {
     assert_ne!(observed, expected.replace("index: 1", "index: 0"));
 }
 
-fn run_host_harness(label: &str, harness: &KaniFunctionHarness, extra: &str, passed: usize) {
-    let _build = super::scratch_crate::lock_agreement_build();
-    let root = write_harness(label, harness, extra);
-    let output = Command::new(env!("CARGO"))
-        .args([
-            "test",
-            "--lib",
-            "--locked",
-            "--offline",
-            "-j",
-            "4",
-            "--",
-            "--test-threads=4",
-        ])
-        .env("CARGO_TARGET_DIR", super::scratch_crate::agreement_target())
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .current_dir(root)
-        .output()
-        .expect("run the emitted host tests");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains(&format!("ok. {passed} passed; 0 failed")),
-        "expected {passed} passing tests:\n{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 fn linked_request() -> KaniFunctionRequest {
     const LIBRARY: &str = "test/function-library";
     const LIBRARY_PATH: &str = "function-library.native";
@@ -515,7 +480,7 @@ fn linked_request() -> KaniFunctionRequest {
 
 #[trace("TC-031", "FR-021-AC-45")]
 #[test]
-fn emitted_host_differential_uses_the_retained_inputs() {
+fn generated_harness_preserves_retained_inputs() {
     let mut request = linked_request();
     request.read_limits.work = 2_000_000;
     request.source.limits.insert("s1.tokens".to_owned(), 12_345);
@@ -533,7 +498,22 @@ fn emitted_host_differential_uses_the_retained_inputs() {
         serde_json::from_str::<serde_json::Value>(&copy.contents).expect("request JSON"),
         serde_json::to_value(&request).expect("request serializes"),
     );
-    run_host_harness("function-host-retained", &harness, "", 1);
+    let support = harness
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.path == "src/application_support.rs")
+        .expect("the generated harness carries application support");
+    assert_eq!(
+        support.contents,
+        include_str!("../../crates/oracle/src/oracle/function/application_support.rs")
+    );
+    let source = harness
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.path == "src/lib.rs")
+        .expect("generated library");
+    assert!(!source.contents.contains("filament_contract_codegen"));
+    assert!(!source.contents.contains("host_differential"));
 
     let mut missing_evidence = request.clone();
     missing_evidence.evidence.dependency_packages.clear();
@@ -571,7 +551,7 @@ fn emitted_host_differential_uses_the_retained_inputs() {
 
 #[trace("TC-031", "FR-021-AC-45")]
 #[test]
-fn emitted_host_differential_declines_undecodable_nested_evidence() {
+fn generated_harness_declines_undecodable_nested_evidence() {
     let (_, function, bytes, _) = host_prepared(SAME, "same");
     let mut request = request(SAME, function, bytes);
     for depth in 0..43 {
@@ -602,167 +582,28 @@ fn emitted_host_differential_declines_undecodable_nested_evidence() {
     ));
 }
 
-fn mutated_descriptors(source: &str) -> String {
-    use quote::ToTokens;
-    use syn::{parse::Parser, punctuated::Punctuated, Expr, Item, Stmt, Token};
-
-    let parsed = syn::parse_file(source).expect("the emitted Rust parses");
-    let descriptor = parsed
-        .items
-        .into_iter()
-        .find_map(|item| match item {
-            Item::Fn(function) if function.sig.ident == "descriptor_prepared" => Some(function),
-            _ => None,
-        })
-        .expect("the emitted descriptor constructor");
-    let mutate = |name: &str, position: usize, expr: Expr| {
-        let mut new = descriptor.clone();
-        new.sig.ident = syn::Ident::new(name, new.sig.ident.span());
-        let [Stmt::Expr(Expr::Call(call), None)] = new.block.stmts.as_mut_slice() else {
-            panic!("one call constructs the emitted descriptors");
-        };
-        call.args[position] = expr;
-        new.into_token_stream().to_string()
-    };
-    let [Stmt::Expr(Expr::Call(call), None)] = descriptor.block.stmts.as_slice() else {
-        panic!("one call constructs the emitted descriptors");
-    };
-    let original = call.args[0].to_token_stream().to_string();
-    assert_eq!(original.matches("Presence :: Optional").count(), 1);
-    let member = mutate(
-        "changed_member_presence",
-        0,
-        syn::parse_str(&original.replacen("Presence :: Optional", "Presence :: Required", 1))
-            .expect("record presence mutation parses"),
-    );
-    let field_name = "\"flag\"";
-    assert_eq!(original.matches(field_name).count(), 1);
-    let identifier = mutate(
-        "changed_member_identifier",
-        0,
-        syn::parse_str(&original.replacen(field_name, "\"changed_flag\"", 1))
-            .expect("record identifier mutation parses"),
-    );
-    let field_type = "\"flag\" , exact :: ValueType :: Boolean";
-    assert_eq!(original.matches(field_type).count(), 1);
-    let value_type = mutate(
-        "changed_member_type",
-        0,
-        syn::parse_str(&original.replacen(
-            field_type,
-            "\"flag\" , exact :: ValueType :: Integer",
-            1,
-        ))
-        .expect("record member type mutation parses"),
-    );
-    let Expr::Macro(parameters) = &call.args[1] else {
-        panic!("parameters use an emitted vector");
-    };
-    let mut parameters = Punctuated::<Expr, Token![,]>::parse_terminated
-        .parse2(parameters.mac.tokens.clone())
-        .expect("parameter expressions");
-    assert_eq!(parameters.len(), 3);
-    parameters[0] = syn::parse_quote!(exact::ValueType::Boolean);
-    let parameters = mutate("changed_parameter", 1, syn::parse_quote!(vec![#parameters]));
-    let result = mutate(
-        "changed_result",
-        2,
-        syn::parse_quote!(exact::ValueType::Boolean),
-    );
-    let origin = mutate(
-        "changed_location",
-        3,
-        syn::parse_quote!(sv::location::ExpressionLocation::root(
-            sv::location::ExpressionOwner::Body {
-                function: "add".to_owned(),
-                index: 99
-            }
-        )),
-    );
-    [member, identifier, value_type, parameters, result, origin].join("\n")
-}
-
 #[trace("TC-031", "FR-021-AC-47")]
 #[test]
-fn emitted_host_differential_rejects_changed_descriptors_source_and_reader_inputs() {
+fn generated_harness_carries_the_standalone_support_module() {
     let (_, node, package, _) = host_prepared(COMPOSITE, "add");
-    let first = request(COMPOSITE, node, package);
-    let harness = generate_kani_function_harness(&first).expect("supported scalar harness");
-    let mut missing_feature = first;
-    missing_feature.evidence.supported_features.clear();
-    let missing_feature = serde_json::to_string(&missing_feature).expect("mutated embedded input");
+    let harness = generate_kani_function_harness(&request(COMPOSITE, node, package))
+        .expect("supported scalar harness");
     let source = &harness
         .artifacts
         .iter()
         .find(|item| item.path == "src/lib.rs")
         .expect("emitted library")
         .contents;
-    let descriptors = mutated_descriptors(source);
-
-    let other_source = COMPOSITE.replace("flag: Boolean?", "flag: Integer?");
-    assert_ne!(other_source, COMPOSITE);
-    let (_, node, package, _) = host_prepared(&other_source, "add");
-    let other = serde_json::to_string(&request(&other_source, node, package))
-        .expect("second genuine request serializes");
-    let controls = format!(
-        r#"
-{descriptors}
-
-#[cfg(all(test, not(kani)))]
-mod controls {{
-    use super::*;
-    use host_differential::{{acquire, admitted, compare, differential, embedded_request, Difference}};
-    use filament_contract_codegen::oracle::function::kani_harness::KaniFunctionRequest;
-    use filament_contract_codegen::CheckedFunctionErrorCode;
-
-    fn second_request() -> KaniFunctionRequest {{
-        KaniFunctionRequest::from_embedded({other:?}).expect("second genuine request")
-    }}
-
-    #[test]
-    fn descriptor_mutations_disagree_with_the_genuine_prepared_function() {{
-        assert_eq!(differential(&embedded_request(), changed_member_presence), Err(Difference::Environment));
-        assert_eq!(differential(&embedded_request(), changed_member_identifier), Err(Difference::Environment));
-        assert_eq!(differential(&embedded_request(), changed_member_type), Err(Difference::Environment));
-        assert_eq!(differential(&embedded_request(), changed_result), Err(Difference::Result));
-        assert_eq!(differential(&embedded_request(), changed_parameter), Err(Difference::Parameters));
-        assert_eq!(differential(&embedded_request(), changed_location), Err(Difference::Location));
-    }}
-
-    #[test]
-    fn second_genuine_source_changes_the_environment() {{
-        assert_eq!(differential(&second_request(), descriptor_prepared), Err(Difference::Environment));
-    }}
-
-    #[test]
-    fn different_owner_is_refused_after_admission() {{
-        let first = embedded_request();
-        let second = second_request();
-        let owner = admitted(&first, &first.package_bytes).expect("first owner admitted");
-        let other = admitted(&second, &second.package_bytes).expect("second owner admitted");
-        let resources = first.source.body_resources.rebuild();
-        let acquired = acquire(&owner, &first, &resources).expect("first genuine acquisition");
-        assert_eq!(
-            compare(&other, &acquired, &first.function, &resources, descriptor_prepared),
-            Err(Difference::Owner(CheckedFunctionErrorCode::OwnerIdentityMismatch)),
-        );
-    }}
-
-    #[test]
-    fn truncated_package_is_refused_by_the_reader() {{
-        let mut request = embedded_request();
-        request.package_bytes.truncate(request.package_bytes.len() / 2);
-        assert_eq!(differential(&request, descriptor_prepared), Err(Difference::ReaderRefused));
-    }}
-
-    #[test]
-    fn missing_feature_is_refused_by_the_reader() {{
-        let request = KaniFunctionRequest::from_embedded({missing_feature:?})
-            .expect("the altered embedded copy decodes");
-        assert_eq!(differential(&request, descriptor_prepared), Err(Difference::ReaderRefused));
-    }}
-}}
-"#,
+    assert!(source.contains("mod application_support;"));
+    assert!(!source.contains("filament_contract_codegen"));
+    assert!(!source.contains("host_differential"));
+    let support = harness
+        .artifacts
+        .iter()
+        .find(|item| item.path == "src/application_support.rs")
+        .expect("emitted application support");
+    assert_eq!(
+        support.contents,
+        include_str!("../../crates/oracle/src/oracle/function/application_support.rs")
     );
-    run_host_harness("function-host-adverse", &harness, &controls, 6);
 }

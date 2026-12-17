@@ -36,7 +36,6 @@ use crate::core::naming::bounded_readable_component;
 use crate::core::profile::function_oracle_crate_manifest;
 use crate::oracle::claim::{KaniUnsupportedReason, OracleGenerationError};
 
-const HOST_DIFFERENTIAL: &str = include_str!("kani_harness/host_differential.rs");
 /// One emitted Kani function harness crate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KaniFunctionHarness {
@@ -385,15 +384,15 @@ pub fn generate_kani_function_harness(
     let factory = format!(
         r#"
 #[cfg(any(kani, test))]
-fn descriptor_resources() -> filament_contract_codegen::CheckedFunctionResources {{
-    filament_contract_codegen::CheckedFunctionResources {{
+fn descriptor_resources() -> CheckedFunctionResources {{
+    CheckedFunctionResources {{
         environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps}, work_units: {work_units} }},
         cancel: {cancel},
     }}
 }}
 
 #[cfg(any(kani, test))]
-fn descriptor_prepared(resources: &filament_contract_codegen::CheckedFunctionResources) -> PreparedFunction {{
+fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction {{
     PreparedFunction::from_descriptors(
         vec![{declarations}],
         vec![{parameters}],
@@ -419,7 +418,7 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
 
     let subject = crate::core::provenance::node_subject(&request.function);
     let lib = crate::core::provenance::with_rust_header(
-        format!("{HEADER}{item}{factory}{HOST_DIFFERENTIAL}"),
+        format!("{HEADER}{item}{factory}"),
         std::iter::once(subject.as_str()),
     );
     if lib.len() > MAX_GENERATED_SOURCE_BYTES {
@@ -437,6 +436,10 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
                 function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
             ),
             Artifact::new("src/lib.rs", lib),
+            Artifact::new(
+                "src/application_support.rs",
+                include_str!("application_support.rs"),
+            ),
             Artifact::new("src/function-inputs.json", payload),
         ],
     })
