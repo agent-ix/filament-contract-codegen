@@ -10,6 +10,8 @@ use crate::kani::{abi::i64_literal, identity::CollectionElementIdentity};
 use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm};
 use ix_trace_rs::implements;
 
+mod numerics;
+
 type Lowering<T> = Result<T, CollectionDomainRefusal>;
 const COLLECTION: &str = "filament.op.collection.";
 
@@ -23,6 +25,11 @@ struct ValuePlan {
 enum Layout {
     Boolean,
     Integer(Option<(i64, i64)>),
+    Numeric(String),
+    Quantity {
+        unit: String,
+        carrier: Option<String>,
+    },
     Collection {
         kind: &'static str,
         element: Box<Self>,
@@ -32,9 +39,20 @@ enum Layout {
 }
 
 impl Layout {
+    fn value_slots(&self) -> Option<u64> {
+        match self {
+            Self::Collection {
+                element, maximum, ..
+            } => element.value_slots()?.checked_mul(*maximum)?.checked_add(1),
+            _ => Some(1),
+        }
+    }
     fn type_expression(&self) -> String {
         match self {
             Self::Boolean => "filament_exact::ValueType::Boolean".into(),
+            Self::Numeric(ty) => ty.clone(),
+            Self::Quantity { unit, carrier: None } => format!("filament_exact::ValueType::Quantity({unit})"),
+            Self::Quantity { unit, carrier: Some(carrier) } => format!("filament_exact::ValueType::carried_quantity(filament_exact::CarriedQuantityType::new({unit}, {carrier}))"),
             Self::Integer(None) => "filament_exact::ValueType::Integer".into(),
             Self::Integer(Some((minimum, maximum))) => format!(
                 "filament_exact::ValueType::Int(filament_exact::IntegerInterval::new(filament_exact::Integer::from({}), filament_exact::Integer::from({})).ok()?)",
@@ -78,6 +96,7 @@ struct Planner<'a, 'g> {
     scopes: Vec<Scope>,
     visits: usize,
     maximum_iterations: u64,
+    value_slots: u64,
 }
 
 fn unsupported(node: &CheckedNodeId, operation: &str) -> CollectionDomainRefusal {
@@ -144,6 +163,7 @@ pub(super) fn lower(
         scopes: Vec::new(),
         visits: 256,
         maximum_iterations: 0,
+        value_slots: 0,
     };
     let value = planner.node(body, state)?;
     if !matches!(value.layout, Layout::Boolean) {
@@ -153,6 +173,7 @@ pub(super) fn lower(
         node_id: body.clone(),
         expression: format!("boolean(&({}))", value.rust),
         maximum_iterations: planner.maximum_iterations,
+        value_slots: planner.value_slots,
     })
 }
 
@@ -165,6 +186,9 @@ impl Planner<'_, '_> {
         let failure = || unsupported(type_id, "value_type");
         let node = self.graph.index.node(type_id).ok_or_else(failure)?;
         let term = self.graph.index.term(node).ok_or_else(failure)?;
+        if depth >= 256 {
+            return Err(failure());
+        }
         let interval = |name| {
             let CheckedTerm::Literal { value, .. } = binding(aggregate_members(term)?, name)?
             else {
@@ -179,12 +203,49 @@ impl Planner<'_, '_> {
                 interval("min").ok_or_else(failure)?,
                 interval("max").ok_or_else(failure)?,
             )))),
-            "collection_bounds" if depth == 0 => {
+            "rational_range" | "decimal_range" | "float_rounding" => {
+                let members = aggregate_members(term).ok_or_else(failure)?;
                 let base = self
                     .graph
                     .index
                     .node(&node.semantic_type)
                     .ok_or_else(failure)?;
+                let expression = numerics::value_type(
+                    node.semantic_form.as_ref(),
+                    base.semantic_form.as_ref(),
+                    members,
+                )
+                .ok_or_else(failure)?;
+                Ok(Layout::Numeric(expression))
+            }
+            "unit" => Ok(Layout::Quantity {
+                unit: numerics::declared_unit(self.graph.package, type_id).ok_or_else(failure)?,
+                carrier: None,
+            }),
+            "carried_quantity" => {
+                let members = aggregate_members(term).ok_or_else(failure)?;
+                let carrier =
+                    numerics::quantity_carrier(self.graph.package, members).ok_or_else(failure)?;
+                let unit = binding(members, "unit")
+                    .and_then(super::super::term_target)
+                    .ok_or_else(failure)?;
+                Ok(Layout::Quantity {
+                    unit: numerics::declared_unit(self.graph.package, &unit).ok_or_else(failure)?,
+                    carrier: Some(carrier),
+                })
+            }
+            "collection_bounds" => {
+                let base = self
+                    .graph
+                    .index
+                    .node(&node.semantic_type)
+                    .ok_or_else(failure)?;
+                let cardinality = |name| {
+                    interval(name)
+                        .and_then(|value| u64::try_from(value).ok())
+                        .ok_or_else(failure)
+                };
+                let bounds = (cardinality("min")?, cardinality("max")?);
                 let kind = match base.semantic_form.as_ref() {
                     "sequence" => "Sequence",
                     "ordered_set" => "OrderedSet",
@@ -198,21 +259,18 @@ impl Planner<'_, '_> {
                 else {
                     return Err(failure());
                 };
-                let cardinality = |name| {
-                    interval(name)
-                        .and_then(|value| u64::try_from(value).ok())
-                        .ok_or_else(failure)
-                };
                 Ok(Layout::Collection {
                     kind,
                     element: Box::new(self.layout_with_depth(target, depth + 1)?),
-                    minimum: cardinality("min")?,
-                    maximum: cardinality("max")?,
+                    minimum: bounds.0,
+                    maximum: bounds.1,
                 })
             }
-            "sequence" | "ordered_set" | "set" | "bag" => Err(CollectionDomainRefusal::RequiresBound {
-                unbounded_type: type_id.clone(),
-            }),
+            "sequence" | "ordered_set" | "set" | "bag" => {
+                Err(CollectionDomainRefusal::RequiresBound {
+                    unbounded_type: type_id.clone(),
+                })
+            }
             _ => Err(failure()),
         }
     }
@@ -299,8 +357,19 @@ impl Planner<'_, '_> {
                             i64_literal(value)
                         )
                     }
-                    _ => return Err(invalid_literal()),
+                    LiteralKind::Quantity => {
+                        let Layout::Quantity { unit, .. } = &layout else {
+                            return Err(invalid_literal());
+                        };
+                        let magnitude =
+                            numerics::rational(value.as_str().ok_or_else(invalid_literal)?)
+                                .ok_or_else(invalid_literal)?;
+                        format!("filament_exact::Value::Quantity(filament_exact::Quantity::new({magnitude}, {unit}))")
+                    }
+                    kind => numerics::literal(*kind, value.as_str().ok_or_else(invalid_literal)?)
+                        .ok_or_else(invalid_literal)?,
                 };
+                self.retain(id, &layout)?;
                 Ok(ValuePlan { rust, layout })
             }
             CheckedTerm::Application {
@@ -348,6 +417,54 @@ impl Planner<'_, '_> {
                         format!("{state}.{}.clone()", slot.slot)
                     }
                     ("filament.op.state.pre", [read]) => return self.term(id, read, "pre"),
+                    (
+                        "filament.op.control.let",
+                        [CheckedTerm::Binding {
+                            name,
+                            binder: Some(_),
+                            value,
+                        }, body],
+                    ) => {
+                        let value = self.term(id, value, state)?;
+                        let binding = format!("item_{}", self.declared + self.scopes.len() as u64);
+                        self.scopes.push(Scope {
+                            name: name.to_string(),
+                            layout: value.layout,
+                        });
+                        let body = self.term(id, body, state);
+                        self.scopes.pop();
+                        let body = body?;
+                        return Ok(ValuePlan {
+                            rust: format!("{{ let {binding} = {}; {} }}", value.rust, body.rust),
+                            layout: body.layout,
+                        });
+                    }
+                    ("filament.op.numeric.convert", [operand])
+                        if matches!(layout, Layout::Integer(None)) =>
+                    {
+                        let operand = self.term(id, operand, state)?;
+                        if !matches!(operand.layout, Layout::Integer(_)) {
+                            return Err(failure());
+                        }
+                        operand.rust
+                    }
+                    ("filament.op.quantity.convert", [operand]) => {
+                        let operand = self.term(id, operand, state)?;
+                        match (&layout, &operand.layout, operation.mode().ok().flatten()) {
+                            (
+                                Layout::Quantity { unit, .. },
+                                Layout::Quantity { unit: source, .. },
+                                Some(mode),
+                            ) if unit == source && mode.value == "exact" => {
+                                format!(
+                                    "admitted_value({}, {})?",
+                                    layout.type_expression(),
+                                    operand.rust
+                                )
+                            }
+                            _ => return Err(failure()),
+                        }
+                    }
                     (identity, arguments) if identity.starts_with(COLLECTION) => {
                         let expression = self.collection(
                             id,
@@ -373,6 +490,13 @@ impl Planner<'_, '_> {
         }
     }
 
+    fn retain(&mut self, id: &CheckedNodeId, layout: &Layout) -> Lowering<()> {
+        let overflow = || unsupported(id, "value_slots");
+        let slots = layout.value_slots().ok_or_else(overflow)?;
+        self.value_slots = self.value_slots.checked_add(slots).ok_or_else(overflow)?;
+        Ok(())
+    }
+
     fn scan(&mut self, id: &CheckedNodeId, operation: &str, layout: &Layout) -> Lowering<Layout> {
         let Layout::Collection {
             maximum, element, ..
@@ -390,7 +514,7 @@ impl Planner<'_, '_> {
         term: &CheckedTerm,
         layout: Layout,
         state: &str,
-    ) -> Lowering<(String, String)> {
+    ) -> Lowering<(String, ValuePlan)> {
         let CheckedTerm::Binding { name, value, .. } = term else {
             return Err(unsupported(id, "binder"));
         };
@@ -401,7 +525,7 @@ impl Planner<'_, '_> {
         });
         let body = self.term(id, value, state);
         self.scopes.pop();
-        Ok((binding, body?.rust))
+        Ok((binding, body?))
     }
 
     fn collection(
@@ -426,12 +550,12 @@ impl Planner<'_, '_> {
             }
             ("size", [source]) => {
                 let source = self.term(id, source, state)?.rust;
-                Ok(format!("as_integer_value(filament_exact::Integer::from(collection(&({source})).elements().len() as u64))"))
+                Ok(format!("size_value(&({source}))"))
             }
             ("index", [source, position]) => {
-                let source = self.term(id, source, state)?.rust;
+                let source = self.term(id, source, state)?;
                 let position = self.term(id, position, state)?.rust;
-                Ok(format!("collection(&({source})).elements().get(usize::try_from(integer(&({position})).to_u64()?).ok()?)?.clone()"))
+                Ok(format!("collection(&({})).elements().get(usize::try_from(integer(&({position})).to_u64()?).ok()?)?.clone()", source.rust))
             }
             ("seq", [low, high, binder]) => {
                 self.scan(id, operator, layout)?;
@@ -439,21 +563,34 @@ impl Planner<'_, '_> {
                 let high = self.term(id, high, state)?;
                 let (binding, body) = self.binder(id, binder, Layout::Integer(None), state)?;
                 Ok(format!(
-                    "range_value({}, integer(&({})), integer(&({})), |{binding}| Some({body}))?",
+                    "range_value({}, integer(&({})), integer(&({})), |{binding}| Some({}))?",
                     ty()?,
                     low.rust,
-                    high.rust
+                    high.rust,
+                    body.rust,
                 ))
             }
             (
-                "count" | "only" | "sum.integer" | "map" | "filter" | "forall" | "exists",
+                "count"
+                | "only"
+                | "sum.integer"
+                | "sum.rational"
+                | "sum.decimal"
+                | "sum.float32"
+                | "sum.float64"
+                | "sum.quantity"
+                | "sum.carried_quantity"
+                | "map"
+                | "filter"
+                | "forall"
+                | "exists",
                 [source, binder],
             ) => {
                 let source = self.term(id, source, state)?;
                 let element = self.scan(id, operator, &source.layout)?;
                 let (binding, body) = self.binder(id, binder, element, state)?;
                 let source = source.rust;
-                let lambda = format!("|{binding}| Some({body})");
+                let lambda = format!("|{binding}| Some({})", body.rust);
                 match operator {
                     "map" | "filter" => {
                         self.scan(id, operator, layout)?;
@@ -466,7 +603,16 @@ impl Planner<'_, '_> {
                     }
                     "count" => Ok(format!("count_value(&({source}), {lambda})?")),
                     "only" => Ok(format!("only_value(&({source}), {lambda})?")),
-                    "sum.integer" => Ok(format!("sum_value(&({source}), {lambda})?")),
+                    "sum.integer"
+                    | "sum.rational"
+                    | "sum.decimal"
+                    | "sum.float32"
+                    | "sum.float64"
+                    | "sum.quantity"
+                    | "sum.carried_quantity" => Ok(format!(
+                        "sum_value({}, &({source}), {lambda})?",
+                        layout.type_expression()
+                    )),
                     "forall" | "exists" => Ok(format!(
                         "quantify_value(&({source}), {}, {lambda})?",
                         operator == "forall"
@@ -474,10 +620,32 @@ impl Planner<'_, '_> {
                     _ => Err(failure()),
                 }
             }
+            ("flatten", [source]) => {
+                let source = self.term(id, source, state)?;
+                let element = self.scan(id, operator, &source.layout)?;
+                self.flat_bound(id, &source.layout, &element, layout)?;
+                Ok(format!(
+                    "flat_map_value({}, &({}), Some)?",
+                    ty()?,
+                    source.rust
+                ))
+            }
+            ("flat_map", [source, binder]) => {
+                let source = self.term(id, source, state)?;
+                let element = self.scan(id, operator, &source.layout)?;
+                let (binding, mapped) = self.binder(id, binder, element, state)?;
+                self.flat_bound(id, &source.layout, &mapped.layout, layout)?;
+                Ok(format!(
+                    "flat_map_value({}, &({}), |{binding}| Some({}))?",
+                    ty()?,
+                    source.rust,
+                    mapped.rust
+                ))
+            }
             ("contains" | "remove_one", [source, probe]) => {
                 let source = self.term(id, source, state)?;
-                self.scan(id, operator, &source.layout)?;
                 let probe = self.term(id, probe, state)?.rust;
+                self.scan(id, operator, &source.layout)?;
                 let source = source.rust;
                 if operator == "contains" {
                     Ok(format!("contains_value(&({source}), &({probe}))?"))
@@ -500,6 +668,26 @@ impl Planner<'_, '_> {
         }
     }
 
+    #[implements("FR-015-AC-183", "FR-015-AC-184")]
+    fn flat_bound(
+        &mut self,
+        id: &CheckedNodeId,
+        outer: &Layout,
+        inner: &Layout,
+        result: &Layout,
+    ) -> Lowering<()> {
+        let failure = || unsupported(id, "flatten_bounds");
+        let (Layout::Collection { maximum: outer, .. }, Layout::Collection { maximum: inner, .. }) =
+            (outer, inner)
+        else {
+            return Err(failure());
+        };
+        let visits = outer.checked_mul(*inner).ok_or_else(failure)?;
+        self.maximum_iterations = self.maximum_iterations.max(*outer).max(*inner).max(visits);
+        self.scan(id, "flatten", result)?;
+        Ok(())
+    }
+
     fn fold(
         &mut self,
         id: &CheckedNodeId,
@@ -515,6 +703,9 @@ impl Planner<'_, '_> {
         let CheckedTerm::Binding { name, value, .. } = binder else {
             return Err(unsupported(id, "accumulator"));
         };
+        let Some([item_binder]) = aggregate_members(value) else {
+            return Err(unsupported(id, "accumulator_body"));
+        };
         let accumulator = format!("item_{}", self.declared + self.scopes.len() as u64);
         let layout = seed
             .as_ref()
@@ -523,13 +714,13 @@ impl Planner<'_, '_> {
             name: name.to_string(),
             layout,
         });
-        let body = self.binder(id, value, element, state);
+        let body = self.binder(id, item_binder, element, state);
         self.scopes.pop();
         let (binding, body) = body?;
         let seed = seed.map_or_else(|| "None".into(), |seed| format!("Some({})", seed.rust));
         Ok(format!(
-            "fold_value(&({}), {seed}, |{accumulator}, {binding}| Some({body}))?",
-            source.rust
+            "fold_value(&({}), {seed}, |{accumulator}, {binding}| Some({}))?",
+            source.rust, body.rust,
         ))
     }
 
@@ -578,6 +769,8 @@ impl Planner<'_, '_> {
                 "filament.op.boolean.eq"
                 | "filament.op.integer.eq"
                 | "filament.op.numeric.eq"
+                | "filament.op.rational.eq"
+                | "filament.op.decimal.eq"
                 | "filament.op.structural.eq",
                 [a, b],
             ) => equal(a, "", b),
@@ -585,9 +778,20 @@ impl Planner<'_, '_> {
                 "filament.op.boolean.ne"
                 | "filament.op.integer.ne"
                 | "filament.op.numeric.ne"
+                | "filament.op.rational.ne"
+                | "filament.op.decimal.ne"
                 | "filament.op.structural.ne",
                 [a, b],
             ) => equal(a, "!", b),
+            ("filament.op.ieee.numeric_equal", [a, b]) => {
+                boolean(format!("ieee_equal(&({a}), &({b}))?"))
+            }
+            ("filament.op.quantity.eq", [a, b]) => {
+                boolean(format!("quantity_equal(&({a}), &({b}))?"))
+            }
+            ("filament.op.quantity.ne", [a, b]) => {
+                boolean(format!("!quantity_equal(&({a}), &({b}))?"))
+            }
             ("filament.op.integer.lt" | "filament.op.numeric.lt", [a, b]) => compare(a, "<", b),
             ("filament.op.integer.le" | "filament.op.numeric.le", [a, b]) => compare(a, "<=", b),
             ("filament.op.integer.gt" | "filament.op.numeric.gt", [a, b]) => compare(a, ">", b),

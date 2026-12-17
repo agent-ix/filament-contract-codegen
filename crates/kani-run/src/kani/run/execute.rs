@@ -4195,6 +4195,7 @@ exit 0
                         }),
                     },
                     collection_kind: Some(collection.collection_kind),
+                    nested_kinds: Vec::new(),
                 }],
                 selected_field: Some(0),
                 parameters: Vec::new(),

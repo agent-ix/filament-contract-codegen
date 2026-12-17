@@ -392,6 +392,9 @@ pub struct CollectionObjectFieldIdentity {
     pub bounds: SymbolicBounds,
     /// Ordering and uniqueness for a collection-valued field.
     pub collection_kind: Option<CollectionKindIdentity>,
+    /// Collection kinds inside the outer field, in order from the outer element to the leaf.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nested_kinds: Vec<CollectionKindIdentity>,
 }
 
 /// One supported primitive operation parameter or result.
@@ -427,6 +430,8 @@ pub enum CollectionOperationConditionIdentity {
         expression: String,
         /// Largest single traversal over an admitted operand.
         maximum_iterations: u64,
+        /// Upper bound on retained value slots in the lowered expression.
+        value_slots: u64,
     },
     /// A checked collection predicate over one declaration-order field slot.
     Quantifier {
