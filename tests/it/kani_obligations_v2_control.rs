@@ -1496,7 +1496,7 @@ fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
         harness.rust.clone(),
         harness.record.clone(),
     );
-    let scratch = ScratchCrate::new_native("ir1456-recursive-under-unwound", &under_unwound.rust.contents);
+    let scratch = ScratchCrate::new_native("r1456-u", &under_unwound.rust.contents);
     let run = run_installed(&scratch, &under_unwound);
     assert!(
         matches!(run.evidence.outcome, KaniRunOutcome::Falsified { .. })
