@@ -107,6 +107,15 @@ impl KaniInstallation {
         Self::with_owners(launcher.into(), LaunchOwners::real())
     }
 
+    /// Return this installation with a different executable entry point.
+    #[must_use]
+    #[implements("FR-017-AC-69")]
+    pub fn with_launcher(&self, launcher: impl Into<PathBuf>) -> Self {
+        let mut installation = self.clone();
+        installation.launcher = launcher.into();
+        installation
+    }
+
     /// Construct with immutable owner dependencies; the public execution path stays identical.
     #[implements("FR-017-AC-69")]
     pub(super) fn with_owners(launcher: PathBuf, owners: Arc<LaunchOwners>) -> Self {
