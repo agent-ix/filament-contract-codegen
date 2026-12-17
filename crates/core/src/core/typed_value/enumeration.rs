@@ -128,6 +128,9 @@ impl EnumValueView {
         let selected_body = package
             .model_variant_body(&self.declaration)
             .ok_or(EnumValueViewRefusal::DeclarationMismatch)?;
+        if self.ordered {
+            return Err(EnumValueViewRefusal::OrderingMismatch);
+        }
         let cases = selected_body.cases();
         if cases.len() != self.members.len() {
             return Err(EnumValueViewRefusal::MissingMember);

@@ -4,6 +4,7 @@
 //! declaration by type. The projection's admitted declaration identity and member name select
 //! the retained field table; unsupported shapes remain typed refusals for the negotiator.
 
+pub(super) mod enumeration;
 mod link;
 mod operation;
 
@@ -319,6 +320,7 @@ pub(super) fn lower_collection_operation(
     graph: &CollectionGraph<'_>,
     clause_id: &CheckedNodeId,
     obligation: &crate::kani::identity::V2ClauseObligationClaim,
+    typed_values: &[crate::core::typed_value::AdmittedTypedValue],
 ) -> Result<LoweredCollectionClaim, CollectionDomainRefusal> {
     if crate::core::ir::frame::is_imported_operation_clause(graph.package, clause_id) {
         return Err(CollectionDomainRefusal::UnsupportedShape);
@@ -337,7 +339,7 @@ pub(super) fn lower_collection_operation(
     let quantifier = operation::first_quantifier(graph, &body)
         .ok_or(CollectionDomainRefusal::UnsupportedShape)?;
     let field = resolve_collection_field(graph.package, &graph.index, clause_id, quantifier, role)?;
-    let operation = operation::lower(graph, clause_id, &field, obligation)?;
+    let operation = operation::lower(graph, clause_id, &field, obligation, typed_values)?;
     Ok(LoweredCollectionClaim {
         dependencies: ProofDependencySnapshot::default(),
         package: ContractSourceV1 {
@@ -684,7 +686,7 @@ pub(super) fn render_collection_operation(
         proof_execution_state: lowered.dependencies.proof_execution_state(),
         integer_representation: ScalarIntegerRepresentation::General,
         native_integer_selection: None,
-        typed_values: Vec::new(),
+        typed_values: operation.spec.typed_values.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),
         clause: collection.function_id.clone(),
@@ -882,6 +884,9 @@ fn finite_element_domain(
         CheckedMemberType::IntRange { .. } => {
             Err(CollectionDomainRefusal::UnsatisfiableElementDomain)
         }
+        CheckedMemberType::Variant(_) => Err(CollectionDomainRefusal::OperationContext(
+            CollectionUnsupportedReason::EnumCollectionElementNotLowered,
+        )),
         CheckedMemberType::Integer
         | CheckedMemberType::String
         | CheckedMemberType::Uuid

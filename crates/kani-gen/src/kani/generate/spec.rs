@@ -274,6 +274,8 @@ pub(super) struct CollectionSpec {
 #[derive(Clone, Debug)]
 pub(super) struct CollectionOperationSpec {
     pub(super) identity: crate::kani::identity::CollectionOperationIdentity,
+    pub(super) typed_values: Vec<crate::core::typed_value::TypedValueIdentity>,
+    pub(super) enums: super::collection::enumeration::CollectionEnumSlots,
     pub(super) postcondition: bool,
     pub(super) method: Option<CollectionMethod>,
 }
@@ -283,14 +285,16 @@ pub(super) struct CollectionMethod {
     pub(super) receiver: String,
     pub(super) function: String,
     pub(super) fields: Vec<(String, CollectionRustType)>,
-    pub(super) parameters: Vec<(String, Option<u32>)>,
+    pub(super) parameters: Vec<(String, CollectionRustType)>,
+    pub(super) enum_result: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum CollectionRustType {
     Boolean,
     Integer(u32),
     ExactValue,
+    Enum(String),
 }
 
 #[derive(Clone, Debug)]

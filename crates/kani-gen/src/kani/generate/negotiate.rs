@@ -1389,7 +1389,10 @@ fn dispatch_checked_rule<'a>(
     };
     if !matches!(
         rule.kind,
-        CheckedRuleKind::Condition | CheckedRuleKind::Record | CheckedRuleKind::Invariant
+        CheckedRuleKind::Condition
+            | CheckedRuleKind::Record
+            | CheckedRuleKind::Invariant
+            | CheckedRuleKind::Collection
     ) && typed_values
         .iter()
         .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Enum(_)))
@@ -2553,6 +2556,7 @@ fn classify_v2_clause<'a>(
                         lookup.collection(context, index)?,
                         clause,
                         claim,
+                        typed_values,
                     ) {
                         Ok(lowered) => Outcome::LoweredCollectionOperation(Box::new(lowered)),
                         Err(refusal) => collection_domain_refusal(clause, refusal, None),
@@ -2600,6 +2604,7 @@ fn classify_v2_clause<'a>(
                                 lookup.collection(context, index)?,
                                 clause,
                                 claim,
+                                &[],
                             ) {
                                 Ok(lowered) => {
                                     Outcome::LoweredCollectionOperation(Box::new(lowered))

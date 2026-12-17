@@ -1142,6 +1142,8 @@ pub enum CollectionUnsupportedReason {
     FieldNotAdmitted,
     /// The field is not a supported bounded ordered collection of Boolean or bounded integer elements.
     UnsupportedFieldType,
+    /// A collection has enum elements, whose composite ABI is outside direct enum slots.
+    EnumCollectionElementNotLowered,
     /// An unread or selected object field cannot be constructed and validated exactly.
     UnsupportedObjectState,
     /// An operation parameter has no supported finite primitive subject ABI.

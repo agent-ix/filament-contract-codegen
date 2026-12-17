@@ -254,10 +254,10 @@ fn decode_clause_falsification(
                 playback.check_clause,
             ));
         }
-        return collection_operation::decode(identity, playback, limits);
+        return collection_operation::decode(identity, playback, limits, package);
     }
     if identity.collection_operation.is_some() {
-        return collection_operation::decode(identity, playback, limits);
+        return collection_operation::decode(identity, playback, limits, package);
     }
     // A harness draws its state fields, then its parameters.
     let drawn = identity
