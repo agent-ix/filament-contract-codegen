@@ -1737,6 +1737,7 @@ fn the_shipped_table_holds_the_kernel_native_division_rows_on_the_native_route()
                     vec![OperationWidth {
                         operation_id: id.clone(),
                         bits: Some(bits),
+                        divisor_constant: Some(false),
                     }],
                     vec![InputBound {
                         lower: 0,
@@ -2105,6 +2106,25 @@ fn native_constant_divisor_8_bit(profile: DivisionProfile, operation: &'static s
             unwind: 3,
         },
         name,
+    );
+}
+
+/// Measure the generated native 16-bit symbolic-divisor form before deciding whether its row
+/// belongs in FR-056. This is the width at which the hand-written kernel form proved tractable.
+#[trace("TC-071", "FR-057-AC-9")]
+#[test]
+#[ignore = "measurement reproducer outside the kani gate; run serially through ix-build"]
+fn native_symbolic_divisor_16_bit_div_floor_measurement() {
+    expect_native_verified(
+        &Shape {
+            profile: DivisionProfile::Floor,
+            operation: "div",
+            left: (-32_768, 32_767),
+            right: (-32_768, 32_767),
+            narrow: None,
+            unwind: 3,
+        },
+        "ir1561-native-symbolic16-div-floor",
     );
 }
 
