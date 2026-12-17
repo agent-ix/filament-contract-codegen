@@ -576,6 +576,27 @@ impl Twin {
         twin
     }
 
+    /// A complete two-operation preservation fixture with an optional transfer guard.
+    pub fn with_preservation_contract(transfer_precondition: &str) -> Self {
+        let mut twin = Self::with_bank_invariants(
+            &[
+                ("NonNegative", "self.balance >= 0"),
+                ("AtMostFive", "self.balance <= 5"),
+            ],
+            (-10, 10),
+        );
+        let mut source = String::from_utf8(twin.unit).expect("checked fixture source");
+        source.push_str("post DepositContract using v on Bank::Account::deposit { self.balance >= pre(self.balance) }\n");
+        source.push_str(&format!(
+            "pre TransferContract using v on Bank::Account::transfer {{ {transfer_precondition} }}\n"
+        ));
+        source.push_str(
+            "post TransferEnsures using v on Bank::Account::transfer { self.balance >= 0 }\n",
+        );
+        twin.unit = source.into_bytes();
+        twin
+    }
+
     /// The `test/bank` domain package of the V2 pre/post/invariant profile: `Account` declares
     /// `balance: Int[balance]`, its operation `withdraw` takes `amount: Int[0, 100]` and its
     /// frame modifies `balance`. The unit authors a precondition, a postcondition and an

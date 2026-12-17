@@ -2,6 +2,7 @@
 
 pub(super) mod invariant;
 mod link;
+pub(super) mod preservation;
 
 #[cfg(test)]
 #[allow(dead_code, clippy::duplicate_mod)]
@@ -79,6 +80,7 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     state_postcondition: Option<StatePostcondition>,
     obligation: ObligationIdentity,
     linked: Option<link::LinkedClause>,
+    preservation: Option<preservation::Preservation>,
     pub(super) link_refusal: Option<UnsupportedObligation>,
     pub(super) module_symbol: String,
     pub(super) harness_symbol: String,
@@ -614,6 +616,7 @@ fn lower_with_census<'a>(
         state_postcondition,
         obligation: claim.obligation.clone(),
         linked: None,
+        preservation: None,
         link_refusal: None,
         module_symbol,
         harness_symbol: if kind == ObligationKind::Postcondition {
@@ -1899,6 +1902,9 @@ pub(in crate::kani::generate) fn render_clause(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
+    if let Some(preservation) = &lowered.preservation {
+        return preservation::render(request, lowered, preservation);
+    }
     if let Some(state) = &lowered.state_postcondition {
         return render_state_postcondition(request, lowered, state);
     }
@@ -2139,6 +2145,7 @@ pub(in crate::kani::generate) fn render_clause(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        preservation_operation: None,
         kind: lowered.kind,
         requires: Vec::new(),
         oracle_symbol: if lowered.native_integer {
@@ -2469,6 +2476,7 @@ fn render_result_postcondition(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        preservation_operation: None,
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
         oracle_symbol: "oracle_clause".to_owned(),
@@ -2645,6 +2653,7 @@ fn render_result_postcondition_machine(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        preservation_operation: None,
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
         oracle_symbol: "native_expectation".to_owned(),
@@ -2890,6 +2899,7 @@ fn render_state_postcondition(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        preservation_operation: None,
         kind: ObligationKind::Postcondition,
         requires: state
             .requires
@@ -3121,6 +3131,7 @@ fn render_postcondition(
         clause: lowered.node_id.clone(),
         collection_precondition: None,
         collection_operation: None,
+        preservation_operation: None,
         kind: ObligationKind::Postcondition,
         requires: Vec::new(),
         oracle_symbol: if lowered.native_integer {

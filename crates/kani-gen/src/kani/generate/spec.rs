@@ -201,6 +201,8 @@ pub(super) enum Statement {
     Assume {
         condition: ExprText,
     },
+    /// Evaluate this harness's cover here, before any implementation outcome can restrict it.
+    CoverHere,
     Let(LetBinding),
     Call {
         result: String,
@@ -592,7 +594,7 @@ impl HarnessSpec {
                 Statement::Assume { .. } if called => {
                     return Err(HarnessSpecError::AssumeAfterCall)
                 }
-                Statement::Assume { .. } => {}
+                Statement::Assume { .. } | Statement::CoverHere => {}
                 Statement::Let(binding) => {
                     bind(&mut names, &binding.name)?;
                 }

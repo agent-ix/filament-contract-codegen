@@ -3,10 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use filament_codegen_rule_function::{
-    resolve_in_crate, IntegerRange, RangeFacts, ResolveCode, ResolveError, ResolvedFunction,
+    resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange, RangeFacts, ResolveCode,
+    ResolveError, ResolvedFunction, ResolvedPreservationFunction,
 };
-use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
+use filament_contract_model::{CheckedModelOperation, CheckedNodeId, CheckedPackageV2};
 use fsl_package::BoundItem;
+use fsl_semantics::check::{AbstractionKey, CheckedBinding};
 
 use crate::core::requirement::RequirementOccurrence;
 
@@ -82,6 +84,128 @@ impl RuleFunctionLink<'_> {
         }
         self.resolve_for_clause(package, &occurrence.node_id, facts)
     }
+
+    /// Resolve an operation link against its checked frame node and the invariant's context.
+    ///
+    /// Invariant links come from operation frame/contract items, so their origin is not the
+    /// invariant occurrence. Keep that join separate from `resolve_for_occurrence`.
+    pub(super) fn resolve_for_operation(
+        self,
+        package: &CheckedPackageV2,
+        operation_node: &CheckedNodeId,
+        operation: &CheckedModelOperation<'_>,
+        context: &CheckedNodeId,
+        facts: &RangeFacts,
+    ) -> Result<ResolvedPreservationFunction, ResolveError> {
+        let (key, frame) = self
+            .bound
+            .bindings
+            .iter()
+            .find_map(|(key, binding)| match (key, binding) {
+                (AbstractionKey::Frame(key), CheckedBinding::Frame(frame)) => Some((key, frame)),
+                _ => None,
+            })
+            .ok_or_else(|| link_error(ResolveCode::MissingBinding, "operation frame"))?;
+        if !self.operation_package_matches(package, operation_node) {
+            return Err(link_error(
+                ResolveCode::WrongSelection,
+                key.operation.as_str(),
+            ));
+        }
+        let frame_node = frame
+            .frame_nodes()
+            .map(|nodes| nodes.frame())
+            .ok_or_else(|| link_error(ResolveCode::WrongSelection, key.operation.as_str()))?;
+        let expected = package
+            .structural_key(operation_node)
+            .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
+            .ok_or_else(|| link_error(ResolveCode::WrongSelection, key.operation.as_str()))?;
+        if frame_node != expected {
+            return Err(link_error(
+                ResolveCode::WrongSelection,
+                key.operation.as_str(),
+            ));
+        }
+        let resolved = resolve_in_crate_for_preservation(self.bound, self.user_crate, facts)?;
+        if resolved.function.model_operation != operation.name()
+            || operation.context() != context
+            || key.operation.as_str() != operation.name()
+        {
+            return Err(link_error(ResolveCode::WrongSelection, operation.name()));
+        }
+        check_declaring_object(package, context, &resolved.function)
+            .map_err(|_| link_error(ResolveCode::WrongSelection, key.operation.as_str()))?;
+        check_receiver_object(package, context, &resolved.function)
+            .map_err(|_| link_error(ResolveCode::WrongSelection, key.operation.as_str()))?;
+        Ok(resolved)
+    }
+
+    pub(super) fn operation_package_matches(
+        self,
+        package: &CheckedPackageV2,
+        operation_node: &CheckedNodeId,
+    ) -> bool {
+        self.bound.item.node().package() == package.name()
+            || package
+                .structural_key(operation_node)
+                .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
+                .as_ref()
+                == Some(self.bound.item.node())
+    }
+
+    pub(super) fn operation_context_matches(
+        self,
+        package: &CheckedPackageV2,
+        context: &CheckedNodeId,
+    ) -> bool {
+        let actual = self.bound.bindings.iter().find_map(|(key, binding)| {
+            let (AbstractionKey::Frame(key), CheckedBinding::Frame(_)) = (key, binding) else {
+                return None;
+            };
+            fsl_semantics::model::key::object_type_node_key(&key.declaring).ok()
+        });
+        let expected = package
+            .structural_key(context)
+            .and_then(|node| fsl_package::wire_id::structural_key(node).ok());
+        actual.is_some() && actual == expected
+    }
+
+    pub(super) fn operation_frame_matches(
+        self,
+        package: &CheckedPackageV2,
+        operation_node: &CheckedNodeId,
+    ) -> bool {
+        let frames = self
+            .bound
+            .bindings
+            .iter()
+            .filter_map(|(key, binding)| match (key, binding) {
+                (AbstractionKey::Frame(_), CheckedBinding::Frame(frame)) => {
+                    Some(frame.frame_nodes().map(|nodes| nodes.frame()))
+                }
+                _ => None,
+            });
+        let frames = frames.collect::<Vec<_>>();
+        let [Some(frame_node)] = frames.as_slice() else {
+            return false;
+        };
+        package
+            .structural_key(operation_node)
+            .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
+            .is_some_and(|expected| expected == *frame_node)
+    }
+
+    pub(super) fn operation_anchor(self) -> Option<filament_exact::NodeKey> {
+        self.bound
+            .bindings
+            .iter()
+            .find_map(|(key, binding)| match (key, binding) {
+                (AbstractionKey::Frame(_), CheckedBinding::Frame(frame)) => {
+                    frame.frame_nodes().map(|nodes| nodes.anchor())
+                }
+                _ => None,
+            })
+    }
 }
 
 pub(super) fn crate_path(parts: &[String]) -> String {
@@ -105,6 +229,21 @@ pub(super) fn link_error(code: ResolveCode, element: impl Into<String>) -> Resol
         code,
         element: element.into(),
     }
+}
+
+pub(super) fn operation_name(link: RuleFunctionLink<'_>) -> Option<String> {
+    let mut frames = link
+        .bound
+        .bindings
+        .iter()
+        .filter_map(|(key, binding)| match (key, binding) {
+            (AbstractionKey::Frame(key), CheckedBinding::Frame(_)) => {
+                Some(key.operation.as_str().to_owned())
+            }
+            _ => None,
+        });
+    let name = frames.next()?;
+    frames.next().is_none().then_some(name)
 }
 
 pub(super) fn check_declaring_object(

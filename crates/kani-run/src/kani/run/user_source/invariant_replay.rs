@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Prepare a retained invariant operation witness for the shared user-function runner.
+
+use filament_codegen_kani_gen::kani::{
+    abi::KaniPrimitiveType,
+    generate::{checked_rule::CheckedRuleHarness, outcome::KaniObligationOutcome},
+    identity::{
+        InvariantPreservationLink, InvariantPreservationOperation, KaniV2ClauseObligationHarness,
+    },
+};
+use filament_codegen_user_source::UserSourceSnapshot;
+use fsl_package::ObligationIdentity;
+use serde::Serialize;
+
+use super::KaniInvariantProofEvidence;
+use crate::kani::output::playback::{
+    parse_assertion_playback, PlaybackRefusal, WitnessDecodeLimits,
+};
+
+#[derive(Debug)]
+pub(super) struct RetainedPreservationFailure {
+    pub(super) item_index: usize,
+    pub(super) harness: KaniV2ClauseObligationHarness,
+    pub(super) playback: String,
+}
+
+/// Concrete scalar input for the resolved user-function runner.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum KaniPreservationInputValue {
+    /// Boolean input.
+    Boolean(bool),
+    /// An integer widened exactly from its machine draw.
+    Integer(i128),
+}
+
+/// The concrete value of one retained draw, in the originating rule's names.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct KaniPreservationNamedInput {
+    /// Model receiver field or argument name.
+    pub name: String,
+    /// The projected field when an argument is a record.
+    pub field: Option<String>,
+    /// Whether the value belongs to the receiver.
+    pub receiver: bool,
+    /// Concrete scalar value.
+    pub value: KaniPreservationInputValue,
+}
+
+/// Item-bound inputs to the one shared user-function runner.
+#[derive(Debug)]
+pub struct PreparedInvariantPlayback<'a> {
+    /// Retained invariant obligation identity.
+    pub obligation: &'a ObligationIdentity,
+    /// Exact selected operation, including its structural anchor.
+    pub operation: &'a InvariantPreservationOperation,
+    /// Resolved call and its per-draw layout.
+    pub link: &'a InvariantPreservationLink,
+    /// The same sealed user-source snapshot the proof used.
+    pub user_source: &'a UserSourceSnapshot,
+    /// Named concrete values, in the generated harness's draw order.
+    pub inputs: Vec<KaniPreservationNamedInput>,
+}
+
+/// Why a preservation failure cannot provide inputs for owner replay.
+#[derive(Debug, thiserror::Error)]
+pub enum KaniInvariantReplayError {
+    /// The index, obligation identity, or operation differs from the retained failure.
+    #[error("invariant playback does not belong to the selected retained item")]
+    ItemMismatch,
+    /// The proof did not retain a failure of the selected invariant.
+    #[error("no retained failure of the selected invariant")]
+    NotPreservationFailure,
+    /// Kani's output reader refused the concrete witness.
+    #[error("invariant playback was refused: {0:?}")]
+    Playback(PlaybackRefusal),
+    /// The recorded arguments do not fit the exact bounded operation input layout.
+    #[error("invariant playback does not match the generated input layout")]
+    InputLayout,
+}
+
+/// Prepare the failed checked operation from the original item and obligation.
+///
+/// The caller uses the shared user-function runner for the actual execution and submits its
+/// result and post-state to FSL for settlement.
+pub fn prepare_kani_invariant_playback<'a>(
+    generated: &KaniObligationOutcome,
+    item_index: usize,
+    obligation: &ObligationIdentity,
+    proof: &'a KaniInvariantProofEvidence,
+    limits: WitnessDecodeLimits,
+) -> Result<PreparedInvariantPlayback<'a>, KaniInvariantReplayError> {
+    let failure = proof
+        .retained_failure
+        .as_ref()
+        .ok_or(KaniInvariantReplayError::NotPreservationFailure)?;
+    let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(item_index)
+    else {
+        return Err(KaniInvariantReplayError::ItemMismatch);
+    };
+    if failure.item_index != item_index
+        || &failure.harness.obligation != obligation
+        || !harnesses
+            .iter()
+            .any(|harness| harness == &failure.harness && harness.has_valid_provenance())
+    {
+        return Err(KaniInvariantReplayError::ItemMismatch);
+    }
+    let identity = &failure.harness.identity;
+    let operation = identity
+        .preservation_operation
+        .as_ref()
+        .ok_or(KaniInvariantReplayError::ItemMismatch)?;
+    let link = failure
+        .harness
+        .preservation_link()
+        .ok_or(KaniInvariantReplayError::ItemMismatch)?;
+    let playback = parse_assertion_playback(
+        &failure.playback,
+        identity.harness_symbol.as_str(),
+        identity.module_symbol.as_str(),
+        limits.bytes,
+        limits.values,
+    )
+    .map_err(KaniInvariantReplayError::Playback)?;
+    if playback.harness != format!("{}::{}", identity.module_symbol, identity.harness_symbol) {
+        return Err(KaniInvariantReplayError::ItemMismatch);
+    }
+    if !playback.matches_generated_assertion_message(&operation.assertion)
+        && !playback.matches_generated_postcondition(&operation.assertion)
+    {
+        return Err(KaniInvariantReplayError::NotPreservationFailure);
+    }
+    if playback.entries.len() != link.inputs.len() {
+        return Err(KaniInvariantReplayError::InputLayout);
+    }
+    let inputs = playback
+        .entries
+        .into_iter()
+        .zip(&link.inputs)
+        .map(|((display, bytes), slot)| {
+            let invalid = KaniInvariantReplayError::InputLayout;
+            let value = match slot.primitive {
+                KaniPrimitiveType::Boolean => match bytes.as_slice() {
+                    [0] if display.boolean == Some(false) => 0,
+                    [1] if display.boolean == Some(true) => 1,
+                    _ => return Err(invalid),
+                },
+                KaniPrimitiveType::I64 => {
+                    let bytes: [u8; 8] = bytes
+                        .try_into()
+                        .map_err(|_| KaniInvariantReplayError::InputLayout)?;
+                    let value = i64::from_le_bytes(bytes);
+                    if display.integer != Some(value) {
+                        return Err(invalid);
+                    }
+                    value
+                }
+            };
+            if !(slot.bounds.0..=slot.bounds.1).contains(&value) {
+                return Err(invalid);
+            }
+            Ok(KaniPreservationNamedInput {
+                name: slot.name.clone(),
+                field: slot.field.clone(),
+                receiver: slot.receiver,
+                value: if slot.boolean {
+                    KaniPreservationInputValue::Boolean(value != 0)
+                } else {
+                    KaniPreservationInputValue::Integer(value.into())
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PreparedInvariantPlayback {
+        obligation: &failure.harness.obligation,
+        operation,
+        link,
+        user_source: &proof.user_source,
+        inputs,
+    })
+}

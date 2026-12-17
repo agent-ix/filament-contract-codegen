@@ -67,11 +67,33 @@ pub struct CheckedClauseInputs<'a> {
     pub dependencies: Option<&'a [ProofDependencyRequest<'a>]>,
 }
 
+/// One checked model operation and the FSL-resolved Rust implementation bound to it.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckedInvariantOperationLink<'a> {
+    /// The exact operation frame node in the admitted package.
+    pub operation: &'a CheckedNodeId,
+    /// The operation's FSL binding and user crate.
+    pub link: RuleFunctionLink<'a>,
+}
+
+/// The invariant clause and its complete ordered set of bound operation links.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckedInvariantInputs<'a> {
+    /// The producer-issued invariant identity and selected clause record.
+    pub claim: &'a V2ClauseObligationClaim,
+    /// One link for every bound operation, in checked model operation order.
+    pub operations: &'a [CheckedInvariantOperationLink<'a>],
+    /// Declared proof dependencies for the invariant item.
+    pub dependencies: Option<&'a [ProofDependencyRequest<'a>]>,
+}
+
 /// The bindable inputs for each supported checked-rule family.
 #[derive(Clone, Copy, Debug)]
 pub enum CheckedRuleInputs<'a> {
     /// A state or operation-contract clause.
     Condition(CheckedClauseInputs<'a>),
+    /// A context invariant and all of its bound operation implementations.
+    Invariant(CheckedInvariantInputs<'a>),
     /// The checked operation's frame effects.
     Frame {
         /// The producer-issued identity of the frame obligation.
@@ -113,6 +135,7 @@ pub struct CheckedRuleRecord {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CheckedRuleHarnessIndex {
     Clause(usize),
+    InvariantClauses { start: usize, end: usize },
     Frame(usize),
     Collection(usize),
     CollectionOperation(usize),
@@ -124,6 +147,8 @@ pub(super) enum CheckedRuleHarnessIndex {
 pub enum CheckedRuleHarness<'a> {
     /// A condition or operation-contract clause.
     Condition(&'a KaniV2ClauseObligationHarness),
+    /// Every operation preservation harness for one retained invariant item.
+    Invariant(&'a [KaniV2ClauseObligationHarness]),
     /// An operation's frame effects.
     Frame(&'a StateFrameHarness),
     /// A clause over the checked record fields.
