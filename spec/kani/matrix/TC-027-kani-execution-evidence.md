@@ -613,8 +613,8 @@ original path. Invalid staging must prevent invocation. Changing the copied byte
 otherwise accepted invocation produces a typed refusal and no proof evidence.
 
 Concrete function replay (FR-017-AC-76): use a linked function that prints JSON-shaped stdout and
-returns values that disagree with the predicted rule, then verify that only the bounded binary
-record written after normal return is parsed and that the result contains no rule verdict. Exercise
+returns values that disagree with the predicted rule, then verify that only the bounded fixed-field
+JSON record written after normal return is parsed and that the result contains no rule verdict. Exercise
 successful exit, panic, abort, timeout, memory stop, missing/partial/second/stale records, a parent
 chosen run value, absence of a result path in argv/environment, and unchanged stdout/stderr handling.
 Repeat an offline Linux invocation with a staged user library whose unchanged lock pins an old

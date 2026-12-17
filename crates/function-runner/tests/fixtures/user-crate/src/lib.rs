@@ -27,6 +27,10 @@ impl Counter {
         std::process::exit(0)
     }
 
+    pub fn exit_101_without_record(&mut self, _delta: i64) -> bool {
+        std::process::exit(101)
+    }
+
     pub fn panic_without_record(&mut self, _delta: i64) -> bool {
         panic!("fixture panic")
     }
