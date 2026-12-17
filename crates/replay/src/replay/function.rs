@@ -1379,7 +1379,7 @@ impl ReplayPackage {
         Ok(request)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn request_for_input_oracle(&self, obligation: ObligationIdentity) -> ReplayRequestWire {
         self.inputs.wire(
             self.raw_package.clone(),

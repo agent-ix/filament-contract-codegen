@@ -972,12 +972,15 @@ impl FrameReplay {
     #[cfg(any(test, feature = "test-support"))]
     pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
         let (wire, envelope, replay_limits, unranged) = self.prepare_e9()?.into_parts();
-        fsl_replay::replay_frame(wire, &envelope, replay_limits).map_err(|refusal| {
-            FrameReplayError::Refused {
+        let model_packages =
+            crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
+                .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
+        fsl_replay::replay_frame(wire, &model_packages, &envelope, replay_limits).map_err(
+            |refusal| FrameReplayError::Refused {
                 refusal: Box::new(refusal),
                 unranged,
-            }
-        })
+            },
+        )
     }
 }
 
