@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, fs, path::Path, path::PathBuf};
 
+use ix_trace_rs::trace;
 use syn::{
     visit::{self, Visit},
     Attribute, Expr, ExprCall, Item, ItemFn, ItemImpl, ItemMod, UseTree,
@@ -232,7 +233,7 @@ fn violations(calls: &[E9Call]) -> Vec<String> {
 }
 
 #[test]
-#[ix_trace_rs::trace("FR-024-AC-79", "FR-015-AC-33", "FR-024-AC-11")]
+#[trace("FR-024-AC-79", "FR-015-AC-33", "FR-024-AC-11")]
 fn every_shipped_e9_call_is_cfg_gated_and_the_guard_rejects_regressions() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

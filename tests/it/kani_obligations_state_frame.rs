@@ -4856,9 +4856,9 @@ fn tc_025_the_frame_replay_envelope_names_the_payloads_frame_and_occurrence() {
     );
 }
 
-/// The non-Kani frame path carries FSL's call-site identities through the packet and succeeds
-/// through `FrameReplay::replay`, whose implementation calls `fsl_replay::replay_frame`.
-#[trace("TC-035", "FR-024-AC-6", "FR-024-AC-41")]
+/// The non-Kani frame path prepares an E9 request with FSL's call-site identities; the caller
+/// dispatches it to `fsl_replay::replay_frame` and settles the successful result.
+#[trace("TC-035", "FR-015-AC-33", "FR-024-AC-6", "FR-024-AC-41")]
 #[test]
 fn ir492_tc_035_public_frame_request_settles_as_reproduced() {
     let twin = Twin::new();

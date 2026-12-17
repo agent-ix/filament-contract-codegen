@@ -458,7 +458,7 @@ fn state_clause_kani_playback_adapter_refuses_wrong_evidence() {
 
 /// FSL's emitted checked package has an empty model body, yet replay takes the caller's field
 /// order and both inclusive ranges from the admitted model declaration's accessor.
-#[trace("FR-024-AC-31", "FR-024-AC-33")]
+#[trace("FR-024-AC-11", "FR-024-AC-31", "FR-024-AC-33")]
 #[test]
 fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
     let twin = Twin::new();
