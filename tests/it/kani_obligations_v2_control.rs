@@ -396,7 +396,7 @@ const RETURN_CASE: &str =
 #[test]
 fn tc_036_payload_case_in_authored_precondition_keeps_the_clause_occurrence() {
     let twin = Twin::with_bounded_amount_condition(
-        "case amount { A(n): n >= 1; B(flag): flag; C: false; }",
+        "(case amount { A(n): n >= 1; B(flag): flag; C: false; }) and self.balance >= 0",
     )
     .with_finite_payload_union(false)
     .with_clause_head("pre BalanceNeverDrops using v on Bank::Account::deposit");
@@ -420,7 +420,11 @@ fn payload_case_twin() -> Twin {
 fn returned_payload_case_harness() -> KaniV2ClauseObligationHarness {
     let twin = Twin::with_bounded_amount_implication_condition(RETURN_CASE)
         .with_finite_payload_union(true);
-    super::kani_obligations_v2_option::linked_harness(&twin, "return_payload_case")
+    super::kani_obligations_v2_option::linked_harness_with_parameters(
+        &twin,
+        "return_payload_case",
+        "amount to \"amount\" means Int[0, 1000]",
+    )
 }
 
 #[trace("FR-015-AC-162", "FR-025-AC-22", "TC-025", "TC-036")]
@@ -436,7 +440,7 @@ fn tc_036_payload_case_preserves_checked_occurrence_and_sealed_positions() {
     let harness = super::kani_obligations_v2_option::linked_harness_with_parameters(
         &twin,
         "check_payload_case",
-        "amount to \"amount\", other to \"other\"",
+        "amount to \"amount\", other to \"other\" means Int[0, 1000]",
     );
     assert!(harness.has_valid_provenance());
     assert_eq!(harness.identity.clause, clause);
@@ -637,7 +641,7 @@ fn tc_036_payload_case_reads_one_actual_return_and_refuses_wrong_component_famil
         .with_finite_payload_union(true);
     assert!(matches!(
         super::kani_obligations_v2_option::try_linked_harness_with_parameters(
-            &twin, "return_wrong_payload_case", "amount to \"_amount\"",
+            &twin, "return_wrong_payload_case", "amount to \"_amount\" means Int[0, 1000]",
         ),
         Err(UnsupportedObligation::RuleFunction { source })
             if format!("{:?}", source.code) == "UnsupportedResultAbi"
@@ -660,11 +664,11 @@ fn tc_036_installed_payload_union_healthy_and_mutant() {
     };
     use fsl_replay_base::witness::WitnessValue;
     const CLAUSE: &str = r#"
-        case result {
+        (case result {
             A(n): (case amount { A(a): (a <= n and n <= a); B(b): false; C: false; });
             B(flag): (case amount { A(a): false; B(b): flag = b; C: false; });
             C: (case amount { A(a): false; B(b): false; C: true; });
-        }
+        }) and self.balance >= 0
     "#;
     const RETURN_CHECK: &str = "the V2 postcondition holds for the produced state";
     const SUBJECT: &str = r#"
@@ -1128,9 +1132,9 @@ fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObli
     let relation = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit"; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means Int[0, 1000]);
 }
 "#;
     let link = super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
@@ -1540,9 +1544,9 @@ profile links = "filament.model.complete/v1";
 import "test/function-library" as lib;
 {body}
 abstraction Bindings using links {{
-    type Bank::Account to "Account" {{ balance to "balance"; audit to "audit"; }};
+    type Bank::Account to "Account" {{ balance to "balance" means Int[0, 1000]; audit to "audit"; }};
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means Int[0, 1000]);
 }}
 "#
     );
