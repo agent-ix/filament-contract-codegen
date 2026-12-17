@@ -2961,6 +2961,47 @@ mod tests {
         assert!(stand_in.calls().is_empty());
     }
 
+    #[cfg(unix)]
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn non_executable_launcher_before_admission_preserves_permission_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut stand_in = StandIn::scaffold("kani-version-launch-non-executable-before-admission");
+        fs::write(&stand_in.installation.launcher, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(
+            &stand_in.installation.launcher,
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let observer = Arc::new(CountingLaunchObserver::default());
+        stand_in.installation = stand_in
+            .installation
+            .clone()
+            .with_launch_observer(observer.clone());
+        let harness = member("a", "one", 4);
+        let request = stand_in.request(&harness, T);
+        let command = Command::new(&request.installation.launcher);
+
+        let refusal = match start(&request, command, T, NonZeroUsize::MIN) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("a non-executable launcher must be refused before admission"),
+        };
+        let KaniExecutionRefusal::ToolUnavailableBeforeAdmission(KaniToolError::Io {
+            tool: KaniTool::Launcher,
+            path,
+            error,
+        }) = refusal
+        else {
+            panic!("expected pre-admission launcher refusal: {refusal:?}");
+        };
+        assert_eq!(path, stand_in.installation.launcher);
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(stand_in.calls().is_empty());
+        assert!(!stand_in.directory.join("version-calls").exists());
+        assert_eq!(observer.0.load(Ordering::Relaxed), 0);
+    }
+
     /// FR-331-AC-93: a reused installation is probed again, including its CBMC release.
     #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
     #[test]
