@@ -1287,10 +1287,19 @@ fn resolve_declaration_occurrence<'a>(
         _ => {}
     }
     let Some(occurrence) = selected_occurrence else {
+        let owner_kind = match &node.owner {
+            Some(CheckedNodeOwner::Source { .. }) => "source",
+            Some(CheckedNodeOwner::ModelRoot { .. }) => "model-root",
+            Some(CheckedNodeOwner::Model { .. }) => "model",
+            None => "absent",
+        };
         return Err(EntryValueCheckError::Difference(EntryValueMismatch {
             difference: EntryValueDifference::Declaration,
             fsl_projection: format!("declaration={declaration:?}"),
-            codegen_projection: "declaration occurrence is absent under its owning-document rule".to_owned(),
+            codegen_projection: format!(
+                "declaration occurrence is absent under its owning-document rule; owner={owner_kind}; occurrences={}",
+                node.occurrences.len()
+            ),
         }));
     };
     Ok((owner, occurrence))
