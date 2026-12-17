@@ -112,8 +112,8 @@ pub enum ReplayE9Result {
 pub fn replay_settlement(result: &Result<ReplayE9Result, ReplayRefusal>) -> ReplaySettlement<'_> {
     match result {
         Ok(ReplayE9Result::Function(result)) => function_settlement(result),
-        Ok(ReplayE9Result::Frame(result)) => ReplaySettlement::from(result),
-        Ok(ReplayE9Result::StateClause(result)) => ReplaySettlement::from(result),
+        Ok(ReplayE9Result::Frame(result)) => ReplaySettlement::from(result.as_ref()),
+        Ok(ReplayE9Result::StateClause(result)) => ReplaySettlement::from(result.as_ref()),
         Err(refusal) => ReplaySettlement::Refused(refusal),
     }
 }
