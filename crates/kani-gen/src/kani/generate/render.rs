@@ -245,6 +245,10 @@ fn render_statements(
                 &mut source,
                 &format!("kani::assume({});", condition.as_str()),
             ),
+            Statement::BoundAssume { condition, .. } => line(
+                &mut source,
+                &format!("kani::assume({});", condition.as_str()),
+            ),
             Statement::Let(item) => binding(&mut source, item),
             Statement::Call {
                 result,
