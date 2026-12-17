@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use crate::implements_deserialize;
 
-use super::diagnostics::{redact_text, KnownDirectories};
+use super::diagnostics::{KnownDirectories, redact_text};
 
 /// The report schema version this module reads (`metadata.version`).
 const SUPPORTED_REPORT_VERSION: &str = "1.0";
@@ -637,6 +637,19 @@ impl KaniHarnessReport {
             matches!(check.class, KaniCheckClass::Other(_))
                 && check.status == KaniCheckStatus::Failure
         }) > 0
+    }
+
+    /// Whether a failed property is located at a generator-owned premise-stop assertion.
+    pub fn failed_stop_assertion(&self, lines: &[u32]) -> bool {
+        self.checks.iter().any(|check| {
+            matches!(check.class, KaniCheckClass::Other(_))
+                && check.status == KaniCheckStatus::Failure
+                && check.location.file != UNKNOWN_LOCATION
+                && check
+                    .location
+                    .line
+                    .is_some_and(|line| lines.contains(&line))
+        })
     }
 
     fn count(&self, matching: impl Fn(&KaniCheckResult) -> bool) -> u32 {

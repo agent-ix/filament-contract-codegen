@@ -570,7 +570,8 @@ pub fn execute_kani_obligation(
         return Err(KaniExecutionRefusal::WrongMethodExecutionRoute);
     }
     let totality_line = require_in_crate(request)?;
-    run_single(request, false, totality_line)
+    let stop_assertion_lines = require_stop_assertions_in_crate(request)?;
+    run_single(request, false, totality_line, &stop_assertion_lines)
 }
 
 pub(in crate::kani) fn execute_constrained_raw(
@@ -580,7 +581,7 @@ pub(in crate::kani) fn execute_constrained_raw(
         return Err(KaniExecutionRefusal::WrongMethodExecutionRoute);
     }
     let totality_line = require_in_crate(request)?;
-    run_single(request, false, totality_line)
+    run_single(request, false, totality_line, &[])
 }
 
 /// Runs one exact concrete-playback unit test with the same process-tree bounds,
@@ -747,7 +748,8 @@ pub fn execute_kani_obligation_library(
         return Err(KaniExecutionRefusal::WrongMethodExecutionRoute);
     }
     let totality_line = require_in_crate(request)?;
-    run_single(request, true, totality_line)
+    let stop_assertion_lines = require_stop_assertions_in_crate(request)?;
+    run_single(request, true, totality_line, &stop_assertion_lines)
 }
 
 /// Refuses a request whose crate's library source does not contain its harness's generated
@@ -788,6 +790,60 @@ fn require_in_crate(
         None
     };
     Ok(totality_line)
+}
+
+fn require_stop_assertions_in_crate(
+    request: &KaniExecutionRequest<'_>,
+) -> Result<Vec<u32>, KaniExecutionRefusal> {
+    let markers = request.harness.stop_assertion_lines();
+    if markers.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !request.harness.has_valid_provenance() {
+        return Err(KaniExecutionRefusal::HarnessProvenanceMismatch {
+            harness_path: request.harness.view().rust.path.clone(),
+        });
+    }
+    let source_path = request.crate_directory.join("src").join("lib.rs");
+    let library = read_file(KaniTool::Library, &source_path).map_err(|_| {
+        KaniExecutionRefusal::HarnessNotInCrate {
+            harness_path: request.harness.view().rust.path.clone(),
+        }
+    })?;
+    let library = String::from_utf8_lossy(&library);
+    let source = &request.harness.view().rust.contents;
+    if !library.contains(source) {
+        return Err(KaniExecutionRefusal::HarnessNotInCrate {
+            harness_path: request.harness.view().rust.path.clone(),
+        });
+    }
+    let mut mapped = Vec::with_capacity(markers.len());
+    for line in markers {
+        let source_line = usize::try_from(line.saturating_sub(1))
+            .ok()
+            .and_then(|index| source.lines().nth(index));
+        if !source_line.is_some_and(|line| line.contains("kani-inconclusive-stop:")) {
+            return Ok(Vec::new());
+        }
+        let Some(line) = generated_line_in_library(&library, source, *line) else {
+            return Ok(Vec::new());
+        };
+        mapped.push(line);
+    }
+    Ok(mapped)
+}
+
+fn generated_line_in_library(library: &str, source: &str, artifact_line: u32) -> Option<u32> {
+    let mut occurrences = library.match_indices(source);
+    let (start, _) = occurrences.next()?;
+    if occurrences.next().is_some() {
+        return None;
+    }
+    let prefix_lines = library[..start]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count();
+    u32::try_from(prefix_lines).ok()?.checked_add(artifact_line)
 }
 
 fn bound_totality_line(library: &str, source: &str, artifact_line: u32) -> Option<u32> {
@@ -1296,12 +1352,19 @@ fn run_single(
     request: &KaniExecutionRequest<'_>,
     library_only: bool,
     totality_line: Option<u32>,
+    stop_assertion_lines: &[u32],
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
-    let proof = run_phase_single(request, Phase::Proof, library_only, totality_line)?;
+    let proof = run_phase_single(
+        request,
+        Phase::Proof,
+        library_only,
+        totality_line,
+        stop_assertion_lines,
+    )?;
     if !wants_witness(&proof) {
         return Ok(proof);
     }
-    match run_phase_single(request, Phase::Witness, library_only, totality_line) {
+    match run_phase_single(request, Phase::Witness, library_only, totality_line, stop_assertion_lines) {
         Ok(witness) => Ok(conclude_witness(proof, witness)),
         Err(refusal) => Err(witness_refused(refusal, vec![proof])),
     }
@@ -1314,6 +1377,7 @@ fn run_phase_single(
     phase: Phase,
     library_only: bool,
     totality_line: Option<u32>,
+    stop_assertion_lines: &[u32],
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
     let report_path = fresh_report_path(request.target_directory);
     remove_stale_report(&report_path)?;
@@ -1353,7 +1417,7 @@ fn run_phase_single(
         Some(_) => unreachable!("memory stop helper returns only a memory outcome"),
         None => launch.outcome,
     };
-    finish_single(request, arguments, outcome, report?, totality_line)
+    finish_single(request, arguments, outcome, report?, totality_line, stop_assertion_lines)
         .map(|reported| reported.with_launch(launch.memory, applied, versions))
 }
 
@@ -1364,14 +1428,20 @@ fn finish_single(
     outcome: LaunchOutcome,
     report: Option<Vec<u8>>,
     totality_line: Option<u32>,
+    stop_assertion_lines: &[u32],
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
     let harness = request.harness.view();
     let preservation = request
         .harness
         .preservation_assertion()
         .map(|assertion| (harness.selection.as_str(), assertion));
-    let (run, exit_code, streams) =
-        launch_evidence_with_preservation(outcome, report.as_deref(), harness.kind, preservation)?;
+    let (run, exit_code, streams) = launch_evidence_with_preservation(
+        outcome,
+        report.as_deref(),
+        harness.kind,
+        preservation,
+        stop_assertion_lines,
+    )?;
     let exit_status = single_exit_status(&run, report.as_deref());
     let record = Record::of(
         &run,
@@ -1505,16 +1575,20 @@ pub fn execute_kani_obligations(
         .iter()
         .map(require_in_crate)
         .collect::<Result<Vec<_>, _>>()?;
+    let stop_assertion_line_sets = requests
+        .iter()
+        .map(require_stop_assertions_in_crate)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut runs = Vec::new();
     let mut held: Vec<(usize, &KaniExecutionRequest<'_>, KaniExecutionEvidence)> = Vec::new();
     for group in plan_groups(requests.iter().enumerate(), Phase::Proof) {
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let evidence = match group.as_slice() {
             [(position, only)] => {
-                run_phase_single(only, Phase::Proof, false, totality_lines[*position])
+                run_phase_single(only, Phase::Proof, false, totality_lines[*position], &stop_assertion_line_sets[*position])
                     .map(|evidence| vec![evidence])
             }
-            _ => run_group(&group, Phase::Proof, &totality_lines),
+            _ => run_group(&group, Phase::Proof, &totality_lines, &stop_assertion_line_sets),
         };
         match evidence {
             Ok(evidence) => {
@@ -1550,10 +1624,10 @@ pub fn execute_kani_obligations(
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let witnessed = match group.as_slice() {
             [(position, only)] => {
-                run_phase_single(only, Phase::Witness, false, totality_lines[*position])
+                run_phase_single(only, Phase::Witness, false, totality_lines[*position], &stop_assertion_line_sets[*position])
                     .map(|evidence| vec![evidence])
             }
-            _ => run_group(&group, Phase::Witness, &totality_lines),
+            _ => run_group(&group, Phase::Witness, &totality_lines, &stop_assertion_line_sets),
         };
         let mut proofs = Vec::with_capacity(members.len());
         for position in &members {
@@ -1686,6 +1760,7 @@ fn run_group(
     group: &[(usize, &KaniExecutionRequest<'_>)],
     phase: Phase,
     totality_lines: &[Option<u32>],
+    stop_assertion_line_sets: &[Vec<u32>],
 ) -> Result<Vec<KaniExecutionEvidence>, KaniExecutionRefusal> {
     let (Some((_, first)), Some(count)) = (group.first(), NonZeroUsize::new(group.len())) else {
         return Ok(Vec::new());
@@ -1991,12 +2066,14 @@ fn finish_group(
         members
             .iter()
             .zip(&views)
-            .map(|(member, view)| {
-                let run = classify_member(
+            .zip(group)
+            .map(|((member, view), (request_position, _))| {
+                let run = crate::kani::classify::classify_member_with_stop_lines(
                     process_succeeded,
                     member,
                     || counterexample_from_blocks(&blocks, Some(&view.selection)),
                     view.kind,
+                    &stop_assertion_line_sets[*request_position],
                 );
                 (run, member.report.exit_status.as_deref())
             })
@@ -2161,7 +2238,7 @@ pub(super) fn launch_evidence(
     report: Option<&[u8]>,
     kind: Option<ObligationKind>,
 ) -> Result<(ClassifiedRun, Option<i32>, Option<CapturedStreams>), KaniExecutionRefusal> {
-    launch_evidence_with_preservation(launch, report, kind, None)
+    launch_evidence_with_preservation(launch, report, kind, None, &[])
 }
 
 fn launch_evidence_with_preservation(
@@ -2169,6 +2246,7 @@ fn launch_evidence_with_preservation(
     report: Option<&[u8]>,
     kind: Option<ObligationKind>,
     preservation: Option<(&str, &str)>,
+    stop_assertion_lines: &[u32],
 ) -> Result<(ClassifiedRun, Option<i32>, Option<CapturedStreams>), KaniExecutionRefusal> {
     let stopped = |reason| {
         (
@@ -2187,7 +2265,7 @@ fn launch_evidence_with_preservation(
             exit_code,
             streams,
         } => Ok((
-            classify_kani_run(
+            crate::kani::classify::classify_kani_run_with_stop_lines(
                 exited_successfully,
                 report,
                 match preservation {
@@ -2199,6 +2277,7 @@ fn launch_evidence_with_preservation(
                     None => select_counterexample(&streams.merged_text(), None),
                 },
                 kind,
+                stop_assertion_lines,
             )?,
             exit_code,
             Some(streams),
@@ -7107,6 +7186,7 @@ printf '%s' "$!" > "$CALLS.child"
                     LaunchOutcome::TimedOut,
                     Some(failing_with("exit_code_64")),
                     None,
+                    &[],
                 )
                 .unwrap();
                 assert_eq!(

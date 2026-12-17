@@ -11,7 +11,7 @@ use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, ClauseRef, ContractSourceV1, DependencyIdentity, SourceSpan,
 };
 use ix_trace_rs::implements;
-use serde::{ser::SerializeStruct, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
 use fsl_package::ObligationIdentity;
 
@@ -643,6 +643,8 @@ pub struct KaniV2ClauseObligationHarness {
     generated_obligation: ObligationIdentity,
     generated_rust: Artifact,
     generated_record: Artifact,
+    stop_assertion_lines: Vec<u32>,
+    generated_stop_assertion_lines: Vec<u32>,
     preservation_link: Option<InvariantPreservationLink>,
 }
 
@@ -659,6 +661,8 @@ impl KaniV2ClauseObligationHarness {
             generated_obligation: obligation.clone(),
             generated_rust: rust.clone(),
             generated_record: record.clone(),
+            stop_assertion_lines: stop_assertion_lines(&rust.contents),
+            generated_stop_assertion_lines: stop_assertion_lines(&rust.contents),
             preservation_link: None,
             identity,
             obligation,
@@ -677,13 +681,31 @@ impl KaniV2ClauseObligationHarness {
         self.preservation_link.as_ref()
     }
 
+    /// Exact generated source lines whose failed checks mean a premise stopped.
+    pub fn stop_assertion_lines(&self) -> &[u32] {
+        &self.stop_assertion_lines
+    }
+
     /// Whether public fields retain their generator-owned values.
     pub fn has_valid_provenance(&self) -> bool {
         self.identity == self.generated_identity
             && self.obligation == self.generated_obligation
             && self.rust == self.generated_rust
             && self.record == self.generated_record
+            && self.stop_assertion_lines == self.generated_stop_assertion_lines
     }
+}
+
+fn stop_assertion_lines(source: &str) -> Vec<u32> {
+    source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            line.contains("kani-inconclusive-stop:")
+                .then(|| u32::try_from(index + 1).ok())
+                .flatten()
+        })
+        .collect()
 }
 
 /// Exact operation implementation and concrete-input layout retained for owner replay.

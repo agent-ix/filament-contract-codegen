@@ -57,6 +57,8 @@ pub enum KaniInconclusiveReason {
     /// reported (FR-017-AC-63): the tool, not the property, is at fault, so neither phase's
     /// result is taken.
     WitnessDisagreed,
+    /// A generated V2 premise stopped instead of completing or being undefined.
+    PremiseStopped,
 }
 
 /// The backend-reported outcome of one run.
@@ -176,6 +178,17 @@ pub fn classify_kani_run(
     playback: Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
 ) -> Result<ClassifiedRun, KaniReportRefusal> {
+    classify_kani_run_with_stop_lines(exited_successfully, report, playback, kind, &[])
+}
+
+/// Classifies one run using the exact source lines reserved for generated premise-stop checks.
+pub fn classify_kani_run_with_stop_lines(
+    exited_successfully: bool,
+    report: Option<&[u8]>,
+    playback: Option<CounterexamplePlayback>,
+    kind: Option<ObligationKind>,
+    stop_assertion_lines: &[u32],
+) -> Result<ClassifiedRun, KaniReportRefusal> {
     let Some(report) = report else {
         return if exited_successfully {
             Err(KaniReportRefusal::Missing)
@@ -188,7 +201,13 @@ pub fn classify_kani_run(
         };
     };
     let report = KaniHarnessReport::parse(report)?;
-    let outcome = classify_report(exited_successfully, &report, || playback, kind);
+    let outcome = classify_report(
+        exited_successfully,
+        &report,
+        || playback,
+        kind,
+        stop_assertion_lines,
+    );
     Ok(classified(outcome, report, kind))
 }
 
@@ -209,6 +228,17 @@ pub fn classify_member(
     playback: impl FnOnce() -> Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
 ) -> ClassifiedRun {
+    classify_member_with_stop_lines(process_succeeded, member, playback, kind, &[])
+}
+
+/// Classifies a batch member using its exact generated premise-stop check lines.
+pub fn classify_member_with_stop_lines(
+    process_succeeded: bool,
+    member: &KaniMemberReport,
+    playback: impl FnOnce() -> Option<CounterexamplePlayback>,
+    kind: Option<ObligationKind>,
+    stop_assertion_lines: &[u32],
+) -> ClassifiedRun {
     let report = member.report.clone();
     let outcome = if member.timed_out
         && report.status == KaniHarnessStatus::Failure
@@ -216,7 +246,13 @@ pub fn classify_member(
     {
         inconclusive(KaniInconclusiveReason::TimedOut)
     } else {
-        classify_report(process_succeeded, &report, playback, kind)
+        classify_report(
+            process_succeeded,
+            &report,
+            playback,
+            kind,
+            stop_assertion_lines,
+        )
     };
     classified(outcome, report, kind)
 }
@@ -249,12 +285,16 @@ fn classify_report(
     report: &KaniHarnessReport,
     playback: impl FnOnce() -> Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
+    stop_assertion_lines: &[u32],
 ) -> KaniRunOutcome {
     match report.status {
         KaniHarnessStatus::Success if exited_successfully => classify_success(report, kind),
         KaniHarnessStatus::Success => inconclusive(KaniInconclusiveReason::NoVerdict),
         KaniHarnessStatus::Failure if report.failed_unwinding() => {
             inconclusive(KaniInconclusiveReason::UnwindBoundExhausted)
+        }
+        KaniHarnessStatus::Failure if report.failed_stop_assertion(stop_assertion_lines) => {
+            inconclusive(KaniInconclusiveReason::PremiseStopped)
         }
         KaniHarnessStatus::Failure => match report.failed_property().then(playback).flatten() {
             Some(counterexample) => KaniRunOutcome::Falsified {
@@ -351,6 +391,39 @@ mod synthetic {
 
     const COVER_PLAYBACK: &str = "Concrete playback unit test for `m::h`:\n```\n/// Test generated for harness `m::h` that checks contract for `c`\n///\n/// Check for `cover`: \"contract assumptions are jointly satisfiable\"\n\n#[test]\nfn kani_concrete_playback_h_1() {\n    let concrete_vals: Vec<Vec<u8>> = vec![vec![0, 0, 0, 0, 0, 0, 0, 0]];\n    kani::concrete_playback_run(concrete_vals, h);\n}\n```\n";
     const ASSERTION_PLAYBACK: &str = "Concrete playback unit test for `m::h`:\n```\n/// Test generated for harness `m::h` that checks contract for `c`\n///\n/// Check for `assertion`: \"|post_state: &i64| *post_state <= 5\"\n\n#[test]\nfn kani_concrete_playback_h_2() {\n    let concrete_vals: Vec<Vec<u8>> = vec![vec![8, 0, 0, 0, 0, 0, 0, 0]];\n    kani::concrete_playback_run(concrete_vals, h);\n}\n```\n";
+
+    #[trace("FR-017-AC-4", "TC-027")]
+    #[test]
+    fn a_failed_generated_stop_check_is_inconclusive_only_at_its_sealed_line() {
+        let failed = report("Failure", &[("Failure", "assertion")]);
+        let playback = select_counterexample(ASSERTION_PLAYBACK, None);
+        let stopped = super::classify_kani_run_with_stop_lines(
+            false,
+            Some(&failed),
+            playback.clone(),
+            Some(ObligationKind::Precondition),
+            &[10],
+        )
+        .expect("the stop report is readable");
+        assert_eq!(
+            stopped.outcome,
+            KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::PremiseStopped
+            }
+        );
+
+        for marker in [&[][..], &[11][..]] {
+            let ordinary = super::classify_kani_run_with_stop_lines(
+                false,
+                Some(&failed),
+                playback.clone(),
+                Some(ObligationKind::Precondition),
+                marker,
+            )
+            .expect("the ordinary assertion report is readable");
+            assert!(matches!(ordinary.outcome, KaniRunOutcome::Falsified { .. }));
+        }
+    }
 
     fn classify_kani_run(
         exited_successfully: bool,

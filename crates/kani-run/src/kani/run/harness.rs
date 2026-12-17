@@ -98,6 +98,19 @@ pub(super) struct HarnessView<'a> {
 }
 
 impl<'a> KaniExecutableHarness<'a> {
+    pub(super) fn stop_assertion_lines(self) -> &'a [u32] {
+        match self {
+            Self::V2Clause(harness) => harness.stop_assertion_lines(),
+            Self::Constrained(_)
+            | Self::Contract(_)
+            | Self::Scalar(_)
+            | Self::StateFrame(_)
+            | Self::Collection(_)
+            | Self::Graph(_)
+            | Self::Shadow(_) => &[],
+        }
+    }
+
     pub(super) fn preservation_assertion(self) -> Option<&'a str> {
         let Self::V2Clause(harness) = self else {
             return None;

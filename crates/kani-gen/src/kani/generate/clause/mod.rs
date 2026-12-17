@@ -38,8 +38,8 @@ use crate::{
         clause::{
             CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
             ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_payload_in,
-            option_shape, read_clause, union_members,
+            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_payload_in, option_shape,
+            read_clause, union_members,
         },
     },
     kani::{
@@ -1785,10 +1785,12 @@ fn unsupported_condition_operator<'a>(
                                     ..
                                 })
                             ),
-                            [CheckedTerm::Literal {
-                                value_kind: LiteralKind::Integer,
-                                ..
-                            }] => true,
+                            [
+                                CheckedTerm::Literal {
+                                    value_kind: LiteralKind::Integer,
+                                    ..
+                                },
+                            ] => true,
                             _ => false,
                         };
                     if !view.integer_conversion_in(current.package, arguments, result_type)
@@ -2693,6 +2695,29 @@ pub(in crate::kani::generate) fn render_clause(
             callee: "oracle_clause".to_owned(),
             args: oracle_arguments,
         });
+        if !direct_boolean && kind == ObligationKind::Precondition {
+            let (undefined, stopped) = if lowered.native_integer {
+                (
+                    "matches!(&outcome, Err(ClauseStop::Undefined))",
+                    "matches!(&outcome, Err(ClauseStop::Incomplete | ClauseStop::IntegerOutOfDomain | ClauseStop::Refused | ClauseStop::Oracle | ClauseStop::InvalidConstant))",
+                )
+            } else {
+                (
+                    "matches!(&outcome, Ok(rt::Outcome::Undefined(_)))",
+                    "matches!(&outcome, Err(_) | Ok(rt::Outcome::Refused(_)) | Ok(rt::Outcome::Incomplete(_)))",
+                )
+            };
+            body.push(Statement::Assert {
+                condition: ExprText::new(format!("!({stopped})"))?,
+                message:
+                    "kani-inconclusive-stop:premise-stopped: V2 precondition evaluation stopped"
+                        .to_owned(),
+            });
+            body.push(Statement::Assert {
+                condition: ExprText::new(format!("!({undefined})"))?,
+                message: "undefined-evaluation: the V2 precondition is undefined".to_owned(),
+            });
+        }
         if invariant {
             body.push(Statement::Assert {
                 condition: ExprText::new(if direct_boolean {
@@ -3418,6 +3443,26 @@ fn render_state_postcondition(
                     ))?),
                     false,
                 ));
+                if !direct {
+                    let undefined = if oracle.native_integer_selection.is_some() {
+                        format!("matches!(&{outcome}, Err(ClauseStop::Undefined))")
+                    } else {
+                        format!("matches!(&{outcome}, Ok(rt::Outcome::Undefined(_)))")
+                    };
+                    let completed = format!(
+                        "matches!(&{outcome}, {})",
+                        outcome_pattern(
+                            oracle.native_integer_selection.is_some(),
+                            OutcomeKind::Completed
+                        )
+                    );
+                    body.push(Statement::Assert {
+                        condition: expression(format!("({completed}) || ({undefined})"))?,
+                        message: format!(
+                            "kani-inconclusive-stop:premise-stopped: precondition premise {index} stopped"
+                        ),
+                    });
+                }
                 body.push(Statement::Assume {
                     condition: expression(if direct {
                         outcome
@@ -3639,7 +3684,7 @@ fn append_arithmetic_probes(
                 body: vec![Statement::Assert {
                     condition: expression(in_domain.clone())?,
                     message: format!(
-                        "the generated {} intermediate lies in its declared domain",
+                        "kani-inconclusive-stop:capacity: generated {} intermediate lies in its declared domain",
                         probe.operation_identity
                     ),
                 }],
