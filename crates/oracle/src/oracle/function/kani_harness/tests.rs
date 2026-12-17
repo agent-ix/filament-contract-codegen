@@ -22,6 +22,7 @@ const COMPOSITE: &str = concat!(
     "union Choice { Empty, Some(Pair) }\n",
     "record Holder { pair: Pair; shape: Choice; flag: Boolean?; }\n",
     "function eq using v(x: Holder, y: Holder): Boolean pure { x = y }\n",
+    "function add using v(holder: Holder, left: Int[0, 9], right: Int[0, 9]): Integer pure { left + right }\n",
 );
 
 const CALLS: &str = concat!(
@@ -257,8 +258,8 @@ fn kani_items_rebuild_from_descriptors_through_genuine_constructors() {
 fn descriptors_cover_record_tuple_and_union_declarations() {
     let fixture = Fixture::new(COMPOSITE);
     let harness = fixture
-        .generate("eq")
-        .expect("the composite equality case generates");
+        .generate("add")
+        .expect("the supported scalar case carries the composite descriptors");
     let source = library(&harness);
     let kani = kani_items(source);
     assert_eq!(kani_item_violations(&kani), Vec::<&str>::new());

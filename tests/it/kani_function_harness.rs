@@ -46,6 +46,7 @@ const COMPOSITE: &str = concat!(
     "union Choice { Empty, Some(Pair) }\n",
     "record Holder { pair: Pair; shape: Choice; flag: Boolean?; }\n",
     "function eq using v(x: Holder, y: Holder): Boolean pure { x = y }\n",
+    "function add using v(holder: Holder, left: Int[0, 9], right: Int[0, 9]): Integer pure { left + right }\n",
 );
 
 /// The host has no `kani` crate; this stands in for the function the emitted rebuild helper
@@ -331,13 +332,13 @@ fn rebuilt_composite_environment_matches_the_genuine_path() {
 #[cfg(kani)]
 #[test]
 fn kani_probe() {
-    let factory = kani_factory_eq();
+    let factory = kani_factory_add();
     let prepared = factory.0.clone();
     assert!(prepared.ready().expect("ready").is_none());
     println!("PROBE:{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location);
 }
 "#;
-    let (expected, observed) = run_probe("kani-harness-composite", COMPOSITE, "eq", probe);
+    let (expected, observed) = run_probe("kani-harness-composite", COMPOSITE, "add", probe);
     assert_eq!(observed, expected);
     assert!(
         expected.contains("Holder"),
@@ -660,20 +661,20 @@ fn mutated_descriptors(source: &str) -> String {
     let mut parameters = Punctuated::<Expr, Token![,]>::parse_terminated
         .parse2(parameters.mac.tokens.clone())
         .expect("parameter expressions");
-    assert_eq!(parameters.len(), 2);
+    assert_eq!(parameters.len(), 3);
     parameters[0] = syn::parse_quote!(exact::ValueType::Boolean);
     let parameters = mutate("changed_parameter", 1, syn::parse_quote!(vec![#parameters]));
     let result = mutate(
         "changed_result",
         2,
-        syn::parse_quote!(exact::ValueType::Integer),
+        syn::parse_quote!(exact::ValueType::Boolean),
     );
     let origin = mutate(
         "changed_location",
         3,
         syn::parse_quote!(sv::location::ExpressionLocation::root(
             sv::location::ExpressionOwner::Body {
-                function: "eq".to_owned(),
+                function: "add".to_owned(),
                 index: 99
             }
         )),
@@ -684,9 +685,9 @@ fn mutated_descriptors(source: &str) -> String {
 #[trace("TC-031", "FR-021-AC-47")]
 #[test]
 fn emitted_host_differential_rejects_changed_descriptors_source_and_reader_inputs() {
-    let (_, node, package, _) = host_prepared(COMPOSITE, "eq");
+    let (_, node, package, _) = host_prepared(COMPOSITE, "add");
     let first = request(COMPOSITE, node, package);
-    let harness = generate_kani_function_harness(&first).expect("record and union harness");
+    let harness = generate_kani_function_harness(&first).expect("supported scalar harness");
     let mut missing_feature = first;
     missing_feature.evidence.supported_features.clear();
     let missing_feature = serde_json::to_string(&missing_feature).expect("mutated embedded input");
@@ -700,7 +701,7 @@ fn emitted_host_differential_rejects_changed_descriptors_source_and_reader_input
 
     let other_source = COMPOSITE.replace("flag: Boolean?", "flag: Integer?");
     assert_ne!(other_source, COMPOSITE);
-    let (_, node, package, _) = host_prepared(&other_source, "eq");
+    let (_, node, package, _) = host_prepared(&other_source, "add");
     let other = serde_json::to_string(&request(&other_source, node, package))
         .expect("second genuine request serializes");
     let controls = format!(
