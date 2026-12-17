@@ -25,7 +25,8 @@ use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 
 use crate::kani::tractability::{
-    ClauseFeatures, Decision, InputBound, IntegerRoute, OperationWidth, TractabilityDecider,
+    ClauseFeatures, Decision, InputBound, IntegerDivisionProfile, IntegerRoute, OperationWidth,
+    TractabilityDecider,
 };
 use crate::{
     core::ir::{
@@ -643,11 +644,19 @@ fn refuse_if_not_tractable(
         route,
         widths
             .into_iter()
-            .map(|(operation_id, bits, divisor_constant)| OperationWidth {
-                operation_id,
-                bits,
-                divisor_constant,
-            })
+            .map(
+                |(operation_id, bits, divisor_constant, profile)| OperationWidth {
+                    operation_id,
+                    bits,
+                    divisor_constant,
+                    division_profile: profile.map(|profile| match profile {
+                        "truncating" => IntegerDivisionProfile::Truncating,
+                        "floor" => IntegerDivisionProfile::Floor,
+                        "euclidean" => IntegerDivisionProfile::Euclidean,
+                        _ => unreachable!("division profile feature is a known exact profile"),
+                    }),
+                },
+            )
             .collect(),
         oracle
             .descriptor

@@ -37,6 +37,18 @@ pub enum IntegerRoute {
     Native,
 }
 
+/// The law a division or remainder operation implements.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegerDivisionProfile {
+    /// Quotient truncated toward zero; remainder follows the dividend's sign.
+    Truncating,
+    /// Quotient rounded down; remainder follows the divisor's sign.
+    Floor,
+    /// Remainder is non-negative and below the divisor's magnitude.
+    Euclidean,
+}
+
 /// One operation of a clause and its width after range propagation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +64,9 @@ pub struct OperationWidth {
     /// means this operation is not a division-family operation, or its divisor range is unknown.
     #[serde(default)]
     pub divisor_constant: Option<bool>,
+    /// The division/remainder law. `None` for non-division operations and unknown laws.
+    #[serde(default)]
+    pub division_profile: Option<IntegerDivisionProfile>,
 }
 
 /// An input's inclusive bounds.
@@ -201,6 +216,9 @@ pub struct TractabilityRow {
     /// Optional division shape. When absent, the row matches either constant or variable divisors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub divisor_constant: Option<bool>,
+    /// Optional division/remainder law. When present, the row matches only that law.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub division_profile: Option<IntegerDivisionProfile>,
     /// The operand bit width from which the probe did not finish: an operation at this width or
     /// wider is intractable.
     pub max_operand_bits: u32,
@@ -507,7 +525,10 @@ impl TractabilityTable {
                     && row.operation_ids.contains(&operation.operation_id)
                     && row
                         .divisor_constant
-                        .is_none_or(|constant| operation.divisor_constant == Some(constant)))
+                        .is_none_or(|constant| operation.divisor_constant == Some(constant))
+                    && row
+                        .division_profile
+                        .is_none_or(|profile| operation.division_profile == Some(profile)))
                 .then_some((operation.operation_id.as_str(), bits))
             }) else {
                 continue;

@@ -1739,6 +1739,7 @@ fn the_shipped_table_holds_the_kernel_native_division_rows_on_the_native_route()
                         operation_id: id.clone(),
                         bits: Some(bits),
                         divisor_constant: Some(false),
+                        division_profile: None,
                     }],
                     vec![InputBound {
                         lower: 0,
