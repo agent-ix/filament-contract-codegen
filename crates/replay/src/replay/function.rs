@@ -16,19 +16,19 @@ use filament_semantic_value::value_path::InvocationDocumentRef;
 use filament_semantic_value::{
     catalog::Category, supplied_stop::SuppliedLimits, value_path::ObservationIdentity,
 };
+use fsl_foundation::QualifiedName;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::node_wire::NodeWireError;
-use fsl_foundation::QualifiedName;
 use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 #[cfg(any(test, feature = "test-support"))]
-use fsl_replay::replay;
-#[cfg(any(test, feature = "test-support"))]
 use fsl_replay::WitnessArmResult;
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::replay;
 use fsl_replay::{
-    decode_replay_request, witness_entry_name, ReplayRefusal, ReplayRequestWire, StateEnvironment,
-    Witness,
+    ReplayRefusal, ReplayRequestWire, StateEnvironment, Witness, decode_replay_request,
+    witness_entry_name,
 };
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay_base::result::EvaluatedValue;
@@ -46,8 +46,8 @@ use fsl_replay_base::{
     },
 };
 use fsl_replay_spine::spine::{
-    call_site::{CallSite, CallSiteUnit, FunctionSite, ValueParitySite},
     DependencyInput, SuppliedLibrary,
+    call_site::{CallSite, CallSiteUnit, FunctionSite, ValueParitySite},
 };
 use ix_trace_rs::implements;
 
@@ -57,13 +57,13 @@ use crate::{
     replay::witness::decode_playback,
 };
 use crate::{
-    kani::identity::KaniObligationIdentity,
+    kani::identity::{KaniObligationHarness, KaniObligationIdentity},
     kani::output::playback::{Playback, WitnessDecodeLimits},
     kani::terminal::ReplaySettlement,
     replay::{
         e9::FunctionReplayRequest,
-        obligation::{contract_arguments, function_contract_identity, ObligationIdentityError},
-        witness::{decode_falsification, first_out_of_domain, DecodeFailure},
+        obligation::{ObligationIdentityError, contract_arguments, function_contract_identity},
+        witness::{DecodeFailure, decode_falsification, first_out_of_domain},
     },
 };
 
@@ -1009,7 +1009,9 @@ impl ReplayPackage {
         self.inputs.source.bytes.as_slice() == source
     }
 
-    /// Builds the typed E-9 request for one decoded falsification without executing FSL.
+    /// Builds the typed E-9 request from one generated harness and decoded falsification without
+    /// executing FSL. The complete generated identity, including its clause, source span and
+    /// ordered oracles, must equal the identity retained with this selected package.
     ///
     /// # Errors
     ///
@@ -1019,12 +1021,16 @@ impl ReplayPackage {
     #[allow(clippy::result_large_err)]
     pub fn prepare_counterexample(
         &self,
-        identity: &KaniObligationIdentity,
+        harness: &KaniObligationHarness,
         playback: &Playback<'_>,
     ) -> Result<FunctionReplayRequest, SpineReplayError> {
+        let identity = &harness.identity;
         if !self.matches_kani_identity(identity) {
             return Err(SpineReplayError::PackageIdentity);
         }
+        let obligation = self
+            .obligation_identity(identity)
+            .map_err(SpineReplayError::Identity)?;
         let values = decode_falsification(
             identity.harness_symbol.as_str(),
             identity.module_symbol.as_str(),
@@ -1038,9 +1044,6 @@ impl ReplayPackage {
                 argument: argument.to_owned(),
             });
         }
-        let obligation = self
-            .obligation_identity(identity)
-            .map_err(SpineReplayError::Identity)?;
         let harness = identity.harness_path().to_string();
         let witness = falsification_witness(
             &harness,
@@ -1885,7 +1888,7 @@ impl<'a> From<ReplayVerdict> for ReplaySettlement<'a> {
     }
 }
 
-/// Decodes `playback` against `identity`, checks every value against its declared domain,
+/// Decodes `playback` against the generated harness's complete identity, checks every value against its declared domain,
 /// replays it natively through `package` and reports the verdict. The package must first retain
 /// this exact proving-run identity with [`ReplayPackage::with_kani_identity`]. The caller parses
 /// the complete captured text through [`crate::kani::output::playback::parse_assertion_playback`]; replay rechecks the
@@ -1899,27 +1902,27 @@ impl<'a> From<ReplayVerdict> for ReplaySettlement<'a> {
 #[allow(clippy::result_large_err)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn replay_counterexample(
-    identity: &KaniObligationIdentity,
+    harness: &KaniObligationHarness,
     playback: &Playback<'_>,
     package: &ReplayPackage,
     output_owner: &mut OutputAdmission,
 ) -> Result<ReplayVerdict, SpineReplayError> {
-    let request = match package.prepare_counterexample(identity, playback) {
+    let request = match package.prepare_counterexample(harness, playback) {
         Ok(request) => request,
         Err(SpineReplayError::Decode(cause)) => {
             return Ok(ReplayVerdict::EvidenceFailure(
                 EvidenceFailureCause::Decode(cause),
-            ))
+            ));
         }
         Err(SpineReplayError::Domain { argument }) => {
             return Ok(ReplayVerdict::EvidenceFailure(
                 EvidenceFailureCause::Domain { argument },
-            ))
+            ));
         }
         Err(SpineReplayError::PackageIdentity) => {
             return Ok(ReplayVerdict::EvidenceFailure(
                 EvidenceFailureCause::PackageIdentity,
-            ))
+            ));
         }
         Err(cause) => return Err(cause),
     };
@@ -2050,11 +2053,12 @@ pub fn replay_harness_counterexample_through(
 #[allow(clippy::result_large_err)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn replay_counterexample_through(
-    identity: &KaniObligationIdentity,
+    harness: &KaniObligationHarness,
     playback: &Playback<'_>,
     package: &ReplayPackage,
     mut execute: impl FnMut(ReplayRequestWire) -> Result<ReplayResult, ReplayRefusal>,
 ) -> Result<ReplayVerdict, SpineReplayError> {
+    let identity = &harness.identity;
     let failure = |cause| Ok(ReplayVerdict::EvidenceFailure(cause));
     if !package.matches_kani_identity(identity) {
         return failure(EvidenceFailureCause::PackageIdentity);
@@ -2235,9 +2239,11 @@ mod tests {
                 "FSL result matches the expected semantic polarity"
             );
         }
-        assert!(cases[0]
-            .fsl_identity_rejects_case(&cases[1])
-            .expect("both FSL packages compile"));
+        assert!(
+            cases[0]
+                .fsl_identity_rejects_case(&cases[1])
+                .expect("both FSL packages compile")
+        );
     }
 
     pub(super) use super::test_invocation::test_invocation_ref;
@@ -2316,9 +2322,10 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(case
-            .replay_rejects_other_case_package(&parsed, &cases[1])
-            .unwrap());
+        assert!(
+            case.replay_rejects_other_case_package(&parsed, &cases[1])
+                .unwrap()
+        );
         assert!(case.replay_rejects_wrong_harness(&parsed).unwrap());
     }
 
@@ -2651,7 +2658,7 @@ mod tests {
     #[test]
     fn tc_035_value_parity_request_binds_the_original_checked_claim() {
         use filament_exact::{Integer, Value};
-        use fsl_replay::{replay_value_parity, ScalarOutcome, ValueClaim, ValueParityResult};
+        use fsl_replay::{ScalarOutcome, ValueClaim, ValueParityResult, replay_value_parity};
 
         let mut package = package_from_source(VALUE_UNIT, "f");
         package.inputs.declared_domains = vec![proving_run_domain(&package)];

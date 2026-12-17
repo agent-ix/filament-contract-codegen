@@ -10,23 +10,23 @@ use ix_trace_rs::trace;
 use std::collections::BTreeMap;
 
 use filament_contract_codegen::{
-    parse_assertion_playback, replay_counterexample, replay_counterexample_through,
-    replay_falsification, replay_settlement, run_terminal_value, DependencyLock,
-    DependencyLockError, EvidenceFailureCause, FunctionPacketError, HarnessSymbol, KaniBindingRole,
-    KaniIntegerBounds, KaniObligationIdentity, KaniPrimitiveType, KaniSolver, LockedSource,
-    ModuleSymbol, ObligationBinding, ObligationKind, Playback, ReplayE9Result, ReplayInputs,
-    ReplayPackage, ReplayPackageError, ReplayParameter, ReplaySettlement, ReplayVerdict,
-    SpineReplayError, WitnessDecodeLimits,
+    DependencyLock, DependencyLockError, EmbeddedOracle, EvidenceFailureCause, FunctionPacketError,
+    HarnessSymbol, KaniBindingRole, KaniIntegerBounds, KaniObligationHarness,
+    KaniObligationIdentity, KaniPrimitiveType, KaniSolver, LockedSource, ModuleSymbol,
+    ObligationBinding, ObligationKind, Playback, ReplayE9Result, ReplayInputs, ReplayPackage,
+    ReplayPackageError, ReplayParameter, ReplaySettlement, ReplayVerdict, SpineReplayError,
+    WitnessDecodeLimits, parse_assertion_playback, replay_counterexample,
+    replay_counterexample_through, replay_falsification, replay_settlement, run_terminal_value,
 };
 use filament_contract_model::{
     ClauseId, ClauseRef, IntegerDomain, OverflowPolicy, RequirementRef, SourceSpan,
 };
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
-    CallSiteRefusal, CanonicalAssignment, Code, DeclaredDomain, DependencyInputRefusal,
-    DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind, FiniteBound, Integer,
-    ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal, ReplayResultVerdict as Verdict,
-    ReplaySource, ScalarLimits, WitnessSettlement, DEFAULT_REPLAY_INPUT_BYTES,
+    CallSiteRefusal, CanonicalAssignment, Code, DEFAULT_REPLAY_INPUT_BYTES, DeclaredDomain,
+    DependencyInputRefusal, DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind,
+    FiniteBound, Integer, ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal,
+    ReplayResultVerdict as Verdict, ReplaySource, ScalarLimits, WitnessSettlement,
 };
 use fsl_replay::{Witness, WitnessValue};
 use serde_json::json;
@@ -913,7 +913,7 @@ fn tc_035_function_replay_refuses_another_proving_run_identity_before_execution(
     ));
     let mut calls = 0;
     let verdict = replay_counterexample_through(
-        &other,
+        &generated_obligation_harness(&other),
         &typed_playback(&playback(&harness, 1, 5)),
         &package,
         |_| {
@@ -987,6 +987,21 @@ fn typed_playback(transcript: &str) -> Playback<'_> {
     .expect("the complete assertion playback parses")
 }
 
+/// Wraps the exact proof identity in the item that production replay receives.
+fn generated_obligation_harness(identity: &KaniObligationIdentity) -> KaniObligationHarness {
+    KaniObligationHarness {
+        identity: identity.clone(),
+        rust: filament_contract_codegen::core::artifact::Artifact::new(
+            "generated.rs",
+            "#[kani::proof] fn proof() {}",
+        ),
+        record: filament_contract_codegen::core::artifact::Artifact::new(
+            "obligation.json",
+            serde_json::to_string(identity).expect("the proof identity serializes"),
+        ),
+    }
+}
+
 /// A Kani playback transcript for `harness` carrying the two argument values in persisted
 /// order (`amount_current`, `balance_pre`).
 fn playback(harness: &KaniObligationIdentity, amount: i64, balance: i64) -> String {
@@ -1018,7 +1033,10 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
         .with_kani_identity(&harness)
         .expect("the retained proof identity binds the twin");
     let prepared = package
-        .prepare_counterexample(&harness, &typed_playback(&playback(&harness, 1, 5)))
+        .prepare_counterexample(
+            &generated_obligation_harness(&harness),
+            &typed_playback(&playback(&harness, 1, 5)),
+        )
         .expect("Codegen prepares the public function request");
     let (wire, packages, limits, _envelope) = prepared.into_parts();
     let selected_invocation = crate::test_invocation_ref();
@@ -1048,6 +1066,45 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
     ));
 }
 
+/// Function replay authenticates the generated item's complete identity, including members the
+/// earlier scalar identity did not carry.
+#[trace("FR-016-AC-5", "TC-026")]
+#[test]
+fn ir1106_function_replay_rejects_crossed_full_generated_identity() {
+    let identity = spine_identity();
+    let package = ReplayPackage::new(inputs(&native_source(VIOLATING_TWIN), Vec::new()), FUNCTION)
+        .expect("the native twin compiles")
+        .with_kani_identity(&identity)
+        .expect("the retained proof identity binds the twin");
+    let transcript = playback(&identity, 1, 5);
+    let parsed = typed_playback(&transcript);
+
+    let mut wrong_clause = identity.clone();
+    wrong_clause.clause = ClauseRef::new(
+        RequirementRef::parse("test/skeleton-spine", "FR-200", 1).unwrap(),
+        ClauseId::new("another-clause").unwrap(),
+    );
+    let mut wrong_span = identity.clone();
+    wrong_span.source_span = serde_json::from_value(json!({
+        "start": {"source": {"document": "skeleton-spine", "revision": 1}, "line": 21, "column": 1, "byte_offset": 21},
+        "end": {"source": {"document": "skeleton-spine", "revision": 1}, "line": 21, "column": 2, "byte_offset": 22}
+    }))
+    .expect("the crossed source span is valid");
+    let mut wrong_oracles = identity.clone();
+    wrong_oracles.oracles.push(EmbeddedOracle {
+        clause: identity.clause.clone(),
+        kind: identity.kind,
+        symbol: "another_oracle".to_owned(),
+    });
+
+    for crossed in [wrong_clause, wrong_span, wrong_oracles] {
+        assert!(matches!(
+            package.prepare_counterexample(&generated_obligation_harness(&crossed), &parsed),
+            Err(SpineReplayError::PackageIdentity)
+        ));
+    }
+}
+
 #[trace("FR-029-AC-16", "TC-035")]
 #[test]
 fn ir492_tc_035_function_model_intake_refusal_keeps_the_replay_refused_terminal_category() {
@@ -1061,9 +1118,10 @@ fn ir492_tc_035_function_model_intake_refusal_keeps_the_replay_refused_terminal_
         .expect("the native twin compiles")
         .with_kani_identity(&harness)
         .expect("the retained proof identity binds the twin");
-    let error = match package
-        .prepare_counterexample(&harness, &typed_playback(&playback(&harness, 1, 5)))
-    {
+    let error = match package.prepare_counterexample(
+        &generated_obligation_harness(&harness),
+        &typed_playback(&playback(&harness, 1, 5)),
+    ) {
         Ok(_) => panic!("model intake refuses the invalid caller document"),
         Err(error) => error,
     };
@@ -1114,7 +1172,13 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
     )
     .expect("the complete captured playback fits the proving-run bounds");
     assert!(matches!(
-        replay_counterexample(&harness, &parsed, &package, &mut output_owner()).expect("at bounds"),
+        replay_counterexample(
+            &generated_obligation_harness(&harness),
+            &parsed,
+            &package,
+            &mut output_owner(),
+        )
+        .expect("at bounds"),
         ReplayVerdict::Reproduced
     ));
     let mut separate = inputs(&source, Vec::new());
@@ -1125,14 +1189,18 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         .with_kani_identity(&harness)
         .expect("the retained proof identity binds the twin");
     let mut calls = 0;
-    let refused =
-        replay_counterexample_through(&harness, &typed_playback(&transcript), &separate, |_| {
+    let refused = replay_counterexample_through(
+        &generated_obligation_harness(&harness),
+        &typed_playback(&transcript),
+        &separate,
+        |_| {
             calls += 1;
             Err(ReplayRefusal::Fault(InternalFault::new(
                 "replay",
                 "stop after decode",
             )))
-        });
+        },
+    );
     assert!(
         matches!(refused, Err(SpineReplayError::Packet(_))),
         "FSL's input_bytes bound must not limit CG decoding: {refused:?}"
@@ -1187,8 +1255,13 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         )
         .expect("the complete transcript parses under wider finite limits");
         let package = make_package(limits);
-        let verdict = replay_counterexample(&harness, &parsed, &package, &mut output_owner())
-            .expect("over-bound evidence yields a verdict");
+        let verdict = replay_counterexample(
+            &generated_obligation_harness(&harness),
+            &parsed,
+            &package,
+            &mut output_owner(),
+        )
+        .expect("over-bound evidence yields a verdict");
         assert!(
             matches!(
                 verdict,
@@ -1197,9 +1270,12 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
             ),
             "{verdict:?}"
         );
-        let through = replay_counterexample_through(&harness, &parsed, &package, |_| {
-            panic!("over-bound playback must not reach the executor")
-        })
+        let through = replay_counterexample_through(
+            &generated_obligation_harness(&harness),
+            &parsed,
+            &package,
+            |_| panic!("over-bound playback must not reach the executor"),
+        )
         .expect("over-bound evidence yields a verdict");
         assert!(
             matches!(
@@ -1210,8 +1286,13 @@ fn tc_026_function_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
             "{through:?}"
         );
         let wider = make_package(wider_limits);
-        let control = replay_counterexample(&harness, &parsed, &wider, &mut output_owner())
-            .expect("poisoned suffix produces a decode verdict");
+        let control = replay_counterexample(
+            &generated_obligation_harness(&harness),
+            &parsed,
+            &wider,
+            &mut output_owner(),
+        )
+        .expect("poisoned suffix produces a decode verdict");
         if code == "cg_witness_decode_bytes_limit" {
             assert!(matches!(control, ReplayVerdict::Reproduced));
         } else {
@@ -1249,7 +1330,7 @@ fn tc_026_an_executor_fault_remains_a_typed_replay_refusal() {
     let fault = InternalFault::new("replay", "injected-executor-fault");
     let mut calls = 0;
     let result = replay_counterexample_through(
-        &harness,
+        &generated_obligation_harness(&harness),
         &typed_playback(&playback(&harness, 1, 5)),
         &package,
         |_| {
@@ -1273,7 +1354,7 @@ fn tc_026_an_out_of_domain_counterexample_is_evidence_failure() {
     let harness = spine_identity();
     let package = compile_native_twin(&native_source(VIOLATING_TWIN), FUNCTION);
     let verdict = replay_counterexample(
-        &harness,
+        &generated_obligation_harness(&harness),
         &typed_playback(&playback(&harness, 1, 5000)),
         &package,
         &mut output_owner(),
@@ -1305,7 +1386,7 @@ fn tc_035_public_function_domain_boundaries_stop_before_replay() {
     ] {
         let mut calls = 0;
         let result = replay_counterexample_through(
-            &harness,
+            &generated_obligation_harness(&harness),
             &typed_playback(&playback(&harness, amount, balance)),
             &package,
             |wire| {
@@ -1368,7 +1449,7 @@ fn tc_026_malformed_counterexamples_stop_at_output_or_decode() {
         (short_value, "kani_witness_width_mismatch"),
     ] {
         let verdict = replay_counterexample(
-            &harness,
+            &generated_obligation_harness(&harness),
             &typed_playback(&transcript),
             &package,
             &mut output_owner(),
@@ -1390,7 +1471,7 @@ fn tc_026_a_counterexample_for_another_harness_is_never_replayed() {
     let package = compile_native_twin(&native_source(VIOLATING_TWIN), FUNCTION);
     let other = playback(&harness, 1, 5).replace(harness.harness_symbol.as_str(), "sibling");
     let verdict = replay_counterexample(
-        &harness,
+        &generated_obligation_harness(&harness),
         &typed_playback(&other),
         &package,
         &mut output_owner(),
@@ -1414,7 +1495,7 @@ fn tc_026_a_counterexample_the_twin_holds_is_evidence_failure() {
     let harness = spine_identity();
     let package = compile_native_twin(&native_source(HEALTHY_TWIN), FUNCTION);
     let verdict = replay_counterexample(
-        &harness,
+        &generated_obligation_harness(&harness),
         &typed_playback(&playback(&harness, 1, 5)),
         &package,
         &mut output_owner(),
@@ -1433,7 +1514,7 @@ fn tc_026_the_replay_verdict_is_decided_by_the_exact_witness_values() {
     let package = compile_native_twin(&point_source(1, 5), FUNCTION);
     let replay = |amount: i64, balance: i64| {
         replay_counterexample(
-            &harness,
+            &generated_obligation_harness(&harness),
             &typed_playback(&playback(&harness, amount, balance)),
             &package,
             &mut output_owner(),
