@@ -1779,7 +1779,7 @@ fn unsupported_condition_operator<'a>(
                     let literal_narrow = identity == "filament.op.numeric.narrow"
                         && match arguments.as_slice() {
                             [CheckedTerm::Reference { target }] => matches!(
-                                view.package().term(target),
+                                current.package.term(target),
                                 Some(CheckedTerm::Literal {
                                     value_kind: LiteralKind::Integer,
                                     ..
@@ -1791,8 +1791,10 @@ fn unsupported_condition_operator<'a>(
                             }] => true,
                             _ => false,
                         };
-                    if !view.integer_conversion(arguments, result_type)
-                        || (value_clause && !literal_narrow)
+                    if !view.integer_conversion_in(current.package, arguments, result_type)
+                        || (value_clause
+                            && identity == "filament.op.numeric.narrow"
+                            && !literal_narrow)
                     {
                         return Some(ClauseRefusal::Operator {
                             operation_identity: identity.to_owned(),

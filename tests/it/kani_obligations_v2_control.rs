@@ -1226,6 +1226,80 @@ fn tc_1456_selected_imported_predicate_lowers_under_its_lock_identity() {
 
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
+fn tc_1456_imported_integer_convert_uses_the_selected_package_types() {
+    const LIBRARY: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "predicate Converted using v (x: Int[0, 1000]): Boolean { convert<Integer>(x) >= 1 }\n",
+    );
+    let twin = Twin::with_bounded_other_precondition_condition("lib::Converted(other)");
+    let (package, clause) = imported_package_from_libraries(
+        &twin,
+        "OtherBelowLimit",
+        "import \"test/function-library\" as lib;",
+        &[("test/function-library", "function-library.native", LIBRARY)],
+    );
+    let harness = negotiate_package(&package, &clause)
+        .expect("the imported integer conversion uses its selected package's types");
+    let source = &harness.rust.contents;
+    assert!(source.contains("fn __fsl_function_"), "{source}");
+    assert!(source.contains("__fsl_arg_0"), "{source}");
+    assert!(source.contains(">= 1_i128"), "{source}");
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
+fn tc_1456_imported_integer_narrow_checks_a_literal_in_its_selected_package() {
+    const LIBRARY: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "predicate Narrowed using v (x: Int[0, 1000]): Boolean { convert<Int[1,999]>(1) <= x }\n",
+    );
+    let twin = Twin::with_bounded_other_precondition_condition("lib::Narrowed(other)");
+    let (package, clause) = imported_package_from_libraries(
+        &twin,
+        "OtherBelowLimit",
+        "import \"test/function-library\" as lib;",
+        &[("test/function-library", "function-library.native", LIBRARY)],
+    );
+    let harness = negotiate_package(&package, &clause)
+        .expect("the imported literal narrowing uses its selected package's types");
+    let source = &harness.rust.contents;
+    assert!(source.contains("fn __fsl_function_"), "{source}");
+    assert!(source.contains("__fsl_arg_0"), "{source}");
+    assert!(source.contains("1_i128"), "{source}");
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
+fn tc_1456_imported_non_integer_conversion_keeps_its_typed_refusal() {
+    const LIBRARY: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "predicate Decimalized using v (x: Int[0, 1000]): Boolean { ",
+        "convert<Decimal[-1000,1000;0,3;nearest-even]>(x) >= ",
+        "convert<Decimal[-1000,1000;0,3;nearest-even]>(x) }\n",
+    );
+    let twin = Twin::with_bounded_other_precondition_condition("lib::Decimalized(other)");
+    let (package, clause) = imported_package_from_libraries(
+        &twin,
+        "OtherBelowLimit",
+        "import \"test/function-library\" as lib;",
+        &[("test/function-library", "function-library.native", LIBRARY)],
+    );
+    assert!(matches!(
+        negotiate_package(&package, &clause),
+        Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
+            operation_identity,
+            operator_node_id: Some(node),
+            ..
+        }) if operation_identity == "filament.op.numeric.convert"
+            && node.package.as_ref() == "test/function-library"
+    ));
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_same_named_predicates_in_two_libraries_keep_distinct_helpers() {
     const LEFT: &str = concat!(
         "language \"ix:native\" edition \"1-draft\";\n",

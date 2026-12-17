@@ -448,11 +448,25 @@ impl CheckedTraversalBudget for DirectRead {
 
 impl<'a> ClauseGraphView<'a> {
     /// Whether the checked conversion has a single integer operand and an integer result.
-    #[implements("FR-015-AC-182", "FR-015-AC-183")]
+    #[implements("FR-015-AC-182", "FR-015-AC-183", "FR-015-AC-190")]
     pub fn integer_conversion(&self, arguments: &[CheckedTerm], result: &CheckedNodeId) -> bool {
+        self.integer_conversion_in(self.package, arguments, result)
+    }
+
+    /// Whether a checked conversion uses integer facts from this exact admitted package.
+    ///
+    /// A caller may be reading a function body selected from a dependency. In that case the
+    /// declaration, operand and result IDs all belong to the dependency package, even though the
+    /// view itself was built for the root clause package.
+    pub fn integer_conversion_in(
+        &self,
+        package: &'a CheckedPackageV2,
+        arguments: &[CheckedTerm],
+        result: &CheckedNodeId,
+    ) -> bool {
         let integer = |ty| {
             matches!(
-                self.kind(ty),
+                self.kind_in_exact(package, ty),
                 Some(
                     CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)
                         | CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)
@@ -462,7 +476,7 @@ impl<'a> ClauseGraphView<'a> {
         integer(result)
             && match arguments {
                 [CheckedTerm::Reference { target }] => self
-                    .node(target)
+                    .node_in_exact(package, target)
                     .is_some_and(|operand| integer(&operand.semantic_type)),
                 [CheckedTerm::Application { result_type, .. }] => integer(result_type),
                 [CheckedTerm::Literal {
@@ -1168,7 +1182,9 @@ impl Reader<'_, '_> {
                 if matches!(
                     identity,
                     "filament.op.numeric.convert" | "filament.op.numeric.narrow"
-                ) && !self.nodes.integer_conversion(args, result_type)
+                ) && !self
+                    .nodes
+                    .integer_conversion_in(self.package, args, result_type)
                 {
                     return None;
                 }
