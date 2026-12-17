@@ -109,8 +109,10 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     the proof-launch marker and evidence with that exact pair. Check identity ceilings below and
     above 16 GiB: applied values equal `min(identity ceiling, 16 GiB)`.
 28. Through the product version-selection and final-confirmation path, query the installed Kani
-    launcher twice. Require both observations to parse the exact lines `Kani Rust Verifier 0.68.0 (cargo plugin)`
-    and `CBMC 6.11.0`, agree with each other and match the tested toolchain pair.
+    launcher twice. Require both observations to parse the two-line launcher shape `Kani Rust
+    Verifier <listed Kani release> (cargo plugin)` followed by `CBMC <listed CBMC release>`, where
+    the listed releases come from `tools/kani-toolchain.mk`, and require both observations to match
+    that pair.
 
 ## Expected Results
 
@@ -195,8 +197,8 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     refusal. Version mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
 27. Successful evidence records the Kani/CBMC pair from `tools/kani-toolchain.mk` and the exact
     applied ceiling selected by `min(identity ceiling, 16 GiB)`.
-28. Both product-route probes accept the installed launcher output exactly, retain the pair
-    `Kani 0.68.0` / `CBMC 6.11.0`, and reject an absent, duplicate or malformed component line.
+28. Both product-route probes accept the two-line launcher shape and match the Kani/CBMC pair from
+    `tools/kani-toolchain.mk`; absent, duplicate or malformed component lines are rejected.
 
 ## Status
 
