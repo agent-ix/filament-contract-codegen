@@ -734,11 +734,13 @@ FSL does not currently emit the `None` member type or an integer-range endpoint 
 override and recomputed content digests, admitted by IR before CG receives it. They do not
 claim that FSL emits those declarations directly (FR-015-AC-78 and AC-81).
 
-The request's `state_fields` remains the field set and draw order of the subject's state struct
-(FR-025), in caller order. CG shall check that every listed name occurs in the accessor's
-returned field list for a model declaration; it shall not silently drop an absent name or insert
-an unrequested inherited name. The clause field and every granted field must still occur in
-`state_fields` (FR-015-AC-29). A listed, present field whose member type is `None`, `Integer`,
+The request's `state_fields` remains a list of caller-known Rust state names, but it does not
+define or order proof coverage. The accessor's effective model fields define the complete state
+field set and draw order; omitting a model field from the request cannot remove it from the proof.
+CG shall reject each listed name absent from the accessor's returned field list for the selected
+model declaration, by name. Clause and granted fields are validated against the model field set,
+not the caller list. A model field that is not a valid Rust identifier is refused by name. A
+listed, present field whose member type is `None`, `Integer`,
 another non-range variant, or an `IntRange` outside `i64` has no usable range.
 Lowering precedes accessor range resolution: when a clause read of an `Integer` field
 yields `NotLowered(RequiresBound)`, that record settles the item before CG asks the
@@ -880,7 +882,7 @@ Generated artifacts and canonical identity inputs SHALL bind the actual selected
 | FR-015-AC-26 | One `postcondition` `state_clause` of an admitted package, whose condition is one integer comparison of the pre and post reads of one field through its first parameter `self`, yields a separate operation-contract harness and frame-effect harness for the operation its anchor names. Each has exactly one non-vacuity cover, and its identity is scoped to the operation, anchor, frame and framed object; the two harnesses of two clauses of one operation are written to different paths. | Test (TC-025) |
 | FR-015-AC-27 | The operation-contract harness assumes each ranged state field within the inclusive `i64` endpoints returned by `model_object_fields` for the FSL-emitted selected model declaration (FR-015-AC-77). It draws a present non-clause field with no usable range without an assumption (FR-015-AC-78), asserts the clause's comparison between pre-state and post-state, and refuses a clause whose own field has no usable range. A non-model object or admitted unselected model/object_type body is refused rather than used as a range source (FR-015-AC-78). PLANNED (IR-624). | Test (TC-025) |
 | FR-015-AC-28 | The frame-effect harness takes granted fields from the frame node's `modifies` entries and asserts every other effective field of the bound model object unchanged. The caller's field list cannot narrow coverage. | Test (TC-025) |
-| FR-015-AC-29 | A state clause that is not a postcondition, whose condition is not one comparison of the pre and post reads of one field through `self` (a literal operand, a negation, two fields, two reads of one side, or a read through another parameter), whose frame creates, deletes or grants a relationship or a foreign field, whose frame grants every state field, whose field the caller's state lacks, or whose clause field declares no integer range, is refused with a typed reason and no harness; a malformed request is refused first. | Test (TC-025) |
+| FR-015-AC-29 | A state clause that is not a postcondition, whose condition is not one comparison of the pre and post reads of one field through `self` (a literal operand, a negation, two fields, two reads of one side, or a read through another parameter), whose frame creates, deletes or grants a relationship or a field absent from the bound model, whose frame grants every model field, whose clause field is absent from the bound model or declares no integer range, or whose model field cannot be mapped to a Rust identifier, is refused with a typed reason naming the affected field where applicable and no harness; a malformed request is refused first. | Test (TC-025) |
 | FR-015-AC-30 | With the installed backend, the operation contract verifies for a healthy subject and is falsified, naming the postcondition, for a subject mutated to debit. | Test (TC-025) |
 | FR-015-AC-31 | With the installed backend, a frame-allowed effect verifies, a frame-forbidden effect is falsified naming the forbidden field, and regenerating the frame from a package whose `modifies` is mutated to grant nothing falsifies the allowed subject. | Test (TC-025) |
 | FR-015-AC-32 | The forbidden frame counterexample, executed natively, reproduces as a frame violation of that field through FSL's `replay_frame`, and the allowed run replays as a respected frame. | Test (TC-025) |

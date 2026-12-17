@@ -3669,13 +3669,6 @@ fn tc_025_shapes_without_a_finite_encoding_are_refused_by_name() {
         }),
         UnsupportedFrameEffect::ForeignField
     ));
-    // A field the frame grants or the clause reads that the caller's state lacks.
-    assert_eq!(
-        refusal(&Shape::HEALTHY, &["audit"]),
-        StateFrameRefusal::UnknownStateField {
-            field: "balance".to_owned()
-        }
-    );
     // A frame granting every state field forbids nothing.
     assert!(matches!(
         refusal(&Shape::HEALTHY, &["balance"]),
@@ -4574,7 +4567,7 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
         }
         .item(),
         Spec {
-            state_fields: &["audit"],
+            state_fields: &["balance"],
             ..selected_spec(&fixture.package, &spare_c, Contract, &STATE_FIELDS)
         }
         .item(),
@@ -4601,7 +4594,7 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
     };
     // Each engine-invalid item alone, beside a supported one, rejects the request: the engine's
     // invalid grounds are not only the arm's duplicate and mixed-package grounds.
-    for engine_invalid in &items[1..=5] {
+    for engine_invalid in &items[1..=3] {
         let outcome = negotiate(&[items[0], *engine_invalid]);
         assert!(
             matches!(outcome, KaniObligationOutcome::Rejected { .. }),
@@ -4628,12 +4621,19 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
             name: "bad-name".to_owned()
         }
     );
-    assert_eq!(
-        invalid(&records[4]),
-        InvalidObligationItem::InvalidStateField {
-            name: "balance".to_owned()
-        }
+    assert!(
+        is_supported(&records[4]),
+        "omitting audit cannot narrow coverage"
     );
+    let omitted_field = negotiate(&[items[0], items[4]]);
+    let KaniObligationOutcome::Emitted {
+        state_frame_harnesses,
+        ..
+    } = omitted_field
+    else {
+        panic!("caller omission leaves the model-complete frame supported");
+    };
+    assert_eq!(state_frame_harnesses[0].identity.state_fields, STATE_FIELDS);
     assert_eq!(invalid(&records[5]), InvalidObligationItem::UnknownNode);
     assert_eq!(
         invalid(&records[6]),
@@ -4690,9 +4690,8 @@ fn tc_025_a_state_frame_request_is_refused_whole_for_the_requests_own_faults() {
 }
 
 /// The single-clause entry names the refusal it always named first for a clause both roles
-/// refuse: the condition's shape before a frame granting every field. The first assertion fails
-/// if the roles are simply run frame-first; the second pins the refusal for a missing granted
-/// field and does not tell the orders apart.
+/// refuse: the condition's shape before a frame granting every model field. The first assertion
+/// fails if the roles are simply run frame-first; the second pins the no-forbidden-field refusal.
 #[trace("FR-015-AC-29", "TC-025")]
 #[test]
 fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse() {
@@ -4719,12 +4718,22 @@ fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse
         refuse(NEGATION_GRANTS_ALL, &STATE_FIELDS),
         StateFrameRefusal::ConditionNotSupported { .. }
     ));
-    // A granted field the state lacks (frame) precedes the check that nothing is forbidden.
-    assert_eq!(
-        refuse(GRANTS_ALL, &["audit"]),
-        StateFrameRefusal::UnknownStateField {
-            field: "balance".to_owned()
-        }
+    // A frame that grants every model field has no forbidden field regardless of the caller list.
+    let all_fields = emitted_fixture(
+        &Twin::build(&["audit", "balance"], &[CLAUSES[0]], 0),
+        "BalanceNeverDrops",
+    );
+    let all_fields_refusal = generate_state_frame_obligations(
+        &request(&all_fields, &[]),
+        crate::common::state_frame_identities::roles(),
+    )
+    .expect_err("a frame granting every model field has no forbidden field");
+    assert!(
+        matches!(
+            all_fields_refusal,
+            StateFrameRefusal::NothingForbidden { .. }
+        ),
+        "{all_fields_refusal:?}"
     );
 }
 
