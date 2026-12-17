@@ -857,8 +857,8 @@ and a legal pair `Refused` on 126.
     and `scope.frame` equal to `call_site` ids before replay. The selected-owner unit control
     proves owner lookup is skipped and an absent name is refused by `require_state_field` as
     `UnknownStateField` (`selected_frame_field_owner_defers_absent_name_to_state_field_check`);
-    the competing Creates, Deletes and Relationship preflight is covered by
-    `frame_effect_preflight_refuses_before_owner_lookup`.
+    competing Creates, Deletes and authored-order Relationship refusals are covered by
+    `frame_effect_refusal_follows_production_grant_order`.
     Inherited `audit` without an explicit Rust mapping refuses with `InvalidField` naming
     `audit`. Separately generate the two-level inherited frame and
     postcondition without `Twin::aligned`; assert selected `Account`, effective domains and
