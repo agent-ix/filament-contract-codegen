@@ -1147,8 +1147,8 @@ fn tc_070_division_rows_match_the_lowered_divisor_shape() {
     );
 }
 
-/// Shipped division refusals preserve the measured profile and divisor shape; constants and
-/// profiles without matching evidence stay runnable.
+/// Historical division measurements remain in the table with their profile, while stale rows do
+/// not decide a current generated shape.
 #[trace("FR-056-AC-15", "FR-056-AC-16", "TC-070")]
 #[test]
 fn tc_070_shipped_division_rows_preserve_every_measured_verified_shape() {
@@ -1170,21 +1170,20 @@ fn tc_070_shipped_division_rows_preserve_every_measured_verified_shape() {
         assert_eq!(refusal.max_operand_bits, 16);
         assert_eq!(refusal.divisor_constant, Some(false));
         assert_eq!(refusal.division_profile, Some(profile));
+        assert_eq!(refusal.generator_version, "0.1.0");
+        assert_ne!(refusal.generator_version, GENERATOR_VERSION);
         for candidate_profile in [
             IntegerDivisionProfile::Truncating,
             IntegerDivisionProfile::Floor,
             IntegerDivisionProfile::Euclidean,
         ] {
             assert_eq!(
-                matches!(
-                    table.decide(&features_on(
-                        IntegerRoute::Native,
-                        vec![op_division(id, 16, false, candidate_profile)],
-                    )),
-                    Decision::Refuse { .. }
-                ),
-                candidate_profile == profile,
-                "{id} at 16 bits matches only its measured profile"
+                table.decide(&features_on(
+                    IntegerRoute::Native,
+                    vec![op_division(id, 16, false, candidate_profile)],
+                )),
+                Decision::Run,
+                "stale {id} measurement does not decide a generated profile"
             );
             for bits in [8, 16, 64] {
                 assert_eq!(
@@ -1197,35 +1196,20 @@ fn tc_070_shipped_division_rows_preserve_every_measured_verified_shape() {
                 );
             }
         }
-        assert_eq!(
-            table.decide(&features_on(
-                IntegerRoute::Native,
-                vec![op_division(
-                    id,
-                    16,
-                    false,
-                    IntegerDivisionProfile::Truncating
-                )],
-            )),
-            Decision::Run,
-            "the verified hand-written plain i16 form is truncating"
-        );
         if id != "filament.op.integer.mod" {
             for bits in [32, 64] {
                 assert!(
-                    matches!(
-                        table.decide(&features_on(
-                            IntegerRoute::Native,
-                            vec![op_division(
-                                id,
-                                bits,
-                                false,
-                                IntegerDivisionProfile::Truncating,
-                            )],
-                        )),
-                        Decision::Refuse { .. }
-                    ),
-                    "{id} truncating symbolic shape at {bits} bits has timeout evidence"
+                    table.decide(&features_on(
+                        IntegerRoute::Native,
+                        vec![op_division(
+                            id,
+                            bits,
+                            false,
+                            IntegerDivisionProfile::Truncating,
+                        )],
+                    )),
+                    Decision::Run,
+                    "stale {id} timeout evidence does not decide generated Kani"
                 );
                 assert_eq!(
                     table.decide(&features_on(
@@ -1255,7 +1239,6 @@ fn tc_070_every_shipped_row_carries_current_kernel_evidence() {
     assert_eq!(rows.len(), 81);
     for (index, row) in rows.iter().enumerate() {
         let context = format!("table row {index}");
-        assert_eq!(row.generator_version, GENERATOR_VERSION, "{context}");
         assert_eq!(row.kernel_version, KERNEL_VERSION, "{context}");
         let provenance = row.provenance.as_deref().expect("row provenance");
         if index < 74 {
@@ -1274,7 +1257,7 @@ fn tc_070_every_shipped_row_carries_current_kernel_evidence() {
                 provenance.contains("IR-1568 kernel-2 remeasurement")
             };
             assert!(current_evidence, "{context}: {provenance}");
-        } else {
+        } else if index < 77 {
             assert_eq!(row.wall_seconds, None, "{context}");
             assert_eq!(row.peak_bytes, None, "{context}");
             assert!(row.verus_proof.is_some(), "{context}");
@@ -1282,6 +1265,17 @@ fn tc_070_every_shipped_row_carries_current_kernel_evidence() {
                 provenance.contains("IR-1568 kernel-2 source comparison"),
                 "{context}: {provenance}"
             );
+        } else {
+            assert_eq!(row.generator_version, "0.1.0", "{context}");
+            assert_eq!(row.wall_seconds.unwrap().millis(), 1_800_000, "{context}");
+            assert_eq!(row.peak_bytes, None, "{context}");
+            assert_eq!(
+                row.division_profile,
+                Some(IntegerDivisionProfile::Truncating),
+                "{context}"
+            );
+            assert_eq!(row.divisor_constant, Some(false), "{context}");
+            assert!(provenance.contains("IR-1436"), "{context}: {provenance}");
         }
     }
 }
