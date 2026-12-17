@@ -667,9 +667,9 @@ const LET_MUTANT: &str = "amount + 2 <= 1000";
 const IF_HEALTHY: &str = "(if amount < 500 { amount + 1 } else { amount - 1 }) >= 500";
 const IF_MUTANT: &str = "(if amount <= 500 { amount + 1 } else { amount - 1 }) >= 500";
 
-const INTEGER_CONVERT: &str = "result = (convert<Integer>(amount) >= 1)";
+const INTEGER_CONVERT: &str = "result = (convert<Integer>(amount) >= 1 and self.balance >= 0)";
 const INTEGER_NARROW: &str =
-    "result = (if amount <= 999 then convert<Int[0,999]>(amount) >= 999 else false)";
+    "result = ((if amount <= 999 then convert<Int[0,999]>(amount) >= 999 else false) and self.balance >= 0)";
 
 fn kani_crate(
     label: &str,
@@ -916,12 +916,47 @@ fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
         (INTEGER_NARROW, "filament.op.numeric.narrow"),
     ] {
         let twin = Twin::with_bounded_amount_implication_condition(source);
-        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let (package, _) = twin.emitted_package("BalanceNeverDrops");
         assert!(package.resolved_graph().nodes.iter().any(|node| matches!(
             package.term(&node.node_id),
             Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some(identity)
         )));
-        negotiate_package(&package, &clause).expect("the linked rule emits a harness");
+        let harness = super::kani_obligations_v2_option::linked_harness(&twin, "check_case");
+        assert!(harness
+            .rust
+            .contents
+            .contains("check_case(&mut linked_state"));
+    }
+}
+
+fn run_integer_conversion(label: &str, source: &str, subject: &str, counterexample: Option<i64>) {
+    let twin = Twin::with_bounded_amount_implication_condition(source);
+    let harness = super::kani_obligations_v2_option::linked_harness(&twin, "check_case");
+    let source = format!(
+        r#"{}
+extern crate self as filament_user_crate;
+pub struct Account {{ pub balance: i64, pub audit: i64 }}
+impl Account {{
+    pub fn check_case(&mut self, amount: i64) -> bool {{ {subject} }}
+}}
+"#,
+        harness.rust.contents
+    );
+    let scratch = ScratchCrate::new(label, &source, None);
+    let run = run_installed(&scratch, &harness);
+    if let Some(amount) = counterexample {
+        assert_eq!(
+            assert_two_phase_falsified(&run, &harness, RESULT_CHECK),
+            vec![amount]
+        );
+    } else {
+        assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+        assert!(run.evidence.proof_phase.is_none());
+        assert!(run
+            .evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied"));
     }
 }
 
@@ -929,28 +964,48 @@ fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
 #[test]
 #[ignore = "kani lane: one installed proof job at a time"]
 fn tc_025_installed_integer_convert_healthy_subject_verifies() {
-    assert_verified("ir1452-convert-healthy", INTEGER_CONVERT, "amount >= 1");
+    run_integer_conversion(
+        "ir1452-convert-healthy",
+        INTEGER_CONVERT,
+        "amount >= 1",
+        None,
+    );
 }
 
 #[trace("FR-015-AC-182", "TC-025")]
 #[test]
 #[ignore = "kani lane: one installed proof job at a time"]
 fn tc_025_installed_integer_convert_mutant_is_falsified_at_zero() {
-    assert_falsified_at("ir1452-convert-mutant", INTEGER_CONVERT, "amount >= 0", 0);
+    run_integer_conversion(
+        "ir1452-convert-mutant",
+        INTEGER_CONVERT,
+        "amount >= 0",
+        Some(0),
+    );
 }
 
 #[trace("FR-015-AC-182", "TC-025")]
 #[test]
 #[ignore = "kani lane: one installed proof job at a time"]
 fn tc_025_installed_integer_narrow_healthy_subject_verifies() {
-    assert_verified("ir1452-narrow-healthy", INTEGER_NARROW, "amount == 999");
+    run_integer_conversion(
+        "ir1452-narrow-healthy",
+        INTEGER_NARROW,
+        "amount == 999",
+        None,
+    );
 }
 
 #[trace("FR-015-AC-182", "TC-025")]
 #[test]
 #[ignore = "kani lane: one installed proof job at a time"]
 fn tc_025_installed_integer_narrow_mutant_is_falsified_at_upper_bound() {
-    assert_falsified_at("ir1452-narrow-mutant", INTEGER_NARROW, "false", 999);
+    run_integer_conversion(
+        "ir1452-narrow-mutant",
+        INTEGER_NARROW,
+        "let _ = amount; false",
+        Some(999),
+    );
 }
 
 #[trace("FR-015-AC-156", "FR-015-AC-152", "FR-017-AC-63", "TC-025")]
