@@ -391,9 +391,7 @@ fn remove_previous_record(path: &Path) -> io::Result<()> {
 }
 
 #[implements("FR-017-AC-76")]
-fn classify_process_outcome(
-    outcome: &ProcessOutcome,
-) -> Option<FunctionRunOutcome> {
+fn classify_process_outcome(outcome: &ProcessOutcome) -> Option<FunctionRunOutcome> {
     if let Some(outcome) = phase_stop_outcome(outcome, FunctionRunPhase::Run) {
         return Some(outcome);
     }
@@ -812,10 +810,7 @@ fn json_result_expression(return_type: Option<&str>) -> String {
 }
 
 #[implements("FR-017-AC-76")]
-fn parse_result(
-    path: &Path,
-    expected: &Expected,
-) -> Result<ParsedResult, ResultRecordIssue> {
+fn parse_result(path: &Path, expected: &Expected) -> Result<ParsedResult, ResultRecordIssue> {
     let file = fs::File::open(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             ResultRecordIssue::Missing
@@ -1418,13 +1413,11 @@ mod tests {
     #[test]
     fn exit_101_is_not_misreported_as_a_panic() {
         assert_eq!(
-            classify_process_outcome(
-                &ProcessOutcome::Completed {
-                    success: false,
-                    exit_code: Some(101),
-                    signal: None,
-                }
-            ),
+            classify_process_outcome(&ProcessOutcome::Completed {
+                success: false,
+                exit_code: Some(101),
+                signal: None,
+            }),
             Some(FunctionRunOutcome::DidNotReturn {
                 exit_code: Some(101),
                 signal: None,
@@ -1436,36 +1429,30 @@ mod tests {
     #[test]
     fn deadline_memory_and_stream_limits_remain_noncompletion_outcomes() {
         assert_eq!(
-            classify_process_outcome(
-                &ProcessOutcome::Completed {
-                    success: false,
-                    exit_code: Some(86),
-                    signal: None,
-                }
-            ),
+            classify_process_outcome(&ProcessOutcome::Completed {
+                success: false,
+                exit_code: Some(86),
+                signal: None,
+            }),
             Some(FunctionRunOutcome::DidNotReturn {
                 exit_code: Some(86),
                 signal: None,
             })
         );
         assert_eq!(
-            classify_process_outcome(
-                &ProcessOutcome::Completed {
-                    success: false,
-                    exit_code: None,
-                    signal: Some(6),
-                }
-            ),
+            classify_process_outcome(&ProcessOutcome::Completed {
+                success: false,
+                exit_code: None,
+                signal: Some(6),
+            }),
             Some(FunctionRunOutcome::Aborted { signal: Some(6) })
         );
         assert_eq!(
-            classify_process_outcome(
-                &ProcessOutcome::Completed {
-                    success: true,
-                    exit_code: Some(0),
-                    signal: None,
-                }
-            ),
+            classify_process_outcome(&ProcessOutcome::Completed {
+                success: true,
+                exit_code: Some(0),
+                signal: None,
+            }),
             None
         );
     }
