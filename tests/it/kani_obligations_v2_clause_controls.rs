@@ -1430,7 +1430,7 @@ fn run_result_domain(label: &str, produced: i64) -> InstalledRun {
         harness.rust.contents,
         result_subject_module(produced)
     );
-    let scratch = ScratchCrate::new(label, &lib, None);
+    let scratch = ScratchCrate::new_native(label, &lib);
     run_installed(&scratch, &harness)
 }
 
@@ -1444,7 +1444,7 @@ fn run_result_predicate(label: &str, condition: &str, produced: i64) -> Installe
         harness.rust.contents,
         result_subject_module(produced)
     );
-    let scratch = ScratchCrate::new(label, &lib, None);
+    let scratch = ScratchCrate::new_native(label, &lib);
     run_installed(&scratch, &harness)
 }
 
