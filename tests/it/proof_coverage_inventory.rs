@@ -144,6 +144,9 @@ fn has_attribute(function: &ItemFn, attribute: &str) -> bool {
 
 fn module_is_registered(integration_main: &str, module_name: &str) -> Result<bool, String> {
     let file = syn::parse_file(integration_main).map_err(|error| error.to_string())?;
+    if !cfg_attributes_are_active(&file.attrs)? {
+        return Ok(false);
+    }
     let Some(module) = file.items.iter().find_map(|item| match item {
         Item::Mod(module) if module.ident == module_name => Some(module),
         _ => None,
@@ -450,4 +453,22 @@ fn disabled_cfg_and_path_overrides_are_not_kani_evidence() {
 
     let active_test_module = format!("#[cfg(test)] mod {module_name};\n");
     assert!(module_is_registered(&active_test_module, module_name).unwrap());
+}
+
+#[test]
+fn proof_coverage_inventory_rejects_verus_leaf_under_disabled_intermediate_file() {
+    let verus_crate_root = "mod tests;\n";
+    let disabled_tests_file = "#![cfg(any())]\nmod proof;\n";
+    let test_name = "real_verus_proves_unit_withdrawal_and_rejects_body_and_translation_mutants";
+    let proof_file = format!("#[test] #[ignore] fn {test_name}() {{}}\n");
+
+    assert!(module_is_registered(verus_crate_root, "tests").unwrap());
+    assert!(!module_is_registered(disabled_tests_file, "proof").unwrap());
+    assert!(has_test_and_ignore(&proof_file, test_name).unwrap());
+    assert!(
+        module_is_registered(verus_crate_root, "tests").unwrap()
+            && module_is_registered(disabled_tests_file, "proof").unwrap()
+            && has_test_and_ignore(&proof_file, test_name).unwrap(),
+        "the Verus proof leaf is not evidence when an intermediate module file is cfg-disabled"
+    );
 }
