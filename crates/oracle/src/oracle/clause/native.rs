@@ -10,7 +10,7 @@ use super::{
 use crate::core::native_integer::{NativeIntegerOperationDecision, NativeIntegerSelection};
 use crate::oracle::operator_catalog::IntegerOperator;
 use filament_contract_model::CheckedNodeId;
-use filament_exact::{IntegerDomain, OrderingOperator};
+use filament_exact::{DivisionMember, IntegerDomain, OrderingOperator};
 
 fn refusal(
     plan: &[Step],
@@ -41,6 +41,7 @@ fn interval_source(interval: NativeIntegerInterval) -> String {
 pub(super) fn helpers(
     plan: &[Step],
     node_id: &CheckedNodeId,
+    value_clause: bool,
 ) -> Result<(String, NativeIntegerSelection), V2ClauseRefusal> {
     let booleans = plan
         .iter()
@@ -127,6 +128,27 @@ pub(super) fn helpers(
                         operands: EqualityOperandKind::Boolean,
                         ..
                     } => None,
+                    ExactScalarOperation::Equality {
+                        operator,
+                        operands: EqualityOperandKind::Integer,
+                    } if value_clause => {
+                        let equal = matches!(
+                            operator,
+                            filament_semantic_value::declaration::EqualityOperator::Equal
+                        );
+                        let operands = vec![operand(0)?.into(), operand(1)?.into()];
+                        selected.operations.push(NativeIntegerOperationDecision {
+                            node_id: node_id.clone(),
+                            step: index,
+                            operation_identity: identity.clone(),
+                            operands,
+                            capacity: None,
+                            semantic_domain: None,
+                            division_profile: None,
+                        });
+                        source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, meter: &mut rt::Meter) -> Result<rt::Outcome<bool>, OracleStop> {{\n    Ok(match nx::evaluate_native_integer_equality(*left, *right, meter) {{\n        rt::Outcome::Completed(related) => rt::Outcome::Completed(related == {equal}),\n        outcome => outcome,\n    }})\n}}\n"));
+                        None
+                    }
                     ExactScalarOperation::Ordering { operator, .. } => {
                         let operator = match operator {
                             OrderingOperator::Less => "Less",
@@ -146,6 +168,63 @@ pub(super) fn helpers(
                         });
                         source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, meter: &mut rt::Meter) -> Result<rt::Outcome<bool>, OracleStop> {{\n    Ok(nx::evaluate_native_integer_ordering(nx::OrderingOperator::{operator}, *left, *right, meter))\n}}\n"));
                         None
+                    }
+                    ExactScalarOperation::IntegerDivision { profile, domain } => {
+                        let dividend = operand(0)?;
+                        let divisor = operand(1)?;
+                        let domain = match domain {
+                            IntegerDomain::Mathematical => None,
+                            IntegerDomain::Bounded(domain) => {
+                                Some(NativeIntegerInterval::try_from(domain).map_err(|_| {
+                                    refusal(
+                                        plan,
+                                        node_id,
+                                        index,
+                                        NativeClauseCapabilityReason::EndpointNotRepresentable,
+                                    )
+                                })?)
+                            }
+                        };
+                        let operation = NativeIntegerOperation::Divide {
+                            profile: *profile,
+                            member: DivisionMember::Quotient,
+                            dividend,
+                            divisor,
+                        };
+                        let operands = vec![dividend.into(), divisor.into()];
+                        let admitted = NativeIntegerPlan::new(operation, domain).map_err(|_| {
+                            let mut reason = refusal(
+                                plan,
+                                node_id,
+                                index,
+                                NativeClauseCapabilityReason::CapacityExceeded,
+                            );
+                            if let V2ClauseRefusal::NativeCapability {
+                                operands: refused, ..
+                            } = &mut reason
+                            {
+                                *refused = operands.clone();
+                            }
+                            reason
+                        })?;
+                        let capacity = admitted.capacity();
+                        selected.operations.push(NativeIntegerOperationDecision {
+                            node_id: node_id.clone(),
+                            step: index,
+                            operation_identity: identity.clone(),
+                            operands,
+                            capacity: Some(capacity.into()),
+                            semantic_domain: domain.map(Into::into),
+                            division_profile: Some(profile.definition_identity().to_owned()),
+                        });
+                        let (dividend, divisor) =
+                            (interval_source(dividend), interval_source(divisor));
+                        let domain_source = domain.map_or_else(
+                            || "None".to_owned(),
+                            |value| format!("Some({})", interval_source(value)),
+                        );
+                        source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, meter: &mut rt::Meter) -> Result<rt::Outcome<nx::NativeInteger>, OracleStop> {{\n    let operation = nx::NativeIntegerOperation::Divide {{ profile: nx::DivisionProfile::{profile:?}, member: nx::DivisionMember::Quotient, dividend: {dividend}, divisor: {divisor} }};\n    let plan = nx::NativeIntegerPlan::new(operation, {domain_source}).map_err(OracleStop::NativeAdmission)?;\n    let admitted = plan.admit(nx::NativeIntegerOperands::Binary {{ left: *left, right: *right }}).map_err(OracleStop::NativeAdmission)?;\n    Ok(nx::evaluate_native_integer_arithmetic(admitted, meter))\n}}\n"));
+                        Some(completed_interval(capacity, domain))
                     }
                     ExactScalarOperation::IntegerArithmetic { operator, domain } => {
                         let left = operand(0)?;

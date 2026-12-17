@@ -4058,8 +4058,15 @@ mod tests {
     fn settle_value_clause_form(
         form: KaniForm,
     ) -> crate::routed::vocabulary::SettlementDisposition {
+        crate::routed::capability::negotiate_backend_provider(&value_clause_envelope([form]))
+            .expect("a valid capability envelope")
+            .remove(0)
+            .disposition
+    }
+
+    fn value_clause_envelope(forms: impl IntoIterator<Item = KaniForm>) -> BackendProviderEnvelope {
         use crate::routed::vocabulary::{CapabilityKind as Kind, ExtentClassification, Mode};
-        crate::routed::capability::negotiate_backend_provider(&BackendProviderEnvelope {
+        BackendProviderEnvelope {
             contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
             capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
             manifest: vec![crate::negotiation_descriptor! {
@@ -4070,25 +4077,25 @@ mod tests {
                 domains: None,
                 bounds: None,
             }],
-            items: vec![RequestItem {
-                kind: RequestedKind::Known(Kind::ValueValidity),
-                extent: Some(ExtentClassification {
-                    extent: Mode::Bounded,
-                    finite_bound_available: true,
-                    domains: Vec::new(),
-                    bounds: Vec::new(),
-                }),
-                named_backend: None,
-                candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
-                    "kani",
-                ))]),
-                kani_form: Some(form),
-                requirements: Default::default(),
-            }],
-        })
-        .expect("a valid capability envelope")
-        .remove(0)
-        .disposition
+            items: forms
+                .into_iter()
+                .map(|form| RequestItem {
+                    kind: RequestedKind::Known(Kind::ValueValidity),
+                    extent: Some(ExtentClassification {
+                        extent: Mode::Bounded,
+                        finite_bound_available: true,
+                        domains: Vec::new(),
+                        bounds: Vec::new(),
+                    }),
+                    named_backend: None,
+                    candidates: Candidates::Set(vec![Candidate::new(
+                        fsl_foundation::BackendId::new("kani"),
+                    )]),
+                    kani_form: Some(form),
+                    requirements: Default::default(),
+                })
+                .collect(),
+        }
     }
 
     fn value_clause(
@@ -4115,47 +4122,184 @@ mod tests {
         }
     }
 
-    /// QSL-4264: the body root of a Boolean function is FR-484's `clause` form at its `claim` or
-    /// `declaration` occurrence. It is a valid request that Kani cannot yet generate, so it
-    /// settles `unsupported` with a typed form refusal and never `invalid-request`.
+    /// Both authenticated source occurrences select the bounded expression proof.
     #[trace("TC-030", "FR-019-AC-55")]
     #[test]
-    fn a_boolean_function_body_root_settles_unsupported_as_a_value_clause() {
+    fn a_boolean_function_body_root_settles_supported_as_a_value_clause() {
         let checked = admitted_source(VALUE_CLAUSE_SOURCE);
         let (root, occurrences) = value_clause_root(&checked);
-        let occurrence = occurrences
-            .iter()
-            .find(|occurrence| {
-                matches!(
-                    occurrence.role,
-                    CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
-                )
-            })
-            .expect("a claim or declaration occurrence")
-            .clone();
-        let disposition = settle_value_clause_form(value_clause(
-            &checked,
-            &root,
-            occurrence.role.clone(),
-            occurrence.ordinal,
-        ));
-        match disposition {
-            SettlementDisposition::Unsupported {
-                cause:
-                    Cause::KaniFormRefused {
-                        form,
-                        refusal:
-                            crate::kani::generate::outcome::UnsupportedObligation::V2ValueClauseNotRendered {
-                                node_id,
-                            },
-                        ..
-                    },
-            } => {
-                assert_eq!(node_id, root);
-                assert_eq!(form.form, crate::routed::vocabulary::KaniFormName::V2ValueClause);
-            }
-            other => panic!("expected V2ValueClauseNotRendered: {other:?}"),
+        for role in [
+            CheckedOccurrenceRole::Claim,
+            CheckedOccurrenceRole::Declaration,
+        ] {
+            let occurrence = occurrences
+                .iter()
+                .find(|occurrence| occurrence.role == role)
+                .expect("authentic value clause occurrence");
+            let disposition =
+                settle_value_clause_form(value_clause(&checked, &root, role, occurrence.ordinal));
+            assert_eq!(
+                disposition,
+                SettlementDisposition::Supported {
+                    backend: "kani".to_owned()
+                }
+            );
         }
+    }
+
+    #[trace("TC-030", "FR-019-AC-55")]
+    #[test]
+    fn value_clause_nonliteral_narrowing_preserves_the_operator_refusal() {
+        let package = admitted_source(
+            "language \"ix:native\" edition \"1-draft\";\n\
+            profile v = \"filament.value.complete/v1\";\n\
+            function f using v(n: Int[0,20], m: Int[0,9]): Boolean pure {\n\
+                if n <= 9 then let x = convert<Int[0,9]>(n) in x = m else false\n\
+            }",
+        );
+        let (root, occurrences) = value_clause_root(&package);
+        let claim = occurrences
+            .iter()
+            .find(|seen| seen.role == CheckedOccurrenceRole::Claim)
+            .unwrap();
+        let disposition = settle_value_clause_form(value_clause(
+            &package,
+            &root,
+            claim.role.clone(),
+            claim.ordinal,
+        ));
+        assert!(
+            matches!(
+                &disposition,
+                SettlementDisposition::Unsupported {
+                    cause: Cause::KaniFormRefused {
+                        refusal: crate::kani::generate::outcome::UnsupportedObligation::V2ClauseOperatorNotSupported {
+                            node_id, operation_identity,
+                        }, ..
+                    }
+                } if node_id == &root && operation_identity == "filament.op.numeric.narrow"
+            ),
+            "{disposition:?}"
+        );
+    }
+
+    #[trace("TC-030", "FR-019-AC-55")]
+    #[test]
+    fn value_clause_batch_shares_the_package_index_on_the_callers_budget() {
+        use crate::kani::generate::context::GenerationContext;
+        use crate::routed::capability::{negotiate_backend_provider_with_context, EnvelopeRefusal};
+        use filament_contract_model::{
+            CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
+        };
+        use std::sync::Arc;
+
+        let checked = Arc::new(admitted_source(
+            "language \"ix:native\" edition \"1-draft\";\n\
+            profile v = \"filament.value.complete/v1\";\n\
+            function Small using v(n: Int[0,9]): Boolean pure { n <= 9 }\n\
+            function Wide using v(m: Int[0,20]): Boolean pure { m >= 0 }\n",
+        ));
+        let forms = checked.resolved_graph().nodes.iter().filter_map(|node| {
+            let claim = node
+                .occurrences
+                .iter()
+                .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Claim)?;
+            Some(KaniForm::V2ValueClause {
+                package: Arc::clone(&checked),
+                node_id: node.node_id.clone(),
+                occurrence: claim.clone(),
+            })
+        });
+        let batch = value_clause_envelope(forms);
+        assert_eq!(batch.items.len(), 2, "two distinct roots share the package");
+        let cancel = filament_exact::Cancel::new();
+        let mut individual = NativeJoinBudget::new(10_000, 10_000);
+        for item in &batch.items {
+            let singleton = BackendProviderEnvelope {
+                items: vec![item.clone()],
+                ..batch.clone()
+            };
+            negotiate_backend_provider_with_context(
+                &mut GenerationContext::new(&mut individual, &cancel),
+                &singleton,
+            )
+            .unwrap();
+        }
+
+        let paid = individual.consumed();
+        // Fund less than the cost of two package-index builds. Sharing therefore
+        // determines whether the second item can settle on this caller ledger.
+        let mut shared = NativeJoinBudget::new(paid.work - 1, paid.storage - 1);
+        let settled = negotiate_backend_provider_with_context(
+            &mut GenerationContext::new(&mut shared, &cancel),
+            &batch,
+        )
+        .expect("the batch reuses its package lookup");
+        assert!(settled
+            .iter()
+            .all(|item| matches!(item.disposition, SettlementDisposition::Supported { .. })));
+        assert!(shared.consumed().work < paid.work && shared.consumed().storage < paid.storage);
+
+        let mut tight = NativeJoinBudget::new(shared.consumed().work - 1, paid.storage);
+        let error = negotiate_backend_provider_with_context(
+            &mut GenerationContext::new(&mut tight, &cancel),
+            &batch,
+        )
+        .expect_err("the original caller work bound must stop the second item");
+        assert!(
+            matches!(
+                error,
+                EnvelopeRefusal::ValueClausePreflightStopped {
+                    stop: CheckedTraversalBudgetError::Exhausted { locus, .. }
+                } if locus.source == NativeJoinLocusSource::PreparationOutput(1)
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[trace("TC-030", "FR-019-AC-55")]
+    #[test]
+    fn value_clause_zero_budget_stops_without_building_a_function_graph() {
+        use crate::kani::generate::context::GenerationContext;
+        use crate::oracle::function::take_function_preflight_graph_visits;
+        use crate::routed::capability::negotiate_backend_provider_with_context;
+        use filament_contract_model::{
+            CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
+        };
+
+        let package = admitted_source(VALUE_CLAUSE_SOURCE);
+        let (root, occurrences) = value_clause_root(&package);
+        let claim = occurrences
+            .iter()
+            .find(|seen| seen.role == CheckedOccurrenceRole::Claim)
+            .unwrap();
+        let envelope = value_clause_envelope([value_clause(
+            &package,
+            &root,
+            claim.role.clone(),
+            claim.ordinal,
+        )]);
+        let _ = take_function_preflight_graph_visits();
+        let mut budget = NativeJoinBudget::new(0, 0);
+        let result = negotiate_backend_provider_with_context(
+            &mut GenerationContext::new(&mut budget, &filament_exact::Cancel::new()),
+            &envelope,
+        );
+        assert_eq!(
+            take_function_preflight_graph_visits(),
+            0,
+            "value-clause identity must use the admitted term lookup"
+        );
+        assert!(
+            matches!(
+                result,
+                Err(EnvelopeRefusal::ValueClausePreflightStopped {
+                    stop: CheckedTraversalBudgetError::Exhausted { locus, paid, .. }
+                }) if locus.source == NativeJoinLocusSource::PreparationOutput(0)
+                    && paid.work == 0 && paid.storage == 0
+            ),
+            "{result:?}"
+        );
     }
 
     /// The same node is a clause at its `declaration`/`claim` occurrence and a scalar-operation

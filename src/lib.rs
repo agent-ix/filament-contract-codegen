@@ -552,12 +552,12 @@ pub use kani::terminal::{
     scalar_run_terminal_value, ReplaySettlement, ScalarSettlement, TerminalPairError,
 };
 pub use routed::capability::{
-    negotiate_backend_provider, negotiate_contract_package, negotiate_item,
-    project_contract_package_incomplete, project_contract_package_refusal, BackendId, BackendKind,
-    BackendProviderEnvelope, Candidates, ContractItemSettlement, ContractNegotiationError,
-    ContractPackageIncompleteProjection, ContractPackageRefusalProjection, EnvelopeRefusal,
-    ItemSettlement, KaniForm, RequestItem, RequestedKind, BACKEND_PROVIDER_CONTRACT,
-    CAPABILITY_VOCABULARY,
+    negotiate_backend_provider, negotiate_backend_provider_with_context,
+    negotiate_contract_package, negotiate_item, project_contract_package_incomplete,
+    project_contract_package_refusal, BackendId, BackendKind, BackendProviderEnvelope, Candidates,
+    ContractItemSettlement, ContractNegotiationError, ContractPackageIncompleteProjection,
+    ContractPackageRefusalProjection, EnvelopeRefusal, ItemSettlement, KaniForm, RequestItem,
+    RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
 };
 pub use routed::generate::{
     generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,
@@ -595,8 +595,8 @@ pub use crate::oracle::clause::{
 };
 pub use core::canonical::DigestError;
 pub use kani::generate::checked_rule::{
-    CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, CheckedRuleRecord,
-    SelectedCheckedRule,
+    CheckedClauseInputs, CheckedInvariantInputs, CheckedInvariantOperationLink, CheckedRuleHarness,
+    CheckedRuleInputs, CheckedRuleKind, CheckedRuleRecord, SelectedCheckedRule,
 };
 pub use kani::generate::context::GenerationContext;
 pub use kani::generate::frame::{
@@ -609,9 +609,10 @@ pub use kani::generate::negotiate::{
 };
 pub use kani::generate::outcome::{
     BoundNotResolvedCause, CollectionUnsupportedReason, DerivedDomain, GraphAccessorRefusal,
-    GraphPopulationRefusal, GraphUnsupportedReason, InvalidObligationItem, KaniObligationError,
-    KaniObligationOutcome, KaniObligationRequest, ModelMemberRangeReason, ObligationDisposition,
-    ObligationItem, ObligationRecord, ObligationSubject, OptionNotLoweredReason, PathGuardRefusal,
+    GraphPopulationRefusal, GraphUnsupportedReason, InvalidObligationItem,
+    InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
+    KaniObligationRequest, ModelMemberRangeReason, ObligationDisposition, ObligationItem,
+    ObligationRecord, ObligationSubject, OptionNotLoweredReason, PathGuardRefusal,
     StateFrameLoweringRefusal, StateFrameRefusal, StateFrameRole, UnsupportedFrameEffect,
     UnsupportedObligation, V2ClauseControlReason, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
 };
@@ -621,16 +622,17 @@ pub use kani::identity::{
     CollectionObjectFieldIdentity, CollectionObligationIdentity,
     CollectionOperationConditionIdentity, CollectionOperationIdentity,
     CollectionOperationValueIdentity, CollectionPreconditionIdentity, CollectionPredicateIdentity,
-    EmbeddedOracle, GraphEdgeIdentity, GraphObligationIdentity, KaniCollectionObligationHarness,
-    KaniGraphObligationHarness, KaniObligationHarness, KaniObligationIdentity,
-    KaniScalarObligationHarness, KaniV2ClauseObligationHarness, ObligationBinding, ObligationKind,
-    ScalarGuardDomain, ScalarGuardInput, ScalarIntegerRepresentation, ScalarObligationArgument,
-    ScalarObligationIdentity, ScalarOriginalLimitsError, StateComparison, StateFieldDomain,
-    StateFrameHarness, StateFrameIdentity, StateFrameProperty, StateFrameRecordError,
-    StateFrameScope, StateUnrangedField, StateUnrangedReason, V2ClauseClaimField,
+    EmbeddedOracle, GraphEdgeIdentity, GraphObligationIdentity, InvariantPreservationOperation,
+    KaniCollectionObligationHarness, KaniGraphObligationHarness, KaniObligationHarness,
+    KaniObligationIdentity, KaniScalarObligationHarness, KaniV2ClauseObligationHarness,
+    ObligationBinding, ObligationKind, ScalarGuardDomain, ScalarGuardInput,
+    ScalarIntegerRepresentation, ScalarObligationArgument, ScalarObligationIdentity,
+    ScalarOriginalLimitsError, StateComparison, StateFieldDomain, StateFrameHarness,
+    StateFrameIdentity, StateFrameProperty, StateFrameRecordError, StateFrameScope,
+    StateUnrangedField, StateUnrangedReason, V2ClauseArgumentGroup, V2ClauseClaimField,
     V2ClauseElementDomain, V2ClauseObligationClaim, V2ClauseObligationIdentity,
-    V2ClauseObligationRecord, V2ClauseParameter, V2ClauseRead, V2ClauseSelection,
-    V2ClauseStateField,
+    V2ClauseObligationRecord, V2ClauseOptionLeaf, V2ClauseParameter, V2ClauseRead,
+    V2ClauseSelection, V2ClauseStateField,
 };
 pub use kani::output::playback::{
     parse_assertion_playback, select_counterexample, CounterexamplePlayback, Playback,

@@ -47,13 +47,16 @@ mutant fails the step "produced result agrees with the independent checked condi
    that none is `NoFiniteEncoding`, `StateFrameRefused` or `V2ClauseOperatorNotSupported`
    (FR-054-AC-10 to FR-054-AC-14). Mutate by returning `V2ClauseOperatorNotSupported`, by
    classifying the record-held option leaf as `PayloadNotScalar`, and by lowering `field?` as a
-   two-state option; each must fail.
+   two-state option; each must fail. While the funded Contract IR tuple layout read is pending,
+   request the admitted `Option` of an integer-range and Boolean tuple with guarded position
+   reads. Expect `OptionNotLowered` with reason `TuplePayloadNotLowered`, the clause node and
+   the exact `present(amount)` read node, detail `tuple_value_type`, and no harness (FR-054-AC-24).
 9. Request a refused clause beside a supported sibling and assert the sibling keeps its harness
    (FR-054-AC-15). Request an option of an unbounded integer and assert `requires_bound`; mutate
    to `PayloadNotScalar` and require failure (FR-054-AC-16).
-10. Request a clause with an unsupported operator at a lower node id than an option refusal, a
+10. Request a clause with an unsupported operator earlier in the depth-first, left-to-right walk than an option refusal, a
     clause with two option refusals, and a clause whose payload is both non-scalar and unbounded;
-    assert the reported refusal is the lowest node id, and the shape reason first (FR-054-AC-17).
+    assert the reported refusal is the first met, and the shape reason first at the same node (FR-054-AC-17).
 11. Compare the identity record before and after changing the absent rule to a free payload and
     assert they differ (FR-054-AC-18). Decode a present and an absent playback to one option
     witness value each (FR-054-AC-19) and refuse an absent playback with payload 1
@@ -74,8 +77,12 @@ distinguishing input; every refusal keeps its own reason and no harness.
 PARTIAL (IR-1448): tests are in `tests/it/kani_obligations_v2_option.rs`; installed runs are in
 `docs/qualification/ir1448-kani-option-clause-runs.md`. Steps 1 to 4 and 6 (AC-7) run. Step 5
 runs the generated oracle's `value` step on the host only (no unguarded claim is admitted). Step 6
-runs the healthy guarded claim without a Kani eager-read mutant. Step 7 is not reachable (the
-checked record carries no fields). Step 8 runs for a bounded text payload and for a field read of
-option type; the option-of-option and `Some` shapes are not reachable. Step 9 runs the sibling rule;
-the unbounded-integer request is refused by the generic `V2ClauseConditionNotRendered`, not
-`requires_bound`. Steps 10 and 11 are not run. Unreached steps are unowned, planner to assign.
+runs the healthy guarded claim with a host eager-read mutant. Step 7 runs over admitted record
+fields and the linked Rust struct, and the host enumerates 2003 draws and rejects the free absent
+Boolean mutant. Step 8 covers bounded text, String, record-held Option and nullable record reads.
+The direct option-of-option and `Some` operations remain intake or admission controls. Step 9
+keeps the supported sibling and returns `requires_bound` with the native Integer payload node.
+Step 10 covers mixed operator/Option walk order and shape-before-bound precedence. Step 11
+checks the sealed record's absent rule, decodes present and absent records and refuses
+noncanonical absence. The installed healthy and boundary-mutant record verdicts are recorded
+with step 12's scalar evidence.

@@ -316,6 +316,8 @@ pub enum V2ClauseControlReason {
 pub enum OptionNotLoweredReason {
     /// A payload leaf is of a family other than Boolean or a bounded integer.
     PayloadNotScalar,
+    /// A tuple payload whose layout the linked option generator does not yet read.
+    TuplePayloadNotLowered,
     /// An option of an option, or a record or tuple payload holding an option leaf.
     NestedOption,
     /// A record field read as an option: the checked package types a `field?` slot and a required
@@ -362,7 +364,7 @@ pub enum TypeInvariantRefusal {
     /// The caller's original traversal stopped before a complete read.
     Budget {
         /// Original exhausted charge or cancellation, with its locus and paid prefix.
-        #[serde(serialize_with = "serialize_invariant_budget")]
+        #[serde(serialize_with = "serialize_traversal_budget")]
         source: Box<CheckedTraversalBudgetError>,
     },
     /// An admitted allocation could not be made.
@@ -376,7 +378,8 @@ pub enum TypeInvariantRefusal {
     Unsupported(Box<TypeInvariantAttribution>),
 }
 
-fn serialize_invariant_budget<S: Serializer>(
+/// Serialize the original typed traversal stop without reducing it to a diagnostic string.
+pub fn serialize_traversal_budget<S: Serializer>(
     error: &CheckedTraversalBudgetError,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -443,6 +446,22 @@ pub enum UnsupportedObligation {
         /// The exact refused occurrence.
         occurrence: Box<RequirementOccurrence>,
     },
+    /// The invariant's bound operation-link collection is incomplete or contains a foreign link.
+    InvariantOperationLink {
+        /// The selected invariant name.
+        invariant: String,
+        /// The operation that is missing, duplicated, or outside the selected context.
+        operation: String,
+        /// Stable reason for rejecting the collection.
+        reason: InvariantOperationLinkReason,
+    },
+    /// A checked preservation premise or assertion cannot be represented by the linked harness.
+    InvariantOperationPredicate {
+        /// The operation being proved.
+        operation: String,
+        /// The checked invariant, precondition, postcondition, or frame that could not be read.
+        node_id: CheckedNodeId,
+    },
     /// An operation clause cannot call the selected Rust implementation.
     RuleFunction {
         /// The failing linkage step and the name of its element.
@@ -500,12 +519,24 @@ pub enum UnsupportedObligation {
         /// Selected clause node.
         node_id: CheckedNodeId,
     },
-    /// A Boolean value clause (FR-484 `clause` or `case-clause` form) is a valid request, but Kani
-    /// has no harness that asserts a value clause yet (QSL-4266); it settles `unsupported`
-    /// before any generator runs (FR-019-AC-55).
+    /// A Boolean value clause is outside the bounded clause reader's supported forms.
     V2ValueClauseNotRendered {
         /// Selected clause node.
         node_id: CheckedNodeId,
+    },
+    /// A declared parameter does not have a finite machine-representable population.
+    V2ValueClauseParameterNotBounded {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+        /// The parameter with the unsupported domain.
+        parameter: CheckedNodeId,
+    },
+    /// A declared parameter has an empty inclusive range.
+    V2ValueClauseEmptyRange {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+        /// The parameter with the empty range.
+        parameter: CheckedNodeId,
     },
     /// This V2 clause cannot be represented by the bounded clause renderer.
     V2ClauseConditionNotRendered {
@@ -793,6 +824,20 @@ pub enum UnsupportedObligation {
     },
 }
 
+/// Why one invariant operation link collection cannot cover its checked context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvariantOperationLinkReason {
+    /// The context census contains an operation with no link.
+    Missing,
+    /// More than one entry names the same checked operation.
+    Duplicate,
+    /// An entry names an operation outside the selected context.
+    Foreign,
+    /// The operation's frame binding does not match the selected operation node.
+    WrongFrame,
+}
+
 /// Why a guard of an item's path condition is not lowered.
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -863,6 +908,8 @@ pub enum InvalidObligationItem {
     /// A value clause's node is not an `expression` node (a function declaration, for one, is
     /// not a form: FSpec FR-484 "Forms").
     ValueClauseNotExpression,
+    /// The selected declaration is not the callable that owns this exact clause occurrence.
+    ValueClauseCallableMismatch,
     /// The item repeats an earlier item.
     DuplicateItem {
         /// Index of the first occurrence.
@@ -899,6 +946,11 @@ pub enum ObligationDisposition {
     Supported {
         /// Its proof function symbol.
         harness_symbol: HarnessSymbol,
+    },
+    /// An invariant item emits one proof per checked operation.
+    SupportedInvariant {
+        /// Proof functions in checked model operation order.
+        harness_symbols: Vec<HarnessSymbol>,
     },
     /// An unbounded type has no bounding domain.
     RequiresBound {
@@ -1142,12 +1194,22 @@ impl KaniObligationOutcome {
                 let harness = v2_clause_harnesses.get(index)?;
                 match rule.kind {
                     CheckedRuleKind::Condition => Some(CheckedRuleHarness::Condition(harness)),
+                    CheckedRuleKind::ValueClause => Some(CheckedRuleHarness::ValueClause(harness)),
                     CheckedRuleKind::Record => Some(CheckedRuleHarness::Record(harness)),
                     CheckedRuleKind::Frame
                     | CheckedRuleKind::Collection
                     | CheckedRuleKind::Graph
                     | CheckedRuleKind::Invariant
                     | CheckedRuleKind::Unsupported => None,
+                }
+            }
+            CheckedRuleHarnessIndex::InvariantClauses { start, end } => {
+                if rule.kind == CheckedRuleKind::Invariant {
+                    Some(CheckedRuleHarness::Invariant(
+                        v2_clause_harnesses.get(start..end)?,
+                    ))
+                } else {
+                    None
                 }
             }
             CheckedRuleHarnessIndex::Frame(index) => state_frame_harnesses

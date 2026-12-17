@@ -213,6 +213,8 @@ pub(super) enum Statement {
         condition: ExprText,
         message: String,
     },
+    /// Place the harness's single cover after drawing inputs and before proving the assertion.
+    CoverHere,
     /// The produced result's or state field's admitted domain, checked after the subject call and
     /// before invoking its clause oracle.
     ProducedResultDomainAssert {
@@ -560,6 +562,7 @@ impl HarnessSpec {
             return Err(HarnessSpecError::CallCount(calls));
         }
         let mut called = false;
+        let mut covered = false;
         let mut names = BTreeSet::new();
         for statement in &body {
             match statement {
@@ -569,7 +572,7 @@ impl HarnessSpec {
                     domain: (minimum, maximum),
                     then,
                 } => {
-                    if called {
+                    if called || covered {
                         return Err(HarnessSpecError::InputAfterCall);
                     }
                     let (low, high) = match ty {
@@ -593,6 +596,12 @@ impl HarnessSpec {
                     return Err(HarnessSpecError::AssumeAfterCall)
                 }
                 Statement::Assume { .. } => {}
+                Statement::CoverHere => {
+                    if covered || called {
+                        return Err(HarnessSpecError::InvalidExpression);
+                    }
+                    covered = true;
+                }
                 Statement::Let(binding) => {
                     bind(&mut names, &binding.name)?;
                 }

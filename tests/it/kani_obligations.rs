@@ -2357,6 +2357,10 @@ fn native_scalar_increment_keeps_original_profile_and_checked_capacity() {
     assert!(native
         .rust
         .contents
+        .contains("nx::evaluate_native_integer_non_division"));
+    assert!(!native
+        .rust
+        .contents
         .contains("nx::evaluate_native_integer_arithmetic"));
     assert!(!general.rust.contents.contains("nx::NativeIntegerPlan::new"));
     let record: serde_json::Value =

@@ -17,6 +17,14 @@ pub struct Account {
     pub audit: i64,
 }
 
+/// The two scalar fields of the checked composite Option fixture.
+pub struct Pair {
+    /// Bounded integer payload.
+    pub n: i64,
+    /// Boolean payload.
+    pub flag: bool,
+}
+
 impl Account {
     pub fn deposit(&mut self) {
         deposit(self);
@@ -49,6 +57,22 @@ impl Account {
 
     pub fn check_option(&mut self, amount: Option<i64>) -> bool {
         amount.is_none_or(|value| value <= 1000)
+    }
+
+    pub fn check_record_option(&mut self, amount: Option<Pair>) -> bool {
+        amount.is_none_or(|value| value.n <= 1000)
+    }
+
+    pub fn check_case(&mut self, amount: i64) -> bool {
+        amount == 1
+    }
+
+    pub fn check_case_arithmetic(&mut self, amount: i64, other: i64) -> bool {
+        (match amount {
+            0 => other + 1,
+            1 => other * 2,
+            _ => 0,
+        }) >= 1000
     }
 }
 
