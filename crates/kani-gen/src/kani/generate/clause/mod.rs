@@ -67,9 +67,8 @@ use crate::{
         },
     },
     oracle::clause::{
-        admitted_literal_narrow, clause_operation_features,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
+        clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view, V2ClauseOracle,
     },
 };
 
@@ -4889,7 +4888,9 @@ fn integer_division_locus(term: &ClauseTerm) -> Option<CheckedNodeId> {
         } => integer_division_locus(condition)
             .or_else(|| integer_division_locus(then))
             .or_else(|| integer_division_locus(other)),
-        ClauseTerm::Case { arms, .. } => arms.iter().find_map(integer_division_locus),
+        ClauseTerm::Case { arms, .. } => arms
+            .iter()
+            .find_map(|arm| integer_division_locus(&arm.body)),
         ClauseTerm::Boolean(_)
         | ClauseTerm::Integer(_)
         | ClauseTerm::Input(_)
