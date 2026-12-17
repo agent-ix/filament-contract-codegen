@@ -269,36 +269,54 @@ impl Corpus {
     }
 }
 
-/// Compile the enum comparison corpus with an admitted floor-division law and one division
-/// claim. The other functions remain the unchanged comparison siblings for FR-057-AC-11.
-fn corpus_with_division() -> Corpus {
+/// Compile the sibling corpus, with an optional admitted floor-division law and claim.
+fn sibling_corpus(with_division: bool) -> Corpus {
     let source = format!(
         "{SOURCE}\
          function int_eq using v(a: Int[0, 9], b: Int[0, 9]): Boolean pure {{ a = b }}\n\
          function bool_implies using v(a: Boolean, b: Boolean): Boolean pure {{ a implies b }}\n\
-         function division_sibling using v(a: Int[-8, 7], b: Int[-3, 3]): Integer pure {{ if b != 0 then a div b else 0 }}\n"
+         {}",
+        if with_division {
+            "function division_sibling using v(a: Int[-8, 7], b: Int[-3, 3]): Integer pure { if b != 0 then a div b else 0 }\n"
+        } else {
+            ""
+        }
     );
-    let selection = fsl_replay::admit_integer_division(
-        &[fsl_replay::DefinitionRole::IntegerDivisionFloor.reference()],
-        None,
-    )
-    .expect("FSL admits the floor division law");
-    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest {
-        unit: fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "ir854-sibling-identity.native"),
-            package_name: "ir854-sibling-identity".to_owned(),
-            path: "ir854-sibling-identity.native",
-            bytes: source.as_bytes(),
-        },
-        packages: &crate::empty_model_packages(),
-        dependencies: &fsl_replay::DependencyInput::default(),
-        execution_points: None,
-        temporal_selections: &[],
-        integer_division: Some(&selection),
-        limits: fsl_replay::StageLimits::default(),
-        replay_limits: fsl_replay::ReplayLimits::default(),
-    })
-    .expect("FSL compiles the comparison siblings and division claim");
+    let packages = crate::empty_model_packages();
+    let dependencies = fsl_replay::DependencyInput::default();
+    let unit = fsl_replay::CompileUnit {
+        source: fsl_replay::SourceIdentity::new("test", "ir854-sibling-identity.native"),
+        package_name: "ir854-sibling-identity".to_owned(),
+        path: "ir854-sibling-identity.native",
+        bytes: source.as_bytes(),
+    };
+    let compiled = if with_division {
+        let selection = fsl_replay::admit_integer_division(
+            &[fsl_replay::DefinitionRole::IntegerDivisionFloor.reference()],
+            None,
+        )
+        .expect("FSL admits the floor division law");
+        fsl_replay::compile_admitted(fsl_replay::CompileRequest {
+            unit,
+            packages: &packages,
+            dependencies: &dependencies,
+            execution_points: None,
+            temporal_selections: &[],
+            integer_division: Some(&selection),
+            limits: fsl_replay::StageLimits::default(),
+            replay_limits: fsl_replay::ReplayLimits::default(),
+        })
+        .expect("FSL compiles the comparison siblings and division claim")
+    } else {
+        fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
+            unit,
+            &packages,
+            &dependencies,
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ))
+        .expect("FSL compiles the comparison siblings without division")
+    };
     let package = checked(&compiled, &[]);
     Corpus { compiled, package }
 }
@@ -308,7 +326,8 @@ fn corpus_with_division() -> Corpus {
 #[trace("TC-071", "FR-057-AC-11")]
 #[test]
 fn a_division_claim_leaves_comparison_boolean_enum_and_float_siblings_byte_identical() {
-    let corpus = corpus_with_division();
+    let baseline = sibling_corpus(false);
+    let corpus = sibling_corpus(true);
     let siblings = [
         "not_enum",
         "int_eq",
@@ -318,15 +337,32 @@ fn a_division_claim_leaves_comparison_boolean_enum_and_float_siblings_byte_ident
         "color_eq",
         "float_eq",
     ];
-    for function in siblings {
-        let mixed = corpus.routed(&[function, "division_sibling"], true);
-        let alone = corpus.routed(&[function], true);
-        let (mixed_record, mixed_harness) = kani_parts(&mixed.items[0].output);
-        let (alone_record, alone_harness) = kani_parts(&alone.items[0].output);
-        assert_eq!(
-            mixed_record.subject, alone_record.subject,
-            "{function} subject"
-        );
+    let before = baseline.routed(&siblings, true);
+    let mut with_division = siblings.to_vec();
+    with_division.push("division_sibling");
+    let mixed = corpus.routed(&with_division, true);
+    for (index, function) in siblings.iter().enumerate() {
+        let (mixed_record, mixed_harness) = kani_parts(&mixed.items[index].output);
+        let (alone_record, alone_harness) = kani_parts(&before.items[index].output);
+        // FSL's division law changes internal node-path indexes even where the authored source
+        // range is unchanged; retain and compare the source-backed subject identity here.
+        let filament_contract_codegen::ObligationSubject::CheckedNode {
+            source_map: mixed_source_map,
+            ..
+        } = &mixed_record.subject;
+        let filament_contract_codegen::ObligationSubject::CheckedNode {
+            source_map: alone_source_map,
+            ..
+        } = &alone_record.subject;
+        let mixed_source = mixed_source_map
+            .iter()
+            .map(|entry| (entry.role.clone(), entry.ordinal, entry.regions.clone()))
+            .collect::<Vec<_>>();
+        let alone_source = alone_source_map
+            .iter()
+            .map(|entry| (entry.role.clone(), entry.ordinal, entry.regions.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(mixed_source, alone_source, "{function} subject source");
         assert_eq!(
             mixed_record.checked_rule, alone_record.checked_rule,
             "{function} rule"
@@ -335,14 +371,28 @@ fn a_division_claim_leaves_comparison_boolean_enum_and_float_siblings_byte_ident
             mixed_record.disposition, alone_record.disposition,
             "{function} disposition"
         );
-        assert_eq!(mixed_harness, alone_harness, "{function} is unchanged");
-        if !matches!(function, "not_enum" | "int_eq") {
+        assert_eq!(
+            mixed_harness.map(|harness| harness.rust.contents.as_str()),
+            alone_harness.map(|harness| harness.rust.contents.as_str()),
+            "{function} harness bytes are unchanged"
+        );
+        if !matches!(*function, "not_enum" | "int_eq") {
             assert!(
                 mixed_harness.is_some(),
                 "{function} has a generated harness"
             );
         }
     }
+    let (division_record, division_harness) = kani_parts(&mixed.items[siblings.len()].output);
+    assert!(
+        matches!(
+            &division_record.disposition,
+            filament_contract_codegen::ObligationDisposition::Supported { harness_symbol }
+                if division_harness.is_some_and(|harness| &harness.identity.harness_symbol == harness_symbol)
+        ),
+        "the mixed division claim is supported with its harness: {:?}",
+        division_record.disposition
+    );
 }
 
 const OPERATORS: [(&str, &str, &str); 6] = [
