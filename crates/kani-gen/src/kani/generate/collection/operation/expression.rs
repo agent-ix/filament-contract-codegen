@@ -528,6 +528,80 @@ impl Planner<'_, '_> {
         Ok((binding, body?))
     }
 
+    /// Count a literal range whose body returns its checked index unchanged.
+    fn identity_range_length(&self, source: &CheckedTerm) -> Option<u64> {
+        let range = match source {
+            CheckedTerm::Reference { target } => self.graph.package.term(target)?,
+            term => term,
+        };
+        let CheckedTerm::Application {
+            operation,
+            arguments,
+            result_type,
+            ..
+        } = range
+        else {
+            return None;
+        };
+        if operation.identity()? != "filament.op.collection.seq" {
+            return None;
+        }
+        let [low, high, CheckedTerm::Binding { name, value, .. }] = arguments.as_slice() else {
+            return None;
+        };
+        let CheckedTerm::Reference { target } = value.as_ref() else {
+            return None;
+        };
+        let parameter = self.graph.index.node(target)?;
+        let binder_level = self
+            .declared
+            .checked_add(self.scopes.len().try_into().ok()?)?;
+        if parameter.semantic_form.as_ref() != "parameter"
+            || parameter_name(&self.graph.index, parameter)? != name.as_ref()
+            || super::super::parameter_level(&self.graph.index, parameter)? != binder_level
+        {
+            return None;
+        }
+        let endpoint = |term: &CheckedTerm| {
+            let term = match term {
+                CheckedTerm::Reference { target } => self.graph.package.term(target)?,
+                term => term,
+            };
+            let CheckedTerm::Literal {
+                value_kind: LiteralKind::Integer,
+                value,
+                ..
+            } = term
+            else {
+                return None;
+            };
+            value.as_str()?.parse::<i64>().ok()
+        };
+        let (low, high) = (endpoint(low)?, endpoint(high)?);
+        let length = u64::try_from((i128::from(high) - i128::from(low) + 1).max(0)).ok()?;
+        let Layout::Collection {
+            kind: "Sequence",
+            element,
+            minimum,
+            maximum,
+        } = self.layout(result_type).ok()?
+        else {
+            return None;
+        };
+        if !(minimum..=maximum).contains(&length) {
+            return None;
+        }
+        match element.as_ref() {
+            Layout::Integer(None) => Some(length),
+            Layout::Integer(Some((minimum, maximum)))
+                if length == 0 || (*minimum <= low && high <= *maximum) =>
+            {
+                Some(length)
+            }
+            _ => None,
+        }
+    }
+
     fn collection(
         &mut self,
         id: &CheckedNodeId,
@@ -549,8 +623,13 @@ impl Planner<'_, '_> {
                 Ok(format!("form_value({}, vec![{values}])?", ty()?))
             }
             ("size", [source]) => {
-                let source = self.term(id, source, state)?.rust;
-                Ok(format!("size_value(&retained({source}))"))
+                let plan = self.term(id, source, state)?;
+                if let Some(length) = self.identity_range_length(source) {
+                    return Ok(format!(
+                        "as_integer_value(filament_exact::Integer::from({length}_u64))"
+                    ));
+                }
+                Ok(format!("size_value(&retained({}))", plan.rust))
             }
             ("index", [source, position]) => {
                 let source = self.term(id, source, state)?;
