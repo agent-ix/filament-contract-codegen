@@ -864,12 +864,23 @@ struct Executable {
 
 impl Executable {
     fn compile(harness: &KaniV2ClauseObligationHarness) -> Self {
+        Self::compile_with_remove_one_control(harness, false)
+    }
+
+    fn compile_for_remove_one_signed_zero(harness: &KaniV2ClauseObligationHarness) -> Self {
+        Self::compile_with_remove_one_control(harness, true)
+    }
+
+    fn compile_with_remove_one_control(
+        harness: &KaniV2ClauseObligationHarness,
+        expose_remove_one: bool,
+    ) -> Self {
         use std::{fs, process::Command};
         let scratch =
             crate::scratch_crate::TemporaryDirectory::new("ir1091-whole-object-execution");
         // Only proof-driver attributes are removed. The generated domain construction,
         // subject invocation, schema authorities and assertions execute without alteration.
-        let generated = harness
+        let mut generated = harness
             .rust
             .contents
             .replace("#[cfg(kani)]", "")
@@ -878,6 +889,25 @@ impl Executable {
                 &format!("fn {}()", harness.identity.harness_symbol),
                 &format!("pub(super) fn {}()", harness.identity.harness_symbol),
             );
+        if expose_remove_one {
+            let private = "fn structural_equal(left: &filament_exact::Value";
+            assert!(
+                generated.contains(private),
+                "the linked expression emits structural_equal"
+            );
+            generated = generated.replacen(
+                private,
+                "pub(super) fn structural_equal(left: &filament_exact::Value",
+                1,
+            );
+            let private = "fn remove_value(ty: CollectionType";
+            assert!(
+                generated.contains(private),
+                "the linked expression emits remove_value"
+            );
+            generated =
+                generated.replacen(private, "pub(super) fn remove_value(ty: CollectionType", 1);
+        }
         let driver = r#"
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
 static DRAWS: Mutex<std::collections::VecDeque<i64>> = Mutex::new(std::collections::VecDeque::new());
@@ -976,7 +1006,36 @@ fn step(&mut self, limit: i64, enabled: bool) {
         } else {
             subject.to_owned()
         };
-        let main = format!("\nfn main() {{ let draws = std::env::args().nth(2).unwrap().split(',').map(|part| part.parse::<i64>().unwrap()).collect(); kani::seed(draws); {}::{}(); kani::finish(); }}", harness.identity.module_symbol, harness.identity.harness_symbol);
+        let signed_zero_control = if expose_remove_one {
+            format!(
+                r#"
+if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
+    use filament_exact::{{CardinalityBound, CollectionKind, CollectionType, FloatType, IeeeValue, IeeeWidth, RoundingMode, Value, ValueType}};
+    let ty = CollectionType::new(
+        CollectionKind::Sequence,
+        ValueType::Float(FloatType::new(IeeeWidth::Binary32, RoundingMode::NearestEven)),
+        Some(CardinalityBound::new(0, 3).unwrap()),
+    );
+    let source = filament_exact::from_admitted(
+        ty.clone(),
+        vec![Value::Float(IeeeValue::binary32(0x0000_0000))],
+    );
+    let Value::Collection(source_collection) = &source else {{ panic!("source is a collection") }};
+    let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
+    assert!({}::structural_equal(&probe, &source_collection.elements()[0]), "signed zeros distinguish the two relations");
+    let removed = {}::remove_value(ty, &source, &probe).expect("linked remove_one returns an admitted sequence");
+    let Value::Collection(removed) = removed else {{ panic!("remove_one returns a collection") }};
+    assert_eq!(removed.elements().len(), 1, "opposite-signed zero remains after membership removal");
+    assert!(matches!(removed.elements()[0], Value::Float(value) if value.bits() == 0x0000_0000));
+    return;
+}}
+"#,
+                harness.identity.module_symbol, harness.identity.module_symbol
+            )
+        } else {
+            String::new()
+        };
+        let main = format!("\nfn main() {{ let draws = std::env::args().nth(2).unwrap_or_default().split(',').filter(|part| !part.is_empty()).map(|part| part.parse::<i64>().unwrap()).collect(); kani::seed(draws); {signed_zero_control} {}::{}(); kani::finish(); }}", harness.identity.module_symbol, harness.identity.harness_symbol);
         fs::write(
             scratch.path.join("main.rs"),
             format!("extern crate self as filament_user_crate;\n{subject}\n{generated}\n{main}"),
@@ -1035,6 +1094,28 @@ fn step(&mut self, limit: i64, enabled: bool) {
             .output()
             .unwrap()
     }
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-185")]
+fn linked_remove_one_preserves_opposite_signed_zero() {
+    let package = fixture_with_body(
+        &result_document(),
+        "",
+        "convert<Integer>(result) = size(removeOne(self.z_items, limit))",
+    );
+    let harness = postcondition(negotiate(&package, &clauses(&package)));
+    assert!(harness
+        .rust
+        .contents
+        .contains("membership_equal(probe, value)"));
+    let executable = Executable::compile_for_remove_one_signed_zero(&harness);
+    let output = executable.run("signed-zero-remove-one", "", "");
+    assert!(
+        output.status.success(),
+        "generated linked remove_one must retain +0.0 when probing with -0.0: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
