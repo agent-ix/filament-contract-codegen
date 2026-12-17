@@ -64,7 +64,7 @@ fn current_claim_comes_from_authored_admitted_v2_implication() {
     let (harness, _) = generated();
     let declared = claim(&harness);
     assert!(harness.rust.contents.contains(
-        "fn expected_boolean_implication(left: bool, right: bool) -> bool {\n!left || right"
+        "fn expected_boolean_implication(left: bool, right: bool) -> bool {\n(!left || right)"
     ));
     assert!(declared
         .module

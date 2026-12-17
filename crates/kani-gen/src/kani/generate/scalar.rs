@@ -1257,7 +1257,8 @@ mod {module} {{\n\
             unit_edges: u64::MAX,\n\
             value_occurrences: u64::MAX,\n\
             work_units: u64::MAX,\n\
-            result_units: u64::MAX, projection_bytes: u64::MAX,\n\
+            result_units: u64::MAX,\n\
+            projection_bytes: u64::MAX,\n\
         }});\n\
         let outcome = {symbol}({call_args}, &mut meter);\n\
         let exact: i128 = {exact};\n\
@@ -1872,6 +1873,17 @@ mod tests {
                             requirement_occurrence: None,
                             guards: None,
                         };
+                        if operation == ScalarOperation::Multiply
+                            && operands
+                                .iter()
+                                .any(|&(l, h)| l == i64::MIN || h == i64::MAX)
+                        {
+                            assert!(matches!(
+                                render_scalar(&request, &lowered),
+                                Err(UnsupportedObligation::NativeIntegerCapacity { .. })
+                            ));
+                            continue;
+                        }
                         let actual = render_scalar(&request, &lowered).unwrap();
                         let reference = render_scalar_reference(&request, &lowered).unwrap();
                         assert_eq!(actual.rust, reference.rust, "{identity}, {operands:?}, inferred={inferred}, unwind={unwind}, seconds={seconds}");

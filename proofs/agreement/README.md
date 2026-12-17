@@ -42,3 +42,15 @@ cover all truth values. Arithmetic draws arbitrary nonempty signed 128-bit resul
 intervals and tests both completion and domain refusal. The Exact outcome is
 retained until proof exit to avoid destructor traversal. The obligations establish
 operation values and domain refusals, not arbitrary resource schedules or drop behavior.
+
+The runtime gate checks the recorded operation, domain and selector together,
+and declines all rows if the renderer or proof inputs have drifted. After
+verifying affected obligations, record the SHA-256 of the RFC 8785 string
+encoding of the concatenated inputs. From this directory the following command
+prints the digest for comparison with `inputs.sha256`.
+
+```sh
+cat ../../crates/kani-gen/src/kani/generate/machine.rs Cargo.toml build.rs src/lib.rs | jq -Rsj 'tojson' | sha256sum
+```
+
+This digest detects stale inputs. The Kani results establish agreement.

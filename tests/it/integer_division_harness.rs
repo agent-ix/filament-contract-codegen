@@ -582,7 +582,7 @@ fn run_host_on(
 
 #[trace("TC-071", "FR-057-AC-2", "FR-057-AC-4")]
 #[test]
-fn generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_translation() {
+fn exact_division_fallback_rejects_a_broken_profile_translation() {
     for profile in DivisionProfile::ALL {
         for operation in ["div", "rem", "mod"] {
             let shape = Shape {
@@ -594,12 +594,8 @@ fn generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_tra
                 unwind: 12,
             };
             let generation = shape.generation();
-            let (harness, _) = harness_of(&generation).expect("a generated i128 harness");
-            let source = &harness.rust.contents;
-            assert!(source.contains("checked_div") && source.contains("checked_rem"));
-            assert!(!source.contains("NativeIntegerPlan"));
-            assert!(!source.contains("rt::Meter") && !source.contains("let mut meter"));
-            assert!(!source.contains(&format!("fn {}(", harness.identity.oracle_symbol)));
+            let (harness, _) = harness_of(&generation).expect("an Exact harness");
+            assert_exact_fallback(harness);
 
             for left in -9_i64..=9 {
                 for right in -4_i64..=4 {
@@ -629,8 +625,8 @@ fn generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_tra
     let (harness, _) = harness_of(&generation).expect("a floor-division harness");
     let source = &harness.rust.contents;
     let mutant = source.replace(
-        "if r != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q }",
-        "q",
+        "if b > 0 { (0, reach) } else { (-reach, 0) }",
+        "if a >= 0 { (0, reach) } else { (-reach, 0) }",
     );
     assert_ne!(
         source, &mutant,
@@ -638,6 +634,13 @@ fn generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_tra
     );
 }
 
+fn assert_exact_fallback(harness: &KaniScalarObligationHarness) {
+    let source = &harness.rust.contents;
+    assert!(!source.contains("fn machine_division"));
+    assert!(source.contains("let mut meter"));
+    assert!(source.contains(&harness.identity.oracle_symbol));
+    assert!(source.contains("outcome_agrees(left_native, right_native, &outcome)"));
+}
 fn machine_division_value(
     profile: DivisionProfile,
     operation: &str,
@@ -986,7 +989,7 @@ fn diff_ranges(operation: &str, profile: DivisionProfile) -> [(i64, i64); 2] {
 #[trace("TC-071", "FR-057-AC-4", "FR-057-AC-5")]
 #[test]
 fn machine_division_host_differential_of_all_profiles_against_filament_exact() {
-    generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_translation();
+    exact_division_fallback_rejects_a_broken_profile_translation();
 }
 
 const PARAMETERS: &str = "x: Int[-8, 7], y: Int[-3, 3]";
@@ -1122,7 +1125,7 @@ fn the_harness_draws_each_operand_over_its_range_with_one_assertion_and_one_last
 
 #[trace("TC-071", "FR-057-AC-3")]
 #[test]
-fn machine_division_proof_contains_only_the_checked_i128_user_route() {
+fn division_uses_exact_until_profile_agreement_is_proved() {
     for (_, operation, profile) in CLAIMS {
         let package = catalog(profile);
         let name = match operation {
@@ -1133,13 +1136,7 @@ fn machine_division_proof_contains_only_the_checked_i128_user_route() {
         let generation = routed_node(&package, &division_node(&package, name), 12);
         let (_, harness) = parts(&generation, 0);
         let harness = harness.unwrap();
-        let source = &harness.rust.contents;
-        assert!(source.contains("fn machine_division"));
-        assert!(source.contains("checked_div") && source.contains("checked_rem"));
-        assert!(!source.contains("filament_exact"));
-        assert!(!source.contains("NativeIntegerPlan"));
-        assert!(!source.contains("rt::Meter") && !source.contains("let mut meter"));
-        assert!(!source.contains(&harness.identity.oracle_symbol));
+        assert_exact_fallback(harness);
     }
 }
 
@@ -1210,7 +1207,7 @@ fn lowering_refuses_the_inferred_quotient_range_that_is_not_i64_and_a_zero_only_
 
 #[trace("TC-071", "FR-057-AC-6")]
 #[test]
-fn machine_division_uses_plain_i128_for_both_negotiation_entries() {
+fn division_uses_the_selected_exact_evaluator_for_both_negotiation_entries() {
     for profile in DivisionProfile::ALL {
         let package = catalog(profile);
         for function in ["dv", "rm", "md"] {
@@ -1219,27 +1216,23 @@ fn machine_division_uses_plain_i128_for_both_negotiation_entries() {
             let native_entry = routed_nodes(&package, std::slice::from_ref(&node), 12, true);
             let (_, general_harness) = parts(&plain, 0);
             let (_, native_entry_harness) = parts(&native_entry, 0);
-            let general_harness = general_harness.expect("plain-i128 general harness");
-            let native_entry_harness =
-                native_entry_harness.expect("plain-i128 native-entry harness");
+            let general_harness = general_harness.expect("Exact general harness");
+            let native_entry_harness = native_entry_harness.expect("Exact native-entry harness");
             assert_eq!(
                 general_harness.identity.integer_representation,
                 filament_contract_codegen::ScalarIntegerRepresentation::General
             );
             assert_eq!(
                 native_entry_harness.identity.integer_representation,
-                filament_contract_codegen::ScalarIntegerRepresentation::General
+                filament_contract_codegen::ScalarIntegerRepresentation::Native
             );
-            assert_eq!(
-                general_harness.rust.contents,
-                native_entry_harness.rust.contents
-            );
-            for harness in [general_harness, native_entry_harness] {
-                let source = &harness.rust.contents;
-                assert!(source.contains("fn machine_division"));
-                assert!(!source.contains("NativeIntegerPlan"));
-                assert!(!source.contains("rt::Meter"));
-            }
+            assert!(general_harness.identity.native_integer_selection.is_none());
+            assert!(native_entry_harness
+                .identity
+                .native_integer_selection
+                .is_some());
+            assert_exact_fallback(general_harness);
+            assert_exact_fallback(native_entry_harness);
         }
     }
 }
@@ -1811,7 +1804,7 @@ fn machine_division_historical_timeout_rows_are_stale_not_current_refusals() {
 #[trace("TC-071")]
 #[test]
 fn machine_division_generated_profile_mutant_is_detected_against_exact() {
-    generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_translation();
+    exact_division_fallback_rejects_a_broken_profile_translation();
 }
 
 /// The explicit-result fixture of FR-057-AC-8 (a negative dividend, both divisor signs and zero,
@@ -1954,7 +1947,7 @@ fn native_mutant_fixture(profile: DivisionProfile, operation: &'static str) -> S
 #[trace("TC-071", "FR-057-AC-8")]
 #[test]
 fn machine_division_native_entry_uses_the_same_profile_sensitive_proof() {
-    generated_machine_division_agrees_with_exact_and_rejects_a_broken_profile_translation();
+    exact_division_fallback_rejects_a_broken_profile_translation();
 }
 
 fn expect_native_verified(shape: &Shape, name: &str) {
@@ -2381,22 +2374,7 @@ fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
         );
         assert_eq!(manifest.path, "Cargo.toml", "{name}");
         assert!(manifest.contents.contains("[package]"), "{name} manifest");
-        assert!(
-            harness.rust.contents.contains("fn machine_division"),
-            "{name} harness"
-        );
-        assert!(
-            harness.rust.contents.contains("assert!(expected"),
-            "{name} asserts the bool-valued profile relation"
-        );
-        assert!(
-            !harness.rust.contents.contains("actual == expected"),
-            "{name} avoids comparing Option<i128> to bool"
-        );
-        assert!(
-            !harness.rust.contents.contains("NativeIntegerPlan"),
-            "{name} has a plain-i128 proof"
-        );
+        assert_exact_fallback(harness);
     }
 }
 

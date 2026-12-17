@@ -70,10 +70,46 @@ const PROOFS: &[(&str, Domain, &str)] = &[
     ("boolean.implies", Domain::Bool, "boolean_implies"),
 ];
 
+const RECEIPTS: &str = include_str!("../../../../../proofs/agreement/verified.tsv");
+const PROOF_MANIFEST: &str = include_str!("../../../../../proofs/agreement/Cargo.toml");
+
+// Bind the recorded runs to their inputs, including the Exact revision. A
+// stale renderer must fail closed even in a build that never ran the tests.
+static CURRENT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    let Some(pin) = PROOF_MANIFEST
+        .lines()
+        .find(|s| s.starts_with("filament-exact = "))
+    else {
+        return false;
+    };
+    if !include_str!("../../../Cargo.toml")
+        .lines()
+        .any(|s| s == pin)
+    {
+        return false;
+    }
+    let source = concat!(
+        include_str!("machine.rs"),
+        include_str!("../../../../../proofs/agreement/Cargo.toml"),
+        include_str!("../../../../../proofs/agreement/build.rs"),
+        include_str!("../../../../../proofs/agreement/src/lib.rs"),
+    );
+    crate::core::canonical::content_digest(&serde_json::json!(source)).is_ok_and(|hash| {
+        let digest: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        digest == include_str!("../../../../../proofs/agreement/inputs.sha256").trim()
+    })
+});
+
+fn recorded(key: &str, domain: Domain, proof: &str) -> bool {
+    let prefix = format!("{proof}\t{key}\t{domain:?}\t");
+    RECEIPTS.lines().any(|line| line.starts_with(&prefix))
+}
+
 fn admitted(op: &str, operands: &[Interval]) -> bool {
-    PROOFS
-        .iter()
-        .any(|&(key, domain, proof)| key == op && !proof.is_empty() && domain.admits(operands))
+    *CURRENT
+        && PROOFS.iter().any(|&(key, domain, proof)| {
+            key == op && domain.admits(operands) && recorded(key, domain, proof)
+        })
 }
 
 #[implements("FR-038-AC-4")]
@@ -115,14 +151,15 @@ mod tests {
         keys.visit_file(&syn::parse_file(include_str!("machine.rs")).unwrap());
         assert!(!keys.0.is_empty());
         let mut selectors = BTreeSet::new();
-        let receipts = include_str!("../../../../../proofs/agreement/verified.tsv");
-        for &(key, _, proof) in PROOFS {
+        assert!(
+            *CURRENT,
+            "renderer, proof or Exact pin changed; refresh agreement evidence"
+        );
+        for &(key, domain, proof) in PROOFS {
             assert!(keys.0.remove(key), "duplicate or unused row {key}");
             assert!(selectors.insert(proof), "reused selector {proof}");
             assert!(
-                receipts
-                    .lines()
-                    .any(|line| line.split('\t').next() == Some(proof)),
+                recorded(key, domain, proof),
                 "missing Kani result for {proof}"
             );
         }
