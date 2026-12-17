@@ -74,18 +74,18 @@ mod guard;
 
 use super::clause::value;
 use crate::kani::generate::graph::{
-    graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
-    LoweredGraph,
+    GraphRefusal, LoweredGraph, graph_kind, lower_graph, refusal as graph_refusal,
+    render_graph_with_context,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
-    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
-    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
+    ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
+    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
+    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError, CheckedTraversalFootprint,
+    ContractPackageV1, ContractSourceV1, StateClauseKind, compare_checked_node_ids,
 };
 
 use fsl_package::ObligationIdentity;
@@ -105,30 +105,30 @@ use crate::{
     core::naming::unique_names,
     core::requirement::{RequirementGuard, RequirementOccurrence},
     kani::census::{
-        normalize_dependencies, ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest,
-        ProofDependencyState,
+        ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
+        normalize_dependencies,
     },
     kani::generate::clause::{
-        lower as lower_v2_clause, render_clause_with_context as render_v2_clause_with_context,
-        ClauseLoweringError, LoweredV2Clause,
+        ClauseLoweringError, LoweredV2Clause, lower as lower_v2_clause,
+        render_clause_with_context as render_v2_clause_with_context,
     },
     kani::generate::collection::{
+        CollectionDomainRefusal, CollectionGraph, LoweredCollectionClaim,
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
         preconditions_by_anchor, render_collection_operation_with_context,
-        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
-        LoweredCollectionClaim,
+        render_collection_with_context,
     },
-    kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
+    kani::generate::frame::{StateFrameRequest, generate_state_frame_role_with_context},
     kani::generate::outcome::{
-        state_frame_disposition, CollectionUnsupportedReason, InvalidObligationItem,
-        InvariantConstraintSelectionReason, InvariantOperationLinkReason, KaniObligationError,
-        KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
-        ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
-        UnsupportedObligation, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+        CollectionUnsupportedReason, InvalidObligationItem, InvariantConstraintSelectionReason,
+        InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
+        KaniObligationRequest, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND, ObligationDisposition,
+        ObligationItem, ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
+        UnsupportedObligation, state_frame_disposition,
     },
     kani::generate::scalar::{
-        derive_domain, lower_scalar_claim, render_scalar, scalar_stem, unsatisfiable,
-        LoweredScalarClaim, ScalarLoweringRefusal,
+        LoweredScalarClaim, ScalarLoweringRefusal, derive_domain, lower_scalar_claim,
+        render_scalar, scalar_stem, unsatisfiable,
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
@@ -137,7 +137,7 @@ use crate::{
     oracle::checked_graph::CheckedGraph,
     oracle::claim::{ClaimDisposition, ClaimMap, UpstreamBlocker},
     oracle::scalar::{
-        lower::operand_ranges, ExactScalarClaim, ExactScalarRefusal, OperationProvenance,
+        ExactScalarClaim, ExactScalarRefusal, OperationProvenance, lower::operand_ranges,
     },
 };
 
@@ -2628,7 +2628,7 @@ pub fn classify_scalar_form<'a>(
     {
         Ok(items) => items,
         Err(_) => {
-            return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarPositionMismatch)
+            return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarPositionMismatch);
         }
     };
     if items.driver_node(request_index) != Some(node_id) {
@@ -3121,10 +3121,12 @@ abstraction Bindings using link {
             .iter()
             .find(|harness| harness.identity.clause == post)
             .unwrap();
-        assert!(harness
-            .rust
-            .contents
-            .contains("::filament_user_crate::Ledger { cents:"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("::filament_user_crate::Ledger { cents:")
+        );
         assert!(harness.rust.contents.contains(" as i16"));
         assert!(
             harness.rust.contents.contains(
@@ -3133,10 +3135,12 @@ abstraction Bindings using link {
             "{}",
             harness.rust.contents
         );
-        assert!(harness
-            .rust
-            .contents
-            .contains("i128::from(linked_state.cents)"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("i128::from(linked_state.cents)")
+        );
         let missing = generate(None);
         assert!(matches!(
             &missing.records()[1].disposition,
@@ -3227,6 +3231,12 @@ abstraction Bindings using link {
         let [harness] = v2_clause_harnesses.as_slice() else {
             panic!("expected one linked result harness: {records:?}");
         };
+        let crate::kani::identity::KaniAssumptionList::Entries(entries) = harness.assumption_list()
+        else {
+            panic!("linked postcondition exposes complete typed input domains");
+        };
+        assert!(!entries.is_empty());
+        assert!(harness.has_valid_provenance());
         let source = &harness.rust.contents;
         assert!(
             source.contains("i128::from(::filament_user_crate::Ledger::result(&mut linked_state))"),
@@ -3415,7 +3425,10 @@ abstraction Bindings using link {
                 let second_disposition = &outcome.records()[second_index].disposition;
                 assert!(
                     if unsupported_second {
-                        matches!(second_disposition, ObligationDisposition::Unsupported { .. })
+                        matches!(
+                            second_disposition,
+                            ObligationDisposition::Unsupported { .. }
+                        )
                     } else {
                         matches!(second_disposition, ObligationDisposition::Supported { .. })
                     },
@@ -3617,7 +3630,9 @@ abstraction Bindings using link {
             let twin = native_twin::Twin::build(&model::GRANTED, &declarations, 0);
             let mut source = String::from_utf8(twin.unit.clone()).unwrap();
             for (index, name) in names.iter().enumerate() {
-                let original = format!("post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}");
+                let original = format!(
+                    "post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}"
+                );
                 let distinct = format!(
                     "post {name} using v on Bank::Account::deposit {{ self.balance >= {index} }}"
                 );
@@ -3703,7 +3718,9 @@ abstraction Bindings using link {
                 let graph_size = package.resolved_graph().nodes.len();
                 let source_size = package.source_map().len();
                 assert!(source_size > 0);
-                println!("IR276_WORK K={count} R={graph_size} S={source_size} source_visits={source_visits} clause_view_builds={clause_views}");
+                println!(
+                    "IR276_WORK K={count} R={graph_size} S={source_size} source_visits={source_visits} clause_view_builds={clause_views}"
+                );
                 assert_eq!(outcome.records().len(), count);
                 for (index, item) in items.iter().enumerate() {
                     let single_items = [*item];
@@ -4015,9 +4032,9 @@ abstraction Bindings using link {
                         }
                     ));
                     println!(
-                    "IR276_COLLECTION_WORK K={k} R={} constructors={constructions} reversed={reverse}",
-                    package.resolved_graph().nodes.len()
-                );
+                        "IR276_COLLECTION_WORK K={k} R={} constructors={constructions} reversed={reverse}",
+                        package.resolved_graph().nodes.len()
+                    );
                     if constructions != 1 {
                         excessive_constructions.push((
                             k,
