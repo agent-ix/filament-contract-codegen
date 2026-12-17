@@ -2042,6 +2042,19 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
         completed,
         "the next Multiply selection consumes only the values completed by Add"
     );
+    let source = &harness.rust.contents;
+    assert!(
+        source.contains("let expected ="),
+        "the native clause was emitted"
+    );
+    assert!(
+        source.contains("* 2_i128"),
+        "the chained Multiply is emitted:\n{source}"
+    );
+    assert!(
+        !source.contains("oracle_clause"),
+        "the native path stays Exact-free"
+    );
 }
 
 /// Equal checked clauses regenerate the same bytes, while unwind and subject request facts
