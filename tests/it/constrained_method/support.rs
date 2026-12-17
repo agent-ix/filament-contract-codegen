@@ -267,11 +267,14 @@ pub(super) fn emit_method_with_unwind(
     unwind: u32,
 ) -> Result<KaniConstrainedMethodHarness, ConstrainedMethodRefusal> {
     let item = ObligationItem::ConstrainedMethod { request };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: proof_ceilings(),
-        unwind,
-        items: &[item],
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: proof_ceilings(),
+            unwind,
+            items: &[item],
+        },
+    )
     .unwrap();
     match outcome {
         KaniObligationOutcome::Emitted {

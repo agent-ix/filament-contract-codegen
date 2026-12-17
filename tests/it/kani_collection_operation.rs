@@ -203,13 +203,16 @@ fn negotiate_with_request(
             dependencies: None,
         })
         .collect::<Vec<_>>();
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: &items,
-        unwind,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: &items,
+            unwind,
+        },
+    )
     .unwrap()
 }
 
@@ -1222,13 +1225,16 @@ fn collection_outcome(
         link: Some(link.as_link()),
         dependencies: None,
     };
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind,
+        },
+    )
     .unwrap()
 }
 
@@ -1661,13 +1667,16 @@ fn imported_operation_clause_with_foreign_key_keeps_node_key_refusal() {
         link: None,
         dependencies: None,
     };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid request");
     assert!(matches!(
         &outcome.records()[0].disposition,
@@ -1749,13 +1758,16 @@ fn constrained_method_refuses_imported_operation_preconditions() {
         census_work: 100_000,
     };
     let item = ObligationItem::ConstrainedMethod { request: &request };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid constrained request");
     let [record] = outcome.records() else {
         panic!("one constrained method must be accounted");
@@ -1860,13 +1872,16 @@ fn constrained_method_ignores_unrelated_imported_operation_precondition() {
         census_work: 100_000,
     };
     let item = ObligationItem::ConstrainedMethod { request: &request };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid constrained request");
     assert!(
         matches!(

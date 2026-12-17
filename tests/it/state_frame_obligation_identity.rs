@@ -354,11 +354,14 @@ fn negotiate(
         )
         .as_link(),
     });
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: &items,
-        unwind: 4,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &items,
+            unwind: 4,
+        },
+    )
     .expect("a well-formed request");
     let KaniObligationOutcome::Emitted {
         records,

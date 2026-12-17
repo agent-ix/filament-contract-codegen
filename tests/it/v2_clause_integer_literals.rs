@@ -325,11 +325,14 @@ fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() 
         link: None,
         dependencies: None,
     };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,

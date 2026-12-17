@@ -4,6 +4,10 @@
 #[cfg(test)]
 extern crate self as filament_contract_codegen;
 
+#[cfg(test)]
+#[path = "../../../tests/common/generation_context.rs"]
+mod generation_context;
+
 pub mod kani;
 
 pub use filament_codegen_core::core;

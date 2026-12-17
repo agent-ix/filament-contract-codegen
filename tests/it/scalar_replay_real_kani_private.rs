@@ -154,6 +154,7 @@ fn native_fixture() -> Fixture {
     .with_scalar_selection(&admitted, selection)
     .with_requirement(requirement);
     let generated = generate_routed_native(
+        crate::generation_context::generation_context!(),
         &checked,
         &admitted,
         &positions,

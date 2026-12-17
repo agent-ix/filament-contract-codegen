@@ -999,11 +999,14 @@ fn v2_clause_census_refuses_invalid_declared_dependencies() {
             link: None,
             dependencies: Some(dependencies),
         }];
-        negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &item,
-            unwind: 3,
-        })
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &item,
+                unwind: 3,
+            },
+        )
         .expect("request shape")
     };
     let invalid = [
@@ -1077,11 +1080,14 @@ fn v2_clause_census_is_order_independent_and_records_readiness() {
             link: None,
             dependencies: Some(dependencies),
         }];
-        let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &item,
-            unwind: 3,
-        })
+        let outcome = negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &item,
+                unwind: 3,
+            },
+        )
         .expect("request shape");
         let KaniObligationOutcome::Emitted {
             v2_clause_harnesses,
@@ -1175,11 +1181,14 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
         link: None,
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .expect("the authentic clause request is well formed");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1299,11 +1308,14 @@ fn linked_native_clause_harness_uses_no_fat_runtime_values() {
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1336,11 +1348,14 @@ fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cov
         link: None,
         dependencies: None,
     };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1375,11 +1390,14 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .expect("the original clause request is well formed");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1440,11 +1458,14 @@ fn native_v2_linked_wrong_result_fails_the_independent_assertion() {
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .expect("admitted linked state clause request");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1521,11 +1542,14 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .expect("the original clause request is well formed");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1586,11 +1610,14 @@ fn native_v2_decoder_enforces_original_inclusive_bounds() {
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1682,11 +1709,14 @@ fn native_v2_postcondition_oracle_typechecks_with_direct_dependencies() {
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1761,17 +1791,20 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
     );
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let link = amount_method_link(&twin);
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &crate::common::v2_claim::claim_for(&package, &clause),
-            link: Some(link.as_link()),
-            dependencies: None,
-        }],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &clause,
+                claim: &crate::common::v2_claim::claim_for(&package, &clause),
+                link: Some(link.as_link()),
+                dependencies: None,
+            }],
+            unwind: 3,
+        },
+    )
     .expect("the checked clause request");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -1911,9 +1944,15 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
                 unwind,
             };
             let outcome = if kind == ObligationKind::Precondition {
-                negotiate_kani_obligations(&request)
+                negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &request,
+                )
             } else {
-                negotiate_kani_native_obligations(&request)
+                negotiate_kani_native_obligations(
+                    crate::generation_context::generation_context!(),
+                    &request,
+                )
             }
             .expect("valid clause request");
             let KaniObligationOutcome::Emitted {
@@ -1968,11 +2007,14 @@ fn v2_precondition_fixture_harness(
         link: None,
         dependencies: None,
     };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid precondition request");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -4130,11 +4172,14 @@ fn item(world: &World, shape: usize, role: StateFrameRole) -> ObligationItem<'_>
 }
 
 fn negotiate(items: &[ObligationItem<'_>]) -> KaniObligationOutcome {
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items,
-        unwind: 4,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items,
+            unwind: 4,
+        },
+    )
     .expect("a well-formed request")
 }
 
@@ -4639,11 +4684,16 @@ fn tc_025_a_state_frame_request_is_refused_whole_for_the_requests_own_faults() {
     let world = world_for(&[OK]);
     let one = [item(&world, OK, StateFrameRole::Contract)];
     let refuse = |items: &[ObligationItem<'_>], unwind: u32| {
-        negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items,
-            unwind,
-        })
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                    KANI_TIMEOUT,
+                ),
+                items,
+                unwind,
+            },
+        )
         .expect_err("the request is refused")
     };
     assert_eq!(refuse(&[], 4), KaniObligationError::EmptyRequest);
@@ -4988,11 +5038,14 @@ fn tc_035_other_admitted_frame_request_and_foreign_item_refuse() {
             .as_link(),
         },
     ];
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &items,
-        unwind: 4,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            items: &items,
+            unwind: 4,
+        },
+    )
     .expect("two admitted frame requests");
     let records = outcome.records();
     assert_eq!(records.len(), 2);
@@ -7362,11 +7415,14 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
         dependencies: None,
     }];
     let generate = |unwind| {
-        let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &items,
-            unwind,
-        })
+        let outcome = negotiate_kani_native_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind,
+            },
+        )
         .unwrap();
         let KaniObligationOutcome::Emitted {
             mut v2_clause_harnesses,
@@ -7579,9 +7635,15 @@ fn fsl_invariant_emitted_oracles_execute_healthy_mutant_and_two_field_conditions
                 unwind: 3,
             };
             let outcome = if native {
-                negotiate_kani_native_obligations(&request)
+                negotiate_kani_native_obligations(
+                    crate::generation_context::generation_context!(),
+                    &request,
+                )
             } else {
-                negotiate_kani_obligations(&request)
+                negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &request,
+                )
             }
             .unwrap();
             let KaniObligationOutcome::Emitted {

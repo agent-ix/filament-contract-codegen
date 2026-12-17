@@ -76,13 +76,16 @@ fn harness_of(twin: &Twin) -> KaniV2ClauseObligationHarness {
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let result = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            std::time::Duration::from_secs(30 * 60),
-        ),
-        items: &[item],
-        unwind: 3,
-    })
+    let result = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                std::time::Duration::from_secs(30 * 60),
+            ),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
@@ -179,13 +182,16 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            std::time::Duration::from_secs(30 * 60),
-        ),
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                std::time::Duration::from_secs(30 * 60),
+            ),
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .expect("the bounded option result parameter is native eligible");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
@@ -639,13 +645,16 @@ fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
             dependencies: None,
         },
     ];
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            std::time::Duration::from_secs(30 * 60),
-        ),
-        items: &items,
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                std::time::Duration::from_secs(30 * 60),
+            ),
+            items: &items,
+            unwind: 3,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,

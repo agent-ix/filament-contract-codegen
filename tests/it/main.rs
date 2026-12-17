@@ -39,6 +39,8 @@ pub(crate) mod checked_package_evidence;
 
 #[path = "../common/mod.rs"]
 pub(crate) mod common;
+#[path = "../common/generation_context.rs"]
+mod generation_context;
 #[macro_use]
 #[path = "../common/negotiation_descriptor.rs"]
 mod negotiation_descriptor_support;

@@ -74,11 +74,14 @@ pub(crate) fn negotiate_packages(
             dependencies: None,
         })
         .collect();
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: &requests,
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &requests,
+            unwind: 3,
+        },
+    )
     .expect("the clauses negotiate");
     match outcome {
         KaniObligationOutcome::Emitted {

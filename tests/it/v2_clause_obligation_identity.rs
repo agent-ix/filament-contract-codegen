@@ -152,9 +152,12 @@ fn generate(
         unwind,
     };
     if fixture.kind == ObligationKind::Precondition {
-        negotiate_kani_obligations(&request)
+        negotiate_kani_obligations(crate::generation_context::generation_context!(), &request)
     } else {
-        negotiate_kani_native_obligations(&request)
+        negotiate_kani_native_obligations(
+            crate::generation_context::generation_context!(),
+            &request,
+        )
     }
     .expect("a well-formed request")
 }
@@ -624,11 +627,14 @@ impl TwoClauses {
                 dependencies: None,
             },
         ];
-        negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &items,
-            unwind: 3,
-        })
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 3,
+            },
+        )
         .expect("a well-formed request")
     }
 }
@@ -778,11 +784,14 @@ fn a_key_mismatch_precedes_a_lowering_refusal() {
             link: None,
             dependencies: None,
         }];
-        negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &items,
-            unwind: 3,
-        })
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 3,
+            },
+        )
         .expect("a well-formed request")
     };
     // Control: the resolved key reaches lowering, which refuses.

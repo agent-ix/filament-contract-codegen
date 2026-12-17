@@ -79,17 +79,20 @@ fn fixture_of(
     if let Some(identity) = identity {
         claims[0].obligation = identity.clone();
     }
-    let outcome = negotiate(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings(),
-        items: &[ObligationItem::V2Clause {
-            package: &package,
-            clause: &node,
-            claim: &claims[0],
-            link: None,
-            dependencies: None,
-        }],
-        unwind: 4,
-    })
+    let outcome = negotiate(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &node,
+                claim: &claims[0],
+                link: None,
+                dependencies: None,
+            }],
+            unwind: 4,
+        },
+    )
     .expect("a well-formed request");
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,

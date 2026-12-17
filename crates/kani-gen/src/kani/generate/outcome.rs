@@ -5,13 +5,16 @@
 use filament_contract_model::{
     CheckedModelFieldsError, CheckedNodeId, CheckedNodeTag, CheckedOccurrence,
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageV2,
-    CheckedSourceMapEntry, ContractPackageV1,
+    CheckedSourceMapEntry, CheckedTraversalBudgetError, ContractPackageV1,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
 
-use super::rule_function::RuleFunctionLink;
+use super::{
+    checked_rule::{CheckedRuleKind, SelectedCheckedRule},
+    rule_function::RuleFunctionLink,
+};
 
 use crate::{
     core::contract_package::ContractDriverResultSelection,
@@ -125,6 +128,8 @@ impl StateFrameRole {
 /// One item to negotiate.
 #[derive(Clone, Copy, Debug)]
 pub enum ObligationItem<'a> {
+    /// One rule selected by family and by exact occurrence in a checked package.
+    CheckedRule(SelectedCheckedRule<'a>),
     /// A bounded state-method request, optionally selecting a separate state constraint.
     ConstrainedMethod {
         /// Exact admitted selections, complete state/census and implementation bindings.
@@ -220,6 +225,8 @@ pub struct KaniObligationRequest<'a> {
 /// A request that cannot be negotiated at all; no item is accounted.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KaniObligationError {
+    /// Generation stopped at the caller's original traversal denial or cancellation.
+    Stopped(CheckedTraversalBudgetError),
     /// The request names no items.
     EmptyRequest,
     /// The request names more than [`MAX_OBLIGATION_ITEMS`] items.
@@ -309,6 +316,22 @@ pub enum OptionNotLoweredReason {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum UnsupportedObligation {
+    /// The selected rule family has no generator for this request.
+    CheckedRule {
+        /// The checked rule family.
+        kind: CheckedRuleKind,
+        /// The rule's checked name.
+        name: String,
+        /// The exact refused occurrence.
+        occurrence: Box<RequirementOccurrence>,
+    },
+    /// The selected invariant has no transition-proof generator.
+    InvariantTransition {
+        /// The rule's checked name.
+        name: String,
+        /// The exact refused occurrence.
+        occurrence: Box<RequirementOccurrence>,
+    },
     /// An operation clause cannot call the selected Rust implementation.
     RuleFunction {
         /// The failing linkage step and the name of its element.

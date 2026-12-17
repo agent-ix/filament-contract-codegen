@@ -86,6 +86,11 @@ use filament_contract_model::{
 
 use fsl_package::ObligationIdentity;
 
+use super::{
+    checked_rule::{CheckedRuleKind, SelectedCheckedRule},
+    context::GenerationContext,
+};
+
 use crate::{
     core::contract_package::ContractDriverResultSelection,
     core::identity::HarnessSymbol,
@@ -329,9 +334,15 @@ impl<'a> ScalarFormLookups<'a> {
 /// Negotiates every item and, when no item is invalid, emits one harness per supported item.
 // Implements: FR-015
 pub fn negotiate_kani_obligations(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
-    negotiate_integer_policy(request, IntegerRoute::General, &TractabilityTable::empty())
+    negotiate_integer_policy(
+        context,
+        request,
+        IntegerRoute::General,
+        &TractabilityTable::empty(),
+    )
 }
 
 /// [`negotiate_kani_obligations`] or [`negotiate_kani_native_obligations`] (per `route`) with the generation request's options: the measured table
@@ -339,6 +350,7 @@ pub fn negotiate_kani_obligations(
 /// (FR-056). A named table that does not load fails the request and generates nothing.
 // Implements: FR-056
 pub fn negotiate_kani_obligations_with_options(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
     options: &GenerationOptions,
     route: IntegerRoute,
@@ -346,7 +358,7 @@ pub fn negotiate_kani_obligations_with_options(
     let table = options
         .load_table()
         .map_err(KaniObligationError::TractabilityTable)?;
-    negotiate_kani_obligations_with_decider(request, &table, route)
+    negotiate_kani_obligations_with_decider(context, request, &table, route)
 }
 
 /// [`negotiate_kani_obligations_with_options`] with the decider given directly (FR-056-AC-1): any
@@ -354,11 +366,12 @@ pub fn negotiate_kani_obligations_with_options(
 /// refused on `route`, and receives that route in its clause features (FR-056-AC-2).
 // Implements: FR-056
 pub fn negotiate_kani_obligations_with_decider(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
     decider: &dyn TractabilityDecider,
     route: IntegerRoute,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
-    negotiate_integer_policy(request, route, decider)
+    negotiate_integer_policy(context, request, route, decider)
 }
 
 /// Negotiate checked integer claims through the exact kernel's admitted native route.
@@ -366,12 +379,19 @@ pub fn negotiate_kani_obligations_with_decider(
 /// A capacity failure stays a typed unsupported disposition with the source
 /// identity and complete operand intervals; it never narrows symbolic inputs.
 pub fn negotiate_kani_native_obligations(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
-    negotiate_integer_policy(request, IntegerRoute::Native, &TractabilityTable::empty())
+    negotiate_integer_policy(
+        context,
+        request,
+        IntegerRoute::Native,
+        &TractabilityTable::empty(),
+    )
 }
 
 fn negotiate_integer_policy(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
@@ -383,8 +403,12 @@ fn negotiate_integer_policy(
     let mut states = request
         .items
         .iter()
-        .map(|item| {
-            classify(
+        .enumerate()
+        .map(|(index, item)| {
+            context
+                .charge(index, "classify Kani obligation")
+                .map_err(KaniObligationError::Stopped)?;
+            Ok(classify(
                 item,
                 request.unwind,
                 request.ceilings,
@@ -392,9 +416,9 @@ fn negotiate_integer_policy(
                 &mut checked_lookups,
                 route,
                 decider,
-            )
+            ))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, KaniObligationError>>()?;
     if native {
         for (item, state) in request.items.iter().zip(&mut states) {
             if let Outcome::LoweredScalar(lowered) = &mut state.outcome {
@@ -425,6 +449,9 @@ fn negotiate_integer_policy(
     let mut constrained_harnesses = Vec::new();
     let mut scalar_source_authorities = BTreeMap::new();
     for (index, state) in states.into_iter().enumerate() {
+        context
+            .charge(index, "settle Kani obligation")
+            .map_err(KaniObligationError::Stopped)?;
         let disposition = if rejected {
             state.outcome.disposition_without_harness(request)
         } else {
@@ -872,6 +899,7 @@ fn classify<'a>(
 ) -> ItemState {
     let native = route == IntegerRoute::Native;
     match *item {
+        ObligationItem::CheckedRule(rule) => classify_checked_rule(rule),
         ObligationItem::ConstrainedMethod { request: method } => {
             let lookup = checked_lookup(checked_lookups, method.safety.package);
             let source_map = lookup.occurrences(method.safety.clause);
@@ -1002,6 +1030,39 @@ fn classify<'a>(
             obligation,
             checked_lookup(checked_lookups, package),
         ),
+    }
+}
+
+fn classify_checked_rule(rule: SelectedCheckedRule<'_>) -> ItemState {
+    let name = rule.name.to_owned();
+    let occurrence = Box::new(rule.occurrence.clone());
+    let (kind, reason) = match rule.kind {
+        CheckedRuleKind::Invariant => (
+            Some(ObligationKind::Invariant),
+            UnsupportedObligation::InvariantTransition { name, occurrence },
+        ),
+        CheckedRuleKind::Condition
+        | CheckedRuleKind::Frame
+        | CheckedRuleKind::Record
+        | CheckedRuleKind::Collection
+        | CheckedRuleKind::Graph
+        | CheckedRuleKind::Unsupported => (
+            None,
+            UnsupportedObligation::CheckedRule {
+                kind: rule.kind,
+                name,
+                occurrence,
+            },
+        ),
+    };
+    ItemState {
+        kind,
+        subject: ObligationSubject::CheckedNode {
+            node_id: rule.occurrence.node_id.clone(),
+            source_map: Vec::new(),
+        },
+        identity: None,
+        outcome: Outcome::Unsupported(reason),
     }
 }
 
@@ -1943,11 +2004,14 @@ abstraction Bindings using link {
                     dependencies: None,
                 },
             ];
-            negotiate_kani_native_obligations(&KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items: &items,
-                unwind: 4,
-            })
+            negotiate_kani_native_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                    items: &items,
+                    unwind: 4,
+                },
+            )
             .unwrap()
         };
         let KaniObligationOutcome::Emitted {
@@ -2027,11 +2091,14 @@ abstraction Bindings using link {
                 link: Some(link.as_link()),
                 dependencies: None,
             };
-            negotiate_kani_native_obligations(&KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items: std::slice::from_ref(&item),
-                unwind: 4,
-            })
+            negotiate_kani_native_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                    items: std::slice::from_ref(&item),
+                    unwind: 4,
+                },
+            )
             .unwrap()
         };
         let outcome = generate(linked_twin::Twin::with_bounded_result_postcondition());
@@ -2127,11 +2194,14 @@ abstraction Bindings using link {
             link: None,
             dependencies: None,
         };
-        let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-            items: std::slice::from_ref(&probe),
-            unwind: 8,
-        });
+        let outcome = negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                items: std::slice::from_ref(&probe),
+                unwind: 8,
+            },
+        );
         if let Ok(outcome) = outcome {
             if let ObligationDisposition::Unsupported {
                 reason:
@@ -2174,11 +2244,14 @@ abstraction Bindings using link {
                 dependencies: None,
             },
         ];
-        let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-            items: &items,
-            unwind: 8,
-        })
+        let outcome = negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 8,
+            },
+        )
         .expect("admitted request");
         assert!(
             matches!(
@@ -2232,11 +2305,14 @@ abstraction Bindings using link {
             for order in [[0, 1, 2], [2, 0, 1]] {
                 let ordered = order.map(|index| items[index]);
                 let post_index = order.iter().position(|index| *index == 0).unwrap();
-                let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                    items: &ordered,
-                    unwind: 8,
-                })
+                let outcome = negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &KaniObligationRequest {
+                        ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                        items: &ordered,
+                        unwind: 8,
+                    },
+                )
                 .expect("admitted request");
                 let disposition = &outcome.records()[post_index].disposition;
                 let second_index = order.iter().position(|index| *index == 2).unwrap();
@@ -2356,11 +2432,14 @@ abstraction Bindings using link {
             dependencies: None,
         };
         let evaluate = |items: &[ObligationItem<'_>]| {
-            negotiate_kani_obligations(&KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items,
-                unwind: 8,
-            })
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                    items,
+                    unwind: 8,
+                },
+            )
             .unwrap()
         };
         let supported = evaluate(&[good]);
@@ -2509,8 +2588,11 @@ abstraction Bindings using link {
                 };
                 request_lookup_work::take();
                 request_lookup_work::take_clause_views();
-                let outcome =
-                    negotiate_kani_obligations(&request).expect("well-formed admitted request");
+                let outcome = negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &request,
+                )
+                .expect("well-formed admitted request");
                 let source_visits = request_lookup_work::take();
                 let clause_views = request_lookup_work::take_clause_views();
                 let graph_size = package.resolved_graph().nodes.len();
@@ -2520,10 +2602,13 @@ abstraction Bindings using link {
                 assert_eq!(outcome.records().len(), count);
                 for (index, item) in items.iter().enumerate() {
                     let single_items = [*item];
-                    let single = negotiate_kani_obligations(&KaniObligationRequest {
-                        items: &single_items,
-                        ..request
-                    })
+                    let single = negotiate_kani_obligations(
+                        crate::generation_context::generation_context!(),
+                        &KaniObligationRequest {
+                            items: &single_items,
+                            ..request
+                        },
+                    )
                     .expect("independent single-item baseline");
                     let mut expected = single.records()[0].clone();
                     expected.request_index = index;
@@ -2533,7 +2618,11 @@ abstraction Bindings using link {
                         "typed refusal, source order and role unchanged"
                     );
                 }
-                let repeated = negotiate_kani_obligations(&request).unwrap();
+                let repeated = negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &request,
+                )
+                .unwrap();
                 assert_eq!(outcome, repeated, "complete deterministic output");
                 if source_visits != source_size || clause_views != 1 {
                     excessive_work.push((
@@ -2665,11 +2754,14 @@ abstraction Bindings using link {
         for quantifiers in [8, 16, 32] {
             let (package, function, nodes) = admitted_collection_request_fixture(quantifiers);
             let evaluate = |items: &[ObligationItem<'_>]| {
-                negotiate_kani_obligations(&KaniObligationRequest {
-                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                    items,
-                    unwind: 8,
-                })
+                negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &KaniObligationRequest {
+                        ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                        items,
+                        unwind: 8,
+                    },
+                )
                 .expect("valid request receives supported and typed-refused records")
             };
             for k in [2, 4, 8] {
@@ -2793,11 +2885,14 @@ abstraction Bindings using link {
             },
         ];
         let evaluate = |items: &[ObligationItem<'_>]| {
-            negotiate_kani_obligations(&KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items,
-                unwind: 8,
-            })
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                    items,
+                    unwind: 8,
+                },
+            )
             .unwrap()
         };
         take_collection_graph_builds();

@@ -208,16 +208,19 @@ fn harness_at(
     let KaniObligationOutcome::Emitted {
         mut graph_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: proof_ceilings_with_wall_clock(Duration::from_secs(1800)),
-        items: &[ObligationItem::GraphClaim {
-            package: &authored.package,
-            node_id: &authored.clause,
-            occurrence,
-            argument_path: path,
-        }],
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: proof_ceilings_with_wall_clock(Duration::from_secs(1800)),
+            items: &[ObligationItem::GraphClaim {
+                package: &authored.package,
+                node_id: &authored.clause,
+                occurrence,
+                argument_path: path,
+            }],
+            unwind: 8,
+        },
+    )
     .expect("a graph request is valid")
     else {
         panic!("a graph request settles items")

@@ -2209,7 +2209,12 @@ fn source_derived_division_disposition() -> filament_contract_codegen::Obligatio
         items: &items,
         unwind: 4,
     };
-    let records = match negotiate_kani_obligations(&request).expect("valid request") {
+    let records = match negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &request,
+    )
+    .expect("valid request")
+    {
         KaniObligationOutcome::Emitted { records, .. }
         | KaniObligationOutcome::Rejected { records } => records,
     };
@@ -2342,6 +2347,7 @@ fn kani_selected_division_settles_and_renders() {
     .with_requirement(requirements[&0].clone());
     let plain_route = routed.clone();
     let generated = filament_contract_codegen::generate_routed(
+        crate::generation_context::generation_context!(),
         &plain_source,
         contract,
         positions,
@@ -2417,7 +2423,7 @@ fn kani_selected_division_settles_and_renders() {
     };
     let plain_route = plain_route.with_scalar_selection(&plain, result_selection.clone());
     assert!(matches!(
-        filament_contract_codegen::generate_routed(
+        filament_contract_codegen::generate_routed(crate::generation_context::generation_context!(),
             &plain_source,
             &plain,
             positions,
@@ -2744,7 +2750,12 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
         items: &kani_items,
         unwind: 4,
     };
-    let records = match negotiate_kani_obligations(&kani_request).expect("valid request") {
+    let records = match negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &kani_request,
+    )
+    .expect("valid request")
+    {
         KaniObligationOutcome::Emitted { records, .. }
         | KaniObligationOutcome::Rejected { records } => records,
     };

@@ -36,6 +36,10 @@ mod kani_render_private;
 mod kani_graph_private;
 
 #[cfg(test)]
+#[path = "../tests/common/generation_context.rs"]
+mod generation_context;
+
+#[cfg(test)]
 #[path = "../tests/it/kani_graph_field_private.rs"]
 mod kani_graph_field_private;
 
@@ -589,6 +593,8 @@ pub use crate::oracle::clause::{
     V2ClauseDescriptor, V2ClauseOracle, V2ClauseRefusal,
 };
 pub use core::canonical::DigestError;
+pub use kani::generate::checked_rule::{CheckedRuleKind, SelectedCheckedRule};
+pub use kani::generate::context::GenerationContext;
 pub use kani::generate::frame::{
     generate_state_frame_obligations, StateFrameObligations, StateFrameRequest,
     StateFrameRoleIdentities, StateFrameRoleIdentitiesError,

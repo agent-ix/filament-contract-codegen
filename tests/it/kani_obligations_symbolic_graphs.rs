@@ -211,11 +211,14 @@ fn outcome_with(
             argument_path: path,
         })
         .collect();
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: &items,
-        unwind,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &items,
+            unwind,
+        },
+    )
     .unwrap()
 }
 
@@ -534,14 +537,15 @@ fn locations_refuse_without_a_harness_and_never_cross_clauses() {
         occurrence: &other_occurrence,
         argument_path: &[0],
     };
-    let KaniObligationOutcome::Emitted { records, .. } =
-        negotiate_kani_obligations(&KaniObligationRequest {
+    let KaniObligationOutcome::Emitted { records, .. } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
             ceilings: ceilings(),
             items: &[item],
             unwind: 8,
-        })
-        .unwrap()
-    else {
+        },
+    )
+    .unwrap() else {
         panic!("a per-item refusal")
     };
     assert!(refused_with(
@@ -682,11 +686,14 @@ fn imported_operation_graph_claim_missing_path_is_located_first() {
         occurrence,
         argument_path: &path,
     };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid graph request");
     assert!(matches!(
         &outcome.records()[0].disposition,
@@ -894,17 +901,18 @@ fn a_domain_beyond_the_unwind_or_the_memory_ceiling_refuses_without_reducing_it(
         occurrence: &occurrence,
         argument_path: &[0],
     };
-    let KaniObligationOutcome::Emitted { records, .. } =
-        negotiate_kani_obligations(&KaniObligationRequest {
+    let KaniObligationOutcome::Emitted { records, .. } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
             ceilings: ProofCeilings {
                 memory_bytes: std::num::NonZeroU64::new(1024).unwrap(),
                 wall_clock: Duration::from_secs(60),
             },
             items: &[item],
             unwind: 64,
-        })
-        .unwrap()
-    else {
+        },
+    )
+    .unwrap() else {
         panic!("valid")
     };
     assert!(matches!(
@@ -935,11 +943,14 @@ fn dispositions_at(
         records,
         graph_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: &items,
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &items,
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("per-item refusals are not request rejections")
@@ -1344,11 +1355,14 @@ fn one_node_under_two_clauses_is_two_items_with_different_identities() {
         records,
         graph_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: ceilings(),
-        items: &items,
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &items,
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("a valid request")
@@ -1379,14 +1393,15 @@ fn one_node_under_two_clauses_is_two_items_with_different_identities() {
             argument_path: &[0],
         })
         .collect();
-    let KaniObligationOutcome::Rejected { records } =
-        negotiate_kani_obligations(&KaniObligationRequest {
+    let KaniObligationOutcome::Rejected { records } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
             ceilings: ceilings(),
             items: &repeated,
             unwind: 8,
-        })
-        .unwrap()
-    else {
+        },
+    )
+    .unwrap() else {
         panic!("a repeated claim rejects the request")
     };
     assert!(matches!(

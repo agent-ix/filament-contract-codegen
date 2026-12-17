@@ -236,11 +236,14 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
         obligation: role_identity(&identities, role),
         link: link.as_link(),
     });
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings,
-        items: &items,
-        unwind: 4,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings,
+            items: &items,
+            unwind: 4,
+        },
+    )
     .expect("well-formed request");
     let KaniObligationOutcome::Emitted {
         records,
@@ -353,11 +356,14 @@ fn state_frame_one_role_refused_matches_direct_generation() {
         obligation: role_identity(&identities, role),
         link: link.as_link(),
     });
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings,
-        items: &items,
-        unwind: 4,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings,
+            items: &items,
+            unwind: 4,
+        },
+    )
     .expect("well-formed request");
     let KaniObligationOutcome::Emitted {
         records,

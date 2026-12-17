@@ -2,6 +2,10 @@
 #![forbid(unsafe_code)]
 #[cfg(test)]
 extern crate self as filament_contract_codegen;
+#[cfg(test)]
+#[path = "../../../tests/common/generation_context.rs"]
+mod generation_context;
+
 #[path = "routed/mod.rs"]
 pub mod routed;
 
