@@ -53,11 +53,10 @@ use ix_trace_rs::implements;
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::{
-    kani::generate::corpus::bounded_kani_corpus::BoundedCorpusArtifacts,
+    kani::generate::corpus::bounded_kani_corpus::{BoundedCorpusArtifacts, BoundedCorpusCase},
     replay::witness::decode_playback,
 };
 use crate::{
-    kani::generate::corpus::bounded_kani_corpus::BoundedCorpusCase,
     kani::identity::KaniObligationIdentity,
     kani::output::playback::{Playback, WitnessDecodeLimits},
     kani::terminal::ReplaySettlement,
@@ -105,6 +104,7 @@ pub struct ReplayHarnessIdentity {
 }
 
 impl ReplayHarnessIdentity {
+    #[cfg(any(test, feature = "test-support"))]
     fn qualified_harness(&self) -> String {
         self.module_symbol.as_ref().map_or_else(
             || self.harness_symbol.to_string(),
@@ -1711,6 +1711,7 @@ pub fn replay_bounded_corpus_case(
 }
 
 #[implements("FR-024-AC-79")]
+#[cfg(any(test, feature = "test-support"))]
 fn compile_corpus_fsl_package(
     source: &crate::core::artifact::Artifact,
     dependency: &crate::core::artifact::Artifact,
@@ -2142,6 +2143,7 @@ pub fn replay_float_witness(
 /// The verdict one witness-arm settlement decides: only an agreement with backend evidence in
 /// the `violation` category reproduces the backend's falsification; every other settlement is
 /// evidence failure, carrying FSL's disagreement cause when it has one.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn verdict_of(
     settlement: WitnessSettlement,
     category: Category,
