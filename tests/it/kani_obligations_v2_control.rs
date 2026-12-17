@@ -1287,15 +1287,16 @@ fn tc_1456_imported_non_integer_conversion_keeps_its_typed_refusal() {
         "import \"test/function-library\" as lib;",
         &[("test/function-library", "function-library.native", LIBRARY)],
     );
+    let result = negotiate_package(&package, &clause);
     assert!(matches!(
-        negotiate_package(&package, &clause),
+        &result,
         Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
             operation_identity,
             operator_node_id: Some(node),
             ..
         }) if operation_identity == "filament.op.numeric.convert"
             && node.package.as_ref() == "test/function-library"
-    ));
+    ), "expected an exact imported numeric-convert refusal, got {result:?}");
 }
 
 #[test]
