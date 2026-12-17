@@ -9,8 +9,7 @@
 
 use ix_trace_rs::implements;
 
-// `RUNTIME_`, `EXACT_`, `SEMANTIC_VALUE_`, `MODEL_`, `EVAL_`, `TRACE_`, `FSL_REPLAY_`,
-// `FSL_REPLAY_ENGINE_` and `FSL_PACKAGE_DEPENDENCY_SOURCE`: the `git` and `rev` (or `tag`) keys of
+// The dependency-source constants below are the `git` and `rev` (or `tag`) keys of
 // each dependency table.
 // Public so a scratch crate that compiles generated code names each crate the same way and cannot
 // drift from the emitter.
@@ -30,29 +29,38 @@ pub fn oracle_crate_manifest(crate_name: &str) -> String {
     )
 }
 
-/// The concrete function oracle's checked-closure facade and direct leaf dependencies. The
-/// `filament-contract-codegen` line stays `branch = "main"`: this crate has no usable release tag
-/// (its only tag, v0.1.0, predates the revisions `Cargo.toml` pins) and every test replaces the line with a `path`
-/// dependency on the checkout under test, so no emitted crate resolves CG main at test time.
+/// The concrete function oracle's checked-closure facade and direct leaf dependencies.
 #[implements("FR-021-AC-32")]
 pub fn function_oracle_crate_manifest(crate_name: &str) -> String {
     format!(
         concat!(
             "[package]\nname = \"{crate_name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"src/lib.rs\"\n\n[dependencies]\n",
-            "filament-contract-codegen = {{ git = \"https://github.com/agent-ix/filament-contract-codegen\", branch = \"main\" }}\n",
+            "filament-canonical = {{ {CANONICAL_DEPENDENCY_SOURCE} }}\n",
             "filament-contract-model = {{ {MODEL_DEPENDENCY_SOURCE} }}\nfsl-replay = {{ {FSL_REPLAY_DEPENDENCY_SOURCE} }}\n",
             "fsl-package = {{ {FSL_PACKAGE_DEPENDENCY_SOURCE} }}\nfilament-eval = {{ {EVAL_DEPENDENCY_SOURCE} }}\n",
             "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\nfsl-replay-engine = {{ {FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE} }}\n",
-            "filament-semantic-value = {{ {SEMANTIC_VALUE_DEPENDENCY_SOURCE} }}\n\n[lints.rust]\nunsafe_code = \"forbid\"\n\n",
+            "filament-semantic-value = {{ {SEMANTIC_VALUE_DEPENDENCY_SOURCE} }}\n",
+            "fsl-foundation = {{ {FSL_FOUNDATION_DEPENDENCY_SOURCE} }}\nfsl-model-intake = {{ {FSL_MODEL_INTAKE_DEPENDENCY_SOURCE} }}\n",
+            "fsl-replay-base = {{ {FSL_REPLAY_BASE_DEPENDENCY_SOURCE} }}\nfsl-replay-spine = {{ {FSL_REPLAY_SPINE_DEPENDENCY_SOURCE} }}\n",
+            "fsl-semantics = {{ {FSL_SEMANTICS_DEPENDENCY_SOURCE} }}\nfsl-semantics-model = {{ {FSL_SEMANTICS_MODEL_DEPENDENCY_SOURCE} }}\n",
+            "ix-trace-rs = {{ {TRACE_DEPENDENCY_SOURCE} }}\nthiserror = \"2\"\n\n[lints.rust]\nunsafe_code = \"forbid\"\n\n",
             "{ORACLE_KANI_METADATA}[workspace]\n"
         ),
         crate_name = crate_name,
+        CANONICAL_DEPENDENCY_SOURCE = CANONICAL_DEPENDENCY_SOURCE,
         MODEL_DEPENDENCY_SOURCE = MODEL_DEPENDENCY_SOURCE,
         FSL_REPLAY_DEPENDENCY_SOURCE = FSL_REPLAY_DEPENDENCY_SOURCE,
         FSL_PACKAGE_DEPENDENCY_SOURCE = FSL_PACKAGE_DEPENDENCY_SOURCE,
         EVAL_DEPENDENCY_SOURCE = EVAL_DEPENDENCY_SOURCE,
         EXACT_DEPENDENCY_SOURCE = EXACT_DEPENDENCY_SOURCE,
         FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE = FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE,
+        FSL_REPLAY_BASE_DEPENDENCY_SOURCE = FSL_REPLAY_BASE_DEPENDENCY_SOURCE,
+        FSL_REPLAY_SPINE_DEPENDENCY_SOURCE = FSL_REPLAY_SPINE_DEPENDENCY_SOURCE,
+        FSL_FOUNDATION_DEPENDENCY_SOURCE = FSL_FOUNDATION_DEPENDENCY_SOURCE,
+        FSL_SEMANTICS_DEPENDENCY_SOURCE = FSL_SEMANTICS_DEPENDENCY_SOURCE,
+        FSL_SEMANTICS_MODEL_DEPENDENCY_SOURCE = FSL_SEMANTICS_MODEL_DEPENDENCY_SOURCE,
+        FSL_MODEL_INTAKE_DEPENDENCY_SOURCE = FSL_MODEL_INTAKE_DEPENDENCY_SOURCE,
+        TRACE_DEPENDENCY_SOURCE = TRACE_DEPENDENCY_SOURCE,
         SEMANTIC_VALUE_DEPENDENCY_SOURCE = SEMANTIC_VALUE_DEPENDENCY_SOURCE,
         ORACLE_KANI_METADATA = ORACLE_KANI_METADATA,
     )
@@ -79,9 +87,12 @@ pub fn scalar_observer_manifest() -> String {
 mod tests {
     use super::{
         equality_oracle_crate_manifest, function_oracle_crate_manifest, oracle_crate_manifest,
-        scalar_observer_manifest, EXACT_DEPENDENCY_SOURCE, FSL_PACKAGE_DEPENDENCY_SOURCE,
+        scalar_observer_manifest, CANONICAL_DEPENDENCY_SOURCE, EXACT_DEPENDENCY_SOURCE,
+        FSL_FOUNDATION_DEPENDENCY_SOURCE, FSL_MODEL_INTAKE_DEPENDENCY_SOURCE,
+        FSL_PACKAGE_DEPENDENCY_SOURCE, FSL_REPLAY_BASE_DEPENDENCY_SOURCE,
         FSL_REPLAY_DEPENDENCY_SOURCE, FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE,
-        RUNTIME_DEPENDENCY_SOURCE,
+        FSL_REPLAY_SPINE_DEPENDENCY_SOURCE, FSL_SEMANTICS_DEPENDENCY_SOURCE,
+        FSL_SEMANTICS_MODEL_DEPENDENCY_SOURCE, RUNTIME_DEPENDENCY_SOURCE,
     };
     use ix_trace_rs::trace;
 
@@ -152,7 +163,7 @@ mod tests {
     fn function_manifest_uses_the_checked_closure_facade_and_direct_leaves() {
         let function = function_oracle_crate_manifest("function-probe");
         for dependency in [
-            "filament-contract-codegen",
+            "filament-canonical",
             "filament-contract-model",
             "fsl-replay",
             "fsl-package",
@@ -160,17 +171,33 @@ mod tests {
             "filament-exact",
             "filament-semantic-value",
             "fsl-replay-engine",
+            "fsl-replay-base",
+            "fsl-replay-spine",
+            "fsl-foundation",
+            "fsl-model-intake",
+            "fsl-semantics",
+            "fsl-semantics-model",
+            "ix-trace-rs",
         ] {
             assert!(function.contains(&format!("{dependency} = {{ git = ")));
         }
         assert!(function.contains(&format!(
             "fsl-replay-engine = {{ {FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE} }}"
         )));
-        assert!(!function.contains("filament-contract-runtime"));
-        // Only this crate itself is named by branch: it has no release tag to name.
-        for line in function.lines().filter(|line| line.contains("branch =")) {
-            assert!(line.starts_with("filament-contract-codegen = "), "{line}");
+        for (name, source) in [
+            ("filament-canonical", CANONICAL_DEPENDENCY_SOURCE),
+            ("fsl-foundation", FSL_FOUNDATION_DEPENDENCY_SOURCE),
+            ("fsl-model-intake", FSL_MODEL_INTAKE_DEPENDENCY_SOURCE),
+            ("fsl-replay-base", FSL_REPLAY_BASE_DEPENDENCY_SOURCE),
+            ("fsl-replay-spine", FSL_REPLAY_SPINE_DEPENDENCY_SOURCE),
+            ("fsl-semantics", FSL_SEMANTICS_DEPENDENCY_SOURCE),
+            ("fsl-semantics-model", FSL_SEMANTICS_MODEL_DEPENDENCY_SOURCE),
+        ] {
+            assert!(function.contains(&format!("{name} = {{ {source} }}")));
         }
+        assert!(!function.contains("filament-contract-runtime"));
+        assert!(!function.contains("filament-contract-codegen"));
+        assert!(!function.contains("branch ="));
     }
 
     #[trace("FR-017-AC-52", "TC-027")]

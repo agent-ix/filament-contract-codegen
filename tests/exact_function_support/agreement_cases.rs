@@ -8,9 +8,6 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 }
 
-use filament_contract_codegen::{
-    checked_function_key, CheckedFunctionError, CheckedFunctionSource,
-};
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult,
@@ -23,6 +20,9 @@ use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_replay::{
     acquire_checked_closure, ApplicationEnvironment, CompileUnit, DependencyInput, LibraryName,
     ReplayLimits, SourceIdentity, StageLimits,
+};
+use generated::application_support::{
+    checked_function_key, CheckedFunctionError, CheckedFunctionSource,
 };
 use std::num::NonZeroU64;
 
@@ -129,7 +129,8 @@ fn meter() -> Meter {
         unit_edges: ceiling,
         value_occurrences: ceiling,
         work_units: ceiling,
-        result_units: ceiling, projection_bytes: u64::MAX,
+        result_units: ceiling,
+        projection_bytes: u64::MAX,
     })
 }
 
@@ -145,7 +146,8 @@ fn meter_with_one_work_unit() -> Meter {
         unit_edges: ceiling,
         value_occurrences: ceiling,
         work_units: 1,
-        result_units: ceiling, projection_bytes: u64::MAX,
+        result_units: ceiling,
+        projection_bytes: u64::MAX,
     })
 }
 
