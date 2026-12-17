@@ -2318,7 +2318,7 @@ impl Twin {
         &self,
         points: &[(&str, ExecutionPoint)],
     ) -> (CheckedPackageV2, Vec<CheckedNodeId>) {
-        self.emitted_package_with_execution_points_inner(points, false, true)
+        self.emitted_package_with_execution_points_inner(points, false)
     }
 
     /// Compile the selected clauses with the catalogued truncating division law admitted.
@@ -2326,14 +2326,13 @@ impl Twin {
         &self,
         points: &[(&str, ExecutionPoint)],
     ) -> (CheckedPackageV2, Vec<CheckedNodeId>) {
-        self.emitted_package_with_execution_points_inner(points, true, false)
+        self.emitted_package_with_execution_points_inner(points, true)
     }
 
     fn emitted_package_with_execution_points_inner(
         &self,
         points: &[(&str, ExecutionPoint)],
         select_division: bool,
-        select_execution_points: bool,
     ) -> (CheckedPackageV2, Vec<CheckedNodeId>) {
         let selected = points
             .iter()
@@ -2356,7 +2355,7 @@ impl Twin {
             packages: &fsl_model_intake::package_input([self.domain.as_slice()])
                 .expect("the twin domain is a valid package input"),
             dependencies: &DependencyInput::default(),
-            execution_points: select_execution_points.then_some(&selected),
+            execution_points: Some(&selected),
             temporal_selections: &[],
             integer_division: division.as_ref(),
             limits: StageLimits::default(),
