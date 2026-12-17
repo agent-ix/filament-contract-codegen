@@ -1162,11 +1162,21 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 then: Box::new(visit(then, definitions, depth, work, owner)?),
                 other: Box::new(visit(other, definitions, depth, work, owner)?),
             },
-            ClauseTerm::Case { scrutinee, arms } => ClauseTerm::Case {
+            ClauseTerm::Case {
+                scrutinee,
+                payloads,
+                arms,
+            } => ClauseTerm::Case {
                 scrutinee: scrutinee.clone(),
+                payloads: payloads.clone(),
                 arms: arms
                     .iter()
-                    .map(|arm| visit(arm, definitions, depth, work, owner))
+                    .map(|arm| {
+                        Ok(crate::core::ir::clause::ClauseCaseArm {
+                            binders: arm.binders.clone(),
+                            body: visit(&arm.body, definitions, depth, work, owner)?,
+                        })
+                    })
                     .collect::<Result<_, _>>()?,
             },
             ClauseTerm::Boolean(_)
@@ -2161,10 +2171,20 @@ mod tests {
         let names = BTreeMap::from([(input.clone(), "parameter_kind".to_owned())]);
         let term = ClauseTerm::Case {
             scrutinee: input,
+            payloads: vec![Vec::new(), Vec::new(), Vec::new()],
             arms: vec![
-                ClauseTerm::Integer("1".to_owned()),
-                ClauseTerm::Integer("2".to_owned()),
-                ClauseTerm::Integer("0".to_owned()),
+                crate::core::ir::clause::ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: ClauseTerm::Integer("1".to_owned()),
+                },
+                crate::core::ir::clause::ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: ClauseTerm::Integer("2".to_owned()),
+                },
+                crate::core::ir::clause::ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: ClauseTerm::Integer("0".to_owned()),
+                },
             ],
         };
         let mut plan = Vec::new();

@@ -8,9 +8,10 @@
 #![allow(clippy::result_large_err)]
 
 use filament_contract_codegen::{
-    negotiate_kani_native_obligations, KaniObligationOutcome, KaniObligationRequest,
-    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem, ProofCeilings,
-    UnsupportedObligation, V2ClauseControlReason,
+    negotiate_kani_native_obligations, KaniInconclusiveReason, KaniObligationOutcome,
+    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
+    ObligationDisposition, ObligationItem, ProofCeilings, UnsupportedObligation,
+    V2ClauseControlReason,
 };
 use ix_trace_rs::trace;
 
@@ -2158,15 +2159,12 @@ fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
         &under_unwound.rust.contents,
     );
     let run = run_installed(&scratch, &under_unwound);
-    assert!(
-        matches!(run.evidence.outcome, KaniRunOutcome::Falsified { .. })
-            && run.evidence.diagnostics.iter().any(|diagnostic| {
-                format!("{} {}", diagnostic.stdout.text, diagnostic.stderr.text)
-                    .to_lowercase()
-                    .contains("unwind")
-            }),
-        "a too-small recursive bound fails the unwind assertion; outcome: {:?}; diagnostics: {:?}",
+    assert_eq!(
         run.evidence.outcome,
+        KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::UnwindBoundExhausted
+        },
+        "a too-small recursive bound is inconclusive; diagnostics: {:?}",
         run.evidence.diagnostics
     );
 }

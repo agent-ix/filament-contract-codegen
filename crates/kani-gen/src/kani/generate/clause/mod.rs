@@ -1647,7 +1647,9 @@ fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
                 arguments, body, ..
             } => {
                 pending.extend(arguments);
-                pending.push(body);
+                if let Some(body) = body {
+                    pending.push(body);
+                }
             }
             ClauseTerm::Let { value, body, .. } => pending.extend([value.as_ref(), body.as_ref()]),
             ClauseTerm::If {
