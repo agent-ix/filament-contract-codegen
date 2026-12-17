@@ -179,7 +179,7 @@ pub fn decode_falsification(
 ///
 /// Returns [`DecodeFailure`] for changed harness provenance, invalid typed playback, or a value
 /// outside the checked clause's inclusive parameter domain.
-#[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19")]
+#[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19", "FR-025-AC-22")]
 pub fn decode_v2_clause_falsification(
     harness: &KaniV2ClauseObligationHarness,
     playback: &Playback<'_>,

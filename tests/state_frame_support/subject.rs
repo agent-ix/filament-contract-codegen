@@ -17,6 +17,18 @@ pub struct Account {
     pub audit: i64,
 }
 
+pub enum PayloadKind {
+    A(i64),
+    B(bool),
+    C,
+}
+
+pub enum WrongPayloadKind {
+    A(bool),
+    B(i64),
+    C,
+}
+
 /// The two scalar fields of the checked composite Option fixture.
 pub struct Pair {
     /// Bounded integer payload.
@@ -90,6 +102,26 @@ impl Account {
             1 => other * 2,
             _ => 0,
         }) >= 1000
+    }
+
+    pub fn check_payload_case(&mut self, other: i64, amount: PayloadKind) -> bool {
+        match amount {
+            PayloadKind::A(value) => value == other,
+            PayloadKind::B(flag) => flag,
+            PayloadKind::C => false,
+        }
+    }
+
+    pub fn return_payload_case(&mut self, amount: i64) -> PayloadKind {
+        PayloadKind::A(if amount == 0 { 1 } else { amount })
+    }
+
+    pub fn return_wrong_payload_case(&mut self, _amount: i64) -> WrongPayloadKind {
+        WrongPayloadKind::C
+    }
+
+    pub fn map_payload_case(&mut self, amount: PayloadKind) -> PayloadKind {
+        amount
     }
 }
 

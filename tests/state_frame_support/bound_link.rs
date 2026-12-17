@@ -4,7 +4,7 @@ use std::path::Path;
 
 use filament_contract_codegen::OwnedRuleFunctionLink;
 #[path = "export_link.rs"]
-mod export_link;
+pub mod export_link;
 use export_link::export_from_source;
 
 use super::native_twin::Twin;
