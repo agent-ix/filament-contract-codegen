@@ -368,24 +368,26 @@ fn tc_048_a_retained_disagreement_fails_every_backend_outcome() {
     assert!(defect.defect.is_some() && defect.report.is_none());
 }
 
-/// FR-029-AC-25 and AC-26: with no disagreement every shadow-inconclusive reason maps through the
-/// ordinary rows, and none is coerced into verified evidence.
+/// FR-029-AC-25: with no disagreement every shadow-inconclusive reason maps through the ordinary
+/// rows, and none is coerced into verified evidence.
 #[trace("TC-048", "FR-029-AC-23")]
 #[trace("TC-048", "FR-029-AC-25")]
-#[trace("TC-048", "FR-029-AC-26")]
 #[trace("TC-048", "FR-029-AC-30")]
 #[test]
 fn tc_048_a_shadow_inconclusive_outcome_maps_through_the_ordinary_rows() {
     let fx = fixture_default();
     let reason = |reason| KaniRunOutcome::Inconclusive { reason };
     let cases = [
-        (reason(KaniInconclusiveReason::VacuousProof), proved(0)),
+        (
+            reason(KaniInconclusiveReason::VacuousProof),
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
+        ),
         (
             KaniRunOutcome::CoverUnsatisfied {
                 satisfied: 0,
                 total: 1,
             },
-            proved(0),
+            TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
         ),
         (
             reason(KaniInconclusiveReason::TimedOut),
