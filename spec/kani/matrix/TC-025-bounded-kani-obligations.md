@@ -853,17 +853,16 @@ and a legal pair `Refused` on 126.
     mapping for inherited `audit` refuses the frame item with `InvalidField` naming `audit`
     (FR-015-AC-79; IR-1459). Existing omitted-field, caller-name and unselected-object controls
     remain in the rows above.
-40. Run the tagged serial Kani control for inherited linked operations: the healthy method should
-    verify the postcondition and frame, a debiting mutant should falsify the postcondition, and an
-    audit-writing mutant should falsify the frame. The inherited control is added but has not run
-    yet (FR-015-AC-80; IR-1459).
+40. ✅ On serial Kani request `r20763`, the inherited linked-operation control passed: the healthy
+    method verified the postcondition and frame, the debiting mutant falsified the postcondition,
+    and the audit-writing mutant falsified the frame (FR-015-AC-80; IR-1459).
 41. Generate a harness with an unread present ranged field, and another with a present
     non-range field; check the first has a `domains` entry and no unranged reason, the second
     has no range assumption and records `TypeNotRange` in identity and persisted record.
     Regenerate for byte identity, and reject a record naming a field twice (FR-015-AC-81).
 
-Steps 37 and 39 are implemented for the inherited/redefined case; step 40 is tagged and awaits a
-serial Kani run. Steps 38 and 41 remain open. The IR-628 accessor has merged; the FSL-emitted model declaration
+Steps 37, 39 and 40 are implemented for the inherited/redefined case, with step 40's Kani receipt
+recorded above. Steps 38 and 41 remain open. The IR-628 accessor has merged; the FSL-emitted model declaration
 path is now exercised for these inherited cases. The hand-built non-declaration
 body-member range path is retired; an agreeing read does not make that body trusted. The code change
 replaces `tc_035_the_generator_reads_no_field_range_from_the_object_shape_fsl_emits`, updates
