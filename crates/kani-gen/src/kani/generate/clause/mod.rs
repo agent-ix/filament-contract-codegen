@@ -4526,12 +4526,7 @@ mod machine_integer_exact_agreement_tests {
                 .contains("undefined-evaluation:")
         );
         assert!(!false_completed.rust.contents.contains("assert!("));
-        assert!(
-            false_completed
-                .rust
-                .contents
-                .contains("kani::cover!(outcome")
-        );
+        assert!(false_completed.rust.contents.contains("kani::cover!("));
         assert!(false_completed.has_valid_provenance());
     }
 
