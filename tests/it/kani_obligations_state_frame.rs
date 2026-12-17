@@ -5573,13 +5573,11 @@ fn tc_035_a_non_frame_and_a_mismatched_field_set_are_refused_before_the_call_sit
     );
 }
 
-/// The harness record carries `state_fields` in the order the harness draws them, and the
-/// identity read back from the record equals the generated one. A harness regenerated from equal
-/// inputs has a byte-identical record, and a record without `state_fields` is not read as a
-/// frame identity.
+/// The harness derives its complete state field set and order from the bound model object, not
+/// from the caller's optional list. A missing caller entry therefore remains checked.
 #[trace("FR-024-AC-23", "TC-035")]
 #[test]
-fn tc_035_the_record_carries_the_draw_order_and_a_record_without_it_is_not_read() {
+fn tc_035_the_record_carries_every_bound_model_field() {
     let fixture = emitted_fixture(&Twin::new(), "BalanceNeverDrops");
     let generated = generate(&fixture);
     let record: Value = serde_json::from_str(&generated.frame.record.contents).expect("record");
@@ -5593,22 +5591,34 @@ fn tc_035_the_record_carries_the_draw_order_and_a_record_without_it_is_not_read(
         generated.frame.identity
     );
 
-    let reversed = generate_state_frame_obligations(
+    let caller_omits_a_field = generate_state_frame_obligations(
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            state_fields: &["audit", "balance"],
+            state_fields: &["balance"],
             ..request(&fixture, &STATE_FIELDS)
         },
         crate::common::state_frame_identities::roles(),
     )
-    .expect("the fields generate in either order");
+    .expect("the model fields define the generated state");
     let reversed_record: Value =
-        serde_json::from_str(&reversed.frame.record.contents).expect("record");
+        serde_json::from_str(&caller_omits_a_field.frame.record.contents).expect("record");
     assert_eq!(
         reversed_record["identity"]["state_fields"],
-        json!(["audit", "balance"])
+        json!(["balance", "audit"])
     );
-    assert_ne!(reversed.frame.record, generated.frame.record);
+    assert_eq!(caller_omits_a_field.frame.record, generated.frame.record);
+    assert_eq!(
+        caller_omits_a_field.frame.identity.property,
+        StateFrameProperty::Frame {
+            granted: vec!["balance".to_owned()],
+            checked: vec!["audit".to_owned()],
+        }
+    );
+    assert!(caller_omits_a_field
+        .frame
+        .rust
+        .contents
+        .contains("assert!(post.audit == pre.audit"));
 
     let mut without = record.clone();
     without["identity"]
