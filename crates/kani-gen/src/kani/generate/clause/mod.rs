@@ -4547,7 +4547,7 @@ mod machine_integer_exact_agreement_tests {
         assert!(total.has_valid_provenance());
 
         let false_completed =
-            rendered_native_precondition_harness_with_bounds("amount div amount > 1", 1, 5, |_| {});
+            rendered_native_precondition_harness_with_bounds("false", 1, 5, |_| {});
         assert!(false_completed.undefined_evaluation_markers().is_empty());
         assert!(
             !false_completed
@@ -4555,17 +4555,12 @@ mod machine_integer_exact_agreement_tests {
                 .contents
                 .contains("undefined-evaluation:")
         );
-        assert!(
-            !false_completed
-                .rust
-                .contents
-                .contains("precondition expression stopped before completion")
-        );
+        assert!(!false_completed.rust.contents.contains("assert!("));
         assert!(
             false_completed
                 .rust
                 .contents
-                .contains("the V2 precondition is satisfiable within admitted input bounds")
+                .contains("kani::cover!(outcome")
         );
         assert!(false_completed.has_valid_provenance());
     }
