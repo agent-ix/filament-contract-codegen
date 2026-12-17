@@ -405,6 +405,14 @@ fn visit(
                 ("filament.op.boolean.not", [value]) => Some(NativeTerm::Boolean(
                     agreement::expression(identity, &[], &value.clone_boolean()?, "")?,
                 )),
+                ("filament.op.boolean.eq" | "filament.op.boolean.ne", [left, right]) => {
+                    Some(NativeTerm::Boolean(agreement::expression(
+                        identity,
+                        &[],
+                        &left.clone_boolean()?,
+                        &right.clone_boolean()?,
+                    )?))
+                }
                 ("filament.op.integer.negate", [value]) => {
                     let (expression, lower, upper, _) = value.clone_integer()?;
                     let operand_bounds = vec![(lower, upper)];

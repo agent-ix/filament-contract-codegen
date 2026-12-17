@@ -233,7 +233,12 @@ impl LinkedClause {
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
         let mut ordered = resolved.parameters.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|parameter| parameter.rust_position);
-        if ordered.len() != signature.parameters.len() {
+        if ordered.len() != signature.parameters.len()
+            || ordered
+                .iter()
+                .enumerate()
+                .any(|(position, parameter)| parameter.rust_position != position)
+        {
             return Err(refuse(ResolveCode::InvalidFunction, &signature.operation));
         }
         let parameters = ordered
