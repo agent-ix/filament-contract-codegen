@@ -101,7 +101,7 @@ pub struct StateFrameRequest<'a> {
     /// FSL binding export and directory of the user crate.
     pub link: RuleFunctionLink<'a>,
     /// Loop unwind bound, `1..=MAX_OBLIGATION_UNWIND`.
-    pub unwind: u32,
+    pub unwind: crate::kani::abi::KaniUnwind,
 }
 
 /// A ceiling value for artifact-free state-form classification, which never renders a harness.

@@ -1215,7 +1215,7 @@ fn classify<'a>(
             let (identity, outcome) = match super::constrained::lower_with_budget(
                 method,
                 ceilings,
-                unwind,
+                unwind.explicit_bound().unwrap_or(0),
                 native,
                 lookup.clause(context, index)?,
                 context.budget,

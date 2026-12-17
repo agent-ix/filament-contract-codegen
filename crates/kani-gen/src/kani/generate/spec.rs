@@ -1534,7 +1534,7 @@ impl HarnessSpec {
                 condition: ExprText::new("method_reached")?,
                 message: "constrained ordinary nonvacuity".into(),
             },
-            unwind,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
             solver: KaniSolver::Cadical,
             options,
             witness_options,
