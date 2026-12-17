@@ -5,7 +5,10 @@
 //! the retained field table; unsupported shapes remain typed refusals for the negotiator.
 
 mod link;
+mod native;
 mod operation;
+
+pub use native::render_native_collection_agreement_operations;
 
 use filament_contract_model::{
     ApplicationOperator, CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedNodeTag,

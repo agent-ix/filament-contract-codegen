@@ -17,8 +17,6 @@ use crate::{
 };
 use std::fmt::Write;
 
-mod nested;
-
 fn primitive_type(domain: &CollectionElementIdentity) -> &'static str {
     match domain {
         CollectionElementIdentity::Boolean => "bool",
@@ -75,9 +73,6 @@ fn draw_scalar(source: &mut String, name: &str, domain: &SymbolicBounds) -> Opti
 }
 
 fn collection_schema(source: &mut String, field: &CollectionObjectFieldIdentity) -> Option<()> {
-    if !field.nested_kinds.is_empty() {
-        return nested::schema(source, field);
-    }
     let SymbolicBounds::Sequence {
         minimum_length,
         maximum_length,
@@ -99,7 +94,7 @@ fn collection_schema(source: &mut String, field: &CollectionObjectFieldIdentity)
     Some(())
 }
 
-fn inline_integer_draw(
+fn inline_ordered_integer_draw(
     source: &mut String,
     name: &str,
     maximum_length: i64,
@@ -118,7 +113,7 @@ fn inline_integer_draw(
             "kani::assume({name}_len <= {index} || ({item} >= {minimum} && {item} <= {maximum}));"
         )
         .ok()?;
-        if kind.is_unique() {
+        if kind == CollectionKindIdentity::OrderedSet {
             for prior in 0..index {
                 writeln!(
                     rendered,
@@ -133,16 +128,20 @@ fn inline_integer_draw(
     }
     writeln!(
         rendered,
-        "let {name}_occurrences: &[i64] = match {name}_len {{\n0 => &[],"
+        "let {name}_occurrences = match {name}_len {{\n0 => Vec::new(),"
     )
     .ok()?;
     for length in 1..=maximum_length {
-        writeln!(rendered, "{length} => &{name}_items[..{length}],").ok()?;
+        write!(rendered, "{length} => vec![").ok()?;
+        for index in 0..length {
+            write!(rendered, "filament_exact::Value::Integer(filament_exact::Integer::from({name}_items[{index}])),").ok()?;
+        }
+        writeln!(rendered, "],").ok()?;
         if rendered.len() > budget {
             return Some(false);
         }
     }
-    writeln!(rendered, "_ => unreachable!(\"the symbolic input length was admitted\"),\n}};\nlet {name} = form_small_integers(type_{name}(), {name}_occurrences).expect(\"the complete admitted prestate must construct\");").ok()?;
+    writeln!(rendered, "_ => unreachable!(\"the symbolic input length was admitted\"),\n}};\nlet {name} = filament_exact::from_admitted(type_{name}(), {name}_occurrences);").ok()?;
     if rendered.len() > budget {
         return Some(false);
     }
@@ -155,9 +154,6 @@ fn draw_field(
     field: &CollectionObjectFieldIdentity,
     expression_route: bool,
 ) -> Option<()> {
-    if !field.nested_kinds.is_empty() {
-        return nested::draw(source, field);
-    }
     let name = &field.slot;
     match &field.bounds {
         SymbolicBounds::Sequence {
@@ -185,10 +181,20 @@ fn draw_field(
             };
             writeln!(source, "let {name}_len: i64 = kani::any();\nkani::assume({name}_len >= {minimum_length} && {name}_len <= {maximum_length});\nlet {name}_items: [{ty}; {maximum_length}] = kani::any();").ok()?;
             let kind = field.collection_kind?;
-            if let (true, SymbolicBounds::Integer { minimum, maximum }) =
-                (expression_route, element.as_ref())
+            if let (
+                true,
+                CollectionKindIdentity::Sequence | CollectionKindIdentity::OrderedSet,
+                SymbolicBounds::Integer { minimum, maximum },
+            ) = (expression_route, kind, element.as_ref())
             {
-                if inline_integer_draw(source, name, *maximum_length, *minimum, *maximum, kind)? {
+                if inline_ordered_integer_draw(
+                    source,
+                    name,
+                    *maximum_length,
+                    *minimum,
+                    *maximum,
+                    kind,
+                )? {
                     return Some(());
                 }
             }
@@ -289,14 +295,6 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     source.push_str("}\nfn integer(value: &filament_exact::Value) -> &filament_exact::Integer { match value { filament_exact::Value::Integer(value) => value, _ => panic!(\"checked integer field\") } }\nfn boolean(value: &filament_exact::Value) -> bool { match value { filament_exact::Value::Boolean(value) => *value, _ => panic!(\"checked Boolean field\") } }\nfn collection(value: &filament_exact::Value) -> &filament_exact::CollectionValue { match value { filament_exact::Value::Collection(value) => value, _ => panic!(\"checked collection field\") } }\nfn meter() -> filament_exact::Meter { filament_exact::Meter::new(filament_exact::ScalarLimits { integer_bits:u64::MAX, decimal_digits:u64::MAX, scale_expansion:u64::MAX, text_input_bytes:u64::MAX, text_scalars:u64::MAX, normalized_scalars:u64::MAX, unit_edges:u64::MAX, value_occurrences:u64::MAX, work_units:u64::MAX, result_units:u64::MAX, projection_bytes:u64::MAX }) }\n");
     for field in &operation.identity.fields {
         collection_schema(&mut source, field)?;
-    }
-    if operation
-        .identity
-        .fields
-        .iter()
-        .any(|field| !field.nested_kinds.is_empty())
-    {
-        source.push_str(nested::ADMISSION);
     }
     source.push_str("fn structural_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::planned_equality(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted collection equality must complete\") } }\n");
     let uses_expressions = |condition: &CollectionOperationConditionIdentity| {
@@ -461,7 +459,6 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                     };
                     let valid = if expression_route
                         && field.collection_kind == Some(CollectionKindIdentity::OrderedSet)
-                        && field.nested_kinds.is_empty()
                     {
                         let admits = domain_check("value", element)?;
                         let reader = match element.as_ref() {
