@@ -467,6 +467,31 @@ mod tests {
             })
         );
         assert_eq!(
+            divide(
+                ScaledInteger {
+                    coefficient: 123,
+                    scale: 2,
+                },
+                ScaledInteger {
+                    coefficient: 2,
+                    scale: 0,
+                },
+                3,
+                DecimalRounding::Exact,
+            ),
+            Ok(DecimalResult {
+                coefficient: 615,
+                scale: 3,
+            })
+        );
+        assert_eq!(
+            divide(cents(1), cents(-8), 2, DecimalRounding::NearestEven),
+            Ok(DecimalResult {
+                coefficient: -12,
+                scale: 2,
+            })
+        );
+        assert_eq!(
             divide(cents(-1), cents(8), 2, DecimalRounding::NearestAway),
             Ok(DecimalResult {
                 coefficient: -13,
