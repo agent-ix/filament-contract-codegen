@@ -85,8 +85,19 @@ pub struct CheckedInvariantInputs<'a> {
     pub claim: &'a V2ClauseObligationClaim,
     /// One link for every bound operation, in checked model operation order.
     pub operations: &'a [CheckedInvariantOperationLink<'a>],
+    /// Optional exact state-constraint clause selected for the preservation proof.
+    pub constraint: Option<CheckedStateConstraint<'a>>,
     /// Declared proof dependencies for the invariant item.
     pub dependencies: Option<&'a [ProofDependencyRequest<'a>]>,
+}
+
+/// The exact checked occurrence of a state constraint selected for invariant preservation.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckedStateConstraint<'a> {
+    /// The state-constraint clause node.
+    pub node: &'a CheckedNodeId,
+    /// The selected source occurrence of that node.
+    pub occurrence: &'a filament_contract_model::CheckedOccurrence,
 }
 
 /// The bindable inputs for each supported checked-rule family.

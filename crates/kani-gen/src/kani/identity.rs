@@ -241,6 +241,9 @@ pub struct V2ClauseObligationIdentity {
     /// Bound operation checked by this invariant preservation harness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preservation_operation: Option<InvariantPreservationOperation>,
+    /// Exact selected pre-state constraint for invariant preservation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preservation_constraint: Option<InvariantPreservationConstraint>,
     /// Selected expression and parameter population for a value-clause proof.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_clause: Option<ValueClauseScope>,
@@ -333,6 +336,18 @@ pub struct InvariantPreservationOperation {
     pub anchor: fsl_foundation::node_wire::WireNodeId,
     /// The literal assertion that identifies the selected invariant's counterexample.
     pub assertion: String,
+}
+
+/// Exact state-constraint occurrence included in a preservation obligation's identity.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvariantPreservationConstraint {
+    /// Checked clause node.
+    pub node: CheckedNodeId,
+    /// Exact source occurrence of the selected constraint.
+    pub occurrence: CheckedOccurrence,
+    /// Exact assertion message emitted when evaluating this constraint is undefined pre-call.
+    pub undefined_assertion: String,
 }
 
 /// The scope of an exhaustive checked value-clause proof.
@@ -666,12 +681,24 @@ pub struct InvariantPreservationInput {
     pub field: Option<String>,
     /// Whether this draw is a receiver field.
     pub receiver: bool,
+    /// Stable witness role for population-object inputs; operation arguments have no object role.
+    pub object: Option<InvariantPreservationObject>,
     /// Kani primitive draw ABI.
     pub primitive: KaniPrimitiveType,
     /// Whether the linked input is a Boolean, including Boolean slots drawn over 0..=1.
     pub boolean: bool,
     /// Inclusive admitted bounds.
     pub bounds: (i64, i64),
+}
+
+/// A symbolic model object represented in a preservation witness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvariantPreservationObject {
+    /// The object whose operation is called.
+    Receiver,
+    /// One arbitrary other object from a conforming population.
+    Other,
 }
 
 /// One symbolic scalar argument of a rendered harness. Integer claims use checked `i64`

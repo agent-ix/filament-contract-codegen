@@ -682,8 +682,10 @@ impl LinkedClause {
         result_predicate(condition, self.fallible)
     }
 
-    pub(super) fn receiver_field(
+    #[implements("FR-196-AC-8")]
+    pub(super) fn field_access(
         &self,
+        object: &str,
         declaring: &CheckedNodeId,
         name: &str,
         boolean: bool,
@@ -691,16 +693,56 @@ impl LinkedClause {
         let field = self.fields.iter().find(|field| {
             &field.declaring == declaring && field.model == name && field.width.is_none() == boolean
         })?;
-        Some(format!("linked_state.{}", field.rust))
+        Some(format!("{object}.{}", field.rust))
+    }
+
+    #[implements("FR-015-AC-179", "FR-196-AC-8")]
+    pub(super) fn assume_receiver_type_invariants_for(
+        &self,
+        body: &mut Vec<Statement>,
+        object: &str,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), UnsupportedObligation> {
+        for invariant in &self.receiver_invariants {
+            invariant.fund_rebinding_scan(budget).map_err(|reason| {
+                UnsupportedObligation::TypeInvariant {
+                    operation: self.resolved.function.model_operation.clone(),
+                    reason,
+                }
+            })?;
+            let condition_bytes = linked_state_rebound_len(&invariant.condition, object);
+            invariant
+                .fund_additional_rendering(budget, condition_bytes)
+                .map_err(|reason| UnsupportedObligation::TypeInvariant {
+                    operation: self.resolved.function.model_operation.clone(),
+                    reason,
+                })?;
+            let condition = rebind_linked_state_root(&invariant.condition, object);
+            body.push(Statement::Assume {
+                condition: expression(condition)?,
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn preservation_input_fields(&self) -> Vec<InvariantPreservationInput> {
+        self.preservation_input_fields_for(
+            crate::kani::identity::InvariantPreservationObject::Receiver,
+        )
+    }
+
+    #[implements("FR-196-AC-8")]
+    pub(super) fn preservation_input_fields_for(
+        &self,
+        object: crate::kani::identity::InvariantPreservationObject,
+    ) -> Vec<InvariantPreservationInput> {
         self.fields
             .iter()
             .map(|field| InvariantPreservationInput {
                 name: field.model.clone(),
                 field: None,
-                receiver: true,
+                receiver: object == crate::kani::identity::InvariantPreservationObject::Receiver,
+                object: Some(object),
                 primitive: KaniPrimitiveType::I64,
                 boolean: field.width.is_none(),
                 bounds: (field.range.lower, field.range.upper),
@@ -722,6 +764,7 @@ impl LinkedClause {
                         name: parameter.model.clone(),
                         field: Some(field.model.clone()),
                         receiver: false,
+                        object: None,
                         primitive: if boolean {
                             KaniPrimitiveType::Boolean
                         } else {
@@ -757,6 +800,16 @@ impl LinkedClause {
         body: &mut Vec<Statement>,
         reads: &[StateRead],
     ) -> Vec<V2ClauseStateField> {
+        self.draw_fields_with_prefix(body, reads, "linked_field")
+    }
+
+    #[implements("FR-196-AC-8")]
+    pub(super) fn draw_fields_with_prefix(
+        &self,
+        body: &mut Vec<Statement>,
+        reads: &[StateRead],
+        prefix: &str,
+    ) -> Vec<V2ClauseStateField> {
         self.fields
             .iter()
             .enumerate()
@@ -766,7 +819,7 @@ impl LinkedClause {
                     .find(|read| {
                         read.declaring_node_id == field.declaring && read.field_name == field.model
                     })
-                    .map_or_else(|| format!("linked_field_{index}"), |read| read.pre.clone());
+                    .map_or_else(|| format!("{prefix}_{index}"), |read| read.pre.clone());
                 body.push(Statement::Input {
                     name: name.clone(),
                     ty: KaniPrimitiveType::I64,
@@ -789,6 +842,16 @@ impl LinkedClause {
         body: &mut Vec<Statement>,
         draws: &[V2ClauseStateField],
     ) -> Result<(), UnsupportedObligation> {
+        self.init_object(body, draws, "linked_state")
+    }
+
+    #[implements("FR-196-AC-8")]
+    pub(super) fn init_object(
+        &self,
+        body: &mut Vec<Statement>,
+        draws: &[V2ClauseStateField],
+        object: &str,
+    ) -> Result<(), UnsupportedObligation> {
         let fields = self
             .fields
             .iter()
@@ -805,7 +868,7 @@ impl LinkedClause {
             .collect::<Vec<_>>()
             .join(", ");
         body.push(binding(
-            "linked_state",
+            object,
             Init::Expression(expression(format!("{} {{ {fields} }}", self.receiver))?),
             true,
         ));
@@ -899,6 +962,63 @@ impl LinkedClause {
             }
         }
         Ok(())
+    }
+}
+
+fn rebind_linked_state_root(condition: &str, object: &str) -> String {
+    let mut rebound = String::with_capacity(condition.len());
+    let mut start = 0;
+    for (index, _) in condition.match_indices("linked_state") {
+        if !is_linked_state_root(condition, index) {
+            continue;
+        }
+        let after = index + "linked_state".len();
+        rebound.push_str(&condition[start..index]);
+        rebound.push_str(object);
+        start = after;
+    }
+    if start == 0 {
+        return condition.to_owned();
+    }
+    rebound.push_str(&condition[start..]);
+    rebound
+}
+
+fn linked_state_rebound_len(condition: &str, object: &str) -> usize {
+    let replacements = condition
+        .match_indices("linked_state")
+        .filter(|(index, _)| is_linked_state_root(condition, *index))
+        .count();
+    let additional = object
+        .len()
+        .saturating_sub("linked_state".len())
+        .saturating_mul(replacements);
+    condition.len().saturating_add(additional)
+}
+
+fn is_linked_state_root(condition: &str, index: usize) -> bool {
+    let preceding = condition[..index].chars().next_back();
+    let after = index + "linked_state".len();
+    !preceding.is_some_and(|character| {
+        character == '.' || character.is_ascii_alphanumeric() || character == '_'
+    }) && condition.as_bytes().get(after) == Some(&b'.')
+}
+
+#[cfg(test)]
+mod linked_state_rebinding_tests {
+    use super::rebind_linked_state_root;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-196-AC-8")]
+    #[test]
+    fn rebinding_changes_only_the_object_root() {
+        assert_eq!(
+            rebind_linked_state_root(
+                "linked_state.linked_state >= 0 && linked_state.balance <= 5",
+                "preservation_other_state"
+            ),
+            "preservation_other_state.linked_state >= 0 && preservation_other_state.balance <= 5"
+        );
     }
 }
 

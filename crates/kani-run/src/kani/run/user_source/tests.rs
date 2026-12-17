@@ -9,6 +9,38 @@ use crate::kani::{identity::StateFrameProperty, test_support::state_frame_harnes
 
 use super::*;
 
+#[trace("FR-196-AC-8")]
+#[test]
+fn a_vacuous_operation_does_not_hide_another_operation_that_verifies() {
+    let (operation, result) = aggregate_invariant_operation_outcomes(&[
+        KaniRunOutcome::CoverUnsatisfied {
+            satisfied: 0,
+            total: 1,
+        },
+        KaniRunOutcome::Verified,
+    ]);
+    assert_eq!(operation, None);
+    assert_eq!(result, KaniRunOutcome::Verified);
+
+    let (operation, result) = aggregate_invariant_operation_outcomes(&[
+        KaniRunOutcome::CoverUnsatisfied {
+            satisfied: 0,
+            total: 1,
+        },
+        KaniRunOutcome::CoverUnsatisfied {
+            satisfied: 0,
+            total: 1,
+        },
+    ]);
+    assert_eq!(operation, Some(0));
+    assert_eq!(
+        result,
+        KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::VacuousProof
+        }
+    );
+}
+
 const USER_MANIFEST: &str = "[package]\nname = 'filament-kani-proof'\nversion = '0.0.0'\n\
                              edition = '2024'\n[lib]\nname = 'some_other_library'\n";
 const USER_LOCK: &[u8] =

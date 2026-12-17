@@ -833,6 +833,7 @@ fn render_proof(
         collection_precondition: None,
         collection_operation: None,
         preservation_operation: None,
+        preservation_constraint: None,
         value_clause: Some(ValueClauseScope {
             declaration: plan.declaration.clone(),
             occurrence: occurrence.clone(),
