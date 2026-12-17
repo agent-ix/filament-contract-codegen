@@ -998,12 +998,14 @@ mod tests {
         ]
     }
 
+    #[cfg(target_os = "linux")]
     fn linked_method(method: &str) -> ResolvedFunction {
         let mut linked = function();
         *linked.function.last_mut().expect("method path") = method.to_owned();
         linked
     }
 
+    #[cfg(target_os = "linux")]
     fn invoke_fixture(
         user_source: &UserSourceSnapshot,
         function: &ResolvedFunction,
@@ -1139,7 +1141,7 @@ mod tests {
         );
         assert!(source.contains("let result = ::replay_user_crate::sample::Counter::step"));
         assert!(!source.contains("serde_json"));
-        assert!(source.contains("user_code_runs_as_written"));
+        assert!(source.contains("record.push(1);"));
         assert!(source.contains("run-123"));
         assert!(!source.contains("std::env::args"));
         assert!(!source.contains("std::env::var"));
