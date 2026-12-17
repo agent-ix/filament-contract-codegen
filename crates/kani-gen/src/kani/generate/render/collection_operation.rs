@@ -328,6 +328,17 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
             .map(|(field, (rust_name, kind))| {
                 let slot = &field.slot;
                 let value = match kind {
+                    CollectionRustType::ExactValue if expression_route => match &field.bounds {
+                        SymbolicBounds::Sequence { .. } => format!(
+                            "{{ let filament_exact::Value::Collection(items) = &pre.{slot} else {{ unreachable!() }}; filament_exact::Value::Collection(items.clone()) }}"
+                        ),
+                        SymbolicBounds::Boolean => {
+                            format!("filament_exact::Value::Boolean({slot}_input)")
+                        }
+                        SymbolicBounds::Integer { .. } => format!(
+                            "filament_exact::Value::Integer(filament_exact::Integer::from({slot}_input))"
+                        ),
+                    },
                     CollectionRustType::ExactValue => format!("pre.{slot}.clone()"),
                     CollectionRustType::Boolean | CollectionRustType::Integer(64) => {
                         format!("{slot}_input")

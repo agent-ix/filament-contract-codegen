@@ -420,6 +420,17 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
         let harness = postcondition(outcome);
         let context = harness.identity.collection_operation.as_ref().expect(name);
         assert!(context.quantifier_id.is_none(), "{name}");
+        if name == "seq" {
+            let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
+                expression,
+                ..
+            } = &context.condition
+            else {
+                panic!("the admitted range must lower as a linked expression");
+            };
+            assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
+            assert!(!expression.contains("range_value"), "{expression}");
+        }
         assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
         assert!(!harness
             .identity
