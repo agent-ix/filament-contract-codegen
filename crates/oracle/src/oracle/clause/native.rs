@@ -144,7 +144,14 @@ pub(super) fn helpers(
                     ExactScalarOperation::Equality {
                         operator,
                         operands: EqualityOperandKind::Integer,
-                    } if value_clause => {
+                    } if value_clause
+                        || arguments.iter().any(|argument| {
+                            matches!(
+                                plan.get(*argument).map(|step| &step.term),
+                                Some(StepTerm::IntegerConversion { .. })
+                            )
+                        }) =>
+                    {
                         let equal = matches!(
                             operator,
                             filament_semantic_value::declaration::EqualityOperator::Equal
