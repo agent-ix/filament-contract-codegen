@@ -5107,14 +5107,14 @@ mod machine_integer_exact_agreement_tests {
 
         let has_division = condition.contains(" div ");
         let twin = if has_division {
-            native_twin::Twin::with_unbounded_amount_condition(condition)
+            native_twin::Twin::with_unbounded_amount_precondition_condition(condition)
         } else {
             native_twin::Twin::with_bounded_amount_condition(condition)
                 .with_amount_minimum(minimum)
                 .with_amount_maximum(maximum)
         };
         let (package, clause) = if has_division {
-            let point = filament_contract_model::ExecutionPoint::Post {
+            let point = filament_contract_model::ExecutionPoint::Pre {
                 operation: filament_contract_model::ExecutionPointName::new("deposit")
                     .expect("operation name"),
             };
@@ -5205,8 +5205,8 @@ mod machine_integer_exact_agreement_tests {
         // An unbounded native parameter avoids the fixture's unlocated generated range while
         // the selected division law retains its checked operation node.
         let condition = "amount div 2 >= 1";
-        let twin = native_twin::Twin::with_unbounded_amount_condition(condition);
-        let point = filament_contract_model::ExecutionPoint::Post {
+        let twin = native_twin::Twin::with_unbounded_amount_precondition_condition(condition);
+        let point = filament_contract_model::ExecutionPoint::Pre {
             operation: filament_contract_model::ExecutionPointName::new("deposit")
                 .expect("operation name"),
         };

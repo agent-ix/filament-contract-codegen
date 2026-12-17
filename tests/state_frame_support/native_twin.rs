@@ -1200,6 +1200,19 @@ impl Twin {
         twin
     }
 
+    /// The same unbounded amount clause authored as an operation precondition.
+    pub fn with_unbounded_amount_precondition_condition(condition: &str) -> Self {
+        let mut twin = Self::with_unbounded_amount_condition(condition);
+        let source = String::from_utf8(twin.unit).expect("native unit");
+        let changed = source.replace(
+            "post BalanceNeverDrops using v on Bank::Account::deposit",
+            "pre BalanceNeverDrops using v on Bank::Account::deposit",
+        );
+        assert_ne!(changed, source, "the operation clause became a precondition");
+        twin.unit = changed.into_bytes();
+        twin
+    }
+
     /// The same twin with `declaration` appended to its unit source, whose header profile is
     /// replaced by the model profile an operation body needs.
     pub fn with_model_profile_declaration(mut self, declaration: &str) -> Self {
