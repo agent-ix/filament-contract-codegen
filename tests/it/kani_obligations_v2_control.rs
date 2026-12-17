@@ -1413,6 +1413,26 @@ fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
 
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
+fn tc_1456_nonrecursive_wrapper_can_call_bounded_recursive_function() {
+    const DECLARATIONS: &str = concat!(
+        "function countdown using v(x: Int[0, 3]): Boolean pure decreases(x) { if x < 1 then true else countdown(x - 1) }\n",
+        "function wrapper using v(x: Int[0, 3]): Boolean pure { countdown(x) }\n",
+    );
+    let twin = Twin::with_bounded_other_precondition_condition("wrapper(3)")
+        .with_model_profile_declaration(DECLARATIONS);
+    let (package, clause) = twin.emitted_package("OtherBelowLimit");
+    let harness = negotiate_package(&package, &clause)
+        .expect("a nonrecursive wrapper may select a bounded recursive callee");
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
+    );
+    assert!(harness.rust.contents.contains("fn __fsl_function_wrapper_"));
+    assert!(harness.rust.contents.contains("fn __fsl_function_countdown_"));
+}
+
+#[test]
+#[trace("FR-015-AC-190", "TC-025")]
 fn tc_1456_imported_recursive_function_call_is_a_typed_name_refusal() {
     const LIBRARY: &str = concat!(
         "language \"ix:native\" edition \"1-draft\";\n",

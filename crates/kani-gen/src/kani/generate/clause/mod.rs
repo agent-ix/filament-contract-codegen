@@ -1910,14 +1910,28 @@ fn unsupported_condition_operator<'a>(
                         }
                     };
                     let function_identity = (target.package_id.clone(), target.node_id.clone());
-                    if target.recursion.is_some()
-                        && !current.functions.is_empty()
-                        && current.functions.last() != Some(&function_identity)
-                    {
-                        return Some(ClauseRefusal::Function {
-                            function_name: target.function_name,
-                            reason: V2ClauseFunctionRefusalReason::Recursive,
+                    if target.recursion.is_some() {
+                        // A recursive function may be nested below ordinary helpers, but only
+                        // the active recursive declaration may make a direct self-call. Inspect
+                        // the exact active declaration identities so `wrapper -> countdown`
+                        // remains admissible while `countdown -> helper -> countdown` and
+                        // nested or mutual recursion remain typed refusals.
+                        let active_recursive = current.functions.iter().rev().find(|(package, id)| {
+                            package == view.package().name()
+                                && matches!(
+                                    view.kind_in_exact(view.package(), id),
+                                    Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
+                                )
                         });
+                        if active_recursive.is_some_and(|active| {
+                            active != &function_identity
+                                || current.functions.last() != Some(&function_identity)
+                        }) {
+                            return Some(ClauseRefusal::Function {
+                                function_name: target.function_name,
+                                reason: V2ClauseFunctionRefusalReason::Recursive,
+                            });
+                        }
                     }
                     if current.functions.contains(&function_identity) {
                         let direct_self_call = current.functions.last() == Some(&function_identity)
