@@ -74,6 +74,42 @@ fn authentic_method_selection_is_exact_and_deterministic() {
     );
 }
 
+#[trace("TC-062", "FR-048-AC-2")]
+#[test]
+fn caller_projection_limit_is_bound_into_method_identity_and_evaluator() {
+    let f = fixture(
+        &document(),
+        "constrained-projection-limits",
+        "self.n <= 3",
+        &["self.n < 2"],
+    );
+    let initial = initial(0);
+    let bindings = bindings(&f);
+    let mut low_request = request(&f, &initial, &bindings);
+    low_request.evaluator_limits.projection_bytes = 17;
+    let mut high_request = request(&f, &initial, &bindings);
+    high_request.evaluator_limits.projection_bytes = 29;
+
+    let low = emit_method(&low_request).unwrap();
+    let high = emit_method(&high_request).unwrap();
+
+    assert_ne!(low.identity(), high.identity());
+    assert_ne!(low.identity().module_symbol, high.identity().module_symbol);
+    assert_eq!(low.identity().evaluator_limits[10], 17);
+    assert_eq!(high.identity().evaluator_limits[10], 29);
+    assert_eq!(
+        serde_json::to_value(low.identity()).unwrap()["evaluator_limits"][10],
+        "17"
+    );
+    assert_eq!(
+        serde_json::to_value(high.identity()).unwrap()["evaluator_limits"][10],
+        "29"
+    );
+    assert!(low.rust().contents.contains("projection_bytes: 17u64"));
+    assert!(high.rust().contents.contains("projection_bytes: 29u64"));
+    assert!(!low.rust().contents.contains("projection_bytes: u64::MAX"));
+}
+
 #[trace("TC-062", "FR-048-AC-1", "FR-048-AC-11")]
 #[test]
 fn complete_census_retains_unread_fields_and_uncalled_operations() {
