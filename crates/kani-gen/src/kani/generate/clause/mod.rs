@@ -241,7 +241,6 @@ struct StatePostcondition {
     parameters: Vec<StateParameter>,
     requires: Vec<StateRequire>,
     compare_boolean_result: bool,
-    function_helpers: String,
 }
 
 struct StateRead {
@@ -441,6 +440,7 @@ fn lower_with_census<'a>(
     {
         return Err(refusal().into());
     }
+    let mut function_helpers = FunctionHelpers::default();
     let (state_postcondition, state_expectation, state_arithmetic) = match &result_postcondition {
         Some(signature)
             if kind == ObligationKind::Postcondition
@@ -450,8 +450,13 @@ fn lower_with_census<'a>(
                     .iter()
                     .any(|input| input.state_field.is_some()) =>
         {
-            let (state, expectation, arithmetic) =
-                read_state_postcondition(view, clause, &condition, signature)?;
+            let (state, expectation, arithmetic) = read_state_postcondition(
+                view,
+                clause,
+                &condition,
+                signature,
+                &mut function_helpers,
+            )?;
             (Some(state), Some(expectation), arithmetic)
         }
         _ => (None, None, Vec::new()),
@@ -543,12 +548,15 @@ fn lower_with_census<'a>(
         let symbolic_name = format!("{input_name}_current");
         let mut arithmetic = Vec::new();
         let mut overflow = None;
-        let expectation = native_term(
+        let expectation = native_term_with_view_and_helpers(
             &condition.term,
             &[NativeBinding::parameter(input_name, &symbolic_name)],
             &[],
             &mut arithmetic,
             &mut overflow,
+            Some(view),
+            Some(clause),
+            &mut function_helpers,
         )
         .and_then(NativeTerm::boolean)
         .ok_or_else(|| {
@@ -582,15 +590,27 @@ fn lower_with_census<'a>(
                             symbolic,
                         })
                         .collect::<Vec<_>>();
-                    native_term(term, &bindings, &[], &mut arithmetic, &mut overflow)
+                    native_term_with_view_and_helpers(
+                        term,
+                        &bindings,
+                        &[],
+                        &mut arithmetic,
+                        &mut overflow,
+                        Some(view),
+                        Some(clause),
+                        &mut function_helpers,
+                    )
                         .and_then(NativeTerm::boolean)
                 }
-                (MachineScalar::Integer { .. }, Some(term)) => native_term(
+                (MachineScalar::Integer { .. }, Some(term)) => native_term_with_view_and_helpers(
                     term,
                     &[NativeBinding::parameter(&parameter.name, &symbolic_name)],
                     &[],
                     &mut arithmetic,
                     &mut overflow,
+                    Some(view),
+                    Some(clause),
+                    &mut function_helpers,
                 )
                 .and_then(NativeTerm::boolean),
                 _ => None,
@@ -649,10 +669,7 @@ fn lower_with_census<'a>(
         oracle,
         native_integer: false,
         native_expectation,
-        function_helpers: state_postcondition
-            .as_ref()
-            .map(|state| state.function_helpers.clone())
-            .unwrap_or_default(),
+        function_helpers: function_helpers.rendered_source(),
         arithmetic,
         symbolic_name,
         result_postcondition,
@@ -845,6 +862,7 @@ fn read_state_postcondition(
     clause: &CheckedNodeId,
     condition: &ClauseCondition,
     signature: &ResultPostcondition,
+    helpers: &mut FunctionHelpers,
 ) -> Result<(StatePostcondition, String, Vec<ArithmeticProbe>), UnsupportedObligation> {
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
         node_id: clause.clone(),
@@ -960,7 +978,6 @@ fn read_state_postcondition(
     }
     let mut arithmetic = Vec::new();
     let mut overflow = None;
-    let mut helpers = FunctionHelpers::default();
     let expectation = native_term_with_view_and_helpers(
         independent_result.unwrap_or(&condition.term),
         &bindings,
@@ -969,7 +986,7 @@ fn read_state_postcondition(
         &mut overflow,
         Some(view),
         Some(clause),
-        &mut helpers,
+        helpers,
     )
     .and_then(NativeTerm::boolean)
     .ok_or_else(|| {
@@ -1109,7 +1126,6 @@ fn read_state_postcondition(
             parameters,
             requires,
             compare_boolean_result: independent_result.is_some(),
-            function_helpers: helpers.source.into_values().collect::<Vec<_>>().join("\n"),
         },
         expectation,
         arithmetic,
@@ -2112,7 +2128,7 @@ impl LoweredV2Clause {
                     },
                 )
             })?);
-            self.function_helpers = helpers.source.into_values().collect::<Vec<_>>().join("\n");
+            self.function_helpers = helpers.rendered_source();
             self.arithmetic = arithmetic;
         }
         let oracle = generate_v2_clause_native_oracle_with_view(&self.node_id, view)
@@ -3479,6 +3495,12 @@ enum NativeTerm {
 struct FunctionHelpers {
     source: BTreeMap<String, String>,
     integer_bounds: BTreeMap<String, (i128, i128)>,
+}
+
+impl FunctionHelpers {
+    fn rendered_source(&self) -> String {
+        self.source.values().cloned().collect::<Vec<_>>().join("\n")
+    }
 }
 
 /// The `operation` of a probe that is not arithmetic: its `expected` text is the condition under

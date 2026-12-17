@@ -795,10 +795,31 @@ fn tc_1456_result_function_call_declares_and_lowers_its_amount_argument() {
     let harness = function_call_harness("UnderOne(amount)", UNDER_ONE_PREDICATE);
     let source = &harness.rust.contents;
     assert!(source.contains("parameter_amount_current"), "{source}");
-    assert!(source.contains("__fsl_function_UnderOne_"), "{source}");
+    assert_eq!(
+        source.matches("fn __fsl_function_UnderOne_").count(),
+        1,
+        "{source}"
+    );
     assert!(
         source.contains("__fsl_function_UnderOne_0 (i128 :: from (parameter_amount_current))"),
         "the checked helper receives the declared amount parameter: {source}"
+    );
+}
+
+#[test]
+fn tc_1456_result_ordered_function_call_emits_its_helper_once() {
+    let harness = function_call_harness("before_pair(amount, 1)", ORDERED_FUNCTION);
+    let source = &harness.rust.contents;
+    assert_eq!(
+        source.matches("fn __fsl_function_before_pair_").count(),
+        1,
+        "{source}"
+    );
+    assert!(
+        source.contains(
+            "__fsl_function_before_pair_0 (i128 :: from (parameter_amount_current) , 1_i128)"
+        ),
+        "the result route retains ordered arguments and calls its emitted helper: {source}"
     );
 }
 
@@ -821,7 +842,7 @@ fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
 #[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
 fn tc_1456_function_call_correct_subject_verifies() {
     let (scratch, harness) = function_call_crate(
-        "ir1456-function-call-correct",
+        "ir1456-fc-correct",
         "before_pair(amount, 1)",
         ORDERED_FUNCTION,
         "amount < 1",
@@ -839,7 +860,7 @@ fn tc_1456_function_call_correct_subject_verifies() {
 #[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
 fn tc_1456_predicate_call_wrong_subject_is_falsified_at_one() {
     let (scratch, harness) = function_call_crate(
-        "ir1456-predicate-call-wrong",
+        "ir1456-fc-wrong",
         "UnderOne(amount)",
         UNDER_ONE_PREDICATE,
         "amount <= 1",

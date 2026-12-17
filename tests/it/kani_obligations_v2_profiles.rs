@@ -259,7 +259,11 @@ fn a_state_postcondition_keeps_helpers_for_a_same_package_predicate_call() {
     let source = &harness.rust.contents;
 
     assert_eq!(harness.identity.requires.len(), 1);
-    assert!(source.contains("fn __fsl_function_UnderOne_"), "{source}");
+    assert_eq!(
+        source.matches("fn __fsl_function_UnderOne_").count(),
+        1,
+        "{source}"
+    );
     assert!(
         source.contains("__fsl_function_UnderOne_0"),
         "the postcondition invokes its checked helper: {source}"
