@@ -6877,7 +6877,7 @@ fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
     );
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-181", "FR-049-AC-12")]
 #[test]
 fn linked_record_compares_pre_and_observed_enum_field() {
     use filament_contract_codegen::{
@@ -6948,6 +6948,36 @@ fn linked_record_compares_pre_and_observed_enum_field() {
         source.contains("0 => :: filament_user_crate :: Audit :: Empty"),
         "{source}"
     );
+    let missing = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name,
+        kind: CheckedRuleKind::Record,
+        typed_values: &[],
+    }
+    .with_inputs(CheckedRuleInputs::Record(CheckedClauseInputs {
+        claim: &claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let missing = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[missing],
+            unwind: 4,
+        },
+    )
+    .expect("missing receiver enum view settles as a typed refusal");
+    assert!(matches!(
+        &missing.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::TypedValueView {
+                reason: filament_contract_codegen::TypedValueViewRefusal::MissingView,
+                ..
+            }
+        }
+    ), "missing required receiver enum view: {:?}", missing.records());
 }
 
 fn variant_audit_view(
@@ -7002,7 +7032,7 @@ fn variant_audit_view(
     }
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-181", "FR-025-AC-20")]
 #[test]
 fn linked_frame_constructs_one_direct_enum_parameter_from_its_rank() {
     use filament_contract_codegen::kani::generate::frame::ClauseShape;
@@ -7145,8 +7175,22 @@ impl Account {
         harness: frame.identity.clone(),
         decode_limits: native_twin::frame_decode_limits(),
     };
+    let selected = views
+        .iter()
+        .map(|view| {
+            filament_codegen_core::core::typed_value::admit_typed_value(
+                &views,
+                &package,
+                &claim.record.occurrence,
+                &view.selection.slot,
+                &CheckedMemberType::Variant(declaration.clone()),
+            )
+            .expect("the fixture independently selects the declared enum")
+            .identity()
+        })
+        .collect::<Vec<_>>();
     let prepared = twin
-        .try_typed_frame_replay(&invocation, &run, &frame.identity.typed_values)
+        .try_typed_frame_replay(&invocation, &run, &selected)
         .expect("the exact replay view and invocation enum member agree");
     assert!(
         matches!(&prepared.wire.source, ReplaySource::Witness(witness) if witness.transcript().contains("amount="))
@@ -7155,10 +7199,10 @@ impl Account {
         document["parameters"]["amount"]["variant"]["type"] = serde_json::json!("ix://wrong/Kind");
     });
     assert!(matches!(
-        twin.try_typed_frame_replay(&wrong_type, &run, &frame.identity.typed_values),
+        twin.try_typed_frame_replay(&wrong_type, &run, &selected),
         Err(FrameReplayError::TypedObservationMismatch { name, parameter: true }) if name == "amount"
     ));
-    let mut wrong_view = frame.identity.typed_values.clone();
+    let mut wrong_view = selected.clone();
     let filament_contract_codegen::TypedValueKindIdentity::Enum(domain) = &mut wrong_view[0].kind
     else {
         panic!("the replay fixture has an enum view");
@@ -7172,7 +7216,7 @@ impl Account {
     ));
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-181", "FR-025-AC-20", "FR-049-AC-12")]
 #[test]
 fn linked_condition_compares_enum_parameter_and_observed_result() {
     use filament_contract_codegen::kani::generate::frame::ClauseShape;
@@ -7251,27 +7295,30 @@ impl Account {
                 .collect(),
         }),
     });
-    let item = SelectedCheckedRule {
-        package: &package,
-        occurrence: &claim.record.occurrence,
-        name: "BalanceNeverDrops",
-        kind: CheckedRuleKind::Condition,
-        typed_values: &views,
-    }
-    .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
-        claim: &claim,
-        link: Some(link.as_link()),
-        dependencies: None,
-    }));
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &[item],
-            unwind: 4,
-        },
-    )
-    .expect("checked linked condition");
+    let generate = |typed_values| {
+        let item = SelectedCheckedRule {
+            package: &package,
+            occurrence: &claim.record.occurrence,
+            name: "BalanceNeverDrops",
+            kind: CheckedRuleKind::Condition,
+            typed_values,
+        }
+        .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+            claim: &claim,
+            link: Some(link.as_link()),
+            dependencies: None,
+        }));
+        negotiate_kani_native_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &[item],
+                unwind: 4,
+            },
+        )
+        .expect("checked linked condition")
+    };
+    let outcome = generate(&views);
     let Some(CheckedRuleHarness::Condition(harness)) = outcome.checked_rule_harness(0) else {
         panic!(
             "expected linked enum postcondition: {:?}",
@@ -7279,6 +7326,18 @@ impl Account {
         );
     };
     assert_eq!(harness.identity.typed_values.len(), 2);
+    for omitted in [&views[..1], &views[1..]] {
+        let missing = generate(omitted);
+        assert!(matches!(
+            &missing.records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::TypedValueView {
+                    reason: filament_contract_codegen::TypedValueViewRefusal::MissingView,
+                    ..
+                }
+            }
+        ), "missing required linked ABI view: {:?}", missing.records());
+    }
     let source = &harness.rust.contents;
     assert_eq!(source.matches("kani::any()").count(), 3, "{source}");
     assert_eq!(
@@ -10030,9 +10089,13 @@ abstraction Bindings using links {
         };
         assert_eq!(harnesses.len(), 2);
         let evidence = fixture.run(&generated);
-        assert_eq!(
-            evidence.operations[0].proof.execution.outcome,
-            KaniRunOutcome::Verified
+        assert!(
+            matches!(
+                &evidence.operations[0].proof.execution.outcome,
+                KaniRunOutcome::Verified
+            ),
+            "first operation proof did not verify: {:#?}",
+            evidence.operations[0].proof.execution
         );
         assert!(
             matches!(evidence.outcome, KaniRunOutcome::Falsified { .. }),
