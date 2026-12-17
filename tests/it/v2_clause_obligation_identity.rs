@@ -43,7 +43,7 @@ fn precondition_job_uses_the_fsl_selected_occurrence_and_entry_values() {
     assert!(matches!(
         records[0].disposition,
         ObligationDisposition::Supported { .. }
-    ));
+    ), "expected a matched projection, got {:#?}", records[0].disposition);
     assert_eq!(v2_clause_harnesses.len(), 1);
     assert_eq!(v2_clause_harnesses[0].obligation, *job.obligation());
 }
@@ -142,7 +142,7 @@ fn independently_produced_read_projection_mismatch_is_named() {
     let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
 
     let outcome = generate_crossed(target_package.package(), &target, &source);
-    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Read);
+    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Read, "{:#?}", outcome.records()[0].disposition);
 }
 
 #[trace("FR-015-AC-48", "TC-025")]
@@ -164,7 +164,7 @@ fn independently_produced_domain_projection_mismatch_is_named() {
     let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
 
     let outcome = generate_crossed(target_package.package(), &target, &source);
-    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Domain);
+    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Domain, "{:#?}", outcome.records()[0].disposition);
 }
 
 #[trace("FR-015-AC-48", "TC-025")]
@@ -217,7 +217,7 @@ fn independently_produced_field_member_path_mismatch_is_named() {
     let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
 
     let outcome = generate_crossed(target_package.package(), &target, &source);
-    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Members);
+    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Members, "{:#?}", outcome.records()[0].disposition);
 }
 
 #[trace("FR-015-AC-48", "TC-025")]
