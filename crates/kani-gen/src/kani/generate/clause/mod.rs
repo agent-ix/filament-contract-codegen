@@ -3661,7 +3661,7 @@ mod machine_integer_exact_agreement_tests {
             cover.contains("<= 100_i128"),
             "the Add completion guard: {cover}"
         );
-        assert!(cover.contains("amount_current"), "{cover}");
+        assert!(cover.contains("i128 :: from (amount)"), "{cover}");
 
         let mut omitted_guard = lowered;
         omitted_guard.arithmetic.clear();
