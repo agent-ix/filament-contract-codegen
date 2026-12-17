@@ -130,114 +130,6 @@ struct ResultPostcondition {
 /// Draw one option parameter: a presence `bool` then each payload leaf as a native `Copy` value,
 /// with every leaf canonical (`0`, `false`) when absent and inside its bound when present
 /// (FR-054). Each draw is a harness argument in that order.
-fn draw_option(
-    native: bool,
-    name: &str,
-    leaves: &[OptionLeaf],
-    body: &mut Vec<Statement>,
-    arguments: &mut Vec<ScalarObligationArgument>,
-    oracle_bindings: &mut BTreeSet<String>,
-) -> Result<(), UnsupportedObligation> {
-    let refusal = || UnsupportedObligation::RenderFailed;
-    let draws = option_symbolics(name, leaves);
-    let (_, presence) = draws.first().ok_or_else(refusal)?;
-    let mut canonical = Vec::new();
-    let mut bounded = Vec::new();
-    let mut statements = Vec::new();
-    let mut identities = Vec::new();
-    let mut oracle_names = Vec::new();
-    for ((leaf, symbolic), draw) in draws.iter().skip(1).zip(leaves) {
-        let oracle_name = symbolic
-            .strip_suffix("_current")
-            .ok_or_else(refusal)?
-            .to_owned();
-        if syn::parse_str::<syn::Ident>(symbolic).is_err() || draw.path != payload_path(leaf) {
-            return Err(refusal());
-        }
-        let (ty, domain, init) = if draw.boolean {
-            canonical.push(format!("!{symbolic}"));
-            bounded.push("true".to_owned());
-            (KaniPrimitiveType::Boolean, (0, 1), symbolic.clone())
-        } else {
-            let minimum = i64::try_from(draw.lower).map_err(|_| refusal())?;
-            let maximum = i64::try_from(draw.upper).map_err(|_| refusal())?;
-            canonical.push(format!("{symbolic} == 0"));
-            bounded.push(format!(
-                "{symbolic} >= {} && {symbolic} <= {}",
-                crate::kani::abi::i64_literal(minimum),
-                crate::kani::abi::i64_literal(maximum)
-            ));
-            (
-                KaniPrimitiveType::I64,
-                // The draw's declared domain also holds the canonical absent payload.
-                (i128::from(minimum.min(0)), i128::from(maximum.max(0))),
-                if native {
-                    symbolic.clone()
-                } else {
-                    format!("rt::Integer::from({symbolic})")
-                },
-            )
-        };
-        statements.push(Statement::Input {
-            name: symbolic.clone(),
-            ty,
-            domain,
-            then: vec![LetBinding {
-                name: oracle_name.clone(),
-                ty: None,
-                mutable: false,
-                init: Init::Expression(expression(init)?),
-            }],
-        });
-        identities.push(ScalarObligationArgument {
-            identifier: symbolic.clone(),
-            minimum: i64::try_from(domain.0).map_err(|_| refusal())?,
-            maximum: i64::try_from(domain.1).map_err(|_| refusal())?,
-        });
-        oracle_names.push(oracle_name);
-    }
-    let oracle_presence = presence
-        .strip_suffix("_current")
-        .ok_or_else(refusal)?
-        .to_owned();
-    body.push(Statement::Input {
-        name: presence.clone(),
-        ty: KaniPrimitiveType::Boolean,
-        domain: (0, 1),
-        then: vec![LetBinding {
-            name: oracle_presence.clone(),
-            ty: None,
-            mutable: false,
-            init: Init::Expression(expression(presence)?),
-        }],
-    });
-    arguments.push(ScalarObligationArgument {
-        identifier: presence.clone(),
-        minimum: 0,
-        maximum: 1,
-    });
-    body.extend(statements);
-    arguments.extend(identities);
-    oracle_bindings.insert(oracle_presence);
-    oracle_bindings.extend(oracle_names);
-    if !canonical.is_empty() {
-        body.push(Statement::Assume {
-            condition: expression(format!("{presence} || ({})", canonical.join(" && ")))?,
-        });
-        body.push(Statement::Assume {
-            condition: expression(format!("!{presence} || ({})", bounded.join(" && ")))?,
-        });
-    }
-    Ok(())
-}
-
-fn payload_path(leaf: &ClauseLeaf) -> &str {
-    match leaf {
-        ClauseLeaf::Payload(path) => path,
-        _ => "",
-    }
-}
-
 fn refuse_option_encoding(lowered: &LoweredV2Clause) -> UnsupportedObligation {
     UnsupportedObligation::OptionNotLowered {
         node_id: lowered.node_id.clone(),
@@ -5407,7 +5299,7 @@ mod postcondition_signature_tests {
             let refusal = match read_postcondition_signature(&view, &clause, move |_, _| {
                 Ok(Err(filament_contract_model::CheckedOperationReadError {
                     code,
-                    context: read_context,
+                    context: read_context.clone(),
                     work: 7,
                     limit: 65_536,
                 }))
