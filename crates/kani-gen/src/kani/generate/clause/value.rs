@@ -33,7 +33,7 @@ use crate::{
             ScalarObligationArgument, SymbolicArgumentBounds, SymbolicBounds,
             V2ClauseObligationIdentity, ValueClauseScope, V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
         },
-        tractability::{IntegerRoute, TractabilityDecider},
+        tractability::{IntegerDivisionProfile, IntegerRoute, OperationWidth, TractabilityDecider},
     },
     oracle::clause::{
         generate_native_value_clause_oracle, interval_bits, V2ClauseOracle, V2ClauseRefusal,
@@ -73,6 +73,67 @@ pub(in crate::kani::generate) struct LoweredValueClause {
 pub(in crate::kani::generate) enum ValueClauseRefusal {
     Invalid(InvalidObligationItem),
     Unsupported(UnsupportedObligation),
+}
+
+fn selected_operation_widths(
+    selection: Option<&crate::core::native_integer::NativeIntegerSelection>,
+) -> Vec<OperationWidth> {
+    selection
+        .into_iter()
+        .flat_map(|selection| &selection.operations)
+        .map(|step| {
+            let division_family = matches!(
+                step.operation_identity.as_str(),
+                "filament.op.integer.div" | "filament.op.integer.rem" | "filament.op.integer.mod"
+            );
+            let bits = step
+                .operands
+                .iter()
+                .filter_map(|operand| {
+                    Some(interval_bits(
+                        operand.lower.parse().ok()?,
+                        operand.upper.parse().ok()?,
+                    ))
+                })
+                .max();
+            let divisor_constant = division_family
+                .then(|| {
+                    let divisor = step.operands.get(1)?;
+                    Some(
+                        divisor.lower.parse::<i128>().ok()?
+                            == divisor.upper.parse::<i128>().ok()?,
+                    )
+                })
+                .flatten();
+            let division_profile = match step.operation_identity.as_str() {
+                "filament.op.integer.div" | "filament.op.integer.rem" => step
+                    .division_profile
+                    .as_deref()
+                    .and_then(|identity| {
+                        filament_exact::DivisionProfile::ALL
+                            .into_iter()
+                            .find(|profile| profile.definition_identity() == identity)
+                    })
+                    .map(|profile| match profile {
+                        filament_exact::DivisionProfile::Truncating => {
+                            IntegerDivisionProfile::Truncating
+                        }
+                        filament_exact::DivisionProfile::Floor => IntegerDivisionProfile::Floor,
+                        filament_exact::DivisionProfile::Euclidean => {
+                            IntegerDivisionProfile::Euclidean
+                        }
+                    }),
+                "filament.op.integer.mod" => Some(IntegerDivisionProfile::Euclidean),
+                _ => None,
+            };
+            OperationWidth {
+                operation_id: step.operation_identity.clone(),
+                bits,
+                divisor_constant,
+                division_profile,
+            }
+        })
+        .collect()
 }
 
 // The inline machine route substitutes let bindings. Use the shared plan's
@@ -548,27 +609,15 @@ pub(in crate::kani::generate) fn lower(
     }
     Ok(plan(&lookup.view, &declaration, root, &callable.parameters)
         .and_then(|plan| {
-            let widths = plan
-                .oracle
-                .native_integer_selection
-                .as_ref()
-                .into_iter()
-                .flat_map(|selection| &selection.operations)
-                .map(|step| {
-                    let width = step
-                        .operands
-                        .iter()
-                        .filter_map(|operand| {
-                            Some(interval_bits(
-                                operand.lower.parse().ok()?,
-                                operand.upper.parse().ok()?,
-                            ))
-                        })
-                        .max();
-                    (step.operation_identity.clone(), width)
-                })
-                .collect();
-            refuse_clause_features(root, &plan.oracle, widths, IntegerRoute::Native, decider)?;
+            let operations =
+                selected_operation_widths(plan.oracle.native_integer_selection.as_ref());
+            refuse_clause_features(
+                root,
+                &plan.oracle,
+                operations,
+                IntegerRoute::Native,
+                decider,
+            )?;
             Ok(plan)
         })
         .map_err(ValueClauseRefusal::Unsupported))
@@ -815,6 +864,10 @@ fn render_proof(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kani::tractability::{
+        ClauseFeatures, Decision, IntegerRoute, TractabilityTable, GENERATOR_VERSION,
+        KERNEL_VERSION,
+    };
     use ix_trace_rs::trace;
 
     #[trace("TC-030", "FR-019-AC-55")]
@@ -829,5 +882,129 @@ mod tests {
             Err(UnsupportedObligation::V2ValueClauseEmptyRange { .. })
         ));
         assert!(check_machine_population(&id, &id, 0, 0).is_ok());
+    }
+
+    fn selected_division(
+        divisor: (i128, i128),
+        profile: filament_exact::DivisionProfile,
+    ) -> crate::core::native_integer::NativeIntegerSelection {
+        use crate::core::native_integer::{
+            NativeIntegerCapacityPolicy, NativeIntegerIntervalDecision,
+            NativeIntegerOperationDecision, NativeIntegerSelection,
+        };
+
+        NativeIntegerSelection {
+            policy: NativeIntegerCapacityPolicy::Signed32MultiplyV1,
+            operations: vec![NativeIntegerOperationDecision {
+                node_id: serde_json::from_value(serde_json::json!({
+                    "package": "value-clause-division-test",
+                    "path": ["division"],
+                    "ordinal": 0,
+                }))
+                .expect("checked operation identity"),
+                step: 0,
+                operation_identity: "filament.op.integer.div".to_owned(),
+                operands: [(-32_768, 32_767), divisor]
+                    .into_iter()
+                    .map(|(lower, upper)| NativeIntegerIntervalDecision {
+                        lower: lower.to_string(),
+                        upper: upper.to_string(),
+                    })
+                    .collect(),
+                capacity: None,
+                semantic_domain: None,
+                division_profile: Some(profile.definition_identity().to_owned()),
+            }],
+        }
+    }
+
+    #[trace("TC-070", "FR-056-AC-15")]
+    #[test]
+    fn value_clause_selection_preserves_division_shape_and_profile_for_refusal() {
+        let table_row: crate::kani::tractability::TractabilityRow =
+            serde_json::from_value(serde_json::json!({
+                "operation_ids": ["filament.op.integer.div"],
+                "route": "native",
+                "divisor_constant": false,
+                "division_profile": "floor",
+                "max_operand_bits": 16,
+                "collection_bound": null,
+                "verdict": "not_tractable",
+                "wall_seconds": 600,
+                "peak_bytes": 1,
+                "generator_version": GENERATOR_VERSION,
+                "kernel_version": KERNEL_VERSION,
+            }))
+            .expect("current variable-floor refusal row");
+        let table = TractabilityTable::from_rows(vec![table_row]);
+        let decision = |selection| {
+            let features = ClauseFeatures::new(
+                IntegerRoute::Native,
+                selected_operation_widths(Some(&selection)),
+                Vec::new(),
+                None,
+            );
+            features.operations[0].clone()
+        };
+
+        let variable_floor = decision(selected_division(
+            (-2, 3),
+            filament_exact::DivisionProfile::Floor,
+        ));
+        assert_eq!(variable_floor.bits, Some(16));
+        assert_eq!(variable_floor.divisor_constant, Some(false));
+        assert_eq!(
+            variable_floor.division_profile,
+            Some(IntegerDivisionProfile::Floor)
+        );
+        assert!(matches!(
+            table.decide(&ClauseFeatures::new(
+                IntegerRoute::Native,
+                vec![variable_floor],
+                Vec::new(),
+                None,
+            )),
+            Decision::Refuse { .. }
+        ));
+
+        let constant_floor = decision(selected_division(
+            (2, 2),
+            filament_exact::DivisionProfile::Floor,
+        ));
+        assert_eq!(constant_floor.divisor_constant, Some(true));
+        assert_eq!(
+            constant_floor.division_profile,
+            Some(IntegerDivisionProfile::Floor)
+        );
+        assert_eq!(
+            table.decide(&ClauseFeatures::new(
+                IntegerRoute::Native,
+                vec![constant_floor],
+                Vec::new(),
+                None,
+            )),
+            Decision::Run,
+            "a variable-divisor row does not refuse a known constant divisor"
+        );
+
+        let variable_truncating = decision(selected_division(
+            (-2, 3),
+            filament_exact::DivisionProfile::Truncating,
+        ));
+        assert_eq!(variable_truncating.divisor_constant, Some(false));
+        assert_eq!(
+            variable_truncating.division_profile,
+            Some(IntegerDivisionProfile::Truncating)
+        );
+        assert_eq!(
+            table.decide(&ClauseFeatures::new(
+                IntegerRoute::Native,
+                vec![variable_truncating],
+                Vec::new(),
+                None,
+            )),
+            Decision::Run,
+            "a floor-profile row does not refuse a known truncating profile"
+        );
     }
 }

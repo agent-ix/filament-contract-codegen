@@ -673,28 +673,13 @@ fn refuse_if_not_tractable(
 fn refuse_clause_features(
     clause: &CheckedNodeId,
     oracle: &V2ClauseOracle,
-    widths: Vec<(String, Option<u32>)>,
+    widths: Vec<OperationWidth>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
 ) -> Result<(), UnsupportedObligation> {
     let features = ClauseFeatures::new(
         route,
-        widths
-            .into_iter()
-            .map(
-                |(operation_id, bits, divisor_constant, profile)| OperationWidth {
-                    operation_id,
-                    bits,
-                    divisor_constant,
-                    division_profile: profile.map(|profile| match profile {
-                        "truncating" => IntegerDivisionProfile::Truncating,
-                        "floor" => IntegerDivisionProfile::Floor,
-                        "euclidean" => IntegerDivisionProfile::Euclidean,
-                        _ => unreachable!("division profile feature is a known exact profile"),
-                    }),
-                },
-            )
-            .collect(),
+        widths,
         oracle
             .descriptor
             .inputs
