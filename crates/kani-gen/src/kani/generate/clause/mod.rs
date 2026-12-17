@@ -346,7 +346,7 @@ fn lower_with_census<'a>(
     claim: &V2ClauseObligationClaim,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-    census: impl FnMut(
+    mut census: impl FnMut(
         &'a CheckedPackageV2,
         &CheckedNodeId,
     ) -> Result<
