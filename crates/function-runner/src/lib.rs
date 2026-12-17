@@ -1147,8 +1147,8 @@ mod tests {
         assert!(!source.contains("std::env::args"));
         assert!(!source.contains("std::env::var"));
         assert!(source.contains("OpenOptions::new().write(true).create_new(true)"));
-        assert!(source.contains("\"status\":\"panicked\""));
-        assert!(source.contains("\"status\":\"completed\""));
+        assert!(source.contains("\\\"status\\\":\\\"panicked\\\""));
+        assert!(source.contains("\\\"status\\\":\\\"completed\\\""));
         assert!(!source.contains("exit(86)"));
         assert!(!source.contains("std::io::stdout"));
         assert_eq!(
