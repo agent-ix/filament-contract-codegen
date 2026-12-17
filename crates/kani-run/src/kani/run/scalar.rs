@@ -361,6 +361,9 @@ impl KaniScalarNativeError {
             | Self::DependencyLock { .. }
             | Self::NativeResult(_)
             | Self::SnapshotChanged => EnvironmentFault,
+            Self::Kani(KaniExecutionRefusal::MemoryEnforcementUnavailable { .. })
+            | Self::Kani(KaniExecutionRefusal::MemoryEnforcementFailed { .. })
+            | Self::Kani(KaniExecutionRefusal::ToolVersionMismatch { .. }) => EnvironmentFault,
             Self::Kani(refusal) => match refusal {
                 KaniExecutionRefusal::WrongMethodExecutionRoute
                 | KaniExecutionRefusal::HarnessNotInCrate { .. }
@@ -2313,6 +2316,9 @@ mod tests {
             KaniExecutionRefusal::WrongMethodExecutionRoute => (R, None),
             KaniExecutionRefusal::BatchCancelled { .. } => (F, None),
             KaniExecutionRefusal::Tool(_) => (F, None),
+            KaniExecutionRefusal::MemoryEnforcementUnavailable { .. }
+            | KaniExecutionRefusal::MemoryEnforcementFailed { .. }
+            | KaniExecutionRefusal::ToolVersionMismatch { .. } => (F, None),
             KaniExecutionRefusal::Capture { .. } | KaniExecutionRefusal::CaptureStopped { .. } => {
                 (F, None)
             }

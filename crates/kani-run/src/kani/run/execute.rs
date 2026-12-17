@@ -45,9 +45,7 @@ use crate::kani::{
     run::{
         capture::{KaniLaunchCapture, KaniLaunchPhase as Phase},
         harness::{HarnessView, KaniExecutableHarness},
-        launch::{
-            BoundedLaunch, CaptureStream, CapturedStreams, LaunchOutcome, run_bounded_launcher,
-        },
+        launch::{BoundedLaunch, CaptureStream, CapturedStreams, LaunchOutcome},
         memory::MemoryObservation,
         report_file::{fresh_report_path, read_report, remove_stale_report},
         tool::{KaniInstallation, KaniTool, KaniToolError},
@@ -1580,6 +1578,9 @@ fn capture_collision(
                 reason: KaniInconclusiveReason::TimedOut,
             }
         }
+        Ok(Concluded::MemoryExhausted) => KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::MemoryExhausted,
+        },
     };
     KaniExecutionRefusal::CaptureStopped {
         outcome,

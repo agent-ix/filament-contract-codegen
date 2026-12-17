@@ -11,15 +11,16 @@ use filament_exact::Cancel;
 
 use serde::Serialize;
 
-use super::{settle, Concluded, KaniExecutionRefusal};
+use super::{Concluded, KaniExecutionRefusal, settle};
 use crate::kani::{
     identity::{
+        ProofCeilings,
         refinement::{
-            plan_refinement, CaseCount, RefinementBudget, RefinementClass, RefinementDisagreement,
+            CaseCount, RefinementBudget, RefinementClass, RefinementDisagreement,
             RefinementOutcome, RefinementPlanError, RefinementSummary, RefinementVersions,
+            plan_refinement,
         },
         shadow::KaniShadowHarness,
-        ProofCeilings,
     },
     run::{
         launch::run_bounded_launcher,
@@ -177,6 +178,9 @@ pub fn execute_kani_refinement(
         .map_err(KaniRefinementRefusal::Execution)?
     {
         Concluded::TimedOut => (RefinementOutcome::ReachedWallClockCeiling, 0),
+        Concluded::MemoryExhausted => {
+            unreachable!("native refinement launch has no memory ceiling")
+        }
         Concluded::Cancelled { source } => return Err(KaniRefinementRefusal::Cancelled { source }),
         Concluded::Completed {
             exit_code: None, ..
@@ -203,7 +207,7 @@ pub fn execute_kani_refinement(
                 None => {
                     return Err(KaniRefinementRefusal::ReportMalformed(
                         "disagreements counted but none listed".to_owned(),
-                    ))
+                    ));
                 }
             };
             (outcome, report.run)
