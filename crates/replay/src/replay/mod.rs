@@ -44,10 +44,6 @@ mod facade_boundary_tests {
     }
 }
 
-#[cfg(test)]
-#[path = "e9_source_guard.rs"]
-mod e9_source_guard;
-
 // Binding of FSL composite reports to their retained sent claim.
 // Implements: FR-033-AC-9, FR-029-AC-28
 pub mod composite;

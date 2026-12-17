@@ -39,4 +39,3 @@ filament-codegen-kani-run = { path = "../kani-run" }
 
 [dev-dependencies]
 filament-codegen-kani-gen = { path = "../kani-gen", features = ["test-support"] }
-syn = { version = "2.0.119", features = ["full", "visit"] }
