@@ -42,6 +42,7 @@ pub(super) fn lower(
                 boolean: input.boolean,
                 lower: input.lower,
                 upper: input.upper,
+                decimal_type: None,
             })
         })
         .collect::<Result<Vec<_>, UnsupportedObligation>>()?;

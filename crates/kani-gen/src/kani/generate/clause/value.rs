@@ -1,24 +1,24 @@
 //! Bounded Boolean clauses over source callable parameters.
 
 use super::{
-    append_arithmetic_probes, binding, expression, native_expected_expression, native_term,
-    refuse_clause_features, unsupported_condition_operator, ArithmeticProbe, ClauseRefusal,
-    NativeBinding, NativeTerm,
+    ArithmeticProbe, ClauseRefusal, NativeBinding, NativeTerm, append_arithmetic_probes, binding,
+    expression, native_expected_expression, native_term, refuse_clause_features,
+    unsupported_condition_operator,
 };
 use crate::{
     core::{
         canonical::{content_digest, preimage_value},
         ir::checked_term::reference,
         ir::clause::{
-            decimal_bound, decimal_member_type, integer_bound, read_value_clause,
-            read_value_clause_with_enums, union_members, ClauseGraphView, ClauseInput,
-            ClauseInputSide, ClauseLeaf, ClauseTerm,
+            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, decimal_bound,
+            decimal_member_type, decimal_type, integer_bound, read_value_clause,
+            read_value_clause_with_enums, union_members,
         },
         requirement::RequirementOccurrence,
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver, SCALAR_HARNESS_LIMITS},
-        census::{dependency_readiness, ProofExecutionState},
+        census::{ProofExecutionState, dependency_readiness},
         generate::{
             checked_rule::SelectedCheckedRule,
             context::GenerationContext,
@@ -30,21 +30,22 @@ use crate::{
             render,
             spec::{Argument, Cover, HarnessSpec, Init, LetBinding, ProofKind, Statement},
             typed_value::{
-                admit_typed_value, selected_views_work, validate_selected_views,
-                AdmittedTypedValue, AdmittedTypedValueKind, TypedValueIdentity,
-                TypedValueKindIdentity, TypedValueSlot, TypedValueViewRefusal,
+                AdmittedTypedValue, AdmittedTypedValueKind, DecimalRoundingMode,
+                DecimalValueViewRefusal, TypedValueIdentity, TypedValueKindIdentity,
+                TypedValueSlot, TypedValueViewRefusal, admit_typed_value, selected_views_work,
+                validate_selected_views,
             },
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarIntegerRepresentation,
             ScalarObligationArgument, SymbolicArgumentBounds, SymbolicBounds,
-            V2ClauseObligationIdentity, ValueClauseScope, V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
+            V2_VALUE_CLAUSE_ASSERTION_MESSAGE, V2ClauseObligationIdentity, ValueClauseScope,
         },
         tractability::{IntegerDivisionProfile, IntegerRoute, OperationWidth, TractabilityDecider},
     },
     oracle::clause::{
-        generate_exact_value_clause_oracle, generate_native_value_clause_oracle, interval_bits,
-        ClauseOracleInput, V2ClauseOracle, V2ClauseRefusal,
+        ClauseOracleInput, V2ClauseOracle, V2ClauseRefusal, generate_exact_value_clause_oracle,
+        generate_native_value_clause_oracle, interval_bits,
     },
 };
 use filament_contract_model::{
@@ -685,7 +686,7 @@ pub(in crate::kani::generate) fn lower(
                     occurrence: Box::new(selected_rule.occurrence.clone()),
                     reason,
                 },
-            )))
+            )));
         }
     };
     let planned = if values
@@ -763,6 +764,7 @@ impl ValueClausePlan {
     }
 }
 
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
 fn typed_value_parameters(
     view: &ClauseGraphView<'_>,
     rule: SelectedCheckedRule<'_>,
@@ -822,18 +824,44 @@ fn typed_value_parameters(
         } else {
             return Err(TypedValueViewRefusal::KindNotLowered);
         };
-        selected.push(admit_typed_value(
-            rule.typed_values,
-            package,
-            rule.occurrence,
-            &slot,
-            &member,
-        )?);
+        let admitted =
+            admit_typed_value(rule.typed_values, package, rule.occurrence, &slot, &member)?;
+        if decimal_parameter {
+            let checked_rounding = decimal_type(package, parameter_type)
+                .ok_or(TypedValueViewRefusal::KindNotLowered)?
+                .rounding();
+            let checked_rounding = decimal_rounding_mode(checked_rounding);
+            match admitted.kind() {
+                AdmittedTypedValueKind::Decimal { rounding, .. }
+                    if *rounding == checked_rounding => {}
+                AdmittedTypedValueKind::Decimal { rounding, .. } => {
+                    return Err(TypedValueViewRefusal::Decimal(
+                        DecimalValueViewRefusal::RoundingModeMismatch {
+                            view: *rounding,
+                            checked: checked_rounding,
+                        },
+                    ));
+                }
+                _ => return Err(TypedValueViewRefusal::KindMismatch),
+            }
+        }
+        selected.push(admitted);
     }
     if selected.len() != rule.typed_values.len() {
         return Err(TypedValueViewRefusal::SlotMismatch);
     }
     Ok(selected)
+}
+
+fn decimal_rounding_mode(mode: filament_exact::RoundingMode) -> DecimalRoundingMode {
+    match mode {
+        filament_exact::RoundingMode::Exact => DecimalRoundingMode::Exact,
+        filament_exact::RoundingMode::TowardZero => DecimalRoundingMode::TowardZero,
+        filament_exact::RoundingMode::TowardPositive => DecimalRoundingMode::TowardPositive,
+        filament_exact::RoundingMode::TowardNegative => DecimalRoundingMode::TowardNegative,
+        filament_exact::RoundingMode::NearestEven => DecimalRoundingMode::NearestEven,
+        filament_exact::RoundingMode::NearestAway => DecimalRoundingMode::NearestAway,
+    }
 }
 
 #[implements("FR-015-AC-181")]
@@ -1143,7 +1171,11 @@ fn render_proof(
         dependencies: Vec::new(),
         readiness: dependency_readiness(&[]),
         proof_execution_state: ProofExecutionState::NotRun,
-        integer_representation: ScalarIntegerRepresentation::Native,
+        integer_representation: if plan.exact_outcome {
+            ScalarIntegerRepresentation::General
+        } else {
+            ScalarIntegerRepresentation::Native
+        },
         native_integer_selection: plan
             .oracle
             .as_ref()
@@ -1204,8 +1236,8 @@ fn render_proof(
 mod tests {
     use super::*;
     use crate::kani::tractability::{
-        ClauseFeatures, Decision, IntegerRoute, TractabilityTable, GENERATOR_VERSION,
-        KERNEL_VERSION,
+        ClauseFeatures, Decision, GENERATOR_VERSION, IntegerRoute, KERNEL_VERSION,
+        TractabilityTable,
     };
     use ix_trace_rs::trace;
 

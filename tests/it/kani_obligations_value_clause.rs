@@ -215,6 +215,112 @@ fn ordered_value_clause_compares_admitted_enum_ranks() {
     );
 }
 
+#[trace("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+#[test]
+fn checked_decimal_ordering_uses_authenticated_exact_view_and_replays_its_coefficient() {
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification_with_typed_values, parse_assertion_playback,
+        DecimalRoundingMode, TypedValueKind, TypedValueSelection, TypedValueSlot, TypedValueView,
+        WitnessDecodeLimits,
+    };
+
+    const MINIMUM: i128 = i64::MIN as i128;
+    const MAXIMUM: i128 = i64::MAX as i128;
+    let fixture = fixture(
+        "function Growth using v(amount: Decimal[-9223372036854775808,9223372036854775807;2,2;nearest-even]): Boolean pure { amount < amount }",
+    );
+    let view = |rounding| TypedValueView {
+        selection: TypedValueSelection {
+            package: filament_contract_model::ContractSourceV1 {
+                name: fixture.package.name().into(),
+                lock: fixture.package.lock().clone(),
+            },
+            occurrence: fixture.occurrence.clone(),
+            slot: TypedValueSlot::Parameter {
+                operation: fixture.declaration.clone(),
+                position: 0,
+                name: "amount".to_owned(),
+            },
+        },
+        kind: TypedValueKind::Decimal {
+            minimum: MINIMUM,
+            maximum: MAXIMUM,
+            scale: 2,
+            rounding,
+        },
+    };
+    let views = [view(DecimalRoundingMode::NearestEven)];
+    let outcome = fixture.generate_with(&fixture.declaration, &views);
+    let Some(CheckedRuleHarness::ValueClause(harness)) = outcome.checked_rule_harness(0) else {
+        panic!("checked Decimal clause must generate: {:?}", outcome.records());
+    };
+    let source = &harness.rust.contents;
+    assert!(source.contains("rt::order_numbers"), "{source}");
+    assert!(source.contains("Ordering"), "{source}");
+    assert_eq!(
+        harness.identity.integer_representation,
+        filament_contract_codegen::ScalarIntegerRepresentation::General
+    );
+    assert_eq!(harness.identity.typed_values.len(), 1);
+
+    let limits = WitnessDecodeLimits {
+        bytes: 4096,
+        values: 1,
+    };
+    let module = harness.identity.module_symbol.as_str();
+    let symbol = harness.identity.harness_symbol.as_str();
+    let path = format!("{module}::{symbol}");
+    let transcript = super::kani_obligations_state_frame::native_twin::playback_text_for_path(
+        &path,
+        "assertion",
+        &[203],
+    );
+    let playback = parse_assertion_playback(
+        &transcript,
+        symbol,
+        module,
+        limits.bytes,
+        limits.values,
+    )
+    .expect("playback is bound to the generated harness");
+    let decoded = decode_v2_clause_falsification_with_typed_values(
+        harness,
+        &playback,
+        limits,
+        &fixture.package,
+        &harness.identity.typed_values,
+    )
+    .expect("typed playback is bound to the exact checked package and view");
+    assert!(
+        matches!(
+            decoded.as_slice(),
+            [(
+                amount,
+                fsl_replay::WitnessValue::Decimal { coefficient, scale }
+            )] if amount == "parameter_amount" && coefficient.to_string() == "203" && scale.to_string() == "2"
+        ),
+        "decoded typed values: {decoded:?}"
+    );
+
+    let wrong_rounding = [view(DecimalRoundingMode::TowardZero)];
+    let refused = fixture.generate_with(&fixture.declaration, &wrong_rounding);
+    assert!(
+        matches!(
+            &refused.records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::TypedValueView {
+                    reason: filament_contract_codegen::TypedValueViewRefusal::Decimal(
+                        filament_contract_codegen::DecimalValueViewRefusal::RoundingModeMismatch { .. }
+                    ),
+                    ..
+                }
+            }
+        ),
+        "a rounding mismatch with the checked Decimal declaration must refuse: {:?}",
+        refused.records()
+    );
+}
+
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
 #[test]
 fn unused_parameters_keep_their_declared_order_and_full_domains() {

@@ -255,6 +255,13 @@ pub enum DecimalValueViewRefusal {
         /// Inclusive checked maximum.
         maximum: i128,
     },
+    /// The owner view rounding mode differs from the complete checked Decimal type.
+    RoundingModeMismatch {
+        /// Rounding mode in the owner view.
+        view: DecimalRoundingMode,
+        /// Rounding mode in the checked Decimal type.
+        checked: DecimalRoundingMode,
+    },
 }
 
 /// Rounding modes accepted by the owner Decimal view and retained in typed-value identity.

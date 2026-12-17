@@ -48,6 +48,7 @@ pub(super) fn lower<'a>(
             boolean: input.boolean,
             lower: input.lower,
             upper: input.upper,
+            decimal_type: None,
         })
         .collect::<Vec<_>>();
     let operations = arithmetic

@@ -652,6 +652,17 @@ fn is_decimal_value(kind: ValueKind) -> bool {
     matches!(kind, ValueKind::Decimal | ValueKind::DecimalResult)
 }
 
+fn joined_value_kind(kinds: &[ValueKind]) -> Result<ValueKind, V2ClauseRefusal> {
+    let first = *kinds.first().ok_or(V2ClauseRefusal::Render)?;
+    if kinds.iter().all(|kind| is_decimal_value(*kind)) {
+        Ok(ValueKind::Decimal)
+    } else if kinds.iter().all(|kind| *kind == first) {
+        Ok(first)
+    } else {
+        Err(V2ClauseRefusal::UnsupportedCondition)
+    }
+}
+
 /// Generate a checked V2 clause's Boolean condition oracle.
 pub fn generate_v2_clause_oracle(
     package: &CheckedPackageV2,
@@ -1083,7 +1094,7 @@ fn lower(
     lower_in(term, names, plan, &[])
 }
 
-#[implements("FR-015-AC-182")]
+#[implements("FR-015-AC-182", "FSpec-FR-484-AC-1")]
 fn lower_in(
     term: &ClauseTerm,
     names: &BTreeMap<ClauseInput, String>,
@@ -1163,10 +1174,10 @@ fn lower_in(
             let condition = lower_in(condition, names, plan, scope)?;
             let then = lower_in(then, names, plan, scope)?;
             let other = lower_in(other, names, plan, scope)?;
-            let kind = kind_of(plan, then)?;
-            if kind_of(plan, condition)? != ValueKind::Boolean || kind_of(plan, other)? != kind {
+            if kind_of(plan, condition)? != ValueKind::Boolean {
                 return Err(V2ClauseRefusal::UnsupportedCondition);
             }
+            let kind = joined_value_kind(&[kind_of(plan, then)?, kind_of(plan, other)?])?;
             Step {
                 kind,
                 term: StepTerm::If {
@@ -1185,12 +1196,11 @@ fn lower_in(
                 .iter()
                 .map(|arm| lower_in(arm, names, plan, scope))
                 .collect::<Result<Vec<_>, _>>()?;
-            let kind = kind_of(plan, arms[0])?;
-            for arm in &arms {
-                if kind_of(plan, *arm)? != kind {
-                    return Err(V2ClauseRefusal::UnsupportedCondition);
-                }
-            }
+            let arm_kinds = arms
+                .iter()
+                .map(|arm| kind_of(plan, *arm))
+                .collect::<Result<Vec<_>, _>>()?;
+            let kind = joined_value_kind(&arm_kinds)?;
             Step {
                 kind,
                 term: StepTerm::Case {
@@ -1669,7 +1679,7 @@ fn decimal_child(
     }
 }
 
-#[implements("FR-015-AC-182")]
+#[implements("FR-015-AC-182", "FSpec-FR-484-AC-1")]
 fn render_step(
     source: &mut String,
     plan: &[Step],
@@ -1801,17 +1811,70 @@ fn render_step(
             then,
             other,
         } => {
-            source.push_str(&format!(
-                "    if {}? {{\n        {}\n    }} else {{\n        {}\n    }}\n",
-                child_call(plan, *condition, arguments, None)?,
-                child_call(plan, *then, arguments, None)?,
-                child_call(plan, *other, arguments, None)?
-            ));
+            let condition = child_call(plan, *condition, arguments, None)?;
+            if step.kind == ValueKind::Decimal {
+                let (then_declaration, then_value) =
+                    decimal_child(plan, *then, arguments, &format!("decimal_then_{index}"))?;
+                let (other_declaration, other_value) =
+                    decimal_child(plan, *other, arguments, &format!("decimal_other_{index}"))?;
+                source.push_str(&format!(
+                    "    if {condition}? {{\n        {then_declaration}\n        Ok({then_value}.clone())\n    }} else {{\n        {other_declaration}\n        Ok({other_value}.clone())\n    }}\n"
+                ));
+            } else {
+                source.push_str(&format!(
+                    "    if {condition}? {{\n        {}\n    }} else {{\n        {}\n    }}\n",
+                    child_call(plan, *then, arguments, None)?,
+                    child_call(plan, *other, arguments, None)?
+                ));
+            }
         }
         StepTerm::Case { scrutinee, arms } => {
             let selector = names.get(scrutinee).ok_or(V2ClauseRefusal::Render)?;
             let (last, leading) = arms.split_last().ok_or(V2ClauseRefusal::Render)?;
-            if policy.is_native() {
+            if step.kind == ValueKind::Decimal {
+                if policy.is_native() {
+                    source.push_str(&format!("    match {selector}.value() {{\n"));
+                    for (member, arm) in leading.iter().enumerate() {
+                        let (declaration, value) = decimal_child(
+                            plan,
+                            *arm,
+                            arguments,
+                            &format!("decimal_case_{index}_{member}"),
+                        )?;
+                        source.push_str(&format!(
+                            "        {member} => {{\n            {declaration}\n            Ok({value}.clone())\n        }},\n"
+                        ));
+                    }
+                    let (declaration, value) = decimal_child(
+                        plan,
+                        *last,
+                        arguments,
+                        &format!("decimal_case_{index}_last"),
+                    )?;
+                    source.push_str(&format!(
+                        "        _ => {{\n            {declaration}\n            Ok({value}.clone())\n        }},\n    }}\n"
+                    ));
+                } else {
+                    for (member, arm) in leading.iter().enumerate() {
+                        let (declaration, value) = decimal_child(
+                            plan,
+                            *arm,
+                            arguments,
+                            &format!("decimal_case_{index}_{member}"),
+                        )?;
+                        source.push_str(&format!(
+                            "    if *{selector} == rt::Integer::from({member}_i64) {{\n        {declaration}\n        return Ok({value}.clone());\n    }}\n"
+                        ));
+                    }
+                    let (declaration, value) = decimal_child(
+                        plan,
+                        *last,
+                        arguments,
+                        &format!("decimal_case_{index}_last"),
+                    )?;
+                    source.push_str(&format!("    {declaration}\n    Ok({value}.clone())\n"));
+                }
+            } else if policy.is_native() {
                 source.push_str(&format!("    match {selector}.value() {{\n"));
                 for (member, arm) in leading.iter().enumerate() {
                     source.push_str(&format!(
@@ -2038,7 +2101,7 @@ mod tests {
         );
     }
 
-    #[trace("FR-019-AC-55")]
+    #[trace("FR-019-AC-55", "FSpec-FR-484-AC-1")]
     #[test]
     fn decimal_value_clause_keeps_checked_inputs_and_uses_exact_evaluator() {
         let id: CheckedNodeId = serde_json::from_value(serde_json::json!({
@@ -2106,6 +2169,92 @@ mod tests {
         assert!(oracle.source.contains("rt::evaluate_decimal"));
         assert!(oracle.source.contains("left: &rt::Decimal"));
         syn::parse_file(&oracle.source).expect("Exact Decimal oracle source parses");
+    }
+
+    #[trace("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+    #[test]
+    fn decimal_if_and_case_join_checked_values_with_arithmetic_results() {
+        let id: CheckedNodeId = serde_json::from_value(serde_json::json!({
+            "package": "decimal-control-join-test", "path": ["root"], "ordinal": 0,
+        }))
+        .expect("checked test identity");
+        let input = |name: &str, boolean: bool, upper: i128| ClauseInput {
+            name: name.to_owned(),
+            leaf: ClauseLeaf::Whole,
+            side: ClauseInputSide::Parameter,
+            declaring_node_id: None,
+            boolean,
+            lower: 0,
+            upper,
+        };
+        let left = input("left", false, 99);
+        let right = input("right", false, 99);
+        let flag = input("flag", true, 1);
+        let tag = input("tag", false, 1);
+        let value_type = filament_exact::DecimalType::new(
+            (-99_i64).into(),
+            99_i64.into(),
+            2,
+            2,
+            filament_exact::RoundingMode::NearestEven,
+        )
+        .expect("checked Decimal input type");
+        let result_type = filament_exact::DecimalType::new(
+            (-198_i64).into(),
+            198_i64.into(),
+            2,
+            2,
+            filament_exact::RoundingMode::NearestEven,
+        )
+        .expect("checked Decimal result type");
+        let decimal_input = |input: ClauseInput| ClauseTerm::DecimalInput {
+            input,
+            value_type: value_type.clone(),
+        };
+        let sum = || ClauseTerm::DecimalOperation {
+            identity: "filament.op.decimal.add".to_owned(),
+            arguments: vec![decimal_input(left.clone()), decimal_input(right.clone())],
+            target: result_type.clone(),
+        };
+        let cases = [
+            (
+                "if",
+                ClauseTerm::If {
+                    condition: Box::new(ClauseTerm::Input(flag.clone())),
+                    then: Box::new(sum()),
+                    other: Box::new(decimal_input(left.clone())),
+                },
+                vec![left.clone(), right.clone(), flag],
+            ),
+            (
+                "case",
+                ClauseTerm::Case {
+                    scrutinee: tag.clone(),
+                    arms: vec![sum(), decimal_input(left.clone())],
+                },
+                vec![left.clone(), right.clone(), tag],
+            ),
+        ];
+        for (name, branch, inputs) in cases {
+            let condition = ClauseCondition {
+                term: ClauseTerm::Operation {
+                    identity: "filament.op.decimal.lt".to_owned(),
+                    arguments: vec![decimal_input(left.clone()), branch],
+                    result_bound: None,
+                },
+                inputs,
+                condition_node_id: None,
+            };
+            let (oracle, metered) = generate_exact_value_clause_oracle(&id, condition)
+                .expect("mixed Decimal and DecimalResult branches lower through Exact");
+            assert!(metered, "{name}");
+            assert!(
+                oracle.source.contains("rt::evaluate_decimal"),
+                "{name}: {}",
+                oracle.source
+            );
+            syn::parse_file(&oracle.source).expect("the joined Exact source parses");
+        }
     }
 
     #[trace("FR-014-AC-54", "TC-024")]

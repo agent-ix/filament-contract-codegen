@@ -311,6 +311,7 @@ fn scalar_family_from_item(item: crate::oracle::scalar::ExactScalarItem) -> Kani
         Op::Equality { operands, .. } => match operands {
             EqualityOperandKind::Boolean => KaniFormFamily::Boolean,
             EqualityOperandKind::Integer => KaniFormFamily::Integer,
+            EqualityOperandKind::Decimal => KaniFormFamily::Decimal,
         },
         Op::IntegerArithmetic { .. }
         | Op::IntegerDivision { .. }

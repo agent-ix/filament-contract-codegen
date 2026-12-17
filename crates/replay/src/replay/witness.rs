@@ -708,7 +708,6 @@ mod tests {
     }
 
     /// A Decimal clause's physical coefficient draw replays as the source Decimal value.
-    #[trace("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19")]
     #[test]
     fn decimal_clause_draw_replays_its_scale() {
         let value = decimal_witness(203, -999, 999, 2).expect("coefficient is within bounds");
