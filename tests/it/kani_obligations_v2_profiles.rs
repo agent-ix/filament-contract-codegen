@@ -592,7 +592,7 @@ fn tc_025_real_kani_reports_the_impossible_profile_precondition_as_cover_unsatis
 fn tc_025_real_kani_does_not_cover_a_true_wide_predicate_with_refused_arithmetic() {
     let twin = profile((0, 100), "amount >= 100 and amount + 1 > 100", INVARIANT);
     let harness = harness_of(&twin, "CanAfford");
-    let evidence = run("ir1669-pre-refused-wide-true", &harness);
+    let evidence = run("precover", &harness);
     assert_eq!(
         evidence.outcome,
         KaniRunOutcome::CoverUnsatisfied {
