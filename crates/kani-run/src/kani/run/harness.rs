@@ -111,6 +111,21 @@ impl<'a> KaniExecutableHarness<'a> {
         }
     }
 
+    pub(super) fn undefined_evaluation_markers(
+        self,
+    ) -> &'a [crate::kani::identity::KaniUndefinedEvaluationMarker] {
+        match self {
+            Self::V2Clause(harness) => harness.undefined_evaluation_markers(),
+            Self::Constrained(_)
+            | Self::Contract(_)
+            | Self::Scalar(_)
+            | Self::StateFrame(_)
+            | Self::Collection(_)
+            | Self::Graph(_)
+            | Self::Shadow(_) => &[],
+        }
+    }
+
     pub(super) fn preservation_assertion(self) -> Option<&'a str> {
         let Self::V2Clause(harness) = self else {
             return None;

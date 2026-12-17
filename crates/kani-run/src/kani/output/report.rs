@@ -17,7 +17,9 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use crate::kani::identity::{KaniPremiseStopCause, KaniPremiseStopMarker};
+use crate::kani::identity::{
+    KaniPremiseStopCause, KaniPremiseStopMarker, KaniUndefinedEvaluationMarker,
+};
 
 #[cfg(test)]
 use crate::implements_deserialize;
@@ -655,6 +657,25 @@ impl KaniHarnessReport {
                         .iter()
                         .find(|marker| marker.line == line)
                         .map(|marker| marker.cause)
+                })
+            } else {
+                None
+            }
+        })
+    }
+
+    /// The generated checked expression locus named by a failed undefined-evaluation assertion.
+    pub fn failed_undefined_evaluation<'a>(
+        &self,
+        markers: &'a [KaniUndefinedEvaluationMarker],
+    ) -> Option<&'a KaniUndefinedEvaluationMarker> {
+        self.checks.iter().find_map(|check| {
+            if matches!(check.class, KaniCheckClass::Other(_))
+                && check.status == KaniCheckStatus::Failure
+                && check.location.file != UNKNOWN_LOCATION
+            {
+                check.location.line.and_then(|line| {
+                    markers.iter().find(|marker| marker.line == line)
                 })
             } else {
                 None
