@@ -6,7 +6,6 @@
 //! than guessed.
 
 use std::{
-    io,
     num::NonZeroUsize,
     path::Path,
     process::Command,
@@ -71,31 +70,25 @@ pub enum KaniVersionCheckFailure {
         point: VersionProbePoint,
         launch: BoundedLaunch,
     },
-    /// The launcher disappeared or failed to start between selection and final confirmation.
-    Launch {
-        point: VersionProbePoint,
-        path: std::path::PathBuf,
-        error: io::Error,
-    },
     /// The observations were malformed, unsupported or unequal.
     Unavailable {
         point: Option<VersionProbePoint>,
         expected: Vec<ToolVersionSet>,
         observed: Vec<KaniToolVersionObservation>,
+        cause: Option<String>,
     },
 }
 
 enum KaniVersionProbeFailure {
     Stopped(BoundedLaunch),
-    Launch(io::Error),
-    Malformed(String),
+    Unavailable(String),
 }
 
 /// Why a run records no tool versions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KaniToolVersionsAbsence {
-    /// The probe could not be started, was stopped, exited unsuccessfully or overran its budget.
+    /// A probe was started but could not provide an admissible observation.
     ProbeFailed,
     /// The run was cancelled before the launcher was asked, so nothing was probed.
     NotProbed,
@@ -148,10 +141,18 @@ pub(super) fn select_version(
     cancel: &Cancel,
     deadline: Option<Instant>,
 ) -> Result<VersionSelection, KaniVersionCheckFailure> {
+    select_version_with_budget(installation, cancel, deadline, PROBE_BUDGET)
+}
+
+pub(super) fn select_version_with_budget(
+    installation: &KaniInstallation,
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+    probe_budget: Duration,
+) -> Result<VersionSelection, KaniVersionCheckFailure> {
     let supported = supported_versions();
-    let observed = probe_version(installation, cancel, deadline);
-    select_supported_version(&supported, observed)
-        .map_err(|error| map_check_error(error, None, &installation.launcher))
+    let observed = probe_version(installation, cancel, deadline, probe_budget);
+    select_supported_version(&supported, observed).map_err(|error| map_check_error(error, None))
 }
 
 /// Confirm the selected pair with an independent pre-launch probe.
@@ -162,14 +163,9 @@ pub(super) fn confirm_version(
     cancel: &Cancel,
     deadline: Option<Instant>,
 ) -> Result<KaniToolVersions, KaniVersionCheckFailure> {
-    let observed = probe_version(installation, cancel, deadline);
-    let selected = confirm_selected_version(selection, observed).map_err(|error| {
-        map_check_error(
-            error,
-            Some(VersionProbePoint::Final),
-            &installation.launcher,
-        )
-    })?;
+    let observed = probe_version(installation, cancel, deadline, PROBE_BUDGET);
+    let selected = confirm_selected_version(selection, observed)
+        .map_err(|error| map_check_error(error, Some(VersionProbePoint::Final)))?;
     Ok(KaniToolVersions::from_version_set(selected))
 }
 
@@ -178,6 +174,7 @@ fn probe_version(
     installation: &KaniInstallation,
     cancel: &Cancel,
     deadline: Option<Instant>,
+    probe_budget: Duration,
 ) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
     if let Some(source) = cancel.cause() {
         return Err(KaniVersionProbeFailure::Stopped(BoundedLaunch {
@@ -196,7 +193,8 @@ fn probe_version(
             memory_stop: None,
         }));
     }
-    let budget = remaining.map_or(PROBE_BUDGET, |duration| duration.min(PROBE_BUDGET));
+    let caller_deadline_limited = remaining.is_some_and(|duration| duration <= probe_budget);
+    let budget = remaining.map_or(probe_budget, |duration| duration.min(probe_budget));
     let mut command = Command::new(&installation.launcher);
     command.arg("--version");
     command.current_dir(
@@ -214,25 +212,46 @@ fn probe_version(
         cancel,
         installation.owners(),
     )
-    .map_err(KaniVersionProbeFailure::Launch)?;
+    .map_err(|error| {
+        KaniVersionProbeFailure::Unavailable(format!("probe launch failed: {error}"))
+    })?;
     match launch.outcome {
         LaunchOutcome::Completed {
             exited_successfully: true,
             streams,
             ..
-        } => parse_version_set(&streams.merged_text())
-            .ok_or_else(|| KaniVersionProbeFailure::Malformed(streams.merged_text())),
-        LaunchOutcome::Completed { streams, .. } => {
-            Err(KaniVersionProbeFailure::Malformed(streams.merged_text()))
+        } => parse_version_set(&streams.merged_text()).ok_or_else(|| {
+            KaniVersionProbeFailure::Unavailable(format!(
+                "malformed version output: {}",
+                streams.merged_text()
+            ))
+        }),
+        LaunchOutcome::Completed {
+            exit_code, streams, ..
+        } => Err(KaniVersionProbeFailure::Unavailable(format!(
+            "version probe exited unsuccessfully ({exit_code:?}): {}",
+            streams.merged_text()
+        ))),
+        LaunchOutcome::Cancelled { .. } => Err(KaniVersionProbeFailure::Stopped(launch)),
+        LaunchOutcome::TimedOut if caller_deadline_limited => {
+            Err(KaniVersionProbeFailure::Stopped(launch))
         }
-        _ => Err(KaniVersionProbeFailure::Stopped(launch)),
+        LaunchOutcome::TimedOut => Err(KaniVersionProbeFailure::Unavailable(format!(
+            "version probe exceeded its {budget:?} probe limit"
+        ))),
+        LaunchOutcome::MemoryLimitExceeded
+        | LaunchOutcome::MemoryObservationFailed { .. }
+        | LaunchOutcome::OutputOverLimit { .. }
+        | LaunchOutcome::OutputUnread { .. } => Err(KaniVersionProbeFailure::Unavailable(format!(
+            "version probe stopped before admission: {:?}",
+            launch.outcome
+        ))),
     }
 }
 
 fn map_check_error(
     error: VersionCheckError<KaniVersionProbeFailure>,
     fallback_point: Option<VersionProbePoint>,
-    path: &Path,
 ) -> KaniVersionCheckFailure {
     let expected = supported_versions();
     match error {
@@ -240,15 +259,13 @@ fn map_check_error(
             KaniVersionProbeFailure::Stopped(launch) => {
                 KaniVersionCheckFailure::Stopped { point, launch }
             }
-            KaniVersionProbeFailure::Launch(error) => KaniVersionCheckFailure::Launch {
-                point,
-                path: path.to_path_buf(),
-                error,
-            },
-            KaniVersionProbeFailure::Malformed(response) => KaniVersionCheckFailure::Unavailable {
+            KaniVersionProbeFailure::Unavailable(cause) => KaniVersionCheckFailure::Unavailable {
                 point: Some(point),
                 expected,
-                observed: vec![KaniToolVersionObservation::Unrecognized { response }],
+                observed: vec![KaniToolVersionObservation::Unrecognized {
+                    response: cause.clone(),
+                }],
+                cause: Some(cause),
             },
         },
         VersionCheckError::Unsupported {
@@ -258,6 +275,7 @@ fn map_check_error(
             point: fallback_point,
             expected: supported,
             observed: observed.into_iter().map(observation_of).collect(),
+            cause: None,
         },
         VersionCheckError::Disagree {
             supported,
@@ -267,6 +285,7 @@ fn map_check_error(
             point: fallback_point,
             expected: supported,
             observed: vec![observation_of(selected), observation_of(final_observation)],
+            cause: None,
         },
     }
 }
@@ -344,7 +363,7 @@ mod tests {
         for text in [
             "",
             "Kani Rust Verifier 1.2.3-test (cargo plugin)\n",
-            "CBMC 4.5.6-test\n",
+            "CBMC 4.5.6-test (cbmc-4.5.6-test)\n",
             "Kani Rust Verifier (cargo plugin)\nCBMC unknown\n",
         ] {
             assert_eq!(

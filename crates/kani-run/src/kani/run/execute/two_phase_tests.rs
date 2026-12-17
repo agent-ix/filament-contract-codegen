@@ -2,9 +2,7 @@
 //! answer a launch whose vector holds `concrete-playback` (the witness phase) differently from
 //! every other launch (the proof phase).
 
-use crate::kani::run::versions::{
-    select_version, KaniToolVersionsAbsence, KaniVersionCheckFailure,
-};
+use crate::kani::run::versions::{select_version, KaniVersionCheckFailure};
 use ix_trace_rs::trace;
 
 use super::{
@@ -860,7 +858,7 @@ fn versioned(name: &str, version: &str, verify: &str) -> StandIn {
 }
 
 const VERSION_OUTPUT: &str =
-    "printf 'Kani Rust Verifier 9.8.7 (cargo plugin)\\nCBMC 6.5.4\\n'\nexit 0";
+    "printf 'Kani Rust Verifier 9.8.7 (cargo plugin)\\nCBMC 6.5.4 (cbmc-6.5.4)\\n'\nexit 0";
 
 fn reported() -> KaniToolVersions {
     KaniToolVersions::Reported {
@@ -922,48 +920,56 @@ fn tc_039_a_batch_members_evidence_records_the_versions() {
     assert!(evidence.iter().all(|e| e.tool_versions == reported()));
 }
 
-/// FR-028-AC-23: output naming no release, or a launcher that fails its version request, is
-/// recorded as a typed absence and does not refuse the run; no PATH tool is substituted.
+/// FR-028-AC-23: malformed or unsuccessful selection probes refuse before proof launch with their
+/// probe phase and cause; no PATH tool is substituted.
 #[trace("TC-039", "FR-028-AC-23")]
 #[test]
-fn tc_039_an_unreadable_or_failed_version_probe_is_a_typed_absence() {
+fn tc_039_malformed_or_failed_version_probe_is_typed_unavailable_before_proof() {
     let unparseable = versioned(
         "tool-versions-unparseable",
         "printf 'cargo-kani, no releases here\\n'\nexit 0",
         verifying_body(),
     );
-    assert_eq!(
-        verified_run(&unparseable).tool_versions,
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::Unparseable
-        }
-    );
+    let harness = member("a", "check", 4);
+    assert!(matches!(
+        execute_kani_obligation(&unparseable.request(&harness, harness.identity.ceilings.wall_clock)),
+        Err(KaniExecutionRefusal::ToolVersionMismatch {
+            point: Some(filament_process_runner::version::VersionProbePoint::Selection),
+            cause: Some(_),
+            observed,
+            ..
+        }) if matches!(observed.as_slice(), [KaniToolVersionObservation::Unrecognized { .. }])
+    ));
+    assert!(unparseable.calls().is_empty());
     let failing = versioned(
         "tool-versions-failed",
         &VERSION_OUTPUT.replace("exit 0", "exit 3"),
         verifying_body(),
     );
-    assert_eq!(
-        verified_run(&failing).tool_versions,
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::ProbeFailed
-        }
-    );
+    assert!(matches!(
+        execute_kani_obligation(&failing.request(&harness, harness.identity.ceilings.wall_clock)),
+        Err(KaniExecutionRefusal::ToolVersionMismatch {
+            point: Some(filament_process_runner::version::VersionProbePoint::Selection),
+            cause: Some(_),
+            observed,
+            ..
+        }) if matches!(observed.as_slice(), [KaniToolVersionObservation::Unrecognized { .. }])
+    ));
+    assert!(failing.calls().is_empty());
 }
 
-/// FR-028-AC-23: the launcher is asked once per installation, however many runs follow.
+/// FR-028-AC-23: each run independently probes at selection and immediately before launch.
 #[trace("TC-039", "FR-028-AC-23")]
 #[test]
-fn tc_039_the_launcher_is_probed_once_per_installation() {
+fn tc_039_each_run_probes_at_selection_and_before_launch() {
     let stand_in = versioned("tool-versions-once", VERSION_OUTPUT, verifying_body());
     verified_run(&stand_in);
     verified_run(&stand_in);
-    assert_eq!(stand_in.probes(), 1);
+    assert_eq!(stand_in.probes(), 4);
     assert_eq!(stand_in.calls().len(), 2);
 }
 
-/// FR-028-AC-23: a failed probe is not remembered, so a later run on the same installation
-/// records the releases once the launcher reports them.
+/// FR-028-AC-23: a failed selection probe refuses that run and is not remembered by a later run.
 #[trace("TC-039", "FR-028-AC-23")]
 #[test]
 fn tc_039_a_failed_probe_is_not_remembered() {
@@ -977,13 +983,18 @@ fn tc_039_a_failed_probe_is_not_remembered() {
         "if [ -z \"$ids\" ]; then\n{version}\nfi\n{}",
         verifying_body()
     ));
-    assert_eq!(
-        verified_run(&stand_in).tool_versions,
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::ProbeFailed
-        }
-    );
+    let harness = member("a", "check", 4);
+    assert!(matches!(
+        execute_kani_obligation(&stand_in.request(&harness, harness.identity.ceilings.wall_clock)),
+        Err(KaniExecutionRefusal::ToolVersionMismatch {
+            point: Some(filament_process_runner::version::VersionProbePoint::Selection),
+            cause: Some(_),
+            ..
+        })
+    ));
     assert_eq!(verified_run(&stand_in).tool_versions, reported());
+    assert_eq!(stand_in.probes(), 3);
+    assert_eq!(stand_in.calls().len(), 1);
 }
 
 /// FR-028-AC-23: a clone given another launcher reports that launcher's versions, not the
