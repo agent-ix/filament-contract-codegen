@@ -495,6 +495,25 @@ impl Planner<'_, '_> {
     }
 
     fn scan(&mut self, id: &CheckedNodeId, operation: &str, layout: &Layout) -> Lowering<Layout> {
+        if matches!(operation, "contains" | "count") {
+            let (name, proof) = if operation == "contains" {
+                (
+                    "filament.op.collection.contains",
+                    "IR-1696 whole-operation Exact membership agreement for this source shape and probe domain",
+                )
+            } else {
+                (
+                    "filament.op.collection.count",
+                    "IR-1696 whole-operation Exact agreement for the checked count predicate and full admitted source domain",
+                )
+            };
+            return Err(refused(
+                CollectionUnsupportedReason::MissingOperationAgreementProof {
+                    operation: name.to_owned(),
+                    proof: proof.to_owned(),
+                },
+            ));
+        }
         let Layout::Collection {
             maximum, element, ..
         } = layout

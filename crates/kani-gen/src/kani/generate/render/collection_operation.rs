@@ -297,6 +297,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
         collection_schema(&mut source, field)?;
     }
     source.push_str("fn structural_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::planned_equality(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted collection equality must complete\") } }\n");
+    source.push_str("fn membership_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::member_equal(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted Exact member comparison must complete\") } }\n");
     let uses_expressions = |condition: &CollectionOperationConditionIdentity| {
         matches!(
             condition,

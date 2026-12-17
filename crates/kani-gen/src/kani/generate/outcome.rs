@@ -19,6 +19,7 @@ use super::{
     rule_function::RuleFunctionLink,
 };
 
+use crate::kani::abi::KaniUnwind;
 use crate::{
     core::contract_package::ContractDriverResultSelection,
     core::identity::HarnessSymbol,
@@ -31,7 +32,6 @@ use crate::{
     oracle::claim::{ClaimMap, UpstreamBlocker},
     oracle::scalar::{ClaimDerivationRefusal, ExactScalarClaim, ExactScalarRefusal},
 };
-use crate::kani::abi::KaniUnwind;
 
 /// Largest number of items one request may negotiate.
 pub const MAX_OBLIGATION_ITEMS: usize = 256;
@@ -1128,6 +1128,13 @@ pub enum CollectionUnsupportedReason {
         operation: String,
         /// The exact node that could not be lowered.
         node_id: CheckedNodeId,
+    },
+    /// A machine collection operation has no Exact agreement row for this admitted domain.
+    MissingOperationAgreementProof {
+        /// The checked operation whose machine implementation cannot be selected.
+        operation: String,
+        /// The Exact-to-machine agreement obligation that remains unproved.
+        proof: String,
     },
     /// The function, quantifier, projection, or binder shape is not a supported closed form.
     UnsupportedClaimShape,

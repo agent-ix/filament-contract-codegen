@@ -280,7 +280,7 @@ fn quantify_value(
 
 fn contains_value(source: &Value, probe: &Value) -> Option<Value> {
     for value in collection(source).elements() {
-        if structural_equal(probe, value) {
+        if membership_equal(probe, value) {
             return Some(Value::Boolean(true));
         }
     }
@@ -291,7 +291,7 @@ fn remove_value(ty: CollectionType, source: &Value, probe: &Value) -> Option<Val
     let mut removed = false;
     let mut output = Vec::new();
     for value in collection(source).elements() {
-        if !removed && structural_equal(probe, value) {
+        if !removed && membership_equal(probe, value) {
             removed = true;
         } else {
             output.push(value.clone());

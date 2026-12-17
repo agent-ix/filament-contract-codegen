@@ -402,6 +402,26 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
         let package = fixture_with_body(&document, "type Total = Integer;", body);
         let ids = clauses(&package);
         let outcome = negotiate(&package, &ids);
+        if matches!(name, "contains" | "count") {
+            assert!(
+                matches!(
+                    &outcome.records()[0].disposition,
+                    ObligationDisposition::Unsupported {
+                        reason: UnsupportedObligation::CollectionClaimNotRendered {
+                            reason: filament_contract_codegen::CollectionUnsupportedReason::MissingOperationAgreementProof {
+                                operation,
+                                proof,
+                            },
+                            ..
+                        }
+                    } if operation == format!("filament.op.collection.{name}").as_str() && proof.contains("IR-1696 whole-operation Exact")
+                ),
+                "{name} must name its missing Exact agreement: {:?}",
+                outcome.records()
+            );
+            assert!(outcome.checked_rule_harness(0).is_none());
+            continue;
+        }
         assert!(
             outcome.records().iter().all(|record| matches!(
                 record.disposition,
@@ -413,6 +433,17 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
         let harness = postcondition(outcome);
         let context = harness.identity.collection_operation.as_ref().expect(name);
         assert!(context.quantifier_id.is_none(), "{name}");
+        if name == "remove_one" {
+            assert!(harness.rust.contents.contains("fn membership_equal("));
+            assert!(harness
+                .rust
+                .contents
+                .contains("filament_exact::member_equal(left, right"));
+            assert!(harness
+                .rust
+                .contents
+                .contains("!removed && membership_equal(probe, value)"));
+        }
         if name == "seq" {
             let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
                 expression,
@@ -452,6 +483,69 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
 }
 
 #[test]
+#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-185")]
+fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserves_float_bits() {
+    let body = "let s: Sequence<Integer>[1,1] = sequence[1] in if contains(s, 2) then convert<Integer>(result) = 0 else convert<Integer>(result) = 2";
+    let package = fixture_with_body(&result_document(), "", body);
+    let outcome = negotiate(&package, &clauses(&package));
+    assert!(matches!(
+        &outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::CollectionClaimNotRendered {
+                reason: filament_contract_codegen::CollectionUnsupportedReason::MissingOperationAgreementProof {
+                    operation,
+                    proof,
+                },
+                ..
+            }
+        } if operation == "filament.op.collection.contains"
+            && proof.contains("IR-1696 whole-operation Exact membership agreement")
+    ));
+    assert!(outcome.checked_rule_harness(0).is_none());
+
+    use filament_exact::{
+        from_admitted, member_equal, planned_equality, CardinalityBound, CollectionKind,
+        CollectionType, FloatType, IeeeValue, IeeeWidth, Meter, Outcome, RoundingMode,
+        ScalarLimits, Value, ValueType,
+    };
+    let ty = CollectionType::new(
+        CollectionKind::Sequence,
+        ValueType::Float(FloatType::new(
+            IeeeWidth::Binary32,
+            RoundingMode::NearestEven,
+        )),
+        Some(CardinalityBound::new(1, 1).unwrap()),
+    );
+    let Value::Collection(source) =
+        from_admitted(ty, vec![Value::Float(IeeeValue::binary32(0x0000_0000))])
+    else {
+        panic!("the admitted source is a collection")
+    };
+    let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
+    let limits = ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+        projection_bytes: u64::MAX,
+    };
+    assert!(matches!(
+        member_equal(&probe, &source.elements()[0], &mut Meter::new(limits)),
+        Outcome::Completed(false)
+    ));
+    assert!(matches!(
+        planned_equality(&probe, &source.elements()[0], &mut Meter::new(limits)),
+        Outcome::Completed(true)
+    ));
+}
+
+#[test]
 #[ignore = "kani lane: run through ix-build with installed Kani"]
 #[trace("TC-025", "FR-015-AC-181", "FR-015-AC-185")]
 fn linked_collection_expressions_verify_and_falsify_user_results() {
@@ -469,14 +563,6 @@ fn linked_collection_expressions_verify_and_falsify_user_results() {
             "let s: OrderedSet<Integer>[0,3] = orderedSet[1,1,2] in convert<Integer>(result) = size(s)",
         ),
         ("index", "let s: Sequence<Integer>[1,3] = sequence[2,3] in convert<Integer>(result) = s[0]"),
-        (
-            "count",
-            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,2,3] in convert<Integer>(result) = count<Total>(i in s: i >= 2)",
-        ),
-        (
-            "contains",
-            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,2] in if contains(s, 2) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0",
-        ),
         (
             "sum",
             "let s: OrderedSet<Integer>[0,3] = orderedSet[0,2] in convert<Integer>(result) = sum<Total>(i in s: i)",
