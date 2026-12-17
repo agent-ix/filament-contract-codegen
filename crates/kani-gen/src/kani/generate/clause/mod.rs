@@ -4447,7 +4447,7 @@ mod machine_integer_exact_agreement_tests {
         let twin = native_twin::Twin::with_bounded_amount_condition(condition)
             .with_amount_minimum(minimum)
             .with_amount_maximum(maximum);
-        let (package, clause) = if condition.contains('/') {
+        let (package, clause) = if condition.contains(" div ") {
             let point = filament_contract_model::ExecutionPoint::Post {
                 operation: filament_contract_model::ExecutionPointName::new("deposit")
                     .expect("operation name"),
@@ -4505,8 +4505,12 @@ mod machine_integer_exact_agreement_tests {
     #[trace("FR-485-AC-1", "TC-025")]
     #[test]
     fn division_undefined_refutes_the_own_precondition_and_retains_its_checked_locus() {
-        let partial =
-            rendered_native_precondition_harness_with_bounds("amount / amount >= 1", 0, 5, |_| {});
+        let partial = rendered_native_precondition_harness_with_bounds(
+            "amount div amount >= 1",
+            0,
+            5,
+            |_| {},
+        );
         let source = &partial.rust.contents;
         assert!(source.contains("amount >= 0_i64 && amount <= 5_i64"));
         assert!(source.contains("oracle_clause"));
@@ -4522,8 +4526,12 @@ mod machine_integer_exact_agreement_tests {
         assert!(!marker.locus.path.is_empty());
         assert!(partial.has_valid_provenance());
 
-        let total =
-            rendered_native_precondition_harness_with_bounds("amount / amount >= 1", 1, 5, |_| {});
+        let total = rendered_native_precondition_harness_with_bounds(
+            "amount div amount >= 1",
+            1,
+            5,
+            |_| {},
+        );
         assert!(
             total
                 .rust
@@ -4539,7 +4547,7 @@ mod machine_integer_exact_agreement_tests {
         assert!(total.has_valid_provenance());
 
         let false_completed =
-            rendered_native_precondition_harness_with_bounds("amount / amount > 1", 1, 5, |_| {});
+            rendered_native_precondition_harness_with_bounds("amount div amount > 1", 1, 5, |_| {});
         assert!(false_completed.undefined_evaluation_markers().is_empty());
         assert!(
             !false_completed
