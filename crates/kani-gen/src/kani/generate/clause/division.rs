@@ -4,7 +4,7 @@ use super::*;
 use crate::kani::generate::agreement;
 use ix_trace_rs::implements;
 
-#[implements("FR-015-AC-182")]
+#[implements("FR-015-AC-182", "FR-015-AC-190")]
 pub(super) fn native_term(
     term: &ClauseTerm,
     bindings: &[NativeBinding<'_>],
@@ -32,6 +32,26 @@ fn visit(
 ) -> Option<NativeTerm> {
     match term {
         ClauseTerm::IntegerDivision { .. } => None,
+        ClauseTerm::RecursionBound {
+            function_name,
+            result_boolean,
+            return_bound,
+            ..
+        } => {
+            let message = format!("bounded recursion expansion for {function_name} is unreachable");
+            let expression = format!("unreachable!({message:?})");
+            if *result_boolean {
+                Some(NativeTerm::Boolean(expression))
+            } else {
+                let (lower, upper) = return_bound.as_ref()?;
+                Some(NativeTerm::Integer {
+                    expression,
+                    lower: *lower,
+                    upper: *upper,
+                    small_expression: None,
+                })
+            }
+        }
         ClauseTerm::FunctionCall {
             call_node_id,
             function_node_id,
@@ -40,7 +60,9 @@ fn visit(
             helper_name,
             parameters,
             result_boolean,
+            return_bound,
             body,
+            recursion,
             arguments,
         } => {
             let actuals = arguments
@@ -52,7 +74,73 @@ fn visit(
                 })
                 .collect::<Option<Vec<_>>>()?;
             let function_identity = (function_package_id.clone(), function_node_id.clone());
+            if body.is_none() {
+                let recursion = (*recursion)?;
+                let measure_name = &parameters.get(recursion.measure_parameter)?.0;
+                let before = bindings
+                    .iter()
+                    .find(|binding| binding.name == measure_name)?
+                    .symbolic;
+                let locals = actuals
+                    .iter()
+                    .zip(parameters)
+                    .enumerate()
+                    .map(|(index, (actual, (_, boolean, _, _)))| {
+                        let expression = if *boolean {
+                            actual.clone_boolean()?
+                        } else {
+                            actual.clone_integer()?.0
+                        };
+                        Some((format!("__fsl_recursive_arg_{index}"), expression, *boolean))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let next = locals.get(recursion.measure_parameter)?.0.as_str();
+                let mut block = String::from("{\n");
+                for (name, expression, boolean) in &locals {
+                    block.push_str(&format!(
+                        "    let {name}: {} = {expression};\n",
+                        if *boolean { "bool" } else { "i128" }
+                    ));
+                }
+                block.push_str(&format!(
+                    "    assert!({next} < {before}, \"function {function_name} decreases on every recursive edge\");\n    {helper_name}({})\n}}",
+                    locals.iter().map(|(name, _, _)| name.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+                return if *result_boolean {
+                    Some(NativeTerm::Boolean(block))
+                } else {
+                    let (lower, upper) = helpers.integer_bounds.get(&function_identity)?;
+                    Some(NativeTerm::Integer {
+                        expression: block,
+                        lower: *lower,
+                        upper: *upper,
+                        small_expression: None,
+                    })
+                };
+            }
             if !helpers.source.contains_key(&function_identity) {
+                if let Some(bounds) = return_bound {
+                    helpers
+                        .integer_bounds
+                        .insert(function_identity.clone(), *bounds);
+                }
+                if let Some(recursion) = recursion {
+                    let unwind = recursion.maximum.checked_add(1)?;
+                    if unwind > crate::kani::generate::outcome::MAX_OBLIGATION_UNWIND {
+                        return None;
+                    }
+                    helpers.recursion_unwind = Some(
+                        helpers
+                            .recursion_unwind
+                            .map_or(unwind, |current| current.max(unwind)),
+                    );
+                    // Reserve the exact identity before visiting its body so the self-call emits
+                    // a recursive Rust call instead of recursively regenerating this helper.
+                    helpers.source.insert(
+                        function_identity.clone(),
+                        (helper_name.clone(), String::new()),
+                    );
+                }
                 let parameter_names = parameters
                     .iter()
                     .enumerate()
@@ -66,7 +154,7 @@ fn visit(
                 let mut function_arithmetic = Vec::new();
                 let mut function_overflow = None;
                 let body_value = visit(
-                    body,
+                    body.as_deref()?,
                     &function_bindings,
                     &[],
                     &mut function_arithmetic,
@@ -549,17 +637,19 @@ mod tests {
                 result_bound: None,
             };
             let term = apply(apply(ClauseTerm::Integer("-7".to_owned())));
-            assert!(native_term(
-                &term,
-                &[],
-                &[],
-                &mut Vec::new(),
-                &mut None,
-                None,
-                None,
-                &mut FunctionHelpers::default()
-            )
-            .is_none());
+            assert!(
+                native_term(
+                    &term,
+                    &[],
+                    &[],
+                    &mut Vec::new(),
+                    &mut None,
+                    None,
+                    None,
+                    &mut FunctionHelpers::default()
+                )
+                .is_none()
+            );
         }
     }
 }

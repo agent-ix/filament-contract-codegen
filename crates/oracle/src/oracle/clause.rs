@@ -131,6 +131,17 @@ pub enum V2ClauseRefusal {
     NotClause,
     /// Source rendering exceeded a finite ceiling or failed internally.
     Render,
+    /// Bounded recursive expansion exceeded the finite clause-plan ceiling.
+    FunctionRecursionLimit {
+        /// Exact selected function package identity.
+        function_package_id: String,
+        /// Exact checked function declaration.
+        function_node_id: CheckedNodeId,
+        /// Checked function name for the typed refusal.
+        function_name: String,
+        /// Maximum admitted expansion work.
+        limit: usize,
+    },
     /// A source operation cannot retain its complete population in the native kernel.
     NativeCapability {
         /// Authentic checked clause.
@@ -245,7 +256,7 @@ pub fn clause_operation_features(
     let mut widths = Vec::new();
     for step in &prepared.plan {
         let range = match &step.term {
-            StepTerm::Boolean(_) => None,
+            StepTerm::Boolean(_) | StepTerm::RecursionBound { .. } => None,
             StepTerm::Integer(value) => value.parse::<i128>().ok().map(|value| (value, value)),
             StepTerm::Input(input) if input.boolean => None,
             StepTerm::Input(input) => Some((input.lower, input.upper)),
@@ -887,6 +898,12 @@ enum StepTerm {
         scrutinee: ClauseInput,
         arms: Vec<usize>,
     },
+    /// The checked structural recursion exceeded its statically-derived expansion depth.
+    RecursionBound {
+        function_package_id: String,
+        function_node_id: CheckedNodeId,
+        function_name: String,
+    },
 }
 
 /// Integer values that a completed conversion can pass to its continuation.
@@ -944,7 +961,234 @@ fn lower(
     names: &BTreeMap<ClauseInput, String>,
     plan: &mut Vec<Step>,
 ) -> Result<usize, V2ClauseRefusal> {
-    lower_in(term, names, plan, &[])
+    let expanded = expand_bounded_functions(term)?;
+    lower_in(&expanded, names, plan, &[])
+}
+
+#[derive(Clone)]
+struct FunctionDefinition {
+    parameters: Vec<(String, bool, i128, i128)>,
+    body: Box<ClauseTerm>,
+    recursion: crate::core::ir::clause::FunctionRecursion,
+    result_boolean: bool,
+    return_bound: Option<(i128, i128)>,
+    function_package_id: String,
+    function_node_id: CheckedNodeId,
+    function_name: String,
+}
+
+#[derive(Clone)]
+struct RecursionOwner {
+    package_id: String,
+    node_id: CheckedNodeId,
+    function_name: String,
+}
+
+#[implements("FR-015-AC-190")]
+fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRefusal> {
+    fn visit(
+        term: &ClauseTerm,
+        definitions: &mut BTreeMap<(String, CheckedNodeId), FunctionDefinition>,
+        depth: u32,
+        work: &mut usize,
+        owner: Option<&RecursionOwner>,
+    ) -> Result<ClauseTerm, V2ClauseRefusal> {
+        *work = work.saturating_add(1);
+        if *work > 4096 {
+            return Err(
+                owner.map_or(V2ClauseRefusal::UnsupportedCondition, |owner| {
+                    V2ClauseRefusal::FunctionRecursionLimit {
+                        function_package_id: owner.package_id.clone(),
+                        function_node_id: owner.node_id.clone(),
+                        function_name: owner.function_name.clone(),
+                        limit: 4096,
+                    }
+                }),
+            );
+        }
+        Ok(match term {
+            ClauseTerm::FunctionCall {
+                function_node_id,
+                function_package_id,
+                function_name,
+                parameters,
+                result_boolean,
+                return_bound,
+                body,
+                recursion: Some(recursion),
+                arguments,
+                ..
+            } => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| visit(argument, definitions, depth, work, owner))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let key = (function_package_id.clone(), function_node_id.clone());
+                if let Some(body) = body {
+                    definitions.insert(
+                        key,
+                        FunctionDefinition {
+                            parameters: parameters.clone(),
+                            body: body.clone(),
+                            recursion: *recursion,
+                            result_boolean: *result_boolean,
+                            return_bound: *return_bound,
+                            function_package_id: function_package_id.clone(),
+                            function_node_id: function_node_id.clone(),
+                            function_name: function_name.clone(),
+                        },
+                    );
+                    let recursion_owner = RecursionOwner {
+                        package_id: function_package_id.clone(),
+                        node_id: function_node_id.clone(),
+                        function_name: function_name.clone(),
+                    };
+                    ClauseTerm::FunctionCall {
+                        call_node_id: None,
+                        function_node_id: function_node_id.clone(),
+                        function_package_id: function_package_id.clone(),
+                        function_name: String::new(),
+                        helper_name: String::new(),
+                        parameters: parameters.clone(),
+                        result_boolean: *result_boolean,
+                        return_bound: *return_bound,
+                        body: Some(Box::new(visit(
+                            body,
+                            definitions,
+                            0,
+                            work,
+                            Some(&recursion_owner),
+                        )?)),
+                        recursion: Some(*recursion),
+                        arguments,
+                    }
+                } else {
+                    let definition = definitions
+                        .get(&key)
+                        .cloned()
+                        .ok_or(V2ClauseRefusal::UnsupportedCondition)?;
+                    if depth >= definition.recursion.maximum {
+                        ClauseTerm::RecursionBound {
+                            function_package_id: definition.function_package_id,
+                            function_node_id: definition.function_node_id,
+                            function_name: definition.function_name,
+                            result_boolean: definition.result_boolean,
+                            return_bound: definition.return_bound,
+                        }
+                    } else {
+                        if definition.parameters.len() != arguments.len() {
+                            return Err(V2ClauseRefusal::UnsupportedCondition);
+                        }
+                        let substitutions = definition
+                            .parameters
+                            .iter()
+                            .zip(&arguments)
+                            .map(|((name, _, _, _), argument)| (name.as_str(), argument))
+                            .collect::<BTreeMap<_, _>>();
+                        let body = substitute_function_parameters(&definition.body, &substitutions);
+                        visit(&body, definitions, depth + 1, work, owner)?
+                    }
+                }
+            }
+            ClauseTerm::FunctionCall {
+                call_node_id,
+                function_node_id,
+                function_package_id,
+                function_name,
+                helper_name,
+                parameters,
+                result_boolean,
+                return_bound,
+                body,
+                recursion,
+                arguments,
+            } => ClauseTerm::FunctionCall {
+                call_node_id: call_node_id.clone(),
+                function_node_id: function_node_id.clone(),
+                function_package_id: function_package_id.clone(),
+                function_name: function_name.clone(),
+                helper_name: helper_name.clone(),
+                parameters: parameters.clone(),
+                result_boolean: *result_boolean,
+                return_bound: *return_bound,
+                body: body
+                    .as_ref()
+                    .map(|body| visit(body, definitions, depth, work, owner).map(Box::new))
+                    .transpose()?,
+                recursion: *recursion,
+                arguments: arguments
+                    .iter()
+                    .map(|argument| visit(argument, definitions, depth, work, owner))
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+            ClauseTerm::Operation {
+                identity,
+                arguments,
+                result_bound,
+            } => ClauseTerm::Operation {
+                identity: identity.clone(),
+                arguments: arguments
+                    .iter()
+                    .map(|child| visit(child, definitions, depth, work, owner))
+                    .collect::<Result<_, _>>()?,
+                result_bound: *result_bound,
+            },
+            ClauseTerm::IntegerDivision {
+                profile,
+                dividend,
+                divisor,
+                result_bound,
+            } => ClauseTerm::IntegerDivision {
+                profile: *profile,
+                dividend: Box::new(visit(dividend, definitions, depth, work, owner)?),
+                divisor: Box::new(visit(divisor, definitions, depth, work, owner)?),
+                result_bound: *result_bound,
+            },
+            ClauseTerm::Let {
+                binder,
+                value,
+                body,
+            } => ClauseTerm::Let {
+                binder: *binder,
+                value: Box::new(visit(value, definitions, depth, work, owner)?),
+                body: Box::new(visit(body, definitions, depth, work, owner)?),
+            },
+            ClauseTerm::If {
+                condition,
+                then,
+                other,
+            } => ClauseTerm::If {
+                condition: Box::new(visit(condition, definitions, depth, work, owner)?),
+                then: Box::new(visit(then, definitions, depth, work, owner)?),
+                other: Box::new(visit(other, definitions, depth, work, owner)?),
+            },
+            ClauseTerm::Case {
+                scrutinee,
+                payloads,
+                arms,
+            } => ClauseTerm::Case {
+                scrutinee: scrutinee.clone(),
+                payloads: payloads.clone(),
+                arms: arms
+                    .iter()
+                    .map(|arm| {
+                        Ok(crate::core::ir::clause::ClauseCaseArm {
+                            binders: arm.binders.clone(),
+                            body: visit(&arm.body, definitions, depth, work, owner)?,
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+            },
+            ClauseTerm::Boolean(_)
+            | ClauseTerm::Integer(_)
+            | ClauseTerm::Input(_)
+            | ClauseTerm::Binder { .. }
+            | ClauseTerm::OptionValue { .. } => term.clone(),
+            ClauseTerm::RecursionBound { .. } => term.clone(),
+        })
+    }
+    let mut work = 0;
+    visit(term, &mut BTreeMap::new(), 0, &mut work, None)
 }
 
 #[implements("FR-015-AC-182")]
@@ -1069,6 +1313,25 @@ fn lower_in(
                 scope: scope.to_vec(),
             }
         }
+        ClauseTerm::RecursionBound {
+            function_package_id,
+            function_node_id,
+            function_name,
+            result_boolean,
+            return_bound: _,
+        } => Step {
+            kind: if *result_boolean {
+                ValueKind::Boolean
+            } else {
+                ValueKind::Integer
+            },
+            term: StepTerm::RecursionBound {
+                function_package_id: function_package_id.clone(),
+                function_node_id: function_node_id.clone(),
+                function_name: function_name.clone(),
+            },
+            scope: scope.to_vec(),
+        },
         ClauseTerm::OptionValue { presence, payload }
             if names.contains_key(presence) && names.contains_key(payload) =>
         {
@@ -1102,6 +1365,9 @@ fn lower_in(
             arguments,
             ..
         } => {
+            let body = body
+                .as_deref()
+                .ok_or(V2ClauseRefusal::UnsupportedCondition)?;
             if parameters.len() != arguments.len() {
                 return Err(V2ClauseRefusal::UnsupportedCondition);
             }
@@ -1317,7 +1583,9 @@ fn substitute_function_parameters(
             helper_name,
             parameters,
             result_boolean,
+            return_bound,
             body,
+            recursion,
             arguments,
         } => ClauseTerm::FunctionCall {
             call_node_id: call_node_id.clone(),
@@ -1327,18 +1595,21 @@ fn substitute_function_parameters(
             helper_name: helper_name.clone(),
             parameters: parameters.clone(),
             result_boolean: *result_boolean,
+            return_bound: *return_bound,
             // Preserve the nested declaration's own parameter scope. Its actuals inherit this
             // call's scope and are substituted now; its body is substituted at the nested call.
-            body: body.clone(),
+            body: body.as_ref().map(|body| body.clone()),
+            recursion: *recursion,
             arguments: arguments
                 .iter()
                 .map(|argument| substitute_function_parameters(argument, substitutions))
                 .collect(),
         },
         ClauseTerm::Boolean(_) | ClauseTerm::Integer(_) | ClauseTerm::Input(_) => term.clone(),
-        ClauseTerm::Binder { .. } | ClauseTerm::OptionValue { .. } | ClauseTerm::Case { .. } => {
-            term.clone()
-        }
+        ClauseTerm::Binder { .. }
+        | ClauseTerm::OptionValue { .. }
+        | ClauseTerm::Case { .. }
+        | ClauseTerm::RecursionBound { .. } => term.clone(),
     }
 }
 
@@ -1352,6 +1623,12 @@ pub enum ClauseStop {
     Oracle(OracleStop),
     /// An admitted integer literal could not be represented.
     InvalidConstant,
+    /// Structural recursion reached its checked maximum depth, retaining the checked owner.
+    RecursionBound {
+        function_package_id: &'static str,
+        function_node_id: &'static str,
+        function_name: &'static str,
+    },
 }
 "#;
 
@@ -1371,6 +1648,12 @@ pub enum ClauseStop {
     Oracle,
     /// An admitted integer literal could not be represented.
     InvalidConstant,
+    /// Structural recursion reached its checked maximum depth, retaining the checked owner.
+    RecursionBound {
+        function_package_id: &'static str,
+        function_node_id: &'static str,
+        function_name: &'static str,
+    },
 }
 "#;
 
@@ -1474,6 +1757,13 @@ fn render_step(
     source.push_str(");\n");
     match &step.term {
         StepTerm::Boolean(value) => source.push_str(&format!("    Ok({value})\n")),
+        StepTerm::RecursionBound {
+            function_package_id,
+            function_node_id,
+            function_name,
+        } => source.push_str(&format!(
+            "    Err(ClauseStop::RecursionBound {{ function_package_id: {function_package_id:?}, function_node_id: {function_node_id:?}, function_name: {function_name:?} }})\n"
+        )),
         StepTerm::Integer(value) if policy.is_native() => {
             let value = value.parse::<i128>().map_err(|_| V2ClauseRefusal::Render)?;
             source.push_str(&format!(
@@ -1881,10 +2171,20 @@ mod tests {
         let names = BTreeMap::from([(input.clone(), "parameter_kind".to_owned())]);
         let term = ClauseTerm::Case {
             scrutinee: input,
+            payloads: vec![Vec::new(), Vec::new(), Vec::new()],
             arms: vec![
-                ClauseTerm::Integer("1".to_owned()),
-                ClauseTerm::Integer("2".to_owned()),
-                ClauseTerm::Integer("0".to_owned()),
+                crate::core::ir::clause::ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: ClauseTerm::Integer("1".to_owned()),
+                },
+                crate::core::ir::clause::ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: ClauseTerm::Integer("2".to_owned()),
+                },
+                crate::core::ir::clause::ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: ClauseTerm::Integer("0".to_owned()),
+                },
             ],
         };
         let mut plan = Vec::new();

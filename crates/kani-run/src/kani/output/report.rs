@@ -167,8 +167,8 @@ pub enum KaniCheckStatus {
 }
 
 /// What kind of property a check is. Kani's class is open-ended (`assertion`, `overflow`,
-/// `pointer_dereference`, ...); only the two kinds that change a verdict are named, and any
-/// other class keeps Kani's own word.
+/// `pointer_dereference`, ...); classes that change verdicts are named, and any other class keeps
+/// Kani's own word.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(from = "String", into = "String")]
 pub enum KaniCheckClass {
@@ -176,8 +176,10 @@ pub enum KaniCheckClass {
     Cover,
     /// A loop-unwinding assertion.
     Unwind,
-    /// Any other class, as Kani spelled it. It cannot hold `cover` or `unwind`: the only way to
-    /// make one is `KaniCheckClass::from`, which gives those spellings their own variants.
+    /// A recursive-call unwinding assertion, reported by Kani with class `recursion`.
+    RecursionUnwind,
+    /// Any other class, as Kani spelled it. It cannot hold a named class: the only way to make one
+    /// is `KaniCheckClass::from`, which gives those spellings their own variants.
     Other(OtherCheckClass),
 }
 
@@ -199,6 +201,7 @@ impl From<String> for KaniCheckClass {
         match class.as_str() {
             COVER_CATEGORY => Self::Cover,
             UNWIND_CATEGORY => Self::Unwind,
+            "recursion" => Self::RecursionUnwind,
             _ => Self::Other(OtherCheckClass(class)),
         }
     }
@@ -209,6 +212,7 @@ impl From<KaniCheckClass> for String {
         match class {
             KaniCheckClass::Cover => COVER_CATEGORY.to_owned(),
             KaniCheckClass::Unwind => UNWIND_CATEGORY.to_owned(),
+            KaniCheckClass::RecursionUnwind => "recursion".to_owned(),
             KaniCheckClass::Other(class) => class.0,
         }
     }
@@ -624,10 +628,11 @@ impl KaniHarnessReport {
         self.count(|check| check.class == KaniCheckClass::Cover)
     }
 
-    /// Whether a loop-unwinding assertion failed.
+    /// Whether a loop or recursive-call unwinding assertion failed.
     pub fn failed_unwinding(&self) -> bool {
         self.count(|check| {
-            check.class == KaniCheckClass::Unwind && check.status == KaniCheckStatus::Failure
+            matches!(check.class, KaniCheckClass::Unwind | KaniCheckClass::RecursionUnwind)
+                && check.status == KaniCheckStatus::Failure
         }) > 0
     }
 
@@ -853,8 +858,8 @@ mod tests {
         assert!(!implements_deserialize!(KaniFailureCause));
     }
 
-    /// `Other` cannot shadow the named classes: a spelling of `cover` or `unwind` is always that
-    /// class, so its serialized form, its equality and its counting agree.
+    /// `Other` cannot shadow the named classes: a spelling of `cover`, `unwind` or `recursion` is
+    /// always that class, so its serialized form, its equality and its counting agree.
     #[trace("FR-017-AC-20", "TC-027")]
     #[test]
     fn tc_027_a_class_spelled_cover_or_unwind_is_never_other() {
@@ -866,11 +871,16 @@ mod tests {
             KaniCheckClass::from("unwind".to_owned()),
             KaniCheckClass::Unwind
         );
+        assert_eq!(
+            KaniCheckClass::from("recursion".to_owned()),
+            KaniCheckClass::RecursionUnwind
+        );
         let other = KaniCheckClass::from("assertion".to_owned());
         assert!(matches!(&other, KaniCheckClass::Other(name) if name.as_str() == "assertion"));
         assert_eq!(String::from(other), "assertion");
         let decoded: KaniCheckClass = serde_json::from_str("\"cover\"").unwrap();
         assert_eq!(decoded, KaniCheckClass::Cover);
+        assert_eq!(String::from(KaniCheckClass::RecursionUnwind), "recursion");
     }
 
     /// The per-check view has one wire shape: it serializes as `id`, `class`, `location { file,

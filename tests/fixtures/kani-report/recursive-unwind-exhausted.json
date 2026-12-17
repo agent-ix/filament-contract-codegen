@@ -1,0 +1,233 @@
+{
+  "ceilings": {
+    "memoryBytes": 17179869184,
+    "wallClock": {
+      "secs": 1800,
+      "nanos": 0
+    }
+  },
+  "memory": {
+    "source": "process_group_rss",
+    "peakResidentBytes": 36315136
+  },
+  "symbolicArguments": [],
+  "kind": "precondition",
+  "harnessPath": "src/generated/kob_v2_pre_677464f43e.rs",
+  "launcherPath": "<CARGO_HOME>/bin/cargo-kani",
+  "arguments": [
+    "kani",
+    "-Z",
+    "function-contracts",
+    "-Z",
+    "concrete-playback",
+    "--harness",
+    "kob_v2_pre_677464f43e::cover_precondition",
+    "--exact",
+    "--unwind",
+    "2",
+    "--solver",
+    "cadical",
+    "--output-format",
+    "regular",
+    "--concrete-playback",
+    "print",
+    "-Z",
+    "unstable-options",
+    "--export-json",
+    "<TARGET_DIR>/tmp/ir1509-kani-target/filament-kani-report-3203077-1.json"
+  ],
+  "unwind": 2,
+  "solver": "cadical",
+  "toolVersions": {
+    "status": "reported",
+    "kani": "0.68.0",
+    "cbmc": "6.11.0"
+  },
+  "exitCode": 1,
+  "outcome": {
+    "outcome": "falsified",
+    "counterexample": "/// Test generated for harness `kob_v2_pre_677464f43e::cover_precondition` \n///\n/// Check for `recursion`: \"recursion unwinding assertion\"\n\n#[test]\nfn kani_concrete_playback_cover_precondition_5849043103214516585() {\n    let concrete_vals: Vec<Vec<u8>> = vec![\n    ];\n    kani::concrete_playback_run(concrete_vals, cover_precondition);\n}"
+  },
+  "successChecks": 0,
+  "checks": [
+    {
+      "id": 1,
+      "class": "cover",
+      "location": {
+        "file": "src/lib.rs",
+        "line": 22
+      },
+      "status": "Undetermined"
+    },
+    {
+      "id": 2,
+      "class": "assertion",
+      "location": {
+        "file": "src/lib.rs",
+        "line": 8
+      },
+      "status": "Undetermined"
+    },
+    {
+      "id": 3,
+      "class": "assertion",
+      "location": {
+        "file": "src/lib.rs",
+        "line": 8
+      },
+      "status": "Undetermined"
+    },
+    {
+      "id": 4,
+      "class": "assertion",
+      "location": {
+        "file": "src/lib.rs",
+        "line": 8
+      },
+      "status": "Undetermined"
+    },
+    {
+      "id": 5,
+      "class": "assertion",
+      "location": {
+        "file": "src/lib.rs",
+        "line": 10
+      },
+      "status": "Undetermined"
+    },
+    {
+      "id": 6,
+      "class": "assertion",
+      "location": {
+        "file": "src/lib.rs",
+        "line": 11
+      },
+      "status": "Undetermined"
+    },
+    {
+      "id": 7,
+      "class": "recursion",
+      "location": {
+        "file": "src/lib.rs",
+        "line": 12
+      },
+      "status": "Failure"
+    }
+  ],
+  "proofPhase": {
+    "ceilings": {
+      "memoryBytes": 17179869184,
+      "wallClock": {
+        "secs": 1800,
+        "nanos": 0
+      }
+    },
+    "memory": {
+      "source": "process_group_rss",
+      "peakResidentBytes": 127803392
+    },
+    "symbolicArguments": [],
+    "kind": "precondition",
+    "harnessPath": "src/generated/kob_v2_pre_677464f43e.rs",
+    "launcherPath": "<CARGO_HOME>/bin/cargo-kani",
+    "arguments": [
+      "kani",
+      "-Z",
+      "function-contracts",
+      "--harness",
+      "kob_v2_pre_677464f43e::cover_precondition",
+      "--exact",
+      "--unwind",
+      "2",
+      "--solver",
+      "cadical",
+      "--output-format",
+      "regular",
+      "-Z",
+      "unstable-options",
+      "--export-json",
+      "<TARGET_DIR>/tmp/ir1509-kani-target/filament-kani-report-3203077-0.json"
+    ],
+    "unwind": 2,
+    "solver": "cadical",
+    "toolVersions": {
+      "status": "reported",
+      "kani": "0.68.0",
+      "cbmc": "6.11.0"
+    },
+    "exitCode": 1,
+    "outcome": {
+      "outcome": "inconclusive",
+      "reason": "failed_without_counterexample"
+    },
+    "successChecks": 0,
+    "checks": [
+      {
+        "id": 1,
+        "class": "cover",
+        "location": {
+          "file": "src/lib.rs",
+          "line": 22
+        },
+        "status": "Undetermined"
+      },
+      {
+        "id": 2,
+        "class": "assertion",
+        "location": {
+          "file": "src/lib.rs",
+          "line": 8
+        },
+        "status": "Undetermined"
+      },
+      {
+        "id": 3,
+        "class": "assertion",
+        "location": {
+          "file": "src/lib.rs",
+          "line": 8
+        },
+        "status": "Undetermined"
+      },
+      {
+        "id": 4,
+        "class": "assertion",
+        "location": {
+          "file": "src/lib.rs",
+          "line": 8
+        },
+        "status": "Undetermined"
+      },
+      {
+        "id": 5,
+        "class": "assertion",
+        "location": {
+          "file": "src/lib.rs",
+          "line": 10
+        },
+        "status": "Undetermined"
+      },
+      {
+        "id": 6,
+        "class": "assertion",
+        "location": {
+          "file": "src/lib.rs",
+          "line": 11
+        },
+        "status": "Undetermined"
+      },
+      {
+        "id": 7,
+        "class": "recursion",
+        "location": {
+          "file": "src/lib.rs",
+          "line": 12
+        },
+        "status": "Failure"
+      }
+    ],
+    "failureCause": {
+      "kind": "properties_failed"
+    }
+  }
+}
