@@ -38,12 +38,6 @@ fn interval_source(interval: NativeIntegerInterval) -> String {
     )
 }
 
-fn evaluate_source(admitted: &str, meter: &str) -> String {
-    format!(
-        "nx::evaluate_native_integer_non_division({admitted}.into_non_division().expect(\"validated non-division operation\"), {meter})"
-    )
-}
-
 pub(super) fn helpers(
     plan: &[Step],
     node_id: &CheckedNodeId,
@@ -304,7 +298,7 @@ pub(super) fn helpers(
                             || "None".to_owned(),
                             |value| format!("Some({})", interval_source(value)),
                         );
-                        source.push_str(&format!("\n/// `{identity}` with kernel-admitted complete interval capacity.\npub fn scalar_{index}({parameters}, meter: &mut rt::Meter) -> Result<rt::Outcome<nx::NativeInteger>, OracleStop> {{\n    let plan = nx::NativeIntegerPlan::new({native_source}, {domain_source}).map_err(OracleStop::NativeAdmission)?;\n    let operation = plan.admit({payloads}).map_err(OracleStop::NativeAdmission)?;\n    Ok({evaluation})\n}}\n", evaluation = evaluate_source("operation", "meter")));
+                        source.push_str(&format!("\n/// `{identity}` with kernel-admitted complete interval capacity.\npub fn scalar_{index}({parameters}, meter: &mut rt::Meter) -> Result<rt::Outcome<nx::NativeInteger>, OracleStop> {{\n    let plan = nx::NativeIntegerPlan::new({native_source}, {domain_source}).map_err(OracleStop::NativeAdmission)?;\n    let operation = plan.admit({payloads}).map_err(OracleStop::NativeAdmission)?;\n    Ok(nx::evaluate_native_integer_arithmetic(operation, meter))\n}}\n"));
                         // Following nodes can only execute after a successful semantic-domain
                         // check. A disjoint domain has no successful value; retain the whole
                         // capacity conservatively rather than inventing a narrowed population.
