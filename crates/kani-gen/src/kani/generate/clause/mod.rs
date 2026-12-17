@@ -64,7 +64,7 @@ use crate::{
         },
     },
     oracle::clause::{
-        V2ClauseOracle, admitted_literal_narrow, clause_operation_features,
+        V2ClauseOracle, clause_operation_features,
         generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
     },
 };
@@ -2549,7 +2549,7 @@ fn premise_stop_conditions(outcome: &str, native: bool) -> Vec<(&'static str, St
         ),
         (
             "capacity",
-            format!("matches!(&{outcome}, Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ .. })))"),
+            format!("matches!(&{outcome}, Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ .. }})))"),
         ),
         (
             "refusal",
@@ -2755,7 +2755,7 @@ pub(in crate::kani::generate) fn render_clause(
             callee: "oracle_clause".to_owned(),
             args: oracle_arguments,
         });
-        if !direct_boolean && kind == ObligationKind::Precondition {
+        if !direct_boolean && lowered.kind == ObligationKind::Precondition {
             let undefined = if lowered.native_integer {
                 "matches!(&outcome, Err(ClauseStop::Undefined))"
             } else {
