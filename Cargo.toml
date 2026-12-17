@@ -11,7 +11,7 @@ publish = false
 repository = "https://github.com/agent-ix/filament-contract-codegen"
 
 [workspace]
-members = ["process-runner", "crates/core", "crates/oracle", "crates/strategy", "crates/kani-gen", "crates/kani-run", "crates/replay", "crates/routed", "crates/rule-function", "crates/verus-gen", "crates/verus-run"]
+members = ["process-runner", "crates/core", "crates/oracle", "crates/strategy", "crates/kani-gen", "crates/kani-run", "crates/replay", "crates/routed", "crates/rule-function", "crates/user-source", "crates/verus-gen", "crates/verus-run"]
 
 [workspace.dependencies]
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }

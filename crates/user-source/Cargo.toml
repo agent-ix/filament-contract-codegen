@@ -1,0 +1,17 @@
+[package]
+name = "filament-codegen-user-source"
+version = "0.1.2"
+edition = "2021"
+rust-version = "1.98.1"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ix-trace-rs = { version = "0.1.2", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
+rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+thiserror = "2"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
