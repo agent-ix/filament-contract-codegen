@@ -305,9 +305,13 @@ fn run_source_with(
         cancel,
     );
     let outcome = match run {
-        Ok((exit_code, stdout, stderr)) => {
-            classify_verification_completion(exit_code, &stdout, &stderr, &target)
-        }
+        Ok((exit_code, stdout, stderr)) => classify_verification_completion(
+            exit_code,
+            &stdout,
+            &stderr,
+            verify_module.result_scope(),
+            &target,
+        ),
         Err(outcome) => outcome,
     };
     VerusRunResult {
@@ -1689,7 +1693,13 @@ abstraction A using v {
         let solver_diagnostic =
             b"error: the postcondition of store::Version::attempt_update: resource limit (rlimit) exceeded";
         assert_eq!(
-            classify_verification_completion(Some(1), &solver_json, solver_diagnostic, target),
+            classify_verification_completion(
+                Some(1),
+                &solver_json,
+                solver_diagnostic,
+                "store",
+                target,
+            ),
             VerusRunOutcome::Incomplete {
                 cause: VerusIncompleteCause::SolverResourceLimit {
                     diagnostic: String::from_utf8(solver_diagnostic.to_vec()).unwrap(),
@@ -1703,6 +1713,7 @@ abstraction A using v {
                 Some(1),
                 &obligation_json,
                 b"error: postcondition not satisfied",
+                "store",
                 target
             ),
             VerusRunOutcome::ObligationFailed {
@@ -1716,6 +1727,7 @@ abstraction A using v {
                 Some(1),
                 &compile_json,
                 b"error[E0423]: cannot find function in this scope",
+                "store",
                 target
             ),
             VerusRunOutcome::CompilationFailed {
@@ -1728,6 +1740,7 @@ abstraction A using v {
                 Some(1),
                 b"not json",
                 b"error: resource limit (rlimit) exceeded",
+                "store",
                 target
             ),
             VerusRunOutcome::Refused { .. }
@@ -1737,6 +1750,7 @@ abstraction A using v {
                 Some(1),
                 &completion_json(1, true, true),
                 b"error: unrecognized verifier message",
+                "store",
                 target
             ),
             VerusRunOutcome::Refused { .. }
@@ -2083,9 +2097,10 @@ fn classify_verification_completion(
     exit_code: Option<i32>,
     stdout: &[u8],
     stderr: &[u8],
+    verify_module: &str,
     selected_function: &str,
 ) -> VerusRunOutcome {
-    if exit_code == Some(0) && recognized_success(stdout, "selected", selected_function) {
+    if exit_code == Some(0) && recognized_success(stdout, verify_module, selected_function) {
         return VerusRunOutcome::Proved;
     }
 
