@@ -1993,9 +1993,57 @@ fn measure_generated_i128(shape: &Shape, name: &str) {
         std::time::Duration::from_secs(1800),
     );
     let evidence = run_under_real_kani(name, &harness, &manifest, None);
+    if matches!(
+        &evidence.outcome,
+        filament_contract_codegen::KaniRunOutcome::Inconclusive {
+            reason: filament_contract_codegen::KaniInconclusiveReason::NoVerdict,
+        }
+    ) {
+        panic!(
+            "{name}: generated division harness produced NoVerdict; exit={:?}; argv={:?}; diagnostics={:#?}",
+            evidence.exit_code,
+            evidence.arguments,
+            evidence.diagnostics
+        );
+    }
     eprintln!(
         "IR1561 generated-i128 {name} outcome={:?}",
         evidence.outcome
+    );
+}
+
+#[trace("TC-071", "FR-056-AC-5")]
+#[test]
+#[ignore = "requires the installed Kani backend"]
+fn generated_variable8_emitted_crate_compiles_and_verifies() {
+    let shape = Shape {
+        profile: DivisionProfile::Truncating,
+        operation: "div",
+        left: (-128, 127),
+        right: (-128, 127),
+        narrow: None,
+        unwind: 3,
+    };
+    let generation = shape.generation();
+    let (harness, manifest) = harness_of(&generation).expect("generated harness and manifest");
+    assert!(
+        harness.rust.contents.contains("assert!(expected"),
+        "the emitted proof asserts its bool-valued profile relation"
+    );
+    assert!(
+        !harness.rust.contents.contains("actual == expected"),
+        "the emitted proof does not compare Option<i128> to bool"
+    );
+    let evidence = run_under_real_kani(
+        "ir1561-generated-variable8-compile",
+        harness,
+        &manifest,
+        None,
+    );
+    assert_eq!(
+        evidence.outcome,
+        filament_contract_codegen::KaniRunOutcome::Verified,
+        "the generated crate compiles and verifies; evidence={evidence:#?}"
     );
 }
 
@@ -2086,6 +2134,14 @@ fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
         assert!(
             harness.rust.contents.contains("fn machine_division"),
             "{name} harness"
+        );
+        assert!(
+            harness.rust.contents.contains("assert!(expected"),
+            "{name} asserts the bool-valued profile relation"
+        );
+        assert!(
+            !harness.rust.contents.contains("actual == expected"),
+            "{name} avoids comparing Option<i128> to bool"
         );
         assert!(
             !harness.rust.contents.contains("NativeIntegerPlan"),

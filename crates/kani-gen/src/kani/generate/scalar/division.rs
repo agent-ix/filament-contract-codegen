@@ -61,9 +61,9 @@ pub(super) fn render(
         Init::Expression(expr("expected_division(&left, &right, actual)")?),
     )));
     body.push(Statement::Assert {
-        condition: expr("actual == expected")?,
+        condition: expr("expected")?,
         message: format!(
-            "the machine i128 {} translation matches its profile expectation",
+            "the machine i128 {} result satisfies its profile relation",
             lowered.operation_identity
         ),
     });
