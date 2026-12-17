@@ -735,7 +735,7 @@ fn decode_falsification_refuses_every_playback_the_harness_could_not_draw() {
 
 fn snapshot_instances(replay: &StateClauseReplay) -> Value {
     replay
-        .wire
+        .wire()
         .documents
         .iter()
         .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
