@@ -4730,7 +4730,11 @@ mod machine_integer_exact_agreement_tests {
         assert!(harness.stop_assertion_markers().iter().all(|marker| {
             marker.locus.as_ref() == Some(&clause)
                 && marker.harness_path.as_deref().is_some_and(|path| path.contains("::"))
-                && marker.generation_facts.is_some()
+                    && matches!(
+                        &marker.generation_facts,
+                        Some(crate::kani::identity::KaniAssumptionList::Entries(entries))
+                            if !entries.is_empty()
+                    )
                 && marker.draw_count == Some(1)
         }));
         assert!(harness.rust.contents.contains("undefined-evaluation:"));

@@ -4468,7 +4468,7 @@ exit 0
         assert_eq!(harness.stop_assertion_markers().len(), 1);
         let stand_in = StandIn::scaffold("stop-marker-ambiguous-source");
         let duplicate = format!("{}\n{}", harness.rust.contents, harness.rust.contents);
-        fs::write(stand_in.crate_directory.join("src/lib.rs"), duplicate).unwrap();
+        fs::write(stand_in.crate_directory.join("src/lib.rs"), &duplicate).unwrap();
         let request = KaniExecutionRequest {
             cancel: &stand_in.cancel,
             installation: &stand_in.installation,
