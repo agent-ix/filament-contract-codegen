@@ -3,14 +3,17 @@
 
 use std::{fs, io, path::Path};
 
-use filament_codegen_user_source::{SnapshotDigest, SnapshotError, UserSourceSnapshot};
+use filament_codegen_user_source::{
+    create_confined_launcher, SnapshotDigest, SnapshotError, UserProofBoundaryError,
+    UserSourceSnapshot,
+};
 use filament_exact::Cancel;
 use ix_trace_rs::implements;
 
 use super::{
     execute::{
-        KaniExecutionEvidence, KaniExecutionRefusal, KaniExecutionRequest,
-        execute_kani_obligation_library,
+        execute_kani_obligation_library, KaniExecutionEvidence, KaniExecutionRefusal,
+        KaniExecutionRequest,
     },
     harness::KaniExecutableHarness,
     tool::KaniInstallation,
@@ -51,6 +54,9 @@ pub enum KaniUserProofError {
     /// Files for the isolated proof package could not be prepared.
     #[error("could not stage the Kani proof package: {0}")]
     Stage(#[from] io::Error),
+    /// The host could not establish the required user-proof boundary.
+    #[error(transparent)]
+    Boundary(#[from] UserProofBoundaryError),
     /// The existing bounded Kani runner refused the proof.
     #[error(transparent)]
     Execution(#[from] KaniExecutionRefusal),
@@ -59,13 +65,14 @@ pub enum KaniUserProofError {
 /// Prove a generated harness from a private package with a dependency on the copied user library.
 ///
 /// The ordinary Kani execution route remains the authority for harness admission and verdicts.
-#[implements("FR-017-AC-74")]
+#[implements("FR-017-AC-74", "FR-017-AC-75")]
 pub fn execute_kani_user_proof(
     request: &KaniUserProofRequest<'_>,
 ) -> Result<KaniUserProofEvidence, KaniUserProofError> {
     execute_with(request, execute_kani_obligation_library)
 }
 
+#[implements("FR-017-AC-74", "FR-017-AC-75")]
 fn execute_with(
     request: &KaniUserProofRequest<'_>,
     execute: impl FnOnce(
@@ -76,9 +83,12 @@ fn execute_with(
     let proof = user.create_proof_tree()?;
     prepare(proof.path(), &user, &request.harness.view().rust.contents)?;
     let target = proof.path().join("target");
+    fs::create_dir_all(&target)?;
+    let launcher = create_confined_launcher(proof.path(), &target, &request.installation.launcher)?;
+    let installation = request.installation.with_launcher(launcher);
     let outcome = execute(&KaniExecutionRequest {
         cancel: request.cancel,
-        installation: request.installation,
+        installation: &installation,
         harness: request.harness,
         crate_directory: proof.path(),
         target_directory: &target,

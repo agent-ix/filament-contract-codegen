@@ -15,10 +15,18 @@ use std::{
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
 
-pub use tree::{PrivateTree, verify_files};
+#[cfg(target_os = "linux")]
+use std::{
+    os::unix::fs::PermissionsExt,
+    process::{Command, Stdio},
+};
+
+pub use tree::{verify_files, PrivateTree};
+pub use ConfinedLauncherCode as UserProofBoundaryCode;
+pub use ConfinedLauncherError as UserProofBoundaryError;
 
 use manifest::LibraryPackage;
-use tree::{Entry, MAX_BYTES, walk};
+use tree::{walk, Entry, MAX_BYTES};
 
 /// The stable reason staging or checking a snapshot failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,6 +98,172 @@ pub struct SnapshotError {
     detail: &'static str,
     #[source]
     source: Option<io::Error>,
+}
+
+/// Stable reason a confined proof launcher could not be prepared.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConfinedLauncherCode {
+    /// Confined user-library proofs are supported only on Linux.
+    UnsupportedPlatform,
+    /// The required boundary executable was not available.
+    BoundaryUnavailable,
+    /// The host could not establish the requested filesystem and network boundary.
+    BoundaryRejected,
+    /// A staging path or launcher could not be prepared.
+    Io,
+}
+
+impl ConfinedLauncherCode {
+    /// Stable machine-readable spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedPlatform => "unsupported_platform",
+            Self::BoundaryUnavailable => "boundary_unavailable",
+            Self::BoundaryRejected => "boundary_rejected",
+            Self::Io => "io",
+        }
+    }
+}
+
+/// A typed refusal to create the confined launcher for a user-library proof.
+#[derive(Debug, thiserror::Error)]
+#[error("{}: {detail}", .code.as_str())]
+pub struct ConfinedLauncherError {
+    /// Stable machine-readable reason.
+    pub code: ConfinedLauncherCode,
+    detail: String,
+    #[source]
+    source: Option<io::Error>,
+}
+
+impl ConfinedLauncherError {
+    fn new(code: ConfinedLauncherCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+            source: None,
+        }
+    }
+
+    fn io(detail: &'static str, error: io::Error) -> Self {
+        Self {
+            code: ConfinedLauncherCode::Io,
+            detail: detail.to_owned(),
+            source: Some(error),
+        }
+    }
+}
+
+/// Prepare a launcher that confines generated user-proof builds to `proof` and `target`.
+///
+/// On Linux, other visible paths are read-only and network access is disabled. The host is
+/// checked before returning the executable wrapper; callers must refuse the proof when this
+/// function returns an error.
+#[implements("FR-017-AC-75")]
+pub fn create_confined_launcher(
+    proof: &Path,
+    target: &Path,
+    launcher: &Path,
+) -> Result<PathBuf, ConfinedLauncherError> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (proof, target, launcher);
+        return Err(ConfinedLauncherError::new(
+            ConfinedLauncherCode::UnsupportedPlatform,
+            "user-library proofs require Linux",
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let proof = proof
+            .canonicalize()
+            .map_err(|error| ConfinedLauncherError::io("cannot resolve proof directory", error))?;
+        let target = target
+            .canonicalize()
+            .map_err(|error| ConfinedLauncherError::io("cannot resolve target directory", error))?;
+        if !target.starts_with(&proof) {
+            return Err(ConfinedLauncherError::new(
+                ConfinedLauncherCode::BoundaryRejected,
+                "target directory is outside the proof package",
+            ));
+        }
+        let launcher = if launcher.is_absolute() || launcher.components().count() == 1 {
+            launcher.to_owned()
+        } else {
+            env::current_dir()
+                .map_err(|error| {
+                    ConfinedLauncherError::io("cannot resolve working directory", error)
+                })?
+                .join(launcher)
+        };
+
+        let mut check = Command::new("bwrap");
+        check
+            .args([
+                "--die-with-parent",
+                "--unshare-net",
+                "--ro-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--remount-ro",
+                "/proc",
+                "--remount-ro",
+                "/dev",
+                "--tmpfs",
+                "/run",
+                "--remount-ro",
+                "/run",
+                "--bind",
+            ])
+            .arg(&proof)
+            .arg(&proof)
+            .arg("--bind")
+            .arg(&target)
+            .arg(&target)
+            .args(["--", "true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let available = check.status().map_err(|error| {
+            ConfinedLauncherError::new(
+                ConfinedLauncherCode::BoundaryUnavailable,
+                format!("required launcher could not start: {error}"),
+            )
+        })?;
+        if !available.success() {
+            return Err(ConfinedLauncherError::new(
+                ConfinedLauncherCode::BoundaryRejected,
+                format!("host rejected boundary preflight ({available})"),
+            ));
+        }
+
+        let wrapper = proof.join(".proof-launcher");
+        let script = format!(
+            "#!/bin/sh\nexport CARGO_NET_OFFLINE=true TMPDIR={target} TMP={target} TEMP={target}\nexec \\
+             bwrap --die-with-parent --unshare-net --ro-bind / / --proc /proc --dev /dev \\
+             --remount-ro /proc --remount-ro /dev --tmpfs /run --remount-ro /run \\
+             --bind {proof} {proof} \\
+             --bind {target} {target} --chdir {proof} {launcher} \"$@\"\n",
+            proof = shell_quote(&proof),
+            target = shell_quote(&target),
+            launcher = shell_quote(&launcher),
+        );
+        fs::write(&wrapper, script)
+            .map_err(|error| ConfinedLauncherError::io("cannot write launcher", error))?;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))
+            .map_err(|error| ConfinedLauncherError::io("cannot enable launcher", error))?;
+        Ok(wrapper)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
 impl SnapshotError {

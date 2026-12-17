@@ -2,17 +2,22 @@
 
 use std::{
     fs,
+    net::TcpListener,
     os::unix::{
-        fs::{PermissionsExt, symlink},
+        fs::{symlink, PermissionsExt},
         net::UnixListener,
     },
     path::Path,
+    process::Command,
 };
 
 use ix_trace_rs::trace;
 use tempfile::TempDir;
 
-use crate::{SnapshotCode, UserSourceSnapshot, tree::MAX_BYTES};
+use crate::{
+    create_confined_launcher, tree::MAX_BYTES, ConfinedLauncherCode, SnapshotCode,
+    UserSourceSnapshot,
+};
 
 const MANIFEST: &str = "[package]\nname = 'user-package'\nversion = '0.1.0'\nedition = '2024'\n\
                        [lib]\nname = 'different_lib'\npath = 'implementation/root.rs'\n";
@@ -97,6 +102,72 @@ fn capture_preserves_bytes_edition_and_user_permissions() {
     drop(snapshot);
     assert!(!copied.exists());
     assert_eq!(fs::read(source).unwrap(), b"new original");
+}
+
+#[trace("FR-017-AC-75", "TC-027")]
+#[test]
+fn confined_user_proof_writes_only_to_staging_and_cannot_reach_network() {
+    let root = tempfile::tempdir().unwrap();
+    let proof = root.path().join("proof");
+    let target = proof.join("target");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir(proof.join("src")).unwrap();
+    fs::write(
+        proof.join("Cargo.toml"),
+        "[package]\nname = 'confined-proof-test'\nversion = '0.0.0'\nedition = '2021'\nbuild = 'build.rs'\n",
+    )
+    .unwrap();
+    fs::write(proof.join("src/lib.rs"), "pub fn proof() {}\n").unwrap();
+    fs::write(
+        proof.join("build.rs"),
+        "fn main() {\n    match std::fs::write(\"../outside-sentinel\", b\"escaped\") {\n        Ok(()) => panic!(\"outside write succeeded\"),\n        Err(_) => {\n            let marker = std::env::var(\"BOUNDARY_MARKER\").unwrap();\n            std::fs::write(marker, b\"ran\").unwrap();\n        }\n    }\n}\n",
+    )
+    .unwrap();
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let marker = target.join("build-script-ran");
+    let launcher = match create_confined_launcher(&proof, &target, Path::new(&cargo)) {
+        Ok(launcher) => launcher,
+        Err(error) if error.code == ConfinedLauncherCode::UnsupportedPlatform => return,
+        Err(error) => panic!("could not establish user-proof boundary: {error}"),
+    };
+
+    let write = Command::new(&launcher)
+        .args(["build", "--offline", "--target-dir"])
+        .arg(&target)
+        .current_dir(&proof)
+        .env_remove("RUSTC_WRAPPER")
+        .env("BOUNDARY_MARKER", &marker)
+        .output()
+        .unwrap();
+    assert!(
+        write.status.success(),
+        "isolated Cargo build must succeed: {}",
+        String::from_utf8_lossy(&write.stderr)
+    );
+    assert!(
+        fs::read(&marker).is_ok_and(|contents| contents == b"ran"),
+        "build script must run and write its marker beneath target"
+    );
+    assert!(
+        !root.path().join("outside-sentinel").exists(),
+        "Cargo build script must not write beside the staged crate"
+    );
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let network_launcher = create_confined_launcher(&proof, &target, Path::new("/bin/bash"))
+        .expect("the already admitted boundary can launch the network control");
+    let network = Command::new(&network_launcher)
+        .args(["-c", &format!("echo reachable > /dev/tcp/127.0.0.1/{port}")])
+        .status()
+        .unwrap();
+    assert!(!network.success(), "network access must be unavailable");
+    assert!(
+        listener.accept().is_err(),
+        "the host listener must receive no connection"
+    );
 }
 
 #[trace("FR-017-AC-72", "TC-027")]
