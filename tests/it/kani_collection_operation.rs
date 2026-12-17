@@ -1097,7 +1097,7 @@ if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-185")]
+#[trace("TC-025", "FR-015-AC-181")]
 fn linked_remove_one_preserves_opposite_signed_zero() {
     let package = fixture_with_body(
         &result_document(),
