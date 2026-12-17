@@ -120,9 +120,8 @@ use crate::{
     },
     kani::generate::collection::{
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
-        preconditions_by_anchor, render_collection_operation_with_context,
-        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
-        LoweredCollectionClaim,
+        render_collection_operation_with_context, render_collection_with_context,
+        CollectionDomainRefusal, CollectionGraph, LoweredCollectionClaim,
     },
     kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
     kani::generate::outcome::{
@@ -849,24 +848,6 @@ fn clause_selection<'a>(
         } => Some((rule.package, &rule.occurrence.node_id)),
         _ => None,
     }
-}
-
-pub(in crate::kani::generate) fn same_anchor_preconditions(
-    package: &CheckedPackageV2,
-    postcondition: &CheckedNodeId,
-) -> Vec<CheckedNodeId> {
-    let Some(CheckedTerm::Application { arguments, .. }) = package.term(postcondition) else {
-        return Vec::new();
-    };
-    let Some(CheckedTerm::Reference { target: anchor }) = arguments.get(1) else {
-        return Vec::new();
-    };
-    preconditions_by_anchor(package)
-        .get(anchor)
-        .into_iter()
-        .flatten()
-        .map(|node| node.node_id.clone())
-        .collect()
 }
 
 pub(in crate::kani::generate) fn same_anchor_preconditions_with_context(
@@ -3153,6 +3134,11 @@ fn classify_v2_clause<'a>(
                         Err(ClauseLoweringError::Stopped(stop)) => {
                             return Err(KaniObligationError::Stopped(stop));
                         }
+                        Err(ClauseLoweringError::Allocation(requested)) => {
+                            return Err(KaniObligationError::CheckedSelectionAllocation {
+                                requested,
+                            });
+                        }
                         result => result,
                     };
                     context
@@ -3183,6 +3169,11 @@ fn classify_v2_clause<'a>(
                         Err(ClauseLoweringError::Refused(reason)) => Outcome::Unsupported(reason),
                         Err(ClauseLoweringError::Stopped(stop)) => {
                             return Err(KaniObligationError::Stopped(stop));
+                        }
+                        Err(ClauseLoweringError::Allocation(requested)) => {
+                            return Err(KaniObligationError::CheckedSelectionAllocation {
+                                requested,
+                            });
                         }
                     }
                 }
@@ -4002,15 +3993,23 @@ mod tests {
     use super::*;
 
     #[test]
-    #[trace("FR-015-AC-177")]
+    #[trace("FR-015-AC-189")]
     fn same_anchor_sibling_census_charges_a_no_match_scan() {
         use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
-        use filament_exact::Cancel;
+        use filament_exact::{Cancel, CancelCause};
 
         let twin = linked_twin::Twin::with_balance_condition("self.balance >= 0");
         let (package, postcondition) = twin.emitted_package("BalanceNeverDrops");
-        assert!(same_anchor_preconditions(&package, &postcondition).is_empty());
         let cancel = Cancel::new();
+        let mut sufficient = NativeJoinBudget::new(1_000_000, 1024);
+        let result = same_anchor_preconditions_with_context(
+            &package,
+            &postcondition,
+            &mut GenerationContext::new(&mut sufficient, &cancel),
+            0,
+        );
+        assert!(matches!(result, Ok(siblings) if siblings.is_empty()));
+
         let mut budget = NativeJoinBudget::new(0, 1024);
         let result = same_anchor_preconditions_with_context(
             &package,
@@ -4029,6 +4028,32 @@ mod tests {
                 )
             ),
             "a no-match census must charge the package scan: {result:?}"
+        );
+
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let mut budget = NativeJoinBudget::new(1024, 1024);
+        let result = same_anchor_preconditions_with_context(
+            &package,
+            &postcondition,
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(
+                    CheckedTraversalBudgetError::Cancelled {
+                        cause: CancelCause::Requested,
+                        locus,
+                        ..
+                    }
+                )) if locus == GenerationContext::locus(
+                    0,
+                    "scan admitted package for same-anchor Kani preconditions"
+                )
+            ),
+            "cancellation must stop the no-match census before scanning: {result:?}"
         );
     }
 

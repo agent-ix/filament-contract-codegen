@@ -181,16 +181,6 @@ impl<'a> CollectionGraph<'a> {
     }
 }
 
-/// The admitted sibling set shared by collection lowering and request validation.
-pub(super) fn preconditions_by_anchor(
-    package: &CheckedPackageV2,
-) -> BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2>> {
-    match try_preconditions_by_anchor(package, || Ok::<(), std::convert::Infallible>(())) {
-        Ok(preconditions) => preconditions,
-        Err(never) => match never {},
-    }
-}
-
 fn try_preconditions_by_anchor<E>(
     package: &CheckedPackageV2,
     mut admit_node: impl FnMut() -> Result<(), E>,

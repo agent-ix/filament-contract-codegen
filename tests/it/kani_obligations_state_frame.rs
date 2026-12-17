@@ -7088,8 +7088,9 @@ fn linked_record_compares_pre_and_observed_enum_field() {
 #[test]
 fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
     use filament_contract_codegen::{
+        decode_v2_clause_falsification_with_typed_values, parse_assertion_playback,
         CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
-        SelectedCheckedRule, TypedValueSlot, V2ClauseRead,
+        SelectedCheckedRule, TypedValueSlot, V2ClauseRead, WitnessDecodeLimits,
     };
 
     let twin = Twin::with_balance_condition("self.balance = pre(self.balance)")
@@ -7139,15 +7140,22 @@ fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
     let TypedValueSlot::Field { declaration, .. } = &post_view[0].selection.slot else {
         panic!("the postcondition carries the sibling enum view");
     };
-    // The enum field is read only by the same-anchor sibling. The postcondition's own
-    // selected state read is intentionally just the integer balance field.
-    post_claim.record.state_reads = vec![V2ClauseRead {
-        declaring_node_id: declaration.clone(),
-        field_name: "balance".to_owned(),
-        minimum: 0,
-        maximum: 1000,
-        element: None,
-    }];
+    post_claim.record.state_reads = vec![
+        V2ClauseRead {
+            declaring_node_id: declaration.clone(),
+            field_name: "audit".to_owned(),
+            minimum: 0,
+            maximum: 1,
+            element: None,
+        },
+        V2ClauseRead {
+            declaring_node_id: declaration.clone(),
+            field_name: "balance".to_owned(),
+            minimum: 0,
+            maximum: 1000,
+            element: None,
+        },
+    ];
     let pre_item = SelectedCheckedRule {
         package: &package,
         occurrence: &pre_claim.record.occurrence,
@@ -7199,42 +7207,66 @@ fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
         outcome.records()
     );
 
-    // An overlapping claim and sibling read still produce one slot identity for one draw.
-    post_claim.record.state_reads.push(V2ClauseRead {
-        declaring_node_id: declaration.clone(),
-        field_name: "audit".to_owned(),
-        minimum: 0,
-        maximum: 1,
-        element: None,
-    });
-    let overlapping_post = SelectedCheckedRule {
-        package: &package,
-        occurrence: &post_claim.record.occurrence,
-        name: "BalanceNeverDrops",
-        kind: CheckedRuleKind::Record,
-        typed_values: &post_view,
-    }
-    .with_inputs(CheckedRuleInputs::Record(CheckedClauseInputs {
-        claim: &post_claim,
-        link: Some(link.as_link()),
-        dependencies: None,
-    }));
-    let overlap = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &[overlapping_post, pre_item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
-        },
-    )
-    .expect("overlapping sibling and selected reads are admitted once");
-    let Some(CheckedRuleHarness::Record(harness)) = overlap.checked_rule_harness(0) else {
-        panic!("overlapping postcondition is emitted: {:?}", overlap.records());
+    // The selected postcondition's source expression reads balance; audit enters its claim
+    // through the same-anchor precondition. The authenticated combined context retains one
+    // typed identity and one physical draw for replay.
+    let Some(CheckedRuleHarness::Record(harness)) = outcome.checked_rule_harness(0) else {
+        panic!("the postcondition harness retains one enum draw: {:?}", outcome.records());
     };
     assert_eq!(
         harness.identity.typed_values.len(),
         1,
         "the same checked enum slot contributes one draw identity"
+    );
+    assert_eq!(
+        harness
+            .identity
+            .argument_groups
+            .iter()
+            .filter(|group| matches!(
+                group,
+                filament_contract_codegen::V2ClauseArgumentGroup::Enum { slot, .. }
+                    if slot == &post_view[0].selection.slot
+            ))
+            .count(),
+        1,
+        "typed playback receives one physical enum draw for the slot"
+    );
+    let draw_count = harness.identity.state_fields.len() + harness.identity.arguments.len();
+    let limits = WitnessDecodeLimits {
+        bytes: 4096,
+        values: draw_count,
+    };
+    let module = harness.identity.module_symbol.as_str();
+    let symbol = harness.identity.harness_symbol.as_str();
+    let transcript = native_twin::playback_text_for_path(
+        &format!("{module}::{symbol}"),
+        "selected postcondition",
+        &vec![0; draw_count],
+    );
+    let playback = parse_assertion_playback(
+        &transcript,
+        symbol,
+        module,
+        limits.bytes,
+        limits.values,
+    )
+    .expect("the linked harness playback has exactly its retained argument draws");
+    let decoded = decode_v2_clause_falsification_with_typed_values(
+        harness,
+        &playback,
+        limits,
+        &package,
+        &harness.identity.typed_values,
+    )
+    .expect("typed playback decodes the deduplicated sibling enum draw once");
+    assert_eq!(
+        decoded
+            .iter()
+            .filter(|(_, value)| matches!(value, fsl_replay::WitnessValue::Enum { .. }))
+            .count(),
+        1,
+        "typed playback contains one authenticated enum value"
     );
 
     let mut wrong_post_view = post_view.clone();

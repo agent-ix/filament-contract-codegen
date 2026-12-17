@@ -12,6 +12,7 @@ pub(super) fn lower<'a>(
     clause: &CheckedNodeId,
     claim: &V2ClauseObligationClaim,
     typed_values: &[AdmittedTypedValue],
+    siblings: &[CheckedNodeId],
     decider: &dyn TractabilityDecider,
     census: impl FnOnce(
         &'a CheckedPackageV2,
@@ -30,7 +31,7 @@ pub(super) fn lower<'a>(
             .ok_or_else(refusal)?;
     let mut helpers = FunctionHelpers::default();
     let (state_postcondition, expectation, arithmetic) =
-        read_state_postcondition(view, clause, &condition, &signature, &mut helpers)?;
+        read_state_postcondition(view, clause, &condition, &signature, siblings, &mut helpers)?;
     let inputs = condition
         .inputs
         .iter()

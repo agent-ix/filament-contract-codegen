@@ -204,7 +204,9 @@ fn native_inputs_have_supported_types(inputs: &[ClauseInput]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
 
+    #[trace("FR-015-AC-189")]
     #[test]
     fn mixed_boolean_and_enum_native_cover_inputs_are_refused() {
         let input = |name: &str, boolean| ClauseInput {

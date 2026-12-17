@@ -353,6 +353,7 @@ pub(super) enum ClauseLoweringError {
     Refused(UnsupportedObligation),
     RequiresBound(CheckedNodeId),
     Stopped(CheckedTraversalBudgetError),
+    Allocation(usize),
 }
 
 impl From<UnsupportedObligation> for ClauseLoweringError {
@@ -378,6 +379,25 @@ pub(super) fn lower(
         super::context::GenerationContext::locus(index, "read Kani option record"),
     )
     .map_err(ClauseLoweringError::Stopped)?;
+    let siblings = if kind == ObligationKind::Postcondition {
+        super::negotiate::same_anchor_preconditions_with_context(
+            view.package(),
+            clause,
+            generation,
+            index,
+        )
+        .map_err(|error| match error {
+            super::outcome::KaniObligationError::Stopped(stop) => {
+                ClauseLoweringError::Stopped(stop)
+            }
+            super::outcome::KaniObligationError::CheckedSelectionAllocation { requested } => {
+                ClauseLoweringError::Allocation(requested)
+            }
+            _ => unreachable!("same-anchor census only returns traversal failures"),
+        })?
+    } else {
+        Vec::new()
+    };
     if typed_values.iter().any(|value| {
         matches!(
             value.kind(),
@@ -391,6 +411,7 @@ pub(super) fn lower(
                     clause,
                     claim,
                     typed_values,
+                    &siblings,
                     decider,
                     |package, object| generation.model_operations(index, package, object),
                 )
@@ -409,6 +430,7 @@ pub(super) fn lower(
         clause,
         kind,
         claim,
+        &siblings,
         route,
         decider,
         |package, object| generation.model_operations(index, package, object),
@@ -421,6 +443,7 @@ fn lower_with_census<'a>(
     clause: &CheckedNodeId,
     kind: ObligationKind,
     claim: &V2ClauseObligationClaim,
+    siblings: &[CheckedNodeId],
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
     census: impl FnOnce(
@@ -536,6 +559,7 @@ fn lower_with_census<'a>(
                 clause,
                 &condition,
                 signature,
+                siblings,
                 &mut function_helpers,
             )?;
             (Some(state), Some(expectation), arithmetic)
@@ -954,6 +978,7 @@ fn read_state_postcondition(
     clause: &CheckedNodeId,
     condition: &ClauseCondition,
     signature: &ResultPostcondition,
+    siblings: &[CheckedNodeId],
     helpers: &mut FunctionHelpers,
 ) -> Result<(StatePostcondition, String, Vec<ArithmeticProbe>), UnsupportedObligation> {
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
@@ -1016,8 +1041,7 @@ fn read_state_postcondition(
             record_state_input(&mut fields, &parameters, input).ok_or_else(refusal)?;
         }
     }
-    let siblings = super::negotiate::same_anchor_preconditions(view.package(), clause);
-    for precondition in &siblings {
+    for precondition in siblings {
         let not_rendered = || UnsupportedObligation::V2ClauseSiblingRequiresNotRendered {
             node_id: clause.clone(),
             precondition: precondition.clone(),
@@ -1173,7 +1197,7 @@ fn read_state_postcondition(
                 inputs.push((input.name.clone(), source.ok_or_else(not_rendered)?));
             }
             requires.push(StateRequire {
-                precondition,
+                precondition: precondition.clone(),
                 lowering: StateRequireLowering::Oracle { oracle, inputs },
             });
             continue;
@@ -1234,7 +1258,7 @@ fn read_state_postcondition(
             return Err(not_rendered());
         }
         requires.push(StateRequire {
-            precondition,
+            precondition: precondition.clone(),
             lowering: StateRequireLowering::Native(native_expectation),
         });
     }
@@ -4917,6 +4941,7 @@ mod postcondition_signature_tests {
                     state_reads: Vec::new(),
                 },
             },
+            &[],
             IntegerRoute::General,
             &crate::kani::tractability::TractabilityTable::empty(),
             |p, c| Ok(p.model_operations(c, 0)),
