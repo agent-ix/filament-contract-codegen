@@ -91,12 +91,12 @@ rejected certificates to their distinct terminal results and certification.
    `DeclineCode::Std001`, the unregistered code included (FR-030-AC-2).
 3. `Incomplete` with `TimedOut`, `ResourceExhausted` and both typed `Cancelled` sources;
    changing outcome metadata does not change either cancellation source (FR-030-AC-3).
-4. `Proved { basis: Checks { success_checks: 3 }, certification: Certified }` from the IR
+4. `Proved { basis: Checks { success_checks: 3 }, certification: Uncertified }` from the IR
    outcome's retained count, typed refusal for a zero-check IR proof, typed
    `ProvedCountOutOfRange` with no terminal value for a count above `u32`, and `Refuted`
    without proof fields (FR-030-AC-4, FR-030-AC-18).
-5. The vacuous outcome's zero-check `Proved` payload with `Checks`/`Certified` and
-   inconclusive/vacuous category, then IR's typed refusal of another `Inconclusive` cause
+5. Direct `Inconclusive(KaniVacuousProof)` with no proof basis or certification, then IR's typed
+   refusal of another `Inconclusive` cause
    (FR-030-AC-5, FR-030-AC-18).
 6. `Unsupported(SolverAbsent)`, `Unsupported(BackendAbsent)` and IR's typed refusal of another
    `Unavailable` cause (FR-030-AC-8).

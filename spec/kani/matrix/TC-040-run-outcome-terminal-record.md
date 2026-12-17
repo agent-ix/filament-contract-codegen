@@ -17,9 +17,11 @@ with a reproduced replay. Composite parity uses a distinct typed input and plann
 
 ## Test Procedure
 
-1. Map `verified` with three SUCCESS checks, and `falsified` with a reproduced replay.
-2. Map `inconclusive` with the vacuous-proof reason, and `cover-unsatisfied`. Read each value's FSL
-   category and vacuity cause.
+1. Map `verified` with three SUCCESS checks and with zero SUCCESS checks, and `falsified` with a
+   reproduced replay. Inspect proof certification on the positive-count result and confirm the
+   zero-count result has no proof fields.
+2. Map `inconclusive` with the vacuous-proof reason, and `cover-unsatisfied`. Inspect each direct
+   inconclusive value and its vacuity cause.
 3. Map `inconclusive` with the timed-out and exhausted-unwind-bound reasons.
 4. Map `inconclusive` with the no-verdict reason, and with the witness-disagreed reason once per cause (FR-029-AC-37, IR-1022).
 5. Map `inconclusive` with the missing-cover-summary reason, and with the failure-without-counterexample
@@ -65,9 +67,10 @@ with a reproduced replay. Composite parity uses a distinct typed input and plann
 
 ## Expected Results
 
-1. `Proved { success_checks: 3 }` and `Refuted` (FR-029-AC-1).
-2. Both are `Proved { success_checks: 0 }`, category `inconclusive`, cause `KaniVacuousProof`
-   (FR-029-AC-2), including a vacuous collection-precondition run whose evidence records
+1. `Proved { basis: Checks { success_checks: 3 }, certification: Uncertified }`, direct
+   `Inconclusive(KaniVacuousProof)` for zero checks, and `Refuted` (FR-029-AC-1, AC-2).
+2. Both are direct `Inconclusive(KaniVacuousProof)` values with no proof fields (FR-029-AC-2),
+   including a vacuous collection-precondition run whose evidence records
    cover or unrelated SUCCESS checks but no successful check at its bound totality line.
 3. `Incomplete(TimedOut)`, `Incomplete(ResourceExhausted)` and `Incomplete(ResourceExhausted)`
    (FR-029-AC-3).
