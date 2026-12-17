@@ -262,6 +262,17 @@ pub struct ClauseGraphView<'a> {
 
 impl<'a> ClauseGraphView<'a> {
     pub fn new(package: &'a CheckedPackageV2) -> Self {
+        match Self::try_new(package, || Ok::<(), std::convert::Infallible>(())) {
+            Ok(view) => view,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Admit each node before placing its borrowed key and kind in the view.
+    pub fn try_new<E>(
+        package: &'a CheckedPackageV2,
+        mut admit_node: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
         let mut index = ClauseNodeIndex::new();
         let mut kinds = BTreeMap::new();
         for (node, kind) in package
@@ -270,14 +281,15 @@ impl<'a> ClauseGraphView<'a> {
             .iter()
             .zip(package.node_kinds())
         {
+            admit_node()?;
             index.insert(node);
             kinds.entry(&node.node_id).or_insert(*kind);
         }
-        Self {
+        Ok(Self {
             package,
             index,
             kinds,
-        }
+        })
     }
 
     pub fn package(&self) -> &'a CheckedPackageV2 {

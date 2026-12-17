@@ -314,6 +314,60 @@ pub fn generate_state_frame_role(
     obligation: &ObligationIdentity,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
     let plan = plan_state_frame_role(request, role)?;
+    render_role(request, obligation, plan)
+}
+
+pub(super) fn generate_state_frame_role_with_context(
+    request: &StateFrameRequest<'_>,
+    role: StateFrameRole,
+    obligation: &ObligationIdentity,
+    context: &mut super::context::GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<StateFrameHarness, StateFrameRefusal>, super::outcome::KaniObligationError> {
+    use super::outcome::KaniObligationError;
+    use filament_contract_model::CheckedTraversalFootprint;
+
+    let graph = ClauseGraphView::try_new(request.package, || {
+        context.index_entry(
+            index,
+            "index Kani state frame node",
+            CheckedTraversalFootprint {
+                logical_units: 2,
+                owned_bytes: (std::mem::size_of::<(
+                    &CheckedNodeId,
+                    &filament_contract_model::CheckedSemanticNodeV2,
+                )>() + std::mem::size_of::<(
+                    &CheckedNodeId,
+                    filament_contract_model::CheckedNodeKind,
+                )>()) as u128,
+            },
+        )
+    })
+    .map_err(KaniObligationError::Stopped)?;
+    let plan = prepare_with_graph(request, graph)
+        .and_then(|prepared| plan_prepared_state_frame_role(request, role, prepared));
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let form = "render Kani state frame";
+    for _ in &plan.implementation.fields {
+        context
+            .charge(index, form)
+            .map_err(KaniObligationError::Stopped)?;
+    }
+    let outcome = render_role(request, obligation, plan);
+    context
+        .work(index, form, 0)
+        .map_err(KaniObligationError::Stopped)?;
+    Ok(outcome)
+}
+
+fn render_role(
+    request: &StateFrameRequest<'_>,
+    obligation: &ObligationIdentity,
+    plan: StateFramePlan,
+) -> Result<StateFrameHarness, StateFrameRefusal> {
     render(
         request,
         obligation,
@@ -347,7 +401,14 @@ fn plan_state_frame_role(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
 ) -> Result<StateFramePlan, StateFrameRefusal> {
-    let prepared = prepare(request)?;
+    plan_prepared_state_frame_role(request, role, prepare(request)?)
+}
+
+fn plan_prepared_state_frame_role(
+    request: &StateFrameRequest<'_>,
+    role: StateFrameRole,
+    prepared: Prepared<'_>,
+) -> Result<StateFramePlan, StateFrameRefusal> {
     match role {
         StateFrameRole::Contract => {
             let condition = prepared.condition.as_ref().map_err(Clone::clone)?;
@@ -408,13 +469,19 @@ struct Prepared<'g> {
 }
 
 fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFrameRefusal> {
+    prepare_with_graph(request, ClauseGraphView::new(request.package))
+}
+
+fn prepare_with_graph<'g>(
+    request: &StateFrameRequest<'g>,
+    graph: ClauseGraphView<'g>,
+) -> Result<Prepared<'g>, StateFrameRefusal> {
     validate_request(request)?;
     if crate::core::ir::frame::is_imported_operation_clause(request.package, request.clause) {
         return Err(StateFrameRefusal::ConditionNotSupported {
             at: request.clause.clone(),
         });
     }
-    let graph = ClauseGraphView::new(request.package);
     lower_clause(request)?;
     let shape = ClauseShape::read(&graph, request.clause)?;
     let grants = shape.frame_grants(&graph);

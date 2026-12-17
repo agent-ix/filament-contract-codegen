@@ -281,6 +281,81 @@ fn operation_context_retains_every_field_and_parameter_in_declared_order() {
         .contains("crate::CollectionSubject::step(&mut subject, parameter_0, parameter_1)"));
 }
 
+#[test]
+#[trace("TC-025", "FR-015-AC-174", "FR-015-AC-175")]
+fn checked_rule_collection_operation_retains_the_resolved_subject() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
+        SelectedCheckedRule,
+    };
+
+    let package = fixture(&document(), "");
+    let ids = clauses(&package);
+    let claim = crate::common::v2_claim::claims_for(&package, &ids)
+        .into_iter()
+        .find(|claim| claim.record.kind == ObligationKind::Postcondition)
+        .expect("the fixture has a checked postcondition");
+    let link = linked_collection_fixture(&package, &claim, false);
+    let rule = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "CollectionReady",
+        kind: CheckedRuleKind::Collection,
+    };
+    let generate = |link| {
+        let item = rule.with_inputs(CheckedRuleInputs::CollectionOperation(
+            CheckedClauseInputs {
+                claim: &claim,
+                link,
+                dependencies: None,
+            },
+        ));
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &[item],
+                unwind: 8,
+            },
+        )
+        .expect("the checked collection operation settles")
+    };
+    let linked = generate(Some(link.as_link()));
+    let Some(CheckedRuleHarness::CollectionOperation(harness)) = linked.checked_rule_harness(0)
+    else {
+        panic!(
+            "expected the linked operation harness: {:?}",
+            linked.records()
+        );
+    };
+    assert_eq!(harness.obligation, claim.obligation);
+    assert_eq!(
+        linked.records()[0]
+            .checked_rule
+            .as_ref()
+            .unwrap()
+            .occurrence,
+        claim.record.occurrence
+    );
+    assert_eq!(
+        harness.identity.subject_path,
+        "::filament_user_crate::CollectionSubject::step"
+    );
+    assert!(harness
+        .rust
+        .contents
+        .contains(&harness.identity.subject_path));
+
+    let unresolved = generate(None);
+    assert!(matches!(
+        &unresolved.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::RuleFunction { .. }
+        }
+    ));
+    assert!(unresolved.checked_rule_harness(0).is_none());
+}
+
 struct Executable {
     scratch: crate::scratch_crate::TemporaryDirectory,
 }

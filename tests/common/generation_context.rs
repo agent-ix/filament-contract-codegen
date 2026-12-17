@@ -3,7 +3,7 @@
 macro_rules! generation_context {
     () => {
         &mut filament_contract_codegen::kani::generate::context::GenerationContext::new(
-            &mut filament_contract_model::NativeJoinBudget::new(4096, 4096),
+            &mut filament_contract_model::NativeJoinBudget::new(16_000_000, 1_000_000),
             &filament_exact::Cancel::new(),
         )
     };

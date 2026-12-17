@@ -549,8 +549,14 @@ fn lower_with_census<'a>(
         lock: package.lock().clone(),
     };
     let node_key = node_label(clause).to_string();
-    let preimage = crate::core::canonical::preimage_value(&(&package_identity, &node_key))
-        .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    let occurrence = &claim.record.occurrence;
+    let preimage = crate::core::canonical::preimage_value(&(
+        &package_identity,
+        &node_key,
+        occurrence.role.as_wire(),
+        occurrence.ordinal,
+    ))
+    .map_err(|_| UnsupportedObligation::RenderFailed)?;
     let digest = crate::core::canonical::content_digest(&preimage)
         .map_err(|_| UnsupportedObligation::RenderFailed)?;
     let module_symbol = format!(
@@ -1805,6 +1811,36 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
 }
 
 #[implements("FR-038-AC-4")]
+pub(super) fn render_clause_with_context(
+    context: &mut super::context::GenerationContext<'_>,
+    index: usize,
+    request: &KaniObligationRequest<'_>,
+    lowered: &LoweredV2Clause,
+) -> Result<
+    Result<KaniV2ClauseObligationHarness, UnsupportedObligation>,
+    super::outcome::KaniObligationError,
+> {
+    let form = "render Kani clause";
+    for _ in &lowered.oracle.descriptor.inputs {
+        context
+            .charge(index, form)
+            .map_err(super::outcome::KaniObligationError::Stopped)?;
+    }
+    for _ in &lowered.arithmetic {
+        context
+            .charge(index, form)
+            .map_err(super::outcome::KaniObligationError::Stopped)?;
+    }
+    context
+        .work(
+            index,
+            form,
+            lowered.oracle.source.len().div_ceil(256) as u128,
+        )
+        .map_err(super::outcome::KaniObligationError::Stopped)?;
+    context.render(index, form, || render_clause(request, lowered))
+}
+
 pub(in crate::kani::generate) fn render_clause(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,

@@ -1557,22 +1557,7 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
 
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = capture_recipe::bound_link::link_for(
-        &twin,
-        "BalanceNeverDrops",
-        r#"
-profile links = "filament.model.complete/v1";
-abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
-    population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
-}
-"#,
-        std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/state_frame_support"
-        )),
-    );
+    let link = checked_rule_deposit_link(&twin, "BalanceNeverDrops");
     let claim = crate::common::v2_claim::claim_for(&package, &clause);
     let selection = SelectedCheckedRule {
         package: &package,
@@ -1713,6 +1698,167 @@ abstraction Bindings using links {
             }
         ))
     ));
+}
+
+fn checked_rule_deposit_link(
+    twin: &Twin,
+    name: &str,
+) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    capture_recipe::bound_link::link_for(
+        twin,
+        name,
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
+}
+"#,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    )
+}
+
+#[trace("FR-015-AC-175", "TC-025")]
+#[test]
+fn checked_rule_clause_identity_unifies_request_forms_and_separates_occurrences() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
+        SelectedCheckedRule,
+    };
+    let names = ["First", "Second"];
+    let declarations = names.map(|name| (name, "deposit", "balance"));
+    let twin = Twin::build(&model::GRANTED, &declarations, 0);
+    let (package, clause) = twin.emitted_package(names[0]);
+    let links = names.map(|name| checked_rule_deposit_link(&twin, name));
+    let claims = links.each_ref().map(|link| {
+        let origin = link.bound.item.origin();
+        let mut claim = crate::common::v2_claim::claim_for(&package, &clause);
+        claim.record.occurrence.role =
+            filament_contract_model::CheckedOccurrenceRole::from_wire(origin.role().as_str())
+                .unwrap();
+        claim.record.occurrence.ordinal = origin.ordinal();
+        claim
+    });
+    assert_ne!(claims[0].record.occurrence, claims[1].record.occurrence);
+    let bound = |index: usize| {
+        SelectedCheckedRule {
+            package: &package,
+            occurrence: &claims[index].record.occurrence,
+            name: names[index],
+            kind: CheckedRuleKind::Condition,
+        }
+        .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+            claim: &claims[index],
+            link: Some(links[index].as_link()),
+            dependencies: None,
+        }))
+    };
+    let legacy = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &claims[0],
+        link: Some(links[0].as_link()),
+        dependencies: None,
+    };
+    let generate = |items: &[ObligationItem<'_>]| {
+        negotiate_kani_native_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items,
+                unwind: 4,
+            },
+        )
+        .expect("the clause requests settle")
+    };
+    for items in [[legacy, bound(0)], [bound(0), legacy]] {
+        let duplicate = generate(&items);
+        assert!(matches!(&duplicate, KaniObligationOutcome::Rejected { .. }));
+        assert!(matches!(
+            duplicate.records()[1].disposition,
+            ObligationDisposition::InvalidRequest {
+                reason: InvalidObligationItem::DuplicateItem { first_index: 0 }
+            }
+        ));
+    }
+    let distinct = generate(&[bound(0), bound(1)]);
+    let (Some(CheckedRuleHarness::Condition(first)), Some(CheckedRuleHarness::Condition(second))) = (
+        distinct.checked_rule_harness(0),
+        distinct.checked_rule_harness(1),
+    ) else {
+        panic!(
+            "each supported occurrence retains its harness: {:?}",
+            distinct.records()
+        );
+    };
+    assert_eq!(first.identity.clause, second.identity.clause);
+    assert_ne!(first.identity.module_symbol, second.identity.module_symbol);
+    assert_ne!(first.rust.path, second.rust.path);
+    assert_ne!(first.record.path, second.record.path);
+}
+
+#[trace("FR-015-AC-177", "TC-025")]
+#[test]
+fn checked_rule_clause_observes_cancellation_during_lowering() {
+    use filament_contract_codegen::{
+        negotiate_kani_obligations_with_decider, CheckedClauseInputs, CheckedRuleInputs,
+        CheckedRuleKind, ClauseFeatures, Decision, GenerationContext, IntegerRoute,
+        SelectedCheckedRule, TractabilityDecider,
+    };
+    use filament_contract_model::{
+        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
+    };
+    use filament_exact::{Cancel, CancelCause};
+
+    struct CancelAfterLowering<'a>(&'a Cancel);
+    impl TractabilityDecider for CancelAfterLowering<'_> {
+        fn decide(&self, _: &ClauseFeatures) -> Decision {
+            self.0.cancel(CancelCause::Requested);
+            Decision::Run
+        }
+    }
+
+    let twin = Twin::new();
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = checked_rule_deposit_link(&twin, "BalanceNeverDrops");
+    let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: CheckedRuleKind::Condition,
+    }
+    .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+        claim: &claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
+    let cancel = Cancel::new();
+    let result = negotiate_kani_obligations_with_decider(
+        &mut GenerationContext::new(&mut budget, &cancel),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: 4,
+        },
+        &CancelAfterLowering(&cancel),
+        IntegerRoute::Native,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Cancelled {
+                cause: CancelCause::Requested, locus, paid,
+            })) if locus.source == NativeJoinLocusSource::PreparationOutput(0)
+                && locus.form == "lower Kani clause" && paid.work > 1
+        ),
+        "{result:?}"
+    );
 }
 
 /// Decode only the actual helper-mutant playback against its healthy sealed source and record.

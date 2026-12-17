@@ -782,6 +782,36 @@ pub fn render_with_bounds(
 }
 
 /// Render every admitted slot. A representation or resource refusal never shrinks a domain.
+pub(super) fn render_graph_with_context(
+    context: &mut super::context::GenerationContext<'_>,
+    index: usize,
+    request: &KaniObligationRequest<'_>,
+    lowered: &LoweredGraph,
+) -> Result<
+    Result<KaniGraphObligationHarness, UnsupportedObligation>,
+    super::outcome::KaniObligationError,
+> {
+    let form = "render Kani graph";
+    let mut pending = vec![&lowered.condition];
+    while let Some(claim) = pending.pop() {
+        context
+            .charge(index, form)
+            .map_err(super::outcome::KaniObligationError::Stopped)?;
+        match claim {
+            Claim::Reaches(..) => {}
+            Claim::Not(body) | Claim::Quantified { body, .. } => pending.push(body),
+            Claim::And(left, right)
+            | Claim::Or(left, right)
+            | Claim::Implies(left, right)
+            | Claim::Equal(left, right) => {
+                pending.push(right);
+                pending.push(left);
+            }
+        }
+    }
+    context.render(index, form, || render_graph(request, lowered))
+}
+
 pub(super) fn render_graph(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredGraph,
