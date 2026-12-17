@@ -233,7 +233,7 @@ impl std::fmt::Display for TerminalPairError {
 }
 
 /// Codegen's terminal result, preserving a stopped premise for the FSL A8 evaluator.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum KaniTerminalValue {
     /// The ordinary FR-331 terminal map for every non-premise-stop outcome.
     Contract(TerminalValue),
@@ -297,7 +297,7 @@ pub fn run_terminal_value(
     use KaniInconclusiveReason as Reason;
     use KaniRunOutcome::{Cancelled, CoverUnsatisfied, Falsified, Inconclusive, Verified};
     if matches!(
-        evidence.outcome,
+        &evidence.outcome,
         Inconclusive {
             reason: Reason::PremiseStopped { .. }
         }
@@ -347,6 +347,12 @@ pub fn run_terminal_value(
             },
             None,
         ) => TerminalValue::Failed,
+        (
+            Inconclusive {
+                reason: Reason::PremiseStopped { .. },
+            },
+            None,
+        ) => return Err(TerminalPairError::PremiseStopRequiresTypedTerminal),
         (
             Inconclusive {
                 reason: Reason::FailedWithoutCounterexample,

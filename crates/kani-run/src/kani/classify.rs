@@ -6,8 +6,7 @@ use serde::Serialize;
 
 use crate::kani::{
     identity::{
-        KaniPremiseStopCause, KaniPremiseStopMarker, KaniPremiseStopPayloadKind,
-        KaniUndefinedEvaluationCause,
+        KaniPremiseStopMarker, KaniUndefinedEvaluationCause,
         KaniUndefinedEvaluationMarker, ObligationKind,
         refinement::{ProofSubject, RefinementClass, RefinementSummary},
     },
@@ -22,6 +21,9 @@ use crate::kani::{
         },
     },
 };
+
+#[cfg(test)]
+use crate::kani::identity::{KaniPremiseStopCause, KaniPremiseStopPayloadKind};
 
 /// Why a run proves nothing. Every variant but [`TimedOut`](Self::TimedOut) is a completed run
 /// the backend printed no usable verdict for; `TimedOut` is not a completed run at all — it is
@@ -405,7 +407,7 @@ fn classify_report(
         KaniHarnessStatus::Failure
             if let Some(marker) = report.failed_stop_assertion(stop_assertion_markers) =>
         {
-            let playback = decode_premise_stop_playback(marker, playback());
+            let playback = decode_premise_stop_playback(&marker, playback());
             inconclusive(KaniInconclusiveReason::PremiseStopped {
                 evidence: KaniPremiseStopEvidence { marker, playback },
             })
@@ -420,7 +422,7 @@ fn classify_report(
 }
 
 fn decode_premise_stop_playback(
-    marker: KaniPremiseStopMarker,
+    marker: &KaniPremiseStopMarker,
     playback: Option<CounterexamplePlayback>,
 ) -> KaniPremiseStopPlayback {
     const MAX_STOP_PLAYBACK_BYTES: usize = 1_048_576;

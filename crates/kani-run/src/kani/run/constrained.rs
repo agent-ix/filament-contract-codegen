@@ -67,8 +67,8 @@ impl ConstrainedBackendEvidence {
     }
     /// The original typed non-proof reason, retained without inventing a cover result.
     pub fn nonproof_reason(&self) -> Option<KaniInconclusiveReason> {
-        if let KaniRunOutcome::Inconclusive { reason } = self.backend.outcome {
-            Some(reason)
+        if let KaniRunOutcome::Inconclusive { reason } = &self.backend.outcome {
+            Some(reason.clone())
         } else {
             None
         }
