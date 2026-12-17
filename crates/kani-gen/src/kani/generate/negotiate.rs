@@ -1621,6 +1621,7 @@ fn lower_checked_rule<'a>(
     }
 }
 
+#[implements("FR-015-AC-179")]
 fn lower_invariant_checked_rule<'a>(
     rule: SelectedCheckedRule<'a>,
     inputs: CheckedInvariantInputs<'a>,

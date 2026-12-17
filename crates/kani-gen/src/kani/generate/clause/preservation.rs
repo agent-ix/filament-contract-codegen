@@ -40,7 +40,7 @@ pub(super) struct Preservation {
 }
 
 impl LoweredV2Clause {
-    #[implements("FSpec-FR-196-AC-7", "FR-015-AC-178", "FR-015-AC-179")]
+    #[implements("FR-015-AC-178", "FR-015-AC-179")]
     pub(in crate::kani::generate) fn preserve_operation(
         &self,
         view: &ClauseGraphView<'_>,

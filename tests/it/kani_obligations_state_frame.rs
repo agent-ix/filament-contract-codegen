@@ -8489,7 +8489,7 @@ abstraction Bindings using links {
         }
     }
 
-    #[trace("FSpec-FR-196-AC-7")]
+    #[trace("FR-015-AC-176")]
     #[test]
     fn missing_operation_refuses_the_retained_invariant() {
         let fixture = Fixture::new("self.balance >= 0", "Ok(amount)");
@@ -8507,7 +8507,7 @@ abstraction Bindings using links {
         );
     }
 
-    #[trace("FSpec-FR-196-AC-7")]
+    #[trace("FR-015-AC-176")]
     #[test]
     fn foreign_operation_refuses_the_retained_invariant() {
         let fixture = Fixture::new("self.balance >= 0", "Ok(amount)");
@@ -8530,7 +8530,7 @@ abstraction Bindings using links {
         );
     }
 
-    #[trace("FSpec-FR-196-AC-7", "FSpec-TC-218")]
+    #[trace("FR-015-AC-179")]
     #[test]
     #[ignore = "kani lane: run through ix-build with installed Kani"]
     fn only_the_second_operation_breaks_the_invariant_on_err() {
@@ -8616,7 +8616,7 @@ abstraction Bindings using links {
         ));
     }
 
-    #[trace("FSpec-FR-196-AC-7", "FR-015-AC-179")]
+    #[trace("FR-015-AC-179")]
     #[test]
     #[ignore = "kani lane: run through ix-build with installed Kani"]
     fn an_operation_without_admitted_state_makes_the_item_vacuous() {
