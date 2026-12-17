@@ -64,8 +64,8 @@ use crate::{
         },
     },
     oracle::clause::{
-        V2ClauseOracle, clause_operation_features,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
+        V2ClauseOracle, clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view,
     },
 };
 
@@ -2545,7 +2545,9 @@ fn premise_stop_conditions(outcome: &str, native: bool) -> Vec<(&'static str, St
             ),
             (
                 "internal_fault",
-                format!("matches!(&{outcome}, Err(ClauseStop::Oracle | ClauseStop::InvalidConstant))"),
+                format!(
+                    "matches!(&{outcome}, Err(ClauseStop::Oracle | ClauseStop::InvalidConstant))"
+                ),
             ),
         ]
         .into_iter()
@@ -2727,9 +2729,15 @@ pub(in crate::kani::generate) fn render_clause(
                 }
                 let condition = format!("!({}) || ({})", probe.guard, probe.expected);
                 let (marker, detail) = if probe.operation_identity == OPTION_VALUE {
-                    ("undefined-evaluation", "the V2 precondition reads an absent option")
+                    (
+                        "undefined-evaluation",
+                        "the V2 precondition reads an absent option",
+                    )
                 } else {
-                    ("kani-inconclusive-stop:refusal", "a V2 precondition range check stopped")
+                    (
+                        "kani-inconclusive-stop:refusal",
+                        "a V2 precondition range check stopped",
+                    )
                 };
                 precondition_checks.push(Statement::Assert {
                     condition: expression(condition)?,
@@ -4201,9 +4209,8 @@ fn integer_division_locus(term: &ClauseTerm) -> Option<CheckedNodeId> {
         }
         ClauseTerm::FunctionCall {
             body, arguments, ..
-        } => integer_division_locus(body).or_else(|| {
-            arguments.iter().find_map(integer_division_locus)
-        }),
+        } => integer_division_locus(body)
+            .or_else(|| arguments.iter().find_map(integer_division_locus)),
         ClauseTerm::Let { value, body, .. } => {
             integer_division_locus(value).or_else(|| integer_division_locus(body))
         }
@@ -4440,7 +4447,19 @@ mod machine_integer_exact_agreement_tests {
         let twin = native_twin::Twin::with_bounded_amount_condition(condition)
             .with_amount_minimum(minimum)
             .with_amount_maximum(maximum);
-        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let (package, clause) = if condition.contains('/') {
+            let point = filament_contract_model::ExecutionPoint::Post {
+                operation: filament_contract_model::ExecutionPointName::new("deposit")
+                    .expect("operation name"),
+            };
+            let (package, clauses) =
+                twin.emitted_package_with_integer_division(&[("BalanceNeverDrops", point)]);
+            let [clause] =
+                <[CheckedNodeId; 1]>::try_from(clauses).expect("one selected precondition");
+            (package, clause)
+        } else {
+            twin.emitted_package("BalanceNeverDrops")
+        };
         let view = ClauseGraphView::new(&package);
         let claim = V2ClauseObligationClaim {
             obligation: crate::kani::test_support::fixture_obligation(),
@@ -4486,12 +4505,8 @@ mod machine_integer_exact_agreement_tests {
     #[trace("FR-485-AC-1", "TC-025")]
     #[test]
     fn division_undefined_refutes_the_own_precondition_and_retains_its_checked_locus() {
-        let partial = rendered_native_precondition_harness_with_bounds(
-            "amount / amount >= 1",
-            0,
-            5,
-            |_| {},
-        );
+        let partial =
+            rendered_native_precondition_harness_with_bounds("amount / amount >= 1", 0, 5, |_| {});
         let source = &partial.rust.contents;
         assert!(source.contains("amount >= 0_i64 && amount <= 5_i64"));
         assert!(source.contains("oracle_clause"));
@@ -4507,18 +4522,44 @@ mod machine_integer_exact_agreement_tests {
         assert!(!marker.locus.path.is_empty());
         assert!(partial.has_valid_provenance());
 
-        let total = rendered_native_precondition_harness_with_bounds(
-            "amount / amount >= 1",
-            1,
-            5,
-            |_| {},
+        let total =
+            rendered_native_precondition_harness_with_bounds("amount / amount >= 1", 1, 5, |_| {});
+        assert!(
+            total
+                .rust
+                .contents
+                .contains("amount >= 1_i64 && amount <= 5_i64")
         );
-        assert!(total.rust.contents.contains("amount >= 1_i64 && amount <= 5_i64"));
-        assert!(total
-            .rust
-            .contents
-            .contains("the V2 precondition is satisfiable within admitted input bounds"));
+        assert!(
+            total
+                .rust
+                .contents
+                .contains("the V2 precondition is satisfiable within admitted input bounds")
+        );
         assert!(total.has_valid_provenance());
+
+        let false_completed =
+            rendered_native_precondition_harness_with_bounds("amount / amount > 1", 1, 5, |_| {});
+        assert!(false_completed.undefined_evaluation_markers().is_empty());
+        assert!(
+            !false_completed
+                .rust
+                .contents
+                .contains("undefined-evaluation:")
+        );
+        assert!(
+            !false_completed
+                .rust
+                .contents
+                .contains("precondition expression stopped before completion")
+        );
+        assert!(
+            false_completed
+                .rust
+                .contents
+                .contains("the V2 precondition is satisfiable within admitted input bounds")
+        );
+        assert!(false_completed.has_valid_provenance());
     }
 
     #[test]
@@ -4526,10 +4567,12 @@ mod machine_integer_exact_agreement_tests {
         let harness = rendered_native_precondition_harness("true", |_| {});
         assert!(harness.undefined_evaluation_markers().is_empty());
         assert!(!harness.rust.contents.contains("undefined-evaluation:"));
-        assert!(harness
-            .rust
-            .contents
-            .contains("the V2 precondition is satisfiable within admitted input bounds"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("the V2 precondition is satisfiable within admitted input bounds")
+        );
         assert!(harness.has_valid_provenance());
     }
 

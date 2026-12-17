@@ -13,23 +13,23 @@
 use super::model;
 
 use filament_contract_codegen::{
-    parse_assertion_playback, DependencyLock, DocumentLabel, FrameReplay, FrameReplayError,
-    FrameReplayInputs, InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs,
-    SelectedFrameItem, SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity,
-    StateObjectAddress,
+    DependencyLock, DocumentLabel, FrameReplay, FrameReplayError, FrameReplayInputs,
+    InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs, SelectedFrameItem,
+    SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity, StateObjectAddress,
+    parse_assertion_playback,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    call_site, compile_package, AnchorKind, CallSiteRefusal, ClaimedChange, ClauseName, ClauseSite,
-    CompileRequest, CompileUnit, DependencyInput, DocumentRef, FrameReplayResult, Identifier,
-    OccurrenceKey, OperationName, OperationSite, ReplayLimits, ReplayRefusal, ScalarLimits,
-    SelectedAnchor, SelectedObject, SourceIdentity, StageLimits, WitnessEnvelope,
-    DEFAULT_REPLAY_INPUT_BYTES,
+    AnchorKind, CallSiteRefusal, ClaimedChange, ClauseName, ClauseSite, CompileRequest,
+    CompileUnit, DEFAULT_REPLAY_INPUT_BYTES, DefinitionRole, DependencyInput, DocumentRef,
+    FrameReplayResult, Identifier, OccurrenceKey, OperationName, OperationSite, ReplayLimits,
+    ReplayRefusal, ScalarLimits, SelectedAnchor, SelectedObject, SourceIdentity, StageLimits,
+    WitnessEnvelope, admit_integer_division, call_site, compile_package,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -1917,8 +1917,7 @@ impl Twin {
             0,
         );
         let source = String::from_utf8(twin.unit).expect("native unit");
-        let original =
-            "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }";
+        let original = "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }";
         let narrowed =
             "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance = 0 }";
         let source = source.replace(original, narrowed);
@@ -1986,9 +1985,8 @@ impl Twin {
             let original = format!(
                 "post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}"
             );
-            let changed = format!(
-                "post {name} using v on Bank::Account::deposit {{ {condition} }}"
-            );
+            let changed =
+                format!("post {name} using v on Bank::Account::deposit {{ {condition} }}");
             let updated = source.replace(&original, &changed);
             assert_ne!(updated, source, "{name} condition changed");
             source = updated;
@@ -2233,10 +2231,33 @@ impl Twin {
         &self,
         points: &[(&str, ExecutionPoint)],
     ) -> (CheckedPackageV2, Vec<CheckedNodeId>) {
+        self.emitted_package_with_execution_points_inner(points, false)
+    }
+
+    /// Compile the selected clauses with the catalogued truncating division law admitted.
+    pub fn emitted_package_with_integer_division(
+        &self,
+        points: &[(&str, ExecutionPoint)],
+    ) -> (CheckedPackageV2, Vec<CheckedNodeId>) {
+        self.emitted_package_with_execution_points_inner(points, true)
+    }
+
+    fn emitted_package_with_execution_points_inner(
+        &self,
+        points: &[(&str, ExecutionPoint)],
+        select_division: bool,
+    ) -> (CheckedPackageV2, Vec<CheckedNodeId>) {
         let selected = points
             .iter()
             .map(|(name, point)| ((*name).to_owned(), point.clone()))
             .collect();
+        let division = select_division.then(|| {
+            admit_integer_division(
+                &[DefinitionRole::IntegerDivisionTruncating.reference()],
+                None,
+            )
+            .expect("FSL admits the catalogued truncating division law")
+        });
         let compiled = compile_package(CompileRequest {
             unit: CompileUnit {
                 source: SourceIdentity::new(AUTHORITY, self.identity),
@@ -2249,7 +2270,7 @@ impl Twin {
             dependencies: &DependencyInput::default(),
             execution_points: Some(&selected),
             temporal_selections: &[],
-            integer_division: None,
+            integer_division: division.as_ref(),
             limits: StageLimits::default(),
             replay_limits: ReplayLimits::default(),
         })
