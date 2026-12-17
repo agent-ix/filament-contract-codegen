@@ -551,8 +551,9 @@ pub use kani::terminal::tractable::{
     DecidedRunRefusal,
 };
 pub use kani::terminal::{
-    ir_outcome_terminal_value, run_terminal_value, scalar_ir_outcome_terminal_value,
-    scalar_run_terminal_value, ReplaySettlement, ScalarSettlement, TerminalPairError,
+    ir_outcome_terminal_value, kani_run_terminal_value, run_terminal_value,
+    scalar_ir_outcome_terminal_value, scalar_run_terminal_value, KaniTerminalValue,
+    ReplaySettlement, ScalarSettlement, TerminalPairError,
 };
 pub use routed::capability::{
     negotiate_backend_provider, negotiate_backend_provider_with_context,

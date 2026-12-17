@@ -9,11 +9,12 @@
 use filament_contract_codegen::{
     DecodeFailure, DependencyLock, DependencyLockError, DocumentError, EvidenceFailureCause,
     FrameReplayError, KaniExecutionEvidence, KaniFailureCause, KaniInconclusiveReason,
-    KaniRunOutcome, KaniSolver, LockedSource, MemoryObservation, ModelError,
+    KaniRunOutcome, KaniSolver, KaniTerminalValue, LockedSource, MemoryObservation, ModelError,
     ObligationIdentityError, OperationDeclaration, PreStateFault, ProofCeilings, ReplayInputs,
     ReplayPackage, ReplayPackageError, ReplaySettlement, ReplayVerdict, ScopeMember,
     SelectedTargetMember, SpineReplayError, StateClauseReplay, StateClauseReplayError,
-    StateFrameRefusal, TerminalPairError, ir_outcome_terminal_value, run_terminal_value,
+    StateFrameRefusal, TerminalPairError, ir_outcome_terminal_value, kani_run_terminal_value,
+    run_terminal_value,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_exact::CancelCause;
@@ -66,8 +67,8 @@ pub(crate) fn synthetic_evidence(
     }
 }
 
-/// Every inconclusive reason the classifier has today.
-const REASONS: [KaniInconclusiveReason; 9] = [
+/// The inconclusive reasons that use the ordinary FSL terminal map.
+const REASONS: [KaniInconclusiveReason; 8] = [
     KaniInconclusiveReason::FailedWithoutCounterexample,
     KaniInconclusiveReason::NoVerdict,
     KaniInconclusiveReason::MissingCoverSummary,
@@ -76,10 +77,35 @@ const REASONS: [KaniInconclusiveReason; 9] = [
     KaniInconclusiveReason::MemoryExhausted,
     KaniInconclusiveReason::TimedOut,
     KaniInconclusiveReason::WitnessDisagreed,
-    KaniInconclusiveReason::PremiseStopped {
-        cause: filament_contract_codegen::kani::identity::KaniPremiseStopCause::MeterOrStorage,
-    },
 ];
+
+fn stopped_premise() -> KaniRunOutcome {
+    use filament_contract_codegen::kani::{
+        classify::{KaniPremiseStopEvidence, KaniPremiseStopPlayback},
+        identity::{
+            KaniAssumptionList, KaniPremiseStopCause, KaniPremiseStopMarker,
+            KaniPremiseStopPayloadKind,
+        },
+    };
+    let locus = emitted_fixture(&Twin::new(), "BalanceNeverDrops").clause;
+    let marker = KaniPremiseStopMarker {
+        line: 17,
+        cause: KaniPremiseStopCause::MeterOrStorage,
+        payload_kind: KaniPremiseStopPayloadKind::Incomplete,
+        locus: Some(locus),
+        harness_path: Some("synthetic::mapping".to_owned()),
+        generation_facts: Some(KaniAssumptionList::Entries(Vec::new())),
+        draw_count: Some(0),
+    };
+    KaniRunOutcome::Inconclusive {
+        reason: KaniInconclusiveReason::PremiseStopped {
+            evidence: KaniPremiseStopEvidence {
+                marker,
+                playback: KaniPremiseStopPlayback::Decoded(Vec::new()),
+            },
+        },
+    }
+}
 
 pub(crate) fn falsified() -> KaniRunOutcome {
     KaniRunOutcome::Falsified {
@@ -127,6 +153,25 @@ fn direct_cancelled_run_maps_exact_source_and_rejects_settlement() {
             Err(TerminalPairError::UnexpectedSettlement)
         ));
     }
+}
+
+#[test]
+fn premise_stop_keeps_its_codegen_terminal_case_outside_ordinary_rows() {
+    let outcome = stopped_premise();
+    assert!(ordinary_row(&outcome, 0).is_none());
+    let evidence = synthetic_evidence(outcome, 0);
+    assert!(matches!(
+        kani_run_terminal_value(&evidence, None),
+        Ok(KaniTerminalValue::PremiseStopped { evidence: stop, .. })
+            if stop.marker.locus.is_some()
+                && stop.marker.generation_facts.is_some()
+                && matches!(stop.playback,
+                    filament_contract_codegen::kani::classify::KaniPremiseStopPlayback::Decoded(_))
+    ));
+    assert!(matches!(
+        run_terminal_value(&evidence, None),
+        Err(TerminalPairError::PremiseStopRequiresTypedTerminal)
+    ));
 }
 
 fn map_run_with_checks(
@@ -1620,16 +1665,7 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
             R::NoVerdict | R::MissingCoverSummary | R::WitnessDisagreed => {
                 repeated_terminal(|| Failed)
             }
-            R::PremiseStopped { cause } => match cause {
-                filament_contract_codegen::kani::identity::KaniPremiseStopCause::MeterOrStorage
-                | filament_contract_codegen::kani::identity::KaniPremiseStopCause::Capacity => {
-                    repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
-                }
-                filament_contract_codegen::kani::identity::KaniPremiseStopCause::Refusal
-                | filament_contract_codegen::kani::identity::KaniPremiseStopCause::InternalFault => {
-                    repeated_terminal(|| Failed)
-                }
-            },
+            R::PremiseStopped { .. } => return None,
             R::FailedWithoutCounterexample => [
                 Failed,
                 Failed,
