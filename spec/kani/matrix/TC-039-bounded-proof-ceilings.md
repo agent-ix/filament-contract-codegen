@@ -108,6 +108,9 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
 27. Run the exact Kani/CBMC pair from `tools/kani-toolchain.mk` through the normal proof entry. Require
     the proof-launch marker and evidence with that exact pair. Check identity ceilings below and
     above 16 GiB: applied values equal `min(identity ceiling, 16 GiB)`.
+28. Through the product version-selection and final-confirmation path, query the installed Kani
+    launcher twice. Require both observations to parse the exact lines `Kani Rust Verifier 0.68.0 (cargo plugin)`
+    and `CBMC 6.11.0`, agree with each other and match the tested toolchain pair.
 
 ## Expected Results
 
@@ -192,6 +195,8 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     refusal. Version mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
 27. Successful evidence records the Kani/CBMC pair from `tools/kani-toolchain.mk` and the exact
     applied ceiling selected by `min(identity ceiling, 16 GiB)`.
+28. Both product-route probes accept the installed launcher output exactly, retain the pair
+    `Kani 0.68.0` / `CBMC 6.11.0`, and reject an absent, duplicate or malformed component line.
 
 ## Status
 
@@ -218,6 +223,7 @@ The focused tests backing the ceiling slice are:
 - `available_observer_does_not_invent_a_peak_before_observing_a_tree`
 - `resident_memory_of_a_reused_pid_is_excluded_from_the_backend_sample`
 - `released_address_space_is_observed_before_zombie_status_but_missing_rss_is_refused`
+- `installed_kani_version_is_selected_and_confirmed_through_the_product_route` (ignored installed-Kani probe, steps 27 to 28)
 - `released_leader_mm_uses_live_worker_rss_or_refuses_observation`
 - `missing_task_ancestry_refuses_a_zombie_leader_with_live_workers`
 - `unavailable_children_observation_refuses_and_only_disappeared_tasks_are_skipped`

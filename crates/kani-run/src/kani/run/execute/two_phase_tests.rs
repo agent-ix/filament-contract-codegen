@@ -899,7 +899,7 @@ fn install_versioned(stand_in: &StandIn, version: &str, verify: &str) {
 }
 
 const VERSION_OUTPUT: &str =
-    "printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0 (cbmc-6.11.0)\\n'\nexit 0";
+    "printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0\\n'\nexit 0";
 
 fn reported() -> KaniToolVersions {
     KaniToolVersions::Reported {

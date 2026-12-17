@@ -435,25 +435,7 @@ fn parse_version_set(text: &str) -> Option<ToolVersionSet> {
             "Kani",
             release(text, "Kani Rust Verifier ", " (cargo plugin)")?,
         ),
-        ToolVersion::new("CBMC", {
-            let value = text
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("CBMC "))
-                .map(str::trim)
-                .collect::<Vec<_>>();
-            let [value] = value.as_slice() else {
-                return None;
-            };
-            let (release, annotation) = value.split_once(" (cbmc-")?;
-            let annotation = annotation.strip_suffix(')')?;
-            (annotation == release
-                && release.starts_with(|c: char| c.is_ascii_digit())
-                && !release.chars().any(char::is_whitespace)
-                && release
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
-            .then(|| release.to_owned())?
-        }),
+        ToolVersion::new("CBMC", release(text, "CBMC ", "")?),
     ]))
 }
 
@@ -466,18 +448,20 @@ mod tests {
     fn the_real_launcher_output_parses_and_noise_does_not() {
         assert_eq!(
             KaniToolVersions::parse(
-                "Kani Rust Verifier 1.2.3-test (cargo plugin)\nCBMC 4.5.6-test (cbmc-4.5.6-test)\n"
+                "Kani Rust Verifier 0.68.0 (cargo plugin)\nCBMC 6.11.0\n"
             ),
             KaniToolVersions::Reported {
-                kani: "1.2.3-test".into(),
-                cbmc: "4.5.6-test".into()
+                kani: "0.68.0".into(),
+                cbmc: "6.11.0".into()
             }
         );
         for text in [
             "",
             "Kani Rust Verifier 1.2.3-test (cargo plugin)\n",
-            "CBMC 4.5.6-test (cbmc-4.5.6-test)\n",
+            "CBMC 4.5.6-test\n",
             "Kani Rust Verifier (cargo plugin)\nCBMC unknown\n",
+            "Kani Rust Verifier 1.2.3-test (cargo plugin)\nCBMC 4.5.6-test (cbmc-4.5.6-test)\n",
+            "Kani Rust Verifier 1.2.3-test (cargo plugin)\nCBMC 4.5.6-test\nCBMC 4.5.6-test\n",
         ] {
             assert_eq!(
                 KaniToolVersions::parse(text),
@@ -487,5 +471,27 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    /// Provenance: IR-1703 plan comment f4fdede8
+    #[ix_trace_rs::trace("TC-039", "FR-028-AC-23")]
+    #[test]
+    #[ignore = "installed Kani version probe lane: run once through ix-build class kani"]
+    fn installed_kani_version_is_selected_and_confirmed_through_the_product_route() {
+        let installation = super::KaniInstallation::discover().expect("cargo-kani is installed");
+        let cancel = filament_exact::Cancel::new();
+        let selection = super::select_version(&installation, &cancel, None)
+            .expect("installed Kani and CBMC versions are supported");
+        let observed = super::confirm_version(selection, &installation, &cancel, None)
+            .expect("the independent final Kani version probe agrees");
+
+        assert_eq!(
+            observed,
+            super::KaniToolVersions::Reported {
+                kani: super::PINNED_KANI_VERSION.to_owned(),
+                cbmc: super::PINNED_CBMC_VERSION.to_owned(),
+            }
+        );
+        println!("product-route version evidence: {observed:?}");
     }
 }
