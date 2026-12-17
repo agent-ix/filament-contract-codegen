@@ -926,11 +926,19 @@ impl LinkedClause {
                         read.declaring_node_id == field.declaring && read.field_name == field.model
                     })
                     .map_or_else(|| format!("{prefix}_{index}"), |read| read.pre.clone());
-                body.push(Statement::Input {
+                body.push(Statement::BoundInput {
                     name: name.clone(),
                     ty: KaniPrimitiveType::I64,
                     domain: (i128::from(field.range.lower), i128::from(field.range.upper)),
                     then: Vec::new(),
+                    assumption: KaniAssumption::EffectiveRange {
+                        operation_identity: self.resolved.function.model_operation.clone(),
+                        parameter_ordinal: None,
+                        declaring_node_id: Some(field.declaring.clone()),
+                        member_path: Vec::new(),
+                        lower: field.range.lower,
+                        upper: field.range.upper,
+                    },
                 });
                 V2ClauseStateField {
                     declaring_node_id: field.declaring.clone(),
