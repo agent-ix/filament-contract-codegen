@@ -381,10 +381,10 @@ fn tc_068_the_negated_presence_oracle_fails_the_presence_claim_at_every_admitted
 
 #[trace("FR-054-AC-4", "FR-054-AC-6", "TC-068")]
 #[test]
-fn tc_068_a_value_read_returns_the_payload_and_stops_only_when_absent() {
+fn tc_068_a_guarded_value_read_uses_the_flattened_payload_only_when_present() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
     assert!(source.contains(
-        "let expected = (!parameter_amount_present_current) || (parameter_amount_value_current <= 1000_i64);"
+        "let expected = ! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128);"
     ), "the guarded value read uses the flattened payload only in the present branch: {source}");
     assert!(source.contains(
         "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
@@ -413,7 +413,7 @@ fn tc_068_the_native_guarded_value_read_keeps_the_absent_payload_canonical() {
 #[test]
 fn tc_068_the_native_guard_keeps_absent_and_present_payload_cases_distinct() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
-    let guarded = "(!parameter_amount_present_current) || (parameter_amount_value_current <= 1000_i64)";
+    let guarded = "! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128)";
     assert!(source.contains(guarded), "the emitted predicate is guarded: {source}");
     let eager = source.replace(guarded, "parameter_amount_value_current <= 1000_i64");
     assert_ne!(eager, source, "the control mutation removes the presence guard");
