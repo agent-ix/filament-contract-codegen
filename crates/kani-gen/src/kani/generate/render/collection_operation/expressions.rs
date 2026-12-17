@@ -2,6 +2,12 @@
 
 use filament_exact::{CollectionType, Integer, Outcome, Value, ValueType};
 
+fn retained<T>(value: T) -> std::mem::ManuallyDrop<T> {
+    // A generated proof runs once. Retain exact temporaries so Kani can avoid
+    // exploring recursive deallocation after the proof observations.
+    std::mem::ManuallyDrop::new(value)
+}
+
 fn size_value(value: &Value) -> Value {
     as_integer_value(Integer::from(collection(value).elements().len() as u64))
 }
@@ -38,6 +44,35 @@ fn same_collection(left: &Value, right: &Value) -> bool {
     matches!((left, right), (Value::Collection(left), Value::Collection(right)) if std::ptr::eq(&**left, &**right))
 }
 
+fn ordered_set_poststate(
+    ty: &CollectionType,
+    value: &Value,
+    admits: impl Fn(&Value) -> bool,
+    equal: impl Fn(&Value, &Value) -> bool,
+) -> bool {
+    let Value::Collection(value) = value else {
+        return false;
+    };
+    let elements = value.elements();
+    if value.collection_type() != ty
+        || ty
+            .bound()
+            .is_some_and(|bound| bound.violation(elements.len() as u64).is_some())
+    {
+        return false;
+    }
+    for (index, candidate) in elements.iter().enumerate() {
+        if !admits(candidate)
+            || elements[..index]
+                .iter()
+                .any(|prior| equal(prior, candidate))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn range_value(
     ty: CollectionType,
     low: &Integer,
@@ -46,9 +81,15 @@ fn range_value(
 ) -> Option<Value> {
     let mut index = low.clone();
     let mut elements = Vec::new();
-    while &index <= high {
+    for _ in 0..ty.bound()?.maximum() {
+        if &index > high {
+            break;
+        }
         elements.push(body(as_integer_value(index.clone()))?);
         index = index.add(&Integer::one());
+    }
+    if &index <= high {
+        return None;
     }
     form_value(ty, elements)
 }

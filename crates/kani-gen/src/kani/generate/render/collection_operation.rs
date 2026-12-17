@@ -381,14 +381,28 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
         source.push_str("};\n");
         for field in &operation.identity.fields {
             match &field.bounds {
-                SymbolicBounds::Sequence { .. } => {
+                SymbolicBounds::Sequence { element, .. } => {
                     let slot = &field.slot;
                     let already_admitted = if expression_route {
                         format!("same_collection(&pre.{slot}, &post.{slot}) || ")
                     } else {
                         String::new()
                     };
-                    writeln!(source, "assert!({already_admitted}matches!(filament_exact::inspect_typed_poststate(&type_{slot}(), &post.{slot}, &mut meter(), Some(&mut admit_{slot})), Ok(filament_exact::Outcome::Completed(_))), \"every produced collection retains its admitted type and domain\");").ok()?;
+                    let valid = if expression_route
+                        && field.collection_kind == Some(CollectionKindIdentity::OrderedSet)
+                        && field.nested_kinds.is_empty()
+                    {
+                        let admits = domain_check("value", element)?;
+                        let reader = match element.as_ref() {
+                            SymbolicBounds::Boolean => "boolean",
+                            SymbolicBounds::Integer { .. } => "integer",
+                            _ => return None,
+                        };
+                        format!("ordered_set_poststate(&retained(type_{slot}()), &post.{slot}, |value| {admits}, |left, right| {reader}(left) == {reader}(right))")
+                    } else {
+                        format!("matches!(filament_exact::inspect_typed_poststate(&type_{slot}(), &post.{slot}, &mut meter(), Some(&mut admit_{slot})), Ok(filament_exact::Outcome::Completed(_)))")
+                    };
+                    writeln!(source, "assert!({already_admitted}{valid}, \"every produced collection retains its admitted type and domain\");").ok()?;
                 }
                 bounds => {
                     writeln!(source, "assert!({}, \"every produced field retains its admitted type and domain\");", domain_check(&format!("&post.{}", field.slot), bounds)?).ok()?;
@@ -401,23 +415,27 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
             }
         }
         writeln!(source, "let outcome = oracle_clause(&post, &pre{oracle_arguments});\nassert!(matches!(outcome, ClauseEvaluation::Completed(true)), \"the produced state satisfies the authored collection postcondition\");").ok()?;
-        writeln!(
-            source,
-            "kani::cover!({}, \"{}\");",
-            spec.cover().condition.as_str(),
-            spec.cover().message
-        )
-        .ok()?;
     } else {
         writeln!(
             source,
-            "let outcome = oracle_clause(&pre, &pre{oracle_arguments});\n{}\nkani::cover!({}, \"{}\");",
+            "let outcome = oracle_clause(&pre, &pre{oracle_arguments});\n{}",
             crate::kani::identity::collection_precondition_totality_assertion(),
-            spec.cover().condition.as_str(),
-            spec.cover().message
         )
         .ok()?;
     }
+    if expression_route {
+        source.push_str("std::mem::forget(pre);\n");
+        if operation.postcondition {
+            source.push_str("std::mem::forget(post);\n");
+        }
+    }
+    writeln!(
+        source,
+        "kani::cover!({}, \"{}\");",
+        spec.cover().condition.as_str(),
+        spec.cover().message
+    )
+    .ok()?;
     source.push_str("}\n}\n");
     Some(source)
 }
