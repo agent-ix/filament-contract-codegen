@@ -866,13 +866,15 @@ fn start(
         if deadline.is_some_and(|until| Instant::now() >= until) {
             return Ok((timed_out_before_launch(), applied, not_probed_versions()));
         }
-        let selection = match select_version(request.installation, request.cancel, deadline) {
-            Ok(selection) => selection,
-            Err(failure) => return version_check_stop_or_refusal(failure, applied),
+        let selection = select_version(request.installation, request.cancel, deadline);
+        return match launch_after_selection(selection, |selection| {
+            launch_with_policy(
+                request, command, timeout, harnesses, deadline, applied, selection,
+            )
+        })? {
+            Ok(result) => Ok(result),
+            Err(launch) => Ok((launch, applied, not_probed_versions())),
         };
-        return launch_with_policy(
-            request, command, timeout, harnesses, deadline, applied, selection,
-        );
     }
     Ok((timed_out_before_launch(), applied, not_probed_versions()))
 }
@@ -975,20 +977,10 @@ fn admit_version_then<T>(
     }
 }
 
-fn version_check_stop_or_refusal(
-    failure: KaniVersionCheckFailure,
-    applied: crate::kani::identity::ProofCeilings,
-) -> Result<
-    (
-        BoundedLaunch,
-        crate::kani::identity::ProofCeilings,
-        KaniToolVersions,
-    ),
-    KaniExecutionRefusal,
-> {
+fn version_check_refusal(failure: KaniVersionCheckFailure) -> KaniExecutionRefusal {
     match failure {
-        KaniVersionCheckFailure::Stopped { launch, .. } => {
-            Ok((launch, applied, not_probed_versions()))
+        KaniVersionCheckFailure::Stopped { .. } => {
+            unreachable!("stopped probes are retained as bounded launch outcomes")
         }
         KaniVersionCheckFailure::Launch { path, error, .. } => {
             let error = if error.kind() == std::io::ErrorKind::NotFound {
@@ -1003,11 +995,25 @@ fn version_check_stop_or_refusal(
                     error,
                 }
             };
-            Err(KaniExecutionRefusal::Tool(error))
+            KaniExecutionRefusal::Tool(error)
         }
         KaniVersionCheckFailure::Unavailable {
             expected, observed, ..
-        } => Err(KaniExecutionRefusal::ToolVersionMismatch { expected, observed }),
+        } => KaniExecutionRefusal::ToolVersionMismatch { expected, observed },
+    }
+}
+
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+fn launch_after_selection<T>(
+    selection: Result<filament_process_runner::version::VersionSelection, KaniVersionCheckFailure>,
+    launch: impl FnOnce(
+        filament_process_runner::version::VersionSelection,
+    ) -> Result<T, KaniExecutionRefusal>,
+) -> Result<Result<T, BoundedLaunch>, KaniExecutionRefusal> {
+    match selection {
+        Ok(selection) => launch(selection).map(Ok),
+        Err(KaniVersionCheckFailure::Stopped { launch, .. }) => Ok(Err(launch)),
+        Err(failure) => Err(version_check_refusal(failure)),
     }
 }
 
@@ -2674,6 +2680,46 @@ mod tests {
             2
         );
         assert!(!stand_in.directory.join("calls").exists());
+    }
+
+    /// FR-331-AC-93: selection consumes the caller deadline, so the final probe and proof stay
+    /// unstarted and the original deadline stop is retained.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn caller_deadline_expiring_during_selection_skips_final_probe_and_proof() {
+        let stand_in = StandIn::scaffold("kani-version-selection-deadline");
+        let version_calls = stand_in.directory.join("version-calls");
+        let proof_calls = stand_in.directory.join("proof-calls");
+        write_launcher(
+            &stand_in.installation.launcher,
+            &format!(
+                "if [ \"$1\" = --version ]; then printf 'VERSION\\n' >> '{}'; sleep 5; printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {} (cbmc-{})\\n'; exit 0; fi\nprintf PROOF >> '{}'\n",
+                version_calls.display(),
+                PINNED_KANI_VERSION,
+                PINNED_CBMC_VERSION,
+                PINNED_CBMC_VERSION,
+                proof_calls.display()
+            ),
+        );
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let selection = select_version(&stand_in.installation, &Cancel::new(), Some(deadline));
+        let mut later_launch_started = false;
+        let result = launch_after_selection(selection, |_| {
+            later_launch_started = true;
+            Ok(())
+        })
+        .expect("a caller deadline stop is not a tool-version refusal");
+        let Err(stopped) = result else {
+            panic!("selection deadline must prevent the final check and proof launch");
+        };
+        assert!(matches!(stopped.outcome, LaunchOutcome::TimedOut));
+        assert!(!later_launch_started);
+        assert_eq!(
+            fs::read_to_string(version_calls).unwrap().lines().count(),
+            1,
+            "the final version probe must not start"
+        );
+        assert!(!proof_calls.exists(), "the proof launch must not start");
     }
 
     /// FR-331-AC-93: a reused installation is probed again, including its CBMC release.
