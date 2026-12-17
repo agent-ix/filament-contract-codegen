@@ -4613,7 +4613,10 @@ mod machine_integer_exact_agreement_tests {
         use crate::kani::identity::V2ClauseObligationRecord;
         use std::num::NonZeroU64;
 
-        let condition = "amount div amount >= 1";
+        // The FSL public checker proves the literal divisor nonzero while preserving the checked
+        // division node. Its rejection of the variable-zero case is recorded separately; this
+        // control exercises the general-oracle undefined assertion and checked-locus bridge.
+        let condition = "amount div 2 >= 1";
         let twin = native_twin::Twin::with_bounded_amount_condition(condition)
             .with_amount_minimum(0)
             .with_amount_maximum(5);

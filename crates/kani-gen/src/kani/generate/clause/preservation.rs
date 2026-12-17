@@ -3,7 +3,7 @@
 use filament_contract_model::{
     CheckedModelOperation, CheckedModelPopulationCatalogError,
     CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits, CheckedNodeId,
-    CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2, CheckedTraversalFootprint,
+    CheckedOccurrence, CheckedOccurrenceRole, CheckedTraversalFootprint,
 };
 use ix_trace_rs::implements;
 
