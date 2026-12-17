@@ -2089,6 +2089,53 @@ abstraction A using v {
 
     #[test]
     #[trace("FR-059-AC-10", "TC-073")]
+    fn unavailable_memory_enforcement_on_version_probe_stops_before_verification() {
+        use std::cell::RefCell;
+
+        let (path, digest) = fixture("fn identity() {}\n");
+        let function = vec!["root".into(), "identity".into()];
+        let calls = RefCell::new(Vec::new());
+        let detail = "host has no hard process-group memory scope";
+        let result = run_source_with(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: "fn identity() {}",
+            },
+            limits(Duration::from_secs(10)),
+            Cancel::new(),
+            |_, arguments, _, _| {
+                calls.borrow_mut().push(arguments);
+                Err(VerusRunOutcome::Stopped {
+                    cause: VerusStopCause::MemoryEnforcementUnavailable {
+                        detail: detail.to_owned(),
+                    },
+                })
+            },
+            Instant::now,
+        );
+
+        assert_eq!(
+            result.outcome,
+            VerusRunOutcome::Stopped {
+                cause: VerusStopCause::MemoryEnforcementUnavailable {
+                    detail: detail.to_owned(),
+                }
+            }
+        );
+        assert!(result.record.is_none());
+        assert_eq!(
+            *calls.borrow(),
+            vec![vec![OsString::from("--version")]],
+            "the valid artifact reaches one version probe and never launches proof"
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[trace("FR-059-AC-10", "TC-073")]
     fn process_stops_preserve_cancel_and_resource_causes() {
         use filament_process_runner::launch::CaptureStream;
 

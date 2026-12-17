@@ -46,6 +46,12 @@ executable; synthetic solver stdout supplies no execution credit for it.
    capture and optional memory limits. Assert `MissingTool` before any answer
    and an input-byte refusal before spawn. With `memory_bytes: None`, verify
    that CG imposes no memory ceiling and that no default cap is applied.
+   With a memory cap selected, make the host's process-group memory enforcement
+   unavailable before spawn. Assert a `ProcessFailed` query status and a retained
+   `MemoryEnforcementUnavailable` process outcome with `started = false`, no
+   stdout/stderr and no model or proof bytes. Distinguish this host refusal from
+   the missing executable above, an uncapped invocation, and the reached-cap
+   outcome below.
    Configure the same memory-byte value for cvc5 and Z3, then exceed it in
    each owned invocation. Assert independent per-invocation accounting,
    `StoppedAtMemoryLimit` typed non-proof evidence, termination of the
@@ -134,10 +140,14 @@ executable; synthetic solver stdout supplies no execution credit for it.
 Only two completed, correctly associated `Unsat` records make FSL induction
 eligible. Every other response, encoding refusal, missing tool or reached
 limit remains typed non-proof evidence with the available identities and
-depth. Input-byte, wall-clock and captured-output stops reach FSL as
-incomplete; a retained `StoppedAtMemoryLimit` record settles to FSL
-`Inconclusive`. An absent memory limit imposes no CG runner ceiling and no
-default cap. CG does not mint FSL outcome types, certificates or terminal records.
+depth. Failure to establish a configured hard process-group cap is a distinct
+no-spawn `MemoryEnforcementUnavailable` process outcome paired with
+`ProcessFailed` query status and no solver output. It is distinct from an
+uncapped invocation, a missing executable, and `StoppedAtMemoryLimit`. Input-byte,
+wall-clock and captured-output stops reach FSL as incomplete; a retained
+`StoppedAtMemoryLimit` record settles to FSL `Inconclusive`. An absent memory
+limit imposes no CG runner ceiling and no default cap. CG does not mint FSL
+outcome types, certificates or terminal records.
 For refinement, only a complete set of correctly associated completed `Unsat`
 records with present query and proof fields yields the deterministic FSL
 adapter handoff. Refusal cases retain their distinct typed reasons. A present

@@ -153,16 +153,36 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
     limits: ProcessLimits,
     cancel: Cancel,
 ) -> Result<SolverExecution<Product, Item, Instance, Kind>, SolverRunError> {
+    run_solver_query_with(
+        selection,
+        executable,
+        arguments,
+        limits,
+        cancel,
+        run_bounded_process,
+    )
+}
+
+#[implements("FR-045-AC-3")]
+fn run_solver_query_with<Product, Item, Instance, Kind>(
+    selection: QuerySelection<Product, Item, Instance, Kind>,
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    limits: ProcessLimits,
+    cancel: Cancel,
+    run_process: impl FnMut(ProcessRequest) -> Result<ProcessRun, ProcessError>,
+) -> Result<SolverExecution<Product, Item, Instance, Kind>, SolverRunError> {
     let association = QueryAssociation {
         selection,
         attempt: next_attempt()?,
     };
-    let (status, process) = run_query_bytes(
+    let (status, process) = run_query_bytes_with(
         &association.selection.query_bytes,
         executable,
         arguments,
         limits,
         cancel,
+        run_process,
     )?;
     Ok(SolverExecution {
         query: QueryRun {
@@ -183,6 +203,25 @@ pub(super) fn run_query_bytes(
     limits: ProcessLimits,
     cancel: Cancel,
 ) -> Result<(SolverStatus, ProcessRun), SolverRunError> {
+    run_query_bytes_with(
+        query_bytes,
+        executable,
+        arguments,
+        limits,
+        cancel,
+        run_bounded_process,
+    )
+}
+
+#[implements("FR-045-AC-3", "FR-058-AC-3", "FR-058-AC-5")]
+fn run_query_bytes_with(
+    query_bytes: &[u8],
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    limits: ProcessLimits,
+    cancel: Cancel,
+    mut run_process: impl FnMut(ProcessRequest) -> Result<ProcessRun, ProcessError>,
+) -> Result<(SolverStatus, ProcessRun), SolverRunError> {
     let process = if query_bytes.len() > limits.input_bytes.get() {
         ProcessRun {
             executable,
@@ -195,7 +234,7 @@ pub(super) fn run_query_bytes(
             outcome: ProcessOutcome::InputOverLimit,
         }
     } else {
-        run_bounded_process(ProcessRequest {
+        run_process(ProcessRequest {
             executable,
             arguments,
             stdin: query_bytes.to_vec(),
@@ -530,6 +569,84 @@ mod proof_tests {
             parse_solver_status(b"unsat\nsuccess\n"),
             SolverStatus::Unsat
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        ffi::OsString,
+        num::{NonZeroU64, NonZeroUsize},
+        path::PathBuf,
+        time::Duration,
+    };
+
+    use filament_exact::Cancel;
+    use filament_process_runner::process::{ProcessOutcome, ProcessRun};
+    use ix_trace_rs::trace;
+
+    use super::{run_solver_query_with, QuerySelection, SolverStatus};
+    use crate::routed::smt::ProcessLimits;
+
+    #[trace("FR-045-AC-3", "TC-059")]
+    #[test]
+    fn selected_ordinary_solver_preserves_unavailable_hard_cap_refusal() {
+        let limits = ProcessLimits {
+            input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
+            wall_clock: Duration::from_secs(5),
+            output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+            memory_bytes: Some(NonZeroU64::new(64 << 20).expect("positive memory cap")),
+        };
+        let query_bytes = b"(assert true)\n".to_vec();
+        let executable = PathBuf::from("/selected/cvc5");
+        let arguments = vec![OsString::from("--lang=smt2")];
+        let execution = run_solver_query_with(
+            QuerySelection {
+                product: "product-a",
+                item: "item-a",
+                instance: "instance-a",
+                depth: NonZeroU64::new(1).expect("positive depth"),
+                kind: "base",
+                query_bytes: query_bytes.clone(),
+            },
+            executable.clone(),
+            arguments.clone(),
+            limits,
+            Cancel::new(),
+            |request| {
+                assert_eq!(request.executable, executable);
+                assert_eq!(request.arguments, arguments);
+                assert_eq!(request.stdin, query_bytes);
+                assert_eq!(request.limits, limits);
+                Ok(ProcessRun {
+                    executable: request.executable,
+                    arguments: request.arguments,
+                    limits: request.limits,
+                    started: false,
+                    stdout: None,
+                    stderr: None,
+                    memory_enforcement_error: None,
+                    outcome: ProcessOutcome::MemoryEnforcementUnavailable {
+                        detail: "no hard process-group memory scope".into(),
+                    },
+                })
+            },
+        )
+        .expect("host refusal remains a query execution record");
+
+        assert_eq!(execution.query().status, SolverStatus::ProcessFailed);
+        assert_eq!(
+            execution.query().association.selection.query_bytes,
+            query_bytes
+        );
+        assert!(!execution.process().started);
+        assert_eq!(execution.process().stdout, None);
+        assert_eq!(execution.process().stderr, None);
+        assert!(matches!(
+            &execution.process().outcome,
+            ProcessOutcome::MemoryEnforcementUnavailable { detail }
+                if detail == "no hard process-group memory scope"
+        ));
     }
 }
 
