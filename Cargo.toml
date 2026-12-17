@@ -14,6 +14,7 @@ repository = "https://github.com/agent-ix/filament-contract-codegen"
 members = ["process-runner", "crates/core", "crates/oracle", "crates/strategy", "crates/kani-gen", "crates/kani-run", "crates/replay", "crates/routed", "crates/rule-function", "crates/user-source", "crates/function-runner", "crates/verus-gen", "crates/verus-run"]
 
 [workspace.dependencies]
+ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 filament-codegen-core = { path = "crates/core" }
 filament-codegen-kani-gen = { path = "crates/kani-gen" }
