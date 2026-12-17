@@ -1722,14 +1722,17 @@ mod tests {
 
     #[trace("FR-017-AC-76")]
     #[test]
-    fn wrapper_exit_status_does_not_classify_the_linked_child() {
+    fn failed_wrapper_reports_that_the_linked_child_did_not_return() {
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
                 success: false,
                 exit_code: Some(134),
                 signal: None,
             }),
-            None,
+            Some(FunctionRunOutcome::DidNotReturn {
+                exit_code: Some(134),
+                signal: None,
+            }),
         );
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
@@ -1737,7 +1740,10 @@ mod tests {
                 exit_code: None,
                 signal: Some(6),
             }),
-            None,
+            Some(FunctionRunOutcome::DidNotReturn {
+                exit_code: None,
+                signal: Some(6),
+            }),
         );
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
