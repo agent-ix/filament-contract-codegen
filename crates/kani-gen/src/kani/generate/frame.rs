@@ -31,14 +31,16 @@ use std::{num::NonZeroU64, time::Duration};
 
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
-    ApplicationOperator, CheckedFrameModification, CheckedMemberType, CheckedNodeId,
-    CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm, CompleteLoweringProfileV2,
-    CompleteLoweringRecordV2, LiteralKind, StateForm, ValueForm,
+    ApplicationOperator, CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView,
+    CheckedModelFieldReadError, CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId,
+    CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm, CheckedTraversalFootprint,
+    CompleteLoweringProfileV2, CompleteLoweringRecordV2, LiteralKind, StateForm, ValueForm,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::Serialize;
 
+use super::{context::GenerationContext, outcome::KaniObligationError};
 use crate::oracle::operator_catalog::{FrameSymbol, Operator as CatalogOperator};
 use crate::{
     core::artifact::Artifact,
@@ -227,11 +229,14 @@ pub fn generate_state_frame_obligations(
     identities: StateFrameRoleIdentities,
 ) -> Result<StateFrameObligations, StateFrameRefusal> {
     let prepared = prepare(request)?;
-    first_refusal(request, &prepared)?;
-    let implementation = frame_implementation(request, &prepared)?;
+    prepared.grants.as_ref().map_err(Clone::clone)?;
+    prepared.condition.as_ref().map_err(Clone::clone)?;
+    let fields = model_state_fields(request, &prepared.shape.scope.object)?;
+    first_refusal(&prepared, &fields)?;
+    let implementation = frame_implementation(request, &prepared, &fields)?;
     let StateFrameRoleIdentities { contract, frame } = identities;
-    let frame = frame_harness(request, &prepared, &implementation, &frame)?;
-    let postcondition = contract_harness(request, &prepared, &implementation, &contract)?;
+    let frame = frame_harness(request, &prepared, &fields, &implementation, &frame)?;
+    let postcondition = contract_harness(request, &prepared, &fields, &implementation, &contract)?;
     Ok(StateFrameObligations {
         postcondition,
         frame,
@@ -246,10 +251,7 @@ pub fn generate_state_frame_obligations(
 /// old entry: a malformed clause is common to both roles, so `prepare` returns a condition's
 /// `MalformedClause` before this reads the frame (a frame that creates an object beside a
 /// condition whose graph field name is a keyword used to report `FrameEffectUnsupported`).
-fn first_refusal(
-    request: &StateFrameRequest<'_>,
-    prepared: &Prepared<'_>,
-) -> Result<(), StateFrameRefusal> {
+fn first_refusal(prepared: &Prepared, fields: &[ModelStateField]) -> Result<(), StateFrameRefusal> {
     let granted = prepared.grants.as_ref().map_err(Clone::clone)?;
     let condition = prepared.condition.as_ref().map_err(Clone::clone)?;
     for field in granted
@@ -257,23 +259,22 @@ fn first_refusal(
         .map(String::as_str)
         .chain([condition.field.as_str()])
     {
-        require_state_field(request, &prepared.shape.scope.object, field)?;
+        require_state_field(fields, field)?;
     }
-    checked_fields(request, prepared, granted)?;
-    require_bound(prepared, condition)
+    checked_fields(prepared, fields, granted)?;
+    require_bound(prepared, fields, condition)
 }
 
 /// The state fields the frame does not grant, or why there are none.
 fn checked_fields(
-    request: &StateFrameRequest<'_>,
-    prepared: &Prepared<'_>,
+    prepared: &Prepared,
+    fields: &[ModelStateField],
     granted: &BTreeSet<String>,
 ) -> Result<Vec<String>, StateFrameRefusal> {
-    let fields = model_state_fields(request, &prepared.shape.scope.object)?;
     let checked = fields
         .iter()
-        .filter(|field| !granted.contains(field.as_str()))
-        .cloned()
+        .filter(|field| !granted.contains(field.name.as_str()))
+        .map(|field| field.name.clone())
         .collect::<Vec<_>>();
     if checked.is_empty() {
         return Err(StateFrameRefusal::NothingForbidden {
@@ -284,17 +285,25 @@ fn checked_fields(
 }
 
 /// The framed object must declare an `i64` integer range for the clause's field.
-fn require_bound(prepared: &Prepared<'_>, condition: &Condition) -> Result<(), StateFrameRefusal> {
-    field_range(
-        &prepared.graph,
-        &prepared.shape.scope.object,
-        &condition.field,
-    )
-    .map(drop)
-    .map_err(|cause| StateFrameRefusal::BoundNotResolved {
-        field: condition.field.clone(),
-        cause,
-    })
+fn require_bound(
+    prepared: &Prepared,
+    fields: &[ModelStateField],
+    condition: &Condition,
+) -> Result<(), StateFrameRefusal> {
+    let object = &prepared.shape.scope.object;
+    let result = fields
+        .iter()
+        .find(|field| field.name == condition.field)
+        .ok_or_else(|| BoundNotResolvedCause::MemberAbsent {
+            object: object.clone(),
+        })
+        .and_then(|field| field.range.bounds(object, &field.name));
+    result
+        .map(drop)
+        .map_err(|cause| StateFrameRefusal::BoundNotResolved {
+            field: condition.field.clone(),
+            cause,
+        })
 }
 
 /// Generates the harness of one role of one `postcondition` clause, or that role's first refusal.
@@ -314,6 +323,75 @@ pub fn generate_state_frame_role(
     obligation: &ObligationIdentity,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
     let plan = plan_state_frame_role(request, role)?;
+    render_role(request, obligation, plan)
+}
+
+pub(super) fn generate_state_frame_role_with_context(
+    request: &StateFrameRequest<'_>,
+    role: StateFrameRole,
+    obligation: &ObligationIdentity,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<StateFrameHarness, StateFrameRefusal>, KaniObligationError> {
+    let graph = ClauseGraphView::try_new(request.package, || {
+        context.index_entry(
+            index,
+            "index Kani state frame node",
+            CheckedTraversalFootprint {
+                logical_units: 2,
+                owned_bytes: (std::mem::size_of::<(
+                    &CheckedNodeId,
+                    &filament_contract_model::CheckedSemanticNodeV2,
+                )>() + std::mem::size_of::<(
+                    &CheckedNodeId,
+                    filament_contract_model::CheckedNodeKind,
+                )>()) as u128,
+            },
+        )
+    })
+    .map_err(KaniObligationError::Stopped)?;
+    let prepared = match prepare_with_graph(request, graph) {
+        Ok(prepared) => prepared,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if let Err(refusal) = prepared.validate_role(role) {
+        return Ok(Err(refusal));
+    }
+    let fields = match model_state_fields_with_context(
+        request.package,
+        &prepared.shape.scope.object,
+        context,
+        index,
+    )? {
+        Ok(fields) => fields,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let plan = plan_prepared_state_frame_role(request, role, prepared, &fields);
+    context
+        .work(index, "plan Kani state frame", 0)
+        .map_err(KaniObligationError::Stopped)?;
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let form = "render Kani state frame";
+    for _ in &plan.implementation.fields {
+        context
+            .charge(index, form)
+            .map_err(KaniObligationError::Stopped)?;
+    }
+    let outcome = render_role(request, obligation, plan);
+    context
+        .work(index, form, 0)
+        .map_err(KaniObligationError::Stopped)?;
+    Ok(outcome)
+}
+
+fn render_role(
+    request: &StateFrameRequest<'_>,
+    obligation: &ObligationIdentity,
+    plan: StateFramePlan,
+) -> Result<StateFrameHarness, StateFrameRefusal> {
     render(
         request,
         obligation,
@@ -348,13 +426,23 @@ fn plan_state_frame_role(
     role: StateFrameRole,
 ) -> Result<StateFramePlan, StateFrameRefusal> {
     let prepared = prepare(request)?;
+    prepared.validate_role(role)?;
+    let fields = model_state_fields(request, &prepared.shape.scope.object)?;
+    plan_prepared_state_frame_role(request, role, prepared, &fields)
+}
+
+fn plan_prepared_state_frame_role(
+    request: &StateFrameRequest<'_>,
+    role: StateFrameRole,
+    prepared: Prepared,
+    fields: &[ModelStateField],
+) -> Result<StateFramePlan, StateFrameRefusal> {
     match role {
         StateFrameRole::Contract => {
             let condition = prepared.condition.as_ref().map_err(Clone::clone)?;
-            require_state_field(request, &prepared.shape.scope.object, &condition.field)?;
-            require_bound(&prepared, condition)?;
-            let (domains, unranged) =
-                state_domains(&prepared.graph, &prepared.shape.scope.object, request)?;
+            require_state_field(fields, &condition.field)?;
+            require_bound(&prepared, fields, condition)?;
+            let (domains, unranged) = state_domains(fields);
             Ok(StateFramePlan {
                 scope: prepared.shape.scope.clone(),
                 domains,
@@ -365,17 +453,16 @@ fn plan_state_frame_role(
                     left_is_pre: condition.left == Side::Pre,
                 },
                 module: format!("post_{}", short(request.package, request.clause)?),
-                implementation: frame_implementation(request, &prepared)?,
+                implementation: frame_implementation(request, &prepared, fields)?,
             })
         }
         StateFrameRole::Frame => {
             let granted = prepared.grants.as_ref().map_err(Clone::clone)?;
             for field in granted {
-                require_state_field(request, &prepared.shape.scope.object, field)?;
+                require_state_field(fields, field)?;
             }
-            let checked = checked_fields(request, &prepared, granted)?;
-            let (domains, unranged) =
-                state_domains(&prepared.graph, &prepared.shape.scope.object, request)?;
+            let checked = checked_fields(&prepared, fields, granted)?;
+            let (domains, unranged) = state_domains(fields);
             Ok(StateFramePlan {
                 scope: prepared.shape.scope.clone(),
                 domains,
@@ -389,7 +476,7 @@ fn plan_state_frame_role(
                     short(request.package, &prepared.shape.scope.anchor)?,
                     short(request.package, request.clause)?
                 ),
-                implementation: frame_implementation(request, &prepared)?,
+                implementation: frame_implementation(request, &prepared, fields)?,
             })
         }
     }
@@ -398,8 +485,7 @@ fn plan_state_frame_role(
 /// What both roles start from: the request validated, its clause lowered and its shape read, with
 /// the frame and the condition each decoded once. A refusal of `prepare` is a ground common to
 /// both roles; a refusal a role finds in `grants` or `condition` is that role's own.
-struct Prepared<'g> {
-    graph: ClauseGraphView<'g>,
+struct Prepared {
     shape: ClauseShape,
     /// The frame's granted field names, or why the frame has no encoding.
     grants: Result<BTreeSet<String>, StateFrameRefusal>,
@@ -407,14 +493,29 @@ struct Prepared<'g> {
     condition: Result<Condition, StateFrameRefusal>,
 }
 
-fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFrameRefusal> {
+impl Prepared {
+    fn validate_role(&self, role: StateFrameRole) -> Result<(), StateFrameRefusal> {
+        match role {
+            StateFrameRole::Contract => self.condition.as_ref().map(|_| ()).map_err(Clone::clone),
+            StateFrameRole::Frame => self.grants.as_ref().map(|_| ()).map_err(Clone::clone),
+        }
+    }
+}
+
+fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared, StateFrameRefusal> {
+    prepare_with_graph(request, ClauseGraphView::new(request.package))
+}
+
+fn prepare_with_graph<'g>(
+    request: &StateFrameRequest<'g>,
+    graph: ClauseGraphView<'g>,
+) -> Result<Prepared, StateFrameRefusal> {
     validate_request(request)?;
     if crate::core::ir::frame::is_imported_operation_clause(request.package, request.clause) {
         return Err(StateFrameRefusal::ConditionNotSupported {
             at: request.clause.clone(),
         });
     }
-    let graph = ClauseGraphView::new(request.package);
     lower_clause(request)?;
     let shape = ClauseShape::read(&graph, request.clause)?;
     let grants = shape.frame_grants(&graph);
@@ -430,7 +531,6 @@ fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFra
         }
     }
     Ok(Prepared {
-        graph,
         shape,
         grants,
         condition,
@@ -438,15 +538,8 @@ fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFra
 }
 
 /// `field` must be a field of the bound model object.
-fn require_state_field(
-    request: &StateFrameRequest<'_>,
-    object: &CheckedNodeId,
-    field: &str,
-) -> Result<(), StateFrameRefusal> {
-    if model_state_fields(request, object)?
-        .iter()
-        .any(|name| name == field)
-    {
+fn require_state_field(fields: &[ModelStateField], field: &str) -> Result<(), StateFrameRefusal> {
+    if fields.iter().any(|member| member.name == field) {
         Ok(())
     } else {
         Err(StateFrameRefusal::UnknownStateField {
@@ -460,20 +553,18 @@ fn require_state_field(
 /// is a malformed clause, which `prepare` already refused for both roles.
 fn contract_harness(
     request: &StateFrameRequest<'_>,
-    prepared: &Prepared<'_>,
+    prepared: &Prepared,
+    fields: &[ModelStateField],
     implementation: &FrameImplementation,
     obligation: &ObligationIdentity,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
     let Prepared {
-        graph,
-        shape,
-        condition,
-        ..
+        shape, condition, ..
     } = prepared;
     let condition = condition.as_ref().map_err(Clone::clone)?;
-    require_state_field(request, &shape.scope.object, &condition.field)?;
-    require_bound(prepared, condition)?;
-    let (domains, unranged) = state_domains(graph, &shape.scope.object, request)?;
+    require_state_field(fields, &condition.field)?;
+    require_bound(prepared, fields, condition)?;
+    let (domains, unranged) = state_domains(fields);
     render(
         request,
         obligation,
@@ -491,22 +582,18 @@ fn contract_harness(
 /// decode is a malformed clause, which `prepare` already refused for both roles.
 fn frame_harness(
     request: &StateFrameRequest<'_>,
-    prepared: &Prepared<'_>,
+    prepared: &Prepared,
+    fields: &[ModelStateField],
     implementation: &FrameImplementation,
     obligation: &ObligationIdentity,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
-    let Prepared {
-        graph,
-        shape,
-        grants,
-        ..
-    } = prepared;
+    let Prepared { shape, grants, .. } = prepared;
     let granted = grants.as_ref().map_err(Clone::clone)?;
     for field in granted {
-        require_state_field(request, &shape.scope.object, field)?;
+        require_state_field(fields, field)?;
     }
-    let checked = checked_fields(request, prepared, granted)?;
-    let (domains, unranged) = state_domains(graph, &shape.scope.object, request)?;
+    let checked = checked_fields(prepared, fields, granted)?;
+    let (domains, unranged) = state_domains(fields);
     render(
         request,
         obligation,
@@ -944,120 +1031,193 @@ pub fn field_range(
         .ok_or_else(|| BoundNotResolvedCause::MemberAbsent {
             object: object.clone(),
         })?;
-    match member.member_type() {
-        Some(CheckedMemberType::IntRange { lower, upper }) => {
-            match (i64::try_from(*lower), i64::try_from(*upper)) {
-                (Ok(minimum), Ok(maximum)) => Ok((minimum, maximum)),
-                _ => Err(BoundNotResolvedCause::ModelMemberNotI64Range {
-                    object: object.clone(),
-                    field: field.to_owned(),
-                    reason: Box::new(
-                        crate::kani::generate::outcome::ModelMemberRangeReason::EndpointOutsideI64 {
-                            lower: *lower,
-                            upper: *upper,
-                        },
-                    ),
-                }),
-            }
+    FieldRange::from(member.member_type()).bounds(object, field)
+}
+
+#[derive(Clone, Copy)]
+enum FieldRange {
+    Integer(i128, i128),
+    Other,
+    Missing,
+}
+
+impl From<Option<&CheckedMemberType>> for FieldRange {
+    fn from(member: Option<&CheckedMemberType>) -> Self {
+        match member {
+            Some(CheckedMemberType::IntRange { lower, upper }) => Self::Integer(*lower, *upper),
+            Some(_) => Self::Other,
+            None => Self::Missing,
         }
-        Some(
-            CheckedMemberType::Boolean
-            | CheckedMemberType::Integer
-            | CheckedMemberType::Float32
-            | CheckedMemberType::Float64
-            | CheckedMemberType::String
-            | CheckedMemberType::Bytes
-            | CheckedMemberType::JsonObject
-            | CheckedMemberType::TextBounds { .. }
-            | CheckedMemberType::Uuid
-            | CheckedMemberType::Timestamp
-            | CheckedMemberType::Clock
-            | CheckedMemberType::ClockReference
-            | CheckedMemberType::Quantity(_)
-            | CheckedMemberType::RationalRange { .. }
-            | CheckedMemberType::DecimalRange { .. }
-            | CheckedMemberType::CarriedRational { .. }
-            | CheckedMemberType::Reference(_)
-            | CheckedMemberType::Record(_)
-            | CheckedMemberType::Tuple(_)
-            | CheckedMemberType::Variant(_)
-            | CheckedMemberType::Option(_)
-            | CheckedMemberType::Collection { .. },
-        ) => Err(BoundNotResolvedCause::ModelMemberNotI64Range {
-            object: object.clone(),
-            field: field.to_owned(),
-            reason: Box::new(crate::kani::generate::outcome::ModelMemberRangeReason::NonRangeType),
-        }),
-        None => Err(BoundNotResolvedCause::ModelMemberNotI64Range {
-            object: object.clone(),
-            field: field.to_owned(),
-            reason: Box::new(crate::kani::generate::outcome::ModelMemberRangeReason::NoMemberType),
-        }),
     }
 }
 
-/// The range of each state field whose member of the framed object declares one.
-fn state_domains(
-    graph: &ClauseGraphView<'_>,
-    object: &CheckedNodeId,
-    request: &StateFrameRequest<'_>,
-) -> Result<(Vec<StateFieldDomain>, Vec<StateUnrangedField>), StateFrameRefusal> {
-    let fields = model_state_fields(request, object)?;
+impl From<Option<CheckedMemberTypeView<'_>>> for FieldRange {
+    fn from(member: Option<CheckedMemberTypeView<'_>>) -> Self {
+        match member {
+            Some(CheckedMemberTypeView::IntRange { lower, upper }) => Self::Integer(lower, upper),
+            Some(_) => Self::Other,
+            None => Self::Missing,
+        }
+    }
+}
+
+impl FieldRange {
+    fn bounds(
+        self,
+        object: &CheckedNodeId,
+        field: &str,
+    ) -> Result<(i64, i64), BoundNotResolvedCause> {
+        use super::outcome::ModelMemberRangeReason;
+        let reason = match self {
+            Self::Integer(lower, upper) => match (i64::try_from(lower), i64::try_from(upper)) {
+                (Ok(minimum), Ok(maximum)) => return Ok((minimum, maximum)),
+                _ => ModelMemberRangeReason::EndpointOutsideI64 { lower, upper },
+            },
+            Self::Other => ModelMemberRangeReason::NonRangeType,
+            Self::Missing => ModelMemberRangeReason::NoMemberType,
+        };
+        Err(BoundNotResolvedCause::ModelMemberNotI64Range {
+            object: object.clone(),
+            field: field.to_owned(),
+            reason: Box::new(reason),
+        })
+    }
+
+    fn i64_bounds(self) -> Option<(i64, i64)> {
+        match self {
+            Self::Integer(lower, upper) => {
+                Some((i64::try_from(lower).ok()?, i64::try_from(upper).ok()?))
+            }
+            Self::Other | Self::Missing => None,
+        }
+    }
+}
+
+struct ModelStateField {
+    name: String,
+    range: FieldRange,
+}
+
+impl ModelStateField {
+    fn new(name: &str, range: FieldRange) -> Result<Self, StateFrameRefusal> {
+        if !is_identifier(name) {
+            return Err(StateFrameRefusal::InvalidField {
+                name: name.to_owned(),
+            });
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            range,
+        })
+    }
+}
+
+fn state_domains(fields: &[ModelStateField]) -> (Vec<StateFieldDomain>, Vec<StateUnrangedField>) {
     let mut domains = Vec::new();
     let mut unranged = Vec::new();
-    for field in &fields {
-        match field_range(graph, object, field) {
-            Ok((minimum, maximum)) => domains.push(StateFieldDomain {
-                field: field.clone(),
+    for field in fields {
+        if let Some((minimum, maximum)) = field.range.i64_bounds() {
+            domains.push(StateFieldDomain {
+                field: field.name.clone(),
                 minimum,
                 maximum,
-            }),
-            Err(
-                cause @ (BoundNotResolvedCause::MemberAbsent { .. }
-                | BoundNotResolvedCause::ModelFieldsUnavailable { .. }),
-            ) => {
-                return Err(StateFrameRefusal::BoundNotResolved {
-                    field: field.clone(),
-                    cause,
-                });
-            }
-            Err(BoundNotResolvedCause::ModelMemberNotI64Range { .. }) => {
-                unranged.push(StateUnrangedField {
-                    field: field.clone(),
-                    reason: StateUnrangedReason::TypeNotRange,
-                })
-            }
+            });
+        } else {
+            unranged.push(StateUnrangedField {
+                field: field.name.clone(),
+                reason: StateUnrangedReason::TypeNotRange,
+            });
         }
     }
-    Ok((domains, unranged))
+    (domains, unranged)
 }
 
-/// The bound model object is the authority for which fields the frame obligation must cover.
+fn model_fields_refusal(
+    object: &CheckedNodeId,
+    error: CheckedModelFieldsError,
+) -> StateFrameRefusal {
+    StateFrameRefusal::BoundNotResolved {
+        field: "<bound-state>".to_owned(),
+        cause: BoundNotResolvedCause::ModelFieldsUnavailable {
+            object: object.clone(),
+            error,
+        },
+    }
+}
+
+/// Read the bound model's state once, in its declared field order.
 fn model_state_fields(
     request: &StateFrameRequest<'_>,
     object: &CheckedNodeId,
-) -> Result<Vec<String>, StateFrameRefusal> {
+) -> Result<Vec<ModelStateField>, StateFrameRefusal> {
     let fields = request
         .package
         .model_object_fields(object)
-        .map_err(|error| StateFrameRefusal::BoundNotResolved {
-            field: "<bound-state>".to_owned(),
-            cause: BoundNotResolvedCause::ModelFieldsUnavailable {
-                object: object.clone(),
-                error,
-            },
-        })?;
-    let names = fields
+        .map_err(|error| model_fields_refusal(object, error))?;
+    fields
         .fields()
         .iter()
-        .map(|field| field.name().to_owned())
-        .collect::<Vec<_>>();
-    for name in &names {
-        if !is_identifier(name) {
-            return Err(StateFrameRefusal::InvalidField { name: name.clone() });
+        .map(|field| ModelStateField::new(field.name(), FieldRange::from(field.member_type())))
+        .collect()
+}
+
+#[implements("FR-015-AC-177")]
+fn model_state_fields_with_context(
+    package: &CheckedPackageV2,
+    object: &CheckedNodeId,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<Vec<ModelStateField>, StateFrameRefusal>, KaniObligationError> {
+    let form = "read Kani state frame model fields";
+    let locus = GenerationContext::locus(index, form);
+    let fields =
+        match package.model_object_fields_with_budget(object, &mut context.traversal(), locus) {
+            Ok(fields) => fields,
+            Err(
+                CheckedModelFieldReadError::Budget(stop)
+                | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)),
+            ) => return Err(KaniObligationError::Stopped(stop)),
+            Err(
+                CheckedModelFieldReadError::Allocation { requested }
+                | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Allocation {
+                    requested,
+                    ..
+                }),
+            ) => return Err(KaniObligationError::CheckedSelectionAllocation { requested }),
+            Err(CheckedModelFieldReadError::Object(error)) => {
+                return Ok(Err(model_fields_refusal(object, error)))
+            }
+            Err(CheckedModelFieldReadError::Record(_)) => {
+                return Ok(Err(model_fields_refusal(
+                    object,
+                    CheckedModelFieldsError::NotModelObjectType,
+                )))
+            }
+        };
+    let mut state = Vec::new();
+    for field in fields.fields() {
+        context
+            .index_entry(
+                index,
+                form,
+                CheckedTraversalFootprint {
+                    logical_units: 1,
+                    owned_bytes: (std::mem::size_of::<ModelStateField>() + field.name().len())
+                        as u128,
+                },
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        let member = field
+            .member_type()
+            .map(|member| member.read(&mut context.traversal(), locus))
+            .transpose()
+            .map_err(KaniObligationError::Stopped)?;
+        match ModelStateField::new(field.name(), FieldRange::from(member)) {
+            Ok(field) => state.push(field),
+            Err(refusal) => return Ok(Err(refusal)),
         }
     }
-    Ok(names)
+    Ok(Ok(state))
 }
 
 struct FrameImplementation {
@@ -1069,16 +1229,16 @@ struct FrameImplementation {
 #[implements("FR-015-AC-174")]
 fn frame_implementation(
     request: &StateFrameRequest<'_>,
-    prepared: &Prepared<'_>,
+    prepared: &Prepared,
+    fields: &[ModelStateField],
 ) -> Result<FrameImplementation, StateFrameRefusal> {
     let object = &prepared.shape.scope.object;
-    let fields = model_state_fields(request, object)?;
     let mut facts = RangeFacts::default();
-    for name in &fields {
-        if let Ok((lower, upper)) = field_range(&prepared.graph, object, name) {
+    for field in fields {
+        if let Some((lower, upper)) = field.range.i64_bounds() {
             facts
                 .fields
-                .insert(name.clone(), IntegerRange { lower, upper });
+                .insert(field.name.clone(), IntegerRange { lower, upper });
         }
     }
     let resolved = request
@@ -1105,12 +1265,13 @@ fn frame_implementation(
         ));
     }
     let linked = fields
-        .into_iter()
-        .map(|name| {
+        .iter()
+        .map(|member| {
+            let name = &member.name;
             let field = resolved
                 .fields
                 .iter()
-                .find(|field| field.model_name == name)
+                .find(|field| &field.model_name == name)
                 .ok_or_else(|| refuse(ResolveCode::InvalidField, name.clone()))?;
             let width = field
                 .rust_width
@@ -1121,10 +1282,10 @@ fn frame_implementation(
                 .model_range
                 .map_or(width > 64, |range| !fits_width(range, width))
             {
-                return Err(refuse(ResolveCode::InvalidDomain, name));
+                return Err(refuse(ResolveCode::InvalidDomain, name.clone()));
             }
             Ok((
-                name,
+                name.clone(),
                 FrameField {
                     name: field.rust_name.clone(),
                     width,

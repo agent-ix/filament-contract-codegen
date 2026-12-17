@@ -151,15 +151,31 @@ impl<K: Ord, V> FirstMatchIndex<K, V> {
 }
 
 impl<'a> CollectionGraph<'a> {
-    pub(super) fn new(package: &'a CheckedPackageV2) -> Self {
+    pub(super) fn try_new<E>(
+        package: &'a CheckedPackageV2,
+        mut admit_node: impl FnMut(&'static str) -> Result<(), E>,
+    ) -> Result<Self, E> {
         #[cfg(test)]
         COLLECTION_GRAPH_BUILD_COUNT.with(|count| count.set(count.get() + 1));
-        let mut index = CollectionNodeIndex::from_nodes(package.resolved_graph().nodes.iter());
+        let mut index =
+            CollectionNodeIndex::try_from_nodes(package.resolved_graph().nodes.iter(), || {
+                admit_node("index Kani collection node")
+            })?;
         index.package = Some(package);
-        Self {
+        Ok(Self {
             package,
             index,
-            preconditions: preconditions_by_anchor(package),
+            preconditions: try_preconditions_by_anchor(package, || {
+                admit_node("index Kani collection precondition")
+            })?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(package: &'a CheckedPackageV2) -> Self {
+        match Self::try_new(package, |_| Ok::<(), std::convert::Infallible>(())) {
+            Ok(graph) => graph,
+            Err(never) => match never {},
         }
     }
 }
@@ -168,8 +184,19 @@ impl<'a> CollectionGraph<'a> {
 pub(super) fn preconditions_by_anchor(
     package: &CheckedPackageV2,
 ) -> BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2>> {
+    match try_preconditions_by_anchor(package, || Ok::<(), std::convert::Infallible>(())) {
+        Ok(preconditions) => preconditions,
+        Err(never) => match never {},
+    }
+}
+
+fn try_preconditions_by_anchor<E>(
+    package: &CheckedPackageV2,
+    mut admit_node: impl FnMut() -> Result<(), E>,
+) -> Result<BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2>>, E> {
     let mut preconditions = BTreeMap::<_, Vec<_>>::new();
     for node in &package.resolved_graph().nodes {
+        admit_node()?;
         let Some(CheckedTerm::Application {
             operation,
             arguments,
@@ -184,20 +211,32 @@ pub(super) fn preconditions_by_anchor(
             }
         }
     }
-    preconditions
+    Ok(preconditions)
 }
 
 impl<'a> CollectionNodeIndex<'a> {
-    fn from_nodes(nodes: impl IntoIterator<Item = &'a CheckedSemanticNodeV2>) -> Self {
+    fn try_from_nodes<E>(
+        nodes: impl IntoIterator<Item = &'a CheckedSemanticNodeV2>,
+        mut admit_node: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
         #[cfg(test)]
         COLLECTION_NODE_INDEX_BUILD_COUNT.with(|count| count.set(count.get() + 1));
         let mut by_id = FirstMatchIndex::new();
         for node in nodes {
+            admit_node()?;
             by_id.insert_first(&node.node_id, node);
         }
-        Self {
+        Ok(Self {
             package: None,
             by_id,
+        })
+    }
+
+    #[cfg(test)]
+    fn from_nodes(nodes: impl IntoIterator<Item = &'a CheckedSemanticNodeV2>) -> Self {
+        match Self::try_from_nodes(nodes, || Ok::<(), std::convert::Infallible>(())) {
+            Ok(index) => index,
+            Err(never) => match never {},
         }
     }
 
@@ -314,6 +353,47 @@ impl LoweredCollectionClaim {
     pub(super) fn set_dependencies(&mut self, dependencies: ProofDependencySnapshot) {
         self.dependencies = dependencies;
     }
+}
+
+pub(super) fn render_collection_with_context(
+    context: &mut super::context::GenerationContext<'_>,
+    index: usize,
+    request: &KaniObligationRequest<'_>,
+    lowered: &LoweredCollectionClaim,
+) -> Result<
+    Result<KaniCollectionObligationHarness, UnsupportedObligation>,
+    super::outcome::KaniObligationError,
+> {
+    context.render(index, "render Kani collection", || {
+        render_collection(request, lowered)
+    })
+}
+
+pub(super) fn render_collection_operation_with_context(
+    context: &mut super::context::GenerationContext<'_>,
+    index: usize,
+    request: &KaniObligationRequest<'_>,
+    lowered: &LoweredCollectionClaim,
+) -> Result<
+    Result<KaniV2ClauseObligationHarness, UnsupportedObligation>,
+    super::outcome::KaniObligationError,
+> {
+    let form = "render Kani collection operation";
+    if let Some(operation) = &lowered.operation {
+        for _ in &operation.spec.identity.fields {
+            context
+                .charge(index, form)
+                .map_err(super::outcome::KaniObligationError::Stopped)?;
+        }
+        for _ in &operation.spec.identity.parameters {
+            context
+                .charge(index, form)
+                .map_err(super::outcome::KaniObligationError::Stopped)?;
+        }
+    }
+    context.render(index, form, || {
+        render_collection_operation(request, lowered)
+    })
 }
 
 /// Render one supported admitted collection claim as a symbolic Kani harness.

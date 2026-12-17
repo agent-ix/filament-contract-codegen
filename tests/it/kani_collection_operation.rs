@@ -203,13 +203,16 @@ fn negotiate_with_request(
             dependencies: None,
         })
         .collect::<Vec<_>>();
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: &items,
-        unwind,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: &items,
+            unwind,
+        },
+    )
     .unwrap()
 }
 
@@ -276,6 +279,81 @@ fn operation_context_retains_every_field_and_parameter_in_declared_order() {
         .rust
         .contents
         .contains("crate::CollectionSubject::step(&mut subject, parameter_0, parameter_1)"));
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-174", "FR-015-AC-175")]
+fn checked_rule_collection_operation_retains_the_resolved_subject() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
+        SelectedCheckedRule,
+    };
+
+    let package = fixture(&document(), "");
+    let ids = clauses(&package);
+    let claim = crate::common::v2_claim::claims_for(&package, &ids)
+        .into_iter()
+        .find(|claim| claim.record.kind == ObligationKind::Postcondition)
+        .expect("the fixture has a checked postcondition");
+    let link = linked_collection_fixture(&package, &claim, false);
+    let rule = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "CollectionReady",
+        kind: CheckedRuleKind::Collection,
+    };
+    let generate = |link| {
+        let item = rule.with_inputs(CheckedRuleInputs::CollectionOperation(
+            CheckedClauseInputs {
+                claim: &claim,
+                link,
+                dependencies: None,
+            },
+        ));
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings(),
+                items: &[item],
+                unwind: 8,
+            },
+        )
+        .expect("the checked collection operation settles")
+    };
+    let linked = generate(Some(link.as_link()));
+    let Some(CheckedRuleHarness::CollectionOperation(harness)) = linked.checked_rule_harness(0)
+    else {
+        panic!(
+            "expected the linked operation harness: {:?}",
+            linked.records()
+        );
+    };
+    assert_eq!(harness.obligation, claim.obligation);
+    assert_eq!(
+        linked.records()[0]
+            .checked_rule
+            .as_ref()
+            .unwrap()
+            .occurrence,
+        claim.record.occurrence
+    );
+    assert_eq!(
+        harness.identity.subject_path,
+        "::filament_user_crate::CollectionSubject::step"
+    );
+    assert!(harness
+        .rust
+        .contents
+        .contains(&harness.identity.subject_path));
+
+    let unresolved = generate(None);
+    assert!(matches!(
+        &unresolved.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::RuleFunction { .. }
+        }
+    ));
+    assert!(unresolved.checked_rule_harness(0).is_none());
 }
 
 struct Executable {
@@ -1222,13 +1300,16 @@ fn collection_outcome(
         link: Some(link.as_link()),
         dependencies: None,
     };
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind,
+        },
+    )
     .unwrap()
 }
 
@@ -1661,13 +1742,16 @@ fn imported_operation_clause_with_foreign_key_keeps_node_key_refusal() {
         link: None,
         dependencies: None,
     };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid request");
     assert!(matches!(
         &outcome.records()[0].disposition,
@@ -1749,13 +1833,16 @@ fn constrained_method_refuses_imported_operation_preconditions() {
         census_work: 100_000,
     };
     let item = ObligationItem::ConstrainedMethod { request: &request };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid constrained request");
     let [record] = outcome.records() else {
         panic!("one constrained method must be accounted");
@@ -1860,13 +1947,16 @@ fn constrained_method_ignores_unrelated_imported_operation_precondition() {
         census_work: 100_000,
     };
     let item = ObligationItem::ConstrainedMethod { request: &request };
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("valid constrained request");
     assert!(
         matches!(

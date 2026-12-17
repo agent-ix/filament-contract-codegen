@@ -179,11 +179,14 @@ fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
         link: None,
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: INSTALLED_CEILINGS,
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: INSTALLED_CEILINGS,
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .expect("the clause negotiates");
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
@@ -222,11 +225,14 @@ abstraction Bindings using links {
         link: Some(link.as_link()),
         dependencies: None,
     };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: INSTALLED_CEILINGS,
-        items: &[item],
-        unwind: 3,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: INSTALLED_CEILINGS,
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .expect("the linked mixed clause negotiates");
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
@@ -249,11 +255,14 @@ fn result_only_without_object() -> KaniObligationOutcome {
         link: None,
         dependencies: None,
     };
-    negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: INSTALLED_CEILINGS,
-        items: &[item],
-        unwind: 3,
-    })
+    negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: INSTALLED_CEILINGS,
+            items: &[item],
+            unwind: 3,
+        },
+    )
     .expect("an unlinked result-only package is a typed disposition")
 }
 
@@ -1626,6 +1635,7 @@ fn tc_070_real_kani_runs_the_clause_the_table_lets_through_and_refuses_the_measu
                      clause: &filament_contract_model::CheckedNodeId,
                      route: IntegerRoute| {
         negotiate_kani_obligations_with_options(
+            crate::generation_context::generation_context!(),
             &KaniObligationRequest {
                 ceilings: INSTALLED_CEILINGS,
                 items: &[ObligationItem::V2Clause {

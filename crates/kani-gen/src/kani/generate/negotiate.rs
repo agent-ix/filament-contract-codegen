@@ -73,18 +73,29 @@ mod request_lookup_work {
 mod guard;
 
 use crate::kani::generate::graph::{
-    graph_kind, lower_graph, refusal as graph_refusal, render_graph, GraphRefusal, LoweredGraph,
+    graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
+    LoweredGraph,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, CheckedTerm, ContractPackageV1, ContractSourceV1, StateClauseKind,
+    compare_checked_node_ids, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
+    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
+    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalFootprint, ContractPackageV1,
+    ContractSourceV1, StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
+
+use super::{
+    checked_rule::{
+        CheckedClauseInputs, CheckedRuleHarnessIndex, CheckedRuleInputs, CheckedRuleKind,
+        CheckedRuleRecord, SelectedCheckedRule,
+    },
+    context::GenerationContext,
+};
 
 use crate::{
     core::contract_package::ContractDriverResultSelection,
@@ -97,14 +108,16 @@ use crate::{
         ProofDependencyState,
     },
     kani::generate::clause::{
-        lower as lower_v2_clause, render_clause as render_v2_clause, LoweredV2Clause,
+        lower as lower_v2_clause, render_clause_with_context as render_v2_clause_with_context,
+        ClauseLoweringError, LoweredV2Clause,
     },
     kani::generate::collection::{
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
-        preconditions_by_anchor, render_collection, render_collection_operation,
-        CollectionDomainRefusal, CollectionGraph, LoweredCollectionClaim,
+        preconditions_by_anchor, render_collection_operation_with_context,
+        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
+        LoweredCollectionClaim,
     },
-    kani::generate::frame::{generate_state_frame_role, StateFrameRequest},
+    kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
     kani::generate::outcome::{
         state_frame_disposition, CollectionUnsupportedReason, InvalidObligationItem,
         KaniObligationError, KaniObligationOutcome, KaniObligationRequest, ObligationDisposition,
@@ -117,7 +130,6 @@ use crate::{
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
-        V2ClauseObligationClaim,
     },
     kani::tractability::{GenerationOptions, IntegerRoute, TractabilityDecider, TractabilityTable},
     oracle::checked_graph::CheckedGraph,
@@ -236,32 +248,55 @@ struct CheckedLookup<'a> {
 }
 
 impl<'a> CheckedLookup<'a> {
-    fn new(package: &'a CheckedPackageV2) -> Self {
+    fn new(
+        package: &'a CheckedPackageV2,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<Self, KaniObligationError> {
         let mut sources = BTreeMap::<_, Vec<_>>::new();
         for entry in package.source_map() {
+            index_entry(context, index, "index Kani source occurrence", 2)?;
             #[cfg(test)]
             request_lookup_work::source();
             sources.entry(&entry.node_id).or_default().push(entry);
         }
-        Self {
+        Ok(Self {
             package,
             sources,
             clause: None,
             collection: None,
-        }
-    }
-
-    fn clause(&mut self) -> &ClauseGraphView<'a> {
-        self.clause.get_or_insert_with(|| {
-            #[cfg(test)]
-            request_lookup_work::clause_view();
-            ClauseGraphView::new(self.package)
         })
     }
 
-    fn collection(&mut self) -> &CollectionGraph<'a> {
-        self.collection
-            .get_or_insert_with(|| CollectionGraph::new(self.package))
+    fn clause(
+        &mut self,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<&ClauseGraphView<'a>, KaniObligationError> {
+        if self.clause.is_none() {
+            #[cfg(test)]
+            request_lookup_work::clause_view();
+            self.clause = Some(ClauseGraphView::try_new(self.package, || {
+                index_entry(context, index, "index Kani clause node", 2)
+            })?);
+        }
+        Ok(self.clause.as_ref().expect("clause view initialized"))
+    }
+
+    fn collection(
+        &mut self,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<&CollectionGraph<'a>, KaniObligationError> {
+        if self.collection.is_none() {
+            self.collection = Some(CollectionGraph::try_new(self.package, |form| {
+                index_entry(context, index, form, 1)
+            })?);
+        }
+        Ok(self
+            .collection
+            .as_ref()
+            .expect("collection view initialized"))
     }
 
     fn occurrences(&self, id: &CheckedNodeId) -> Vec<CheckedSourceMapEntry> {
@@ -276,10 +311,81 @@ type CheckedLookups<'a> = BTreeMap<*const CheckedPackageV2, CheckedLookup<'a>>;
 fn checked_lookup<'a, 'lookup>(
     lookups: &'lookup mut CheckedLookups<'a>,
     package: &'a CheckedPackageV2,
-) -> &'lookup mut CheckedLookup<'a> {
-    lookups
-        .entry(std::ptr::from_ref(package))
-        .or_insert_with(|| CheckedLookup::new(package))
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<&'lookup mut CheckedLookup<'a>, KaniObligationError> {
+    use std::collections::btree_map::Entry;
+    Ok(match lookups.entry(std::ptr::from_ref(package)) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(CheckedLookup::new(package, context, index)?),
+    })
+}
+
+fn index_entry(
+    context: &mut GenerationContext<'_>,
+    index: usize,
+    form: &'static str,
+    logical_units: u128,
+) -> Result<(), KaniObligationError> {
+    context
+        .index_entry(
+            index,
+            form,
+            CheckedTraversalFootprint {
+                logical_units,
+                owned_bytes: logical_units
+                    * std::mem::size_of::<(&CheckedNodeId, &CheckedTerm)>() as u128,
+            },
+        )
+        .map_err(KaniObligationError::Stopped)
+}
+
+// Admit the checked terms the family will read, including references owned by the
+// package. The IR walker accounts for work and stack growth on the caller's ledger.
+fn admit_rule_terms(
+    context: &mut GenerationContext<'_>,
+    index: usize,
+    form: &'static str,
+    package: &CheckedPackageV2,
+    root: &CheckedNodeId,
+) -> Result<(), KaniObligationError> {
+    use filament_contract_model::{CheckedTraversalBudget, CheckedTraversalCharge};
+    let locus = GenerationContext::locus(index, form);
+    let mut pending = vec![root];
+    let mut seen = BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        context
+            .charge(index, form)
+            .map_err(KaniObligationError::Stopped)?;
+        if !seen.insert(node) {
+            continue;
+        }
+        let Some(term) = package.term(node) else {
+            continue;
+        };
+        term.visit_reference_targets_with_budget(
+            &mut context.traversal(),
+            locus,
+            |target, meter| {
+                meter.charge(CheckedTraversalCharge::Storage {
+                    footprint: CheckedTraversalFootprint {
+                        logical_units: 1,
+                        owned_bytes: std::mem::size_of::<&CheckedNodeId>() as u128,
+                    },
+                    locus,
+                })?;
+                pending.push(target);
+                Ok(())
+            },
+        )
+        .map_err(|error| match error {
+            CheckedReferenceTraversalError::Budget(stop) => KaniObligationError::Stopped(stop),
+            CheckedReferenceTraversalError::Allocation { requested } => {
+                KaniObligationError::CheckedSelectionAllocation { requested }
+            }
+        })?;
+    }
+    Ok(())
 }
 
 /// Reuse admitted scalar graph lookups within one borrowed package instance. The cache key
@@ -329,9 +435,15 @@ impl<'a> ScalarFormLookups<'a> {
 /// Negotiates every item and, when no item is invalid, emits one harness per supported item.
 // Implements: FR-015
 pub fn negotiate_kani_obligations(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
-    negotiate_integer_policy(request, IntegerRoute::General, &TractabilityTable::empty())
+    negotiate_integer_policy(
+        context,
+        request,
+        IntegerRoute::General,
+        &TractabilityTable::empty(),
+    )
 }
 
 /// [`negotiate_kani_obligations`] or [`negotiate_kani_native_obligations`] (per `route`) with the generation request's options: the measured table
@@ -339,6 +451,7 @@ pub fn negotiate_kani_obligations(
 /// (FR-056). A named table that does not load fails the request and generates nothing.
 // Implements: FR-056
 pub fn negotiate_kani_obligations_with_options(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
     options: &GenerationOptions,
     route: IntegerRoute,
@@ -346,7 +459,7 @@ pub fn negotiate_kani_obligations_with_options(
     let table = options
         .load_table()
         .map_err(KaniObligationError::TractabilityTable)?;
-    negotiate_kani_obligations_with_decider(request, &table, route)
+    negotiate_kani_obligations_with_decider(context, request, &table, route)
 }
 
 /// [`negotiate_kani_obligations_with_options`] with the decider given directly (FR-056-AC-1): any
@@ -354,11 +467,12 @@ pub fn negotiate_kani_obligations_with_options(
 /// refused on `route`, and receives that route in its clause features (FR-056-AC-2).
 // Implements: FR-056
 pub fn negotiate_kani_obligations_with_decider(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
     decider: &dyn TractabilityDecider,
     route: IntegerRoute,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
-    negotiate_integer_policy(request, route, decider)
+    negotiate_integer_policy(context, request, route, decider)
 }
 
 /// Negotiate checked integer claims through the exact kernel's admitted native route.
@@ -366,12 +480,19 @@ pub fn negotiate_kani_obligations_with_decider(
 /// A capacity failure stays a typed unsupported disposition with the source
 /// identity and complete operand intervals; it never narrows symbolic inputs.
 pub fn negotiate_kani_native_obligations(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
-    negotiate_integer_policy(request, IntegerRoute::Native, &TractabilityTable::empty())
+    negotiate_integer_policy(
+        context,
+        request,
+        IntegerRoute::Native,
+        &TractabilityTable::empty(),
+    )
 }
 
 fn negotiate_integer_policy(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
@@ -383,18 +504,23 @@ fn negotiate_integer_policy(
     let mut states = request
         .items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(index, item)| {
+            context
+                .charge(index, "classify Kani obligation")
+                .map_err(KaniObligationError::Stopped)?;
             classify(
                 item,
-                request.unwind,
-                request.ceilings,
+                request,
                 &mut scalar_lookups,
                 &mut checked_lookups,
                 route,
                 decider,
+                context,
+                index,
             )
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, KaniObligationError>>()?;
     if native {
         for (item, state) in request.items.iter().zip(&mut states) {
             if let Outcome::LoweredScalar(lowered) = &mut state.outcome {
@@ -402,8 +528,8 @@ fn negotiate_integer_policy(
                     state.outcome = Outcome::Unsupported(reason);
                 }
             }
-            if let (ObligationItem::V2Clause { package, .. }, Outcome::LoweredV2Clause(lowered)) =
-                (item, &mut state.outcome)
+            if let (Some((package, _)), Outcome::LoweredV2Clause(lowered)) =
+                (clause_selection(item), &mut state.outcome)
             {
                 if let Err(reason) = lowered.select_native_integer(package) {
                     state.outcome = Outcome::Unsupported(reason);
@@ -412,7 +538,7 @@ fn negotiate_integer_policy(
         }
     }
     reject_duplicates_and_mixtures(&mut states);
-    refuse_unrendered_postcondition_siblings(request, &mut states);
+    refuse_unrendered_postcondition_siblings(context, request, &mut states)?;
     assign_names(request.items, &mut states);
     let rejected = states.iter().any(|state| state.outcome.is_invalid());
     let mut records = Vec::with_capacity(states.len());
@@ -425,8 +551,14 @@ fn negotiate_integer_policy(
     let mut constrained_harnesses = Vec::new();
     let mut scalar_source_authorities = BTreeMap::new();
     for (index, state) in states.into_iter().enumerate() {
+        context
+            .charge(index, "settle Kani obligation")
+            .map_err(KaniObligationError::Stopped)?;
+        let mut checked_harness = None;
         let disposition = if rejected {
-            state.outcome.disposition_without_harness(request)
+            state
+                .outcome
+                .disposition_without_harness(context, index, request)?
         } else {
             match state.outcome {
                 Outcome::LoweredConstrained(lowered) => {
@@ -457,25 +589,30 @@ fn negotiate_integer_policy(
                     }
                     Err(reason) => ObligationDisposition::Unsupported { reason },
                 },
-                Outcome::LoweredV2Clause(lowered) => match render_v2_clause(request, &lowered) {
-                    Ok(harness) => {
-                        let symbol = harness.identity.harness_symbol.clone();
-                        v2_clause_harnesses.push(harness);
-                        ObligationDisposition::Supported {
-                            harness_symbol: symbol,
+                Outcome::LoweredV2Clause(lowered) => {
+                    match render_v2_clause_with_context(context, index, request, &lowered)? {
+                        Ok(harness) => {
+                            let symbol = harness.identity.harness_symbol.clone();
+                            checked_harness =
+                                Some(CheckedRuleHarnessIndex::Clause(v2_clause_harnesses.len()));
+                            v2_clause_harnesses.push(harness);
+                            ObligationDisposition::Supported {
+                                harness_symbol: symbol,
+                            }
                         }
+                        Err(reason) => ObligationDisposition::Unsupported { reason },
                     }
-                    Err(reason) => ObligationDisposition::Unsupported { reason },
-                },
-                Outcome::LoweredGraph(lowered) => match render_graph(request, &lowered) {
-                    Ok(harness) => {
-                        let collides = graph_harnesses.iter().any(|existing| {
-                            existing.identity.module_symbol == harness.identity.module_symbol
-                                && existing.identity.harness_symbol
-                                    == harness.identity.harness_symbol
-                        });
-                        if collides {
-                            ObligationDisposition::Unsupported {
+                }
+                Outcome::LoweredGraph(lowered) => {
+                    match render_graph_with_context(context, index, request, &lowered)? {
+                        Ok(harness) => {
+                            let collides = graph_harnesses.iter().any(|existing| {
+                                existing.identity.module_symbol == harness.identity.module_symbol
+                                    && existing.identity.harness_symbol
+                                        == harness.identity.harness_symbol
+                            });
+                            if collides {
+                                ObligationDisposition::Unsupported {
                                 reason: graph_refusal(
                                     &harness.identity.clause_id,
                                     &harness.identity.occurrence,
@@ -483,18 +620,23 @@ fn negotiate_integer_policy(
                                     crate::kani::generate::outcome::GraphUnsupportedReason::HarnessSymbolCollision,
                                 ),
                             }
-                        } else {
-                            let symbol = harness.identity.harness_symbol.clone();
-                            graph_harnesses.push(harness);
-                            ObligationDisposition::Supported {
-                                harness_symbol: symbol,
+                            } else {
+                                let symbol = harness.identity.harness_symbol.clone();
+                                checked_harness =
+                                    Some(CheckedRuleHarnessIndex::Graph(graph_harnesses.len()));
+                                graph_harnesses.push(harness);
+                                ObligationDisposition::Supported {
+                                    harness_symbol: symbol,
+                                }
                             }
                         }
+                        Err(reason) => ObligationDisposition::Unsupported { reason },
                     }
-                    Err(reason) => ObligationDisposition::Unsupported { reason },
-                },
+                }
                 Outcome::LoweredCollectionOperation(lowered) => {
-                    match render_collection_operation(request, &lowered) {
+                    match render_collection_operation_with_context(
+                        context, index, request, &lowered,
+                    )? {
                         Ok(harness) => {
                             let collides = v2_clause_harnesses.iter().any(|existing| {
                                 collection_symbols_conflict(
@@ -519,6 +661,10 @@ fn negotiate_integer_policy(
                                 }
                             } else {
                                 let symbol = harness.identity.harness_symbol.clone();
+                                checked_harness =
+                                    Some(CheckedRuleHarnessIndex::CollectionOperation(
+                                        v2_clause_harnesses.len(),
+                                    ));
                                 v2_clause_harnesses.push(harness);
                                 ObligationDisposition::Supported {
                                     harness_symbol: symbol,
@@ -528,56 +674,67 @@ fn negotiate_integer_policy(
                         Err(reason) => ObligationDisposition::Unsupported { reason },
                     }
                 }
-                Outcome::LoweredCollection(lowered) => match render_collection(request, &lowered) {
-                    Ok(harness) => {
-                        let collides = collection_harnesses.iter().any(|existing| {
-                            collection_symbols_conflict(
-                                existing.identity.module_symbol.as_str(),
-                                existing.identity.harness_symbol.as_str(),
-                                &existing.identity,
-                                harness.identity.module_symbol.as_str(),
-                                harness.identity.harness_symbol.as_str(),
-                                &harness.identity,
-                            )
-                        }) || v2_clause_harnesses.iter().any(|existing| {
-                            existing.identity.module_symbol == harness.identity.module_symbol
-                                && existing.identity.harness_symbol
-                                    == harness.identity.harness_symbol
-                        });
-                        if collides {
-                            ObligationDisposition::Unsupported {
-                                reason: UnsupportedObligation::CollectionClaimNotRendered {
-                                    node_id: harness.identity.quantifier_id.clone(),
-                                    reason: CollectionUnsupportedReason::HarnessSymbolCollision,
-                                },
-                            }
-                        } else {
-                            let symbol = harness.identity.harness_symbol.clone();
-                            collection_harnesses.push(harness);
-                            ObligationDisposition::Supported {
-                                harness_symbol: symbol,
+                Outcome::LoweredCollection(lowered) => {
+                    match render_collection_with_context(context, index, request, &lowered)? {
+                        Ok(harness) => {
+                            let collides = collection_harnesses.iter().any(|existing| {
+                                collection_symbols_conflict(
+                                    existing.identity.module_symbol.as_str(),
+                                    existing.identity.harness_symbol.as_str(),
+                                    &existing.identity,
+                                    harness.identity.module_symbol.as_str(),
+                                    harness.identity.harness_symbol.as_str(),
+                                    &harness.identity,
+                                )
+                            }) || v2_clause_harnesses.iter().any(|existing| {
+                                existing.identity.module_symbol == harness.identity.module_symbol
+                                    && existing.identity.harness_symbol
+                                        == harness.identity.harness_symbol
+                            });
+                            if collides {
+                                ObligationDisposition::Unsupported {
+                                    reason: UnsupportedObligation::CollectionClaimNotRendered {
+                                        node_id: harness.identity.quantifier_id.clone(),
+                                        reason: CollectionUnsupportedReason::HarnessSymbolCollision,
+                                    },
+                                }
+                            } else {
+                                let symbol = harness.identity.harness_symbol.clone();
+                                checked_harness = Some(CheckedRuleHarnessIndex::Collection(
+                                    collection_harnesses.len(),
+                                ));
+                                collection_harnesses.push(harness);
+                                ObligationDisposition::Supported {
+                                    harness_symbol: symbol,
+                                }
                             }
                         }
+                        Err(reason) => ObligationDisposition::Unsupported { reason },
                     }
-                    Err(reason) => ObligationDisposition::Unsupported { reason },
-                },
+                }
                 Outcome::StateFrame(harness) => {
                     let symbol = harness.identity.harness_symbol.clone();
+                    checked_harness =
+                        Some(CheckedRuleHarnessIndex::Frame(state_frame_harnesses.len()));
                     state_frame_harnesses.push(*harness);
                     ObligationDisposition::Supported {
                         harness_symbol: symbol,
                     }
                 }
-                other => other.disposition_without_harness(request),
+                other => other.disposition_without_harness(context, index, request)?,
             }
         };
         records.push(ObligationRecord {
             request_index: index,
             kind: state.kind,
             subject: state.subject,
+            checked_rule: checked_rule_record(request.items[index], checked_harness),
             disposition,
         });
     }
+    context
+        .work(request.items.len() - 1, "finish Kani generation", 0)
+        .map_err(KaniObligationError::Stopped)?;
     Ok(if rejected {
         KaniObligationOutcome::Rejected { records }
     } else {
@@ -591,6 +748,44 @@ fn negotiate_integer_policy(
             constrained_harnesses,
         }
     })
+}
+
+fn checked_rule_record(
+    item: ObligationItem<'_>,
+    harness: Option<CheckedRuleHarnessIndex>,
+) -> Option<CheckedRuleRecord> {
+    let rule = match item {
+        ObligationItem::CheckedRule(rule) | ObligationItem::BoundCheckedRule { rule, .. } => rule,
+        _ => return None,
+    };
+    Some(CheckedRuleRecord {
+        package: ContractSourceV1 {
+            name: rule.package.name().into(),
+            lock: rule.package.lock().clone(),
+        },
+        name: rule.name.to_owned(),
+        occurrence: rule.occurrence.clone(),
+        kind: rule.kind,
+        harness,
+    })
+}
+
+fn clause_selection<'a>(
+    item: &ObligationItem<'a>,
+) -> Option<(&'a CheckedPackageV2, &'a CheckedNodeId)> {
+    match *item {
+        ObligationItem::V2Clause {
+            package, clause, ..
+        } => Some((package, clause)),
+        ObligationItem::BoundCheckedRule {
+            rule,
+            inputs:
+                CheckedRuleInputs::Condition(_)
+                | CheckedRuleInputs::Record(_)
+                | CheckedRuleInputs::CollectionOperation(_),
+        } => Some((rule.package, &rule.occurrence.node_id)),
+        _ => None,
+    }
 }
 
 pub(in crate::kani::generate) fn same_anchor_preconditions(
@@ -612,15 +807,13 @@ pub(in crate::kani::generate) fn same_anchor_preconditions(
 }
 
 fn refuse_unrendered_postcondition_siblings(
+    context: &mut GenerationContext<'_>,
     request: &KaniObligationRequest<'_>,
     states: &mut [ItemState],
-) {
+) -> Result<(), KaniObligationError> {
     let mut refusals = Vec::new();
     for (index, (item, state)) in request.items.iter().zip(states.iter()).enumerate() {
-        let ObligationItem::V2Clause {
-            package, clause, ..
-        } = item
-        else {
+        let Some((package, clause)) = clause_selection(item) else {
             continue;
         };
         if state.kind != Some(ObligationKind::Postcondition) {
@@ -631,13 +824,20 @@ fn refuse_unrendered_postcondition_siblings(
             Outcome::LoweredCollectionOperation(_) => (false, false),
             _ => continue,
         };
+        context
+            .work(
+                index,
+                "read Kani sibling preconditions",
+                package.resolved_graph().nodes.len() as u128,
+            )
+            .map_err(KaniObligationError::Stopped)?;
         let mut missing = None;
         let mut unsupported = None;
         let mut requires_not_rendered = None;
         for sibling in same_anchor_preconditions(package, clause) {
             let sibling_index = request.items.iter().position(|candidate| {
-                matches!(candidate, ObligationItem::V2Clause { package: other, clause: node, .. }
-                    if std::ptr::eq(*package, *other) && *node == &sibling)
+                clause_selection(candidate)
+                    .is_some_and(|(other, node)| std::ptr::eq(package, other) && node == &sibling)
             });
             match sibling_index {
                 None => {
@@ -646,10 +846,17 @@ fn refuse_unrendered_postcondition_siblings(
                 Some(sibling_index) => {
                     let supported = match &states[sibling_index].outcome {
                         Outcome::LoweredV2Clause(lowered) => {
-                            render_v2_clause(request, lowered).is_ok()
+                            render_v2_clause_with_context(context, sibling_index, request, lowered)?
+                                .is_ok()
                         }
                         Outcome::LoweredCollectionOperation(lowered) => {
-                            render_collection_operation(request, lowered).is_ok()
+                            render_collection_operation_with_context(
+                                context,
+                                sibling_index,
+                                request,
+                                lowered,
+                            )?
+                            .is_ok()
                         }
                         _ => false,
                     };
@@ -702,6 +909,7 @@ fn refuse_unrendered_postcondition_siblings(
     for (index, reason) in refusals {
         states[index].outcome = Outcome::Unsupported(reason);
     }
+    Ok(())
 }
 
 fn validate_request(request: &KaniObligationRequest<'_>) -> Result<(), KaniObligationError> {
@@ -761,7 +969,7 @@ enum ItemIdentity {
     },
     V2Clause {
         package: ContractSourceV1,
-        clause: CheckedNodeId,
+        occurrence: RequirementOccurrence,
     },
 }
 
@@ -805,32 +1013,46 @@ impl Outcome {
 
     fn disposition_without_harness(
         self,
+        context: &mut GenerationContext<'_>,
+        index: usize,
         request: &KaniObligationRequest<'_>,
-    ) -> ObligationDisposition {
-        match self {
+    ) -> Result<ObligationDisposition, KaniObligationError> {
+        Ok(match self {
             Self::LoweredConstrained(_) => supported_without_harness("search"),
             // A lowered item in a rejected request is accounted but not emitted.
             Self::LoweredScalar(lowered) => supported_without_harness(&lowered.harness_symbol),
-            Self::LoweredCollection(lowered) => match render_collection(request, &lowered) {
-                Ok(harness) => supported_without_harness(harness.identity.harness_symbol.as_str()),
-                Err(reason) => ObligationDisposition::Unsupported { reason },
-            },
-            Self::LoweredCollectionOperation(lowered) => {
-                match render_collection_operation(request, &lowered) {
+            Self::LoweredCollection(lowered) => {
+                match render_collection_with_context(context, index, request, &lowered)? {
                     Ok(harness) => {
                         supported_without_harness(harness.identity.harness_symbol.as_str())
                     }
                     Err(reason) => ObligationDisposition::Unsupported { reason },
                 }
             }
-            Self::LoweredGraph(lowered) => match render_graph(request, &lowered) {
-                Ok(harness) => supported_without_harness(harness.identity.harness_symbol.as_str()),
-                Err(reason) => ObligationDisposition::Unsupported { reason },
-            },
-            Self::LoweredV2Clause(lowered) => match render_v2_clause(request, &lowered) {
-                Ok(harness) => supported_without_harness(harness.identity.harness_symbol.as_str()),
-                Err(reason) => ObligationDisposition::Unsupported { reason },
-            },
+            Self::LoweredCollectionOperation(lowered) => {
+                match render_collection_operation_with_context(context, index, request, &lowered)? {
+                    Ok(harness) => {
+                        supported_without_harness(harness.identity.harness_symbol.as_str())
+                    }
+                    Err(reason) => ObligationDisposition::Unsupported { reason },
+                }
+            }
+            Self::LoweredGraph(lowered) => {
+                match render_graph_with_context(context, index, request, &lowered)? {
+                    Ok(harness) => {
+                        supported_without_harness(harness.identity.harness_symbol.as_str())
+                    }
+                    Err(reason) => ObligationDisposition::Unsupported { reason },
+                }
+            }
+            Self::LoweredV2Clause(lowered) => {
+                match render_v2_clause_with_context(context, index, request, &lowered)? {
+                    Ok(harness) => {
+                        supported_without_harness(harness.identity.harness_symbol.as_str())
+                    }
+                    Err(reason) => ObligationDisposition::Unsupported { reason },
+                }
+            }
             Self::StateFrame(harness) => ObligationDisposition::Supported {
                 harness_symbol: harness.identity.harness_symbol,
             },
@@ -840,7 +1062,7 @@ impl Outcome {
             }
             Self::Unsupported(reason) => ObligationDisposition::Unsupported { reason },
             Self::Invalid(reason) => ObligationDisposition::InvalidRequest { reason },
-        }
+        })
     }
 }
 
@@ -860,8 +1082,7 @@ fn supported_without_harness(harness: &str) -> ObligationDisposition {
 /// [`assign_names`] settles them across the request.
 fn classify<'a>(
     item: &ObligationItem<'a>,
-    unwind: u32,
-    ceilings: crate::kani::identity::ProofCeilings,
+    request: &KaniObligationRequest<'_>,
     scalar_lookups: &mut BTreeMap<
         (*const CheckedPackageV2, *const ContractPackageV1),
         ContractLookup<'a>,
@@ -869,18 +1090,36 @@ fn classify<'a>(
     checked_lookups: &mut CheckedLookups<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-) -> ItemState {
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
     let native = route == IntegerRoute::Native;
-    match *item {
+    let KaniObligationRequest {
+        ceilings, unwind, ..
+    } = *request;
+    Ok(match *item {
+        ObligationItem::CheckedRule(rule) => return Ok(refuse_checked_rule(rule)),
+        ObligationItem::BoundCheckedRule { rule, inputs } => {
+            return dispatch_checked_rule(
+                rule,
+                inputs,
+                request,
+                checked_lookups,
+                route,
+                decider,
+                context,
+                index,
+            );
+        }
         ObligationItem::ConstrainedMethod { request: method } => {
-            let lookup = checked_lookup(checked_lookups, method.safety.package);
+            let lookup = checked_lookup(checked_lookups, method.safety.package, context, index)?;
             let source_map = lookup.occurrences(method.safety.clause);
             let (identity, outcome) = match super::constrained::lower(
                 method,
                 ceilings,
                 unwind,
                 native,
-                lookup.clause(),
+                lookup.clause(context, index)?,
             ) {
                 Ok(lowered) => (
                     Some(ItemIdentity::ConstrainedMethod {
@@ -932,14 +1171,19 @@ fn classify<'a>(
             link,
             dependencies,
         } => classify_v2_clause(
-            checked_lookup(checked_lookups, package),
+            checked_lookup(checked_lookups, package, context, index)?,
             clause,
-            claim,
-            link,
-            dependencies,
+            CheckedClauseInputs {
+                claim,
+                link,
+                dependencies,
+            },
             route,
             decider,
-        ),
+            ClauseGenerator::Existing,
+            context,
+            index,
+        )?,
         ObligationItem::ScalarClaim {
             source,
             package,
@@ -971,8 +1215,10 @@ fn classify<'a>(
         } => classify_collection(
             function_id,
             node_id,
-            checked_lookup(checked_lookups, package),
-        ),
+            checked_lookup(checked_lookups, package, context, index)?,
+            context,
+            index,
+        )?,
         ObligationItem::GraphClaim {
             package,
             node_id,
@@ -982,8 +1228,10 @@ fn classify<'a>(
             node_id,
             occurrence,
             argument_path,
-            checked_lookup(checked_lookups, package),
-        ),
+            checked_lookup(checked_lookups, package, context, index)?,
+            context,
+            index,
+        )?,
         ObligationItem::StateFrame {
             package,
             clause,
@@ -1000,24 +1248,247 @@ fn classify<'a>(
             },
             role,
             obligation,
-            checked_lookup(checked_lookups, package),
-        ),
+            checked_lookup(checked_lookups, package, context, index)?,
+            context,
+            index,
+        )?,
+    })
+}
+
+#[implements("FR-015-AC-175", "FR-015-AC-176", "FR-015-AC-177")]
+fn dispatch_checked_rule<'a>(
+    rule: SelectedCheckedRule<'a>,
+    inputs: CheckedRuleInputs<'a>,
+    request: &KaniObligationRequest<'_>,
+    checked_lookups: &mut CheckedLookups<'a>,
+    route: IntegerRoute,
+    decider: &dyn TractabilityDecider,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
+    let state = match (rule.kind, inputs) {
+        (CheckedRuleKind::Invariant | CheckedRuleKind::Unsupported, _) => {
+            return Ok(refuse_checked_rule(rule));
+        }
+        (CheckedRuleKind::Condition, CheckedRuleInputs::Condition(_))
+        | (CheckedRuleKind::Frame, CheckedRuleInputs::Frame { .. })
+        | (CheckedRuleKind::Record, CheckedRuleInputs::Record(_))
+        | (
+            CheckedRuleKind::Collection,
+            CheckedRuleInputs::Collection { .. } | CheckedRuleInputs::CollectionOperation(_),
+        )
+        | (CheckedRuleKind::Graph, CheckedRuleInputs::Graph { .. }) => {
+            let Some(source) = checked_rule_source(rule, context, index)? else {
+                return Ok(refuse_checked_rule(rule));
+            };
+            let lookup = checked_lookup(checked_lookups, rule.package, context, index)?;
+            let mut state = lower_checked_rule(
+                rule, inputs, request, lookup, route, decider, context, index,
+            )?;
+            state.subject = ObligationSubject::CheckedNode {
+                node_id: rule.occurrence.node_id.clone(),
+                source_map: vec![source.clone()],
+            };
+            state
+        }
+        (
+            CheckedRuleKind::Condition
+            | CheckedRuleKind::Frame
+            | CheckedRuleKind::Record
+            | CheckedRuleKind::Collection
+            | CheckedRuleKind::Graph,
+            _,
+        ) => return Ok(refuse_checked_rule(rule)),
+    };
+    Ok(state)
+}
+
+fn checked_rule_source<'a>(
+    rule: SelectedCheckedRule<'a>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Option<&'a CheckedSourceMapEntry>, KaniObligationError> {
+    let form = "select Kani rule source occurrence";
+    let locus = GenerationContext::locus(index, form);
+    for source in rule.package.source_map() {
+        context
+            .charge(index, form)
+            .map_err(KaniObligationError::Stopped)?;
+        if source.role != rule.occurrence.role || source.ordinal != rule.occurrence.ordinal {
+            continue;
+        }
+        let compared = compare_checked_node_ids(
+            &source.node_id,
+            &rule.occurrence.node_id,
+            &mut context.traversal(),
+            locus,
+        )
+        .map_err(|error| match error {
+            CheckedNodeComparisonError::Budget(stop) => KaniObligationError::Stopped(stop),
+            CheckedNodeComparisonError::Allocation { requested, .. } => {
+                KaniObligationError::CheckedSelectionAllocation { requested }
+            }
+        })?;
+        if compared.is_eq() {
+            return Ok(Some(source));
+        }
     }
+    Ok(None)
+}
+
+fn lower_checked_rule<'a>(
+    rule: SelectedCheckedRule<'a>,
+    inputs: CheckedRuleInputs<'a>,
+    request: &KaniObligationRequest<'_>,
+    lookup: &mut CheckedLookup<'a>,
+    route: IntegerRoute,
+    decider: &dyn TractabilityDecider,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
+    let clause = &rule.occurrence.node_id;
+    let operation = match inputs {
+        CheckedRuleInputs::Condition(_) => "lower checked Kani condition",
+        CheckedRuleInputs::Frame { .. } => "lower checked Kani frame",
+        CheckedRuleInputs::Record(_) => "lower checked Kani record",
+        CheckedRuleInputs::Collection { .. } | CheckedRuleInputs::CollectionOperation(_) => {
+            "lower checked Kani collection"
+        }
+        CheckedRuleInputs::Graph { .. } => "lower checked Kani graph",
+    };
+    context
+        .charge(index, operation)
+        .map_err(KaniObligationError::Stopped)?;
+    let mut lower_clause =
+        |lookup: &mut CheckedLookup<'a>, inputs: CheckedClauseInputs<'a>, generator| {
+            if &inputs.claim.record.occurrence != rule.occurrence {
+                return Ok(refuse_checked_rule(rule));
+            }
+            classify_v2_clause(
+                lookup, clause, inputs, route, decider, generator, context, index,
+            )
+        };
+    match inputs {
+        CheckedRuleInputs::Condition(inputs) => {
+            lower_clause(lookup, inputs, ClauseGenerator::Condition)
+        }
+        CheckedRuleInputs::Record(inputs) => lower_clause(lookup, inputs, ClauseGenerator::Record),
+        CheckedRuleInputs::CollectionOperation(inputs) => {
+            lower_clause(lookup, inputs, ClauseGenerator::Collection)
+        }
+        CheckedRuleInputs::Collection { quantifier } => {
+            classify_collection(clause, quantifier, lookup, context, index)
+        }
+        CheckedRuleInputs::Graph { argument_path } => classify_graph(
+            clause,
+            &CheckedOccurrence {
+                role: rule.occurrence.role.clone(),
+                ordinal: rule.occurrence.ordinal,
+            },
+            argument_path,
+            lookup,
+            context,
+            index,
+        ),
+        CheckedRuleInputs::Frame { obligation, link } => {
+            let origin = link.bound.item.origin();
+            let node = rule
+                .package
+                .structural_key(clause)
+                .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
+            if node.as_ref() != Some(obligation.node())
+                || node.as_ref() != Some(link.bound.item.node())
+                || origin.role().as_str() != rule.occurrence.role.as_wire()
+                || origin.ordinal() != rule.occurrence.ordinal
+            {
+                let mut state = refuse_checked_rule(rule);
+                state.outcome = Outcome::Unsupported(UnsupportedObligation::RuleFunction {
+                    source: super::rule_function::link_error(
+                        filament_codegen_rule_function::ResolveCode::WrongSelection,
+                        rule.name,
+                    ),
+                });
+                return Ok(state);
+            }
+            classify_state_frame(
+                &StateFrameRequest {
+                    ceilings: request.ceilings,
+                    package: rule.package,
+                    clause,
+                    link,
+                    unwind: request.unwind,
+                },
+                StateFrameRole::Frame,
+                obligation,
+                lookup,
+                context,
+                index,
+            )
+        }
+    }
+}
+
+fn refuse_checked_rule(rule: SelectedCheckedRule<'_>) -> ItemState {
+    let name = rule.name.to_owned();
+    let occurrence = Box::new(rule.occurrence.clone());
+    let (kind, reason) = match rule.kind {
+        CheckedRuleKind::Invariant => (
+            Some(ObligationKind::Invariant),
+            UnsupportedObligation::InvariantTransition { name, occurrence },
+        ),
+        CheckedRuleKind::Condition
+        | CheckedRuleKind::Frame
+        | CheckedRuleKind::Record
+        | CheckedRuleKind::Collection
+        | CheckedRuleKind::Graph
+        | CheckedRuleKind::Unsupported => (
+            None,
+            UnsupportedObligation::CheckedRule {
+                kind: rule.kind,
+                name,
+                occurrence,
+            },
+        ),
+    };
+    ItemState {
+        kind,
+        subject: ObligationSubject::CheckedNode {
+            node_id: rule.occurrence.node_id.clone(),
+            source_map: Vec::new(),
+        },
+        identity: None,
+        outcome: Outcome::Unsupported(reason),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ClauseGenerator {
+    Existing,
+    Condition,
+    Record,
+    Collection,
 }
 
 #[implements("FR-015-AC-135", "FR-015-AC-136", "FR-039-AC-13")]
 fn classify_v2_clause<'a>(
     lookup: &mut CheckedLookup<'a>,
     clause: &'a CheckedNodeId,
-    claim: &V2ClauseObligationClaim,
-    link: Option<super::rule_function::RuleFunctionLink<'_>>,
-    dependencies: Option<&[ProofDependencyRequest<'_>]>,
+    inputs: CheckedClauseInputs<'_>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-) -> ItemState {
+    generator: ClauseGenerator,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
     let native = route == IntegerRoute::Native;
     let package = lookup.package;
-    let view = lookup.clause();
+    let CheckedClauseInputs {
+        claim,
+        link,
+        dependencies,
+    } = inputs;
+    let view = lookup.clause(context, index)?;
+    admit_rule_terms(context, index, "traverse Kani clause", package, clause)?;
     let graph_node = view.node(clause);
     let kind = package
         .term(clause)
@@ -1064,15 +1535,60 @@ fn classify_v2_clause<'a>(
                     node_id: clause.clone(),
                 })
             }
-            Some(kind) => match lower_v2_clause(view, clause, kind, claim, route, decider) {
-                Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
-                Err(reason) if !native => {
-                    match lower_collection_operation(lookup.collection(), clause, claim) {
+            Some(kind) => match generator {
+                ClauseGenerator::Collection => {
+                    match lower_collection_operation(
+                        lookup.collection(context, index)?,
+                        clause,
+                        claim,
+                    ) {
                         Ok(lowered) => Outcome::LoweredCollectionOperation(Box::new(lowered)),
-                        Err(refusal) => collection_domain_refusal(clause, refusal, Some(reason)),
+                        Err(refusal) => collection_domain_refusal(clause, refusal, None),
                     }
                 }
-                Err(reason) => Outcome::Unsupported(reason),
+                ClauseGenerator::Record if claim.record.state_reads.is_empty() => {
+                    Outcome::Unsupported(UnsupportedObligation::V2ClauseClaimMismatch {
+                        node_id: clause.clone(),
+                        field: V2ClauseClaimField::StateReads,
+                        selected: None,
+                    })
+                }
+                ClauseGenerator::Existing
+                | ClauseGenerator::Condition
+                | ClauseGenerator::Record => {
+                    let lowered = match lower_v2_clause(
+                        view, clause, kind, claim, route, decider, context, index,
+                    ) {
+                        Ok(lowered) => Ok(lowered),
+                        Err(ClauseLoweringError::Refused(refusal)) => Err(refusal),
+                        Err(ClauseLoweringError::Stopped(stop)) => {
+                            return Err(KaniObligationError::Stopped(stop));
+                        }
+                    };
+                    context
+                        .work(index, "lower Kani clause", 0)
+                        .map_err(KaniObligationError::Stopped)?;
+                    match lowered {
+                        Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
+                        Err(reason)
+                            if matches!(generator, ClauseGenerator::Existing) && !native =>
+                        {
+                            match lower_collection_operation(
+                                lookup.collection(context, index)?,
+                                clause,
+                                claim,
+                            ) {
+                                Ok(lowered) => {
+                                    Outcome::LoweredCollectionOperation(Box::new(lowered))
+                                }
+                                Err(refusal) => {
+                                    collection_domain_refusal(clause, refusal, Some(reason))
+                                }
+                            }
+                        }
+                        Err(reason) => Outcome::Unsupported(reason),
+                    }
+                }
             },
             // Not a precondition, postcondition or invariant.
             None => Outcome::Unsupported(UnsupportedObligation::V2ClauseConditionNotRendered {
@@ -1148,7 +1664,7 @@ fn classify_v2_clause<'a>(
         }
         _ => {}
     }
-    ItemState {
+    Ok(ItemState {
         kind,
         subject: ObligationSubject::CheckedNode {
             node_id: clause.clone(),
@@ -1159,10 +1675,10 @@ fn classify_v2_clause<'a>(
                 name: package.name().into(),
                 lock: package.lock().clone(),
             },
-            clause: clause.clone(),
+            occurrence: claim.record.occurrence.clone(),
         }),
         outcome,
-    }
+    })
 }
 
 fn validate_v2_dependencies(
@@ -1200,13 +1716,17 @@ fn classify_collection<'a>(
     function_id: &'a CheckedNodeId,
     node_id: &'a CheckedNodeId,
     lookup: &mut CheckedLookup<'a>,
-) -> ItemState {
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
     let package = lookup.package;
-    let outcome = match lower_collection_claim(lookup.collection(), function_id, node_id) {
+    let graph = lookup.collection(context, index)?;
+    admit_rule_terms(context, index, "traverse Kani collection", package, node_id)?;
+    let outcome = match lower_collection_claim(graph, function_id, node_id) {
         Ok(lowered) => Outcome::LoweredCollection(Box::new(lowered)),
         Err(refusal) => collection_domain_refusal(node_id, refusal, None),
     };
-    ItemState {
+    Ok(ItemState {
         kind: None,
         subject: ObligationSubject::CheckedNode {
             node_id: node_id.clone(),
@@ -1221,24 +1741,30 @@ fn classify_collection<'a>(
             quantifier: node_id.clone(),
         }),
         outcome,
-    }
+    })
 }
 
-fn classify_graph<'a>(
-    clause: &'a CheckedNodeId,
-    occurrence: &'a CheckedOccurrence,
-    path: &'a [usize],
-    lookup: &mut CheckedLookup<'a>,
-) -> ItemState {
+fn classify_graph(
+    clause: &CheckedNodeId,
+    occurrence: &CheckedOccurrence,
+    path: &[usize],
+    lookup: &mut CheckedLookup<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
     let package = lookup.package;
-    let outcome = match lower_graph(package, clause, occurrence, path) {
+    admit_rule_terms(context, index, "traverse Kani graph", package, clause)?;
+    let outcome = match lower_graph(package, clause, occurrence, path, |form| {
+        context.charge(index, form)
+    }) {
         Ok(lowered) => Outcome::LoweredGraph(Box::new(lowered)),
         Err(GraphRefusal::RequiresBound(bound)) => Outcome::RequiresBound(bound),
         Err(GraphRefusal::Unsupported(reason)) => {
             Outcome::Unsupported(graph_refusal(clause, occurrence, path, reason))
         }
+        Err(GraphRefusal::Stopped(stop)) => return Err(KaniObligationError::Stopped(stop)),
     };
-    ItemState {
+    Ok(ItemState {
         kind: graph_kind(package, clause),
         subject: ObligationSubject::CheckedNode {
             node_id: clause.clone(),
@@ -1260,7 +1786,7 @@ fn classify_graph<'a>(
             path: path.to_vec(),
         }),
         outcome,
-    }
+    })
 }
 
 fn collection_domain_refusal(
@@ -1304,12 +1830,22 @@ fn classify_state_frame<'a>(
     role: StateFrameRole,
     obligation: &ObligationIdentity,
     lookup: &CheckedLookup<'a>,
-) -> ItemState {
-    let outcome = match generate_state_frame_role(request, role, obligation) {
-        Ok(harness) => Outcome::StateFrame(Box::new(harness)),
-        Err(refusal) => Outcome::StateFrameRefused(refusal),
-    };
-    ItemState {
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ItemState, KaniObligationError> {
+    admit_rule_terms(
+        context,
+        index,
+        "traverse Kani state frame",
+        request.package,
+        request.clause,
+    )?;
+    let outcome =
+        match generate_state_frame_role_with_context(request, role, obligation, context, index)? {
+            Ok(harness) => Outcome::StateFrame(Box::new(harness)),
+            Err(refusal) => Outcome::StateFrameRefused(refusal),
+        };
+    Ok(ItemState {
         kind: Some(role.obligation_kind()),
         subject: ObligationSubject::CheckedNode {
             node_id: request.clause.clone(),
@@ -1324,7 +1860,7 @@ fn classify_state_frame<'a>(
             role,
         }),
         outcome,
-    }
+    })
 }
 
 /// The full identity a generated name is ordered by when several items share its readable stem.
@@ -1882,6 +2418,7 @@ fn reject_duplicates_and_mixtures(states: &mut [ItemState]) {
 #[cfg(test)]
 mod tests {
     use crate::kani::generate::role_parity_tests::{bound_link, native_twin as linked_twin};
+    use crate::kani::identity::V2ClauseObligationClaim;
     use fsl_foundation::QualifiedName;
     use fsl_replay_spine::spine::call_site::call_site;
 
@@ -1943,11 +2480,14 @@ abstraction Bindings using link {
                     dependencies: None,
                 },
             ];
-            negotiate_kani_native_obligations(&KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items: &items,
-                unwind: 4,
-            })
+            negotiate_kani_native_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                    items: &items,
+                    unwind: 4,
+                },
+            )
             .unwrap()
         };
         let KaniObligationOutcome::Emitted {
@@ -2027,11 +2567,14 @@ abstraction Bindings using link {
                 link: Some(link.as_link()),
                 dependencies: None,
             };
-            negotiate_kani_native_obligations(&KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items: std::slice::from_ref(&item),
-                unwind: 4,
-            })
+            negotiate_kani_native_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                    items: std::slice::from_ref(&item),
+                    unwind: 4,
+                },
+            )
             .unwrap()
         };
         let outcome = generate(linked_twin::Twin::with_bounded_result_postcondition());
@@ -2127,11 +2670,14 @@ abstraction Bindings using link {
             link: None,
             dependencies: None,
         };
-        let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-            items: std::slice::from_ref(&probe),
-            unwind: 8,
-        });
+        let outcome = negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                items: std::slice::from_ref(&probe),
+                unwind: 8,
+            },
+        );
         if let Ok(outcome) = outcome {
             if let ObligationDisposition::Unsupported {
                 reason:
@@ -2174,11 +2720,14 @@ abstraction Bindings using link {
                 dependencies: None,
             },
         ];
-        let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-            items: &items,
-            unwind: 8,
-        })
+        let outcome = negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 8,
+            },
+        )
         .expect("admitted request");
         assert!(
             matches!(
@@ -2232,11 +2781,14 @@ abstraction Bindings using link {
             for order in [[0, 1, 2], [2, 0, 1]] {
                 let ordered = order.map(|index| items[index]);
                 let post_index = order.iter().position(|index| *index == 0).unwrap();
-                let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                    items: &ordered,
-                    unwind: 8,
-                })
+                let outcome = negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &KaniObligationRequest {
+                        ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                        items: &ordered,
+                        unwind: 8,
+                    },
+                )
                 .expect("admitted request");
                 let disposition = &outcome.records()[post_index].disposition;
                 let second_index = order.iter().position(|index| *index == 2).unwrap();
@@ -2311,15 +2863,24 @@ abstraction Bindings using link {
             "genuine source line shift distinguishes package source authority"
         );
         let mut lookups = CheckedLookups::new();
+        let mut budget = filament_contract_model::NativeJoinBudget::new(16_000_000, 1_000_000);
+        let cancel = filament_exact::Cancel::new();
+        let context = &mut GenerationContext::new(&mut budget, &cancel);
         request_lookup_work::take();
         request_lookup_work::take_clause_views();
         for _ in 0..4 {
-            let left_view = checked_lookup(&mut lookups, &left);
+            let left_view = checked_lookup(&mut lookups, &left, context, 0).unwrap();
             assert_eq!(left_view.occurrences(&clause), left_expected);
-            assert!(std::ptr::eq(left_view.clause().package(), &left));
-            let right_view = checked_lookup(&mut lookups, &right);
+            assert!(std::ptr::eq(
+                left_view.clause(context, 0).unwrap().package(),
+                &left
+            ));
+            let right_view = checked_lookup(&mut lookups, &right, context, 1).unwrap();
             assert_eq!(right_view.occurrences(&clause), right_expected);
-            assert!(std::ptr::eq(right_view.clause().package(), &right));
+            assert!(std::ptr::eq(
+                right_view.clause(context, 1).unwrap().package(),
+                &right
+            ));
         }
         assert_eq!(lookups.len(), 2);
         assert_eq!(
@@ -2356,11 +2917,14 @@ abstraction Bindings using link {
             dependencies: None,
         };
         let evaluate = |items: &[ObligationItem<'_>]| {
-            negotiate_kani_obligations(&KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items,
-                unwind: 8,
-            })
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                    items,
+                    unwind: 8,
+                },
+            )
             .unwrap()
         };
         let supported = evaluate(&[good]);
@@ -2509,8 +3073,11 @@ abstraction Bindings using link {
                 };
                 request_lookup_work::take();
                 request_lookup_work::take_clause_views();
-                let outcome =
-                    negotiate_kani_obligations(&request).expect("well-formed admitted request");
+                let outcome = negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &request,
+                )
+                .expect("well-formed admitted request");
                 let source_visits = request_lookup_work::take();
                 let clause_views = request_lookup_work::take_clause_views();
                 let graph_size = package.resolved_graph().nodes.len();
@@ -2520,10 +3087,13 @@ abstraction Bindings using link {
                 assert_eq!(outcome.records().len(), count);
                 for (index, item) in items.iter().enumerate() {
                     let single_items = [*item];
-                    let single = negotiate_kani_obligations(&KaniObligationRequest {
-                        items: &single_items,
-                        ..request
-                    })
+                    let single = negotiate_kani_obligations(
+                        crate::generation_context::generation_context!(),
+                        &KaniObligationRequest {
+                            items: &single_items,
+                            ..request
+                        },
+                    )
                     .expect("independent single-item baseline");
                     let mut expected = single.records()[0].clone();
                     expected.request_index = index;
@@ -2533,7 +3103,11 @@ abstraction Bindings using link {
                         "typed refusal, source order and role unchanged"
                     );
                 }
-                let repeated = negotiate_kani_obligations(&request).unwrap();
+                let repeated = negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &request,
+                )
+                .unwrap();
                 assert_eq!(outcome, repeated, "complete deterministic output");
                 if source_visits != source_size || clause_views != 1 {
                     excessive_work.push((
@@ -2658,6 +3232,79 @@ abstraction Bindings using link {
 
     // IR-276 AC-5 work control: no unrelated requirement trace is invented.
     #[test]
+    #[trace("TC-025", "FR-015-AC-177")]
+    fn checked_rule_collection_stops_while_building_its_index() {
+        use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
+        use filament_exact::Cancel;
+        let (package, function, quantifiers) = admitted_collection_request_fixture(1);
+        let source = package
+            .source_map()
+            .iter()
+            .find(|source| source.node_id == function)
+            .unwrap();
+        let occurrence = RequirementOccurrence {
+            node_id: function,
+            role: source.role.clone(),
+            ordinal: source.ordinal,
+        };
+        let rule = SelectedCheckedRule {
+            package: &package,
+            occurrence: &occurrence,
+            name: "inspect",
+            kind: CheckedRuleKind::Collection,
+        };
+        let items = [rule.with_inputs(CheckedRuleInputs::Collection {
+            quantifier: &quantifiers[0],
+        })];
+        let cancel = Cancel::new();
+        let mut prefix_budget = NativeJoinBudget::new(16_000_000, 1_000_000);
+        let mut prefix = GenerationContext::new(&mut prefix_budget, &cancel);
+        prefix.charge(0, "classify Kani obligation").unwrap();
+        assert!(checked_rule_source(rule, &mut prefix, 0).unwrap().is_some());
+        CheckedLookup::new(&package, &mut prefix, 0).unwrap();
+        prefix.charge(0, "lower checked Kani collection").unwrap();
+        let funded_work = prefix_budget.consumed().work + 1;
+        let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
+        let request = KaniObligationRequest {
+            ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+            items: &items,
+            unwind: 8,
+        };
+        let result =
+            negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
+                if locus == GenerationContext::locus(0, "index Kani collection node")
+                    && paid.work == funded_work
+            ),
+            "{result:?}"
+        );
+
+        let mut complete_budget = NativeJoinBudget::new(16_000_000, 1_000_000);
+        let complete = negotiate_kani_obligations(
+            &mut GenerationContext::new(&mut complete_budget, &cancel),
+            &request,
+        )
+        .unwrap();
+        assert!(complete.checked_rule_harness(0).is_some());
+        let funded_work = complete_budget.consumed().work - 1;
+        let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
+        let result =
+            negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
+                if locus == GenerationContext::locus(0, "render Kani collection")
+                    && paid.work == funded_work
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn collection_request_builds_one_real_graph_and_preserves_ordered_results() {
         use crate::kani::generate::collection::take_collection_graph_builds;
 
@@ -2665,11 +3312,14 @@ abstraction Bindings using link {
         for quantifiers in [8, 16, 32] {
             let (package, function, nodes) = admitted_collection_request_fixture(quantifiers);
             let evaluate = |items: &[ObligationItem<'_>]| {
-                negotiate_kani_obligations(&KaniObligationRequest {
-                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                    items,
-                    unwind: 8,
-                })
+                negotiate_kani_obligations(
+                    crate::generation_context::generation_context!(),
+                    &KaniObligationRequest {
+                        ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                        items,
+                        unwind: 8,
+                    },
+                )
                 .expect("valid request receives supported and typed-refused records")
             };
             for k in [2, 4, 8] {
@@ -2793,11 +3443,14 @@ abstraction Bindings using link {
             },
         ];
         let evaluate = |items: &[ObligationItem<'_>]| {
-            negotiate_kani_obligations(&KaniObligationRequest {
-                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                items,
-                unwind: 8,
-            })
+            negotiate_kani_obligations(
+                crate::generation_context::generation_context!(),
+                &KaniObligationRequest {
+                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                    items,
+                    unwind: 8,
+                },
+            )
             .unwrap()
         };
         take_collection_graph_builds();

@@ -53,17 +53,20 @@ fn healthy() -> Twin {
 fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
     let (package, node) = twin.emitted_package(clause);
     let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&node));
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: CEILINGS,
-        items: &[ObligationItem::V2Clause {
-            package: &package,
-            clause: &node,
-            claim: &claims[0],
-            link: None,
-            dependencies: None,
-        }],
-        unwind: UNWIND,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: CEILINGS,
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &node,
+                claim: &claims[0],
+                link: None,
+                dependencies: None,
+            }],
+            unwind: UNWIND,
+        },
+    )
     .expect("the clause negotiates");
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
@@ -150,11 +153,14 @@ fn negotiate_postcondition(twin: &Twin) -> (KaniObligationOutcome, CheckedNodeId
             dependencies: None,
         })
         .collect::<Vec<_>>();
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: CEILINGS,
-        items: &items,
-        unwind: UNWIND,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: CEILINGS,
+            items: &items,
+            unwind: UNWIND,
+        },
+    )
     .expect("the clauses negotiate");
     (outcome, post)
 }
@@ -249,17 +255,20 @@ fn an_intermediate_that_may_overflow_i128_is_typed_before_harness_emission() {
     );
     let (package, clause) = twin.emitted_package("Debited");
     let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&clause));
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: CEILINGS,
-        items: &[ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &claims[0],
-            link: None,
-            dependencies: None,
-        }],
-        unwind: UNWIND,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: CEILINGS,
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &clause,
+                claim: &claims[0],
+                link: None,
+                dependencies: None,
+            }],
+            unwind: UNWIND,
+        },
+    )
     .expect("the request is structurally valid");
     let KaniObligationOutcome::Emitted {
         records,
@@ -450,11 +459,14 @@ fn the_postcondition_renders_and_fsl_admits_the_specified_equality_text() {
             dependencies: None,
         })
         .collect::<Vec<_>>();
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: CEILINGS,
-        items: &items,
-        unwind: UNWIND,
-    })
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: CEILINGS,
+            items: &items,
+            unwind: UNWIND,
+        },
+    )
     .expect("the request negotiates");
     let dispositions = outcome
         .records()

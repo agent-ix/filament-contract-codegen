@@ -101,7 +101,12 @@ fn negotiate_with(
     items: &[ObligationItem<'_>],
     options: &GenerationOptions,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
-    negotiate_kani_obligations_with_options(&request(items), options, IntegerRoute::General)
+    negotiate_kani_obligations_with_options(
+        crate::generation_context::generation_context!(),
+        &request(items),
+        options,
+        IntegerRoute::General,
+    )
 }
 
 fn request<'a>(items: &'a [ObligationItem<'a>]) -> KaniObligationRequest<'a> {
@@ -586,7 +591,11 @@ fn tc_070_an_unqualified_clause_is_generated_unchanged() {
         assert_eq!(outcome, baseline, "{}", path.display());
     }
     assert_eq!(
-        negotiate_kani_obligations(&request(&items)).unwrap(),
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items)
+        )
+        .unwrap(),
         baseline,
         "the table-free entry point is the empty table"
     );
@@ -997,6 +1006,7 @@ fn tc_070_the_ac13_multiply_fixtures_split_on_the_row_bound() {
         let (package, clause) = package(upper, upper, "other * offset + 3 <= 100");
         let claim = crate::common::v2_claim::claim_for(&package, &clause);
         negotiate_kani_obligations_with_options(
+            crate::generation_context::generation_context!(),
             &request(&[item(&package, &clause, &claim)]),
             &options(&path),
             route,
@@ -1031,6 +1041,7 @@ fn tc_070_the_ac13_multiply_fixtures_split_on_the_row_bound() {
         let (package, clause) = package(1 << 20, 1 << 20, "other * offset + 3 <= 100");
         let claim = crate::common::v2_claim::claim_for(&package, &clause);
         negotiate_kani_obligations_with_options(
+            crate::generation_context::generation_context!(),
             &request(&[item(&package, &clause, &claim)]),
             &options(&native_path),
             route,
@@ -2543,6 +2554,7 @@ fn tc_070_the_decider_receives_the_negotiation_route() {
         let claim = crate::common::v2_claim::claim_for(&package, &clause);
         let recording = Recording(std::cell::RefCell::new(Vec::new()));
         filament_contract_codegen::negotiate_kani_obligations_with_decider(
+            crate::generation_context::generation_context!(),
             &request(&[item(&package, &clause, &claim)]),
             &recording,
             route,

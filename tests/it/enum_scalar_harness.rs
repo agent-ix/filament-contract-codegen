@@ -215,6 +215,7 @@ impl Corpus {
         };
         if admitted {
             filament_contract_codegen::generate_routed_admitted(
+                crate::generation_context::generation_context!(),
                 input.source,
                 &input.package,
                 &input.positions,
@@ -225,6 +226,7 @@ impl Corpus {
             )
         } else {
             filament_contract_codegen::generate_routed(
+                crate::generation_context::generation_context!(),
                 input.source,
                 &input.package,
                 &input.positions,

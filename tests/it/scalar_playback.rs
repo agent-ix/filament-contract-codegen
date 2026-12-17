@@ -223,6 +223,7 @@ pub(super) fn replay_fixture_guarded(
     .with_scalar_selection(&admitted, selection.clone())
     .with_requirement(requirement);
     let generated = generate_routed(
+        crate::generation_context::generation_context!(),
         &checked,
         &admitted,
         &positions,
@@ -346,6 +347,7 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
     .with_scalar_selection(&admitted, selection)
     .with_requirement(requirement);
     let generated = generate_routed(
+        crate::generation_context::generation_context!(),
         &checked,
         &admitted,
         &positions,

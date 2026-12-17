@@ -3,6 +3,8 @@
 
 // Dependency census validation shared with bounded corpus generation.
 pub mod census_validation;
+pub mod checked_rule;
+pub mod context;
 // Admitted V2 clause lowering.
 pub mod clause;
 // Bounded collection claims over admitted V2 model fields.

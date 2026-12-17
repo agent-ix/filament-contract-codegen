@@ -35,6 +35,7 @@ use crate::{
     core::requirement::{
         RequirementOccurrence, RequirementRecordMismatch, RequirementRecords, RoutedRequirement,
     },
+    kani::generate::context::GenerationContext,
     kani::generate::negotiate::{negotiate_kani_native_obligations, negotiate_kani_obligations},
     kani::generate::outcome::{
         InvalidObligationItem, KaniObligationError, KaniObligationOutcome, KaniObligationRequest,
@@ -710,13 +711,16 @@ struct ArmItemOutput {
 // Implements: FR-022
 #[implements("FR-022-AC-39")]
 pub fn generate_routed(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
     routed: &[RoutedGenerationItem],
     contexts: &GenerationContexts<'_>,
 ) -> Result<RoutedGeneration, RoutedGenerationError> {
-    generate_routed_with_integer_policy(source, package, positions, routed, contexts, false, None)
+    generate_routed_with_integer_policy(
+        generation, source, package, positions, routed, contexts, false, None,
+    )
 }
 
 /// Generate routed Kani scalar claims with the owner route's admitted context, so an enum
@@ -725,6 +729,7 @@ pub fn generate_routed(
 /// [`generate_routed_native`]) produces it.
 #[implements("FR-022-AC-39")]
 pub fn generate_routed_admitted(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -734,6 +739,7 @@ pub fn generate_routed_admitted(
     native: bool,
 ) -> Result<RoutedGeneration, RoutedGenerationError> {
     generate_routed_with_integer_policy(
+        generation,
         source,
         package,
         positions,
@@ -748,17 +754,21 @@ pub fn generate_routed_admitted(
 /// policy. Capacity ineligibility retains a typed unsupported disposition.
 #[implements("FR-022-AC-39")]
 pub fn generate_routed_native(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
     routed: &[RoutedGenerationItem],
     contexts: &GenerationContexts<'_>,
 ) -> Result<RoutedGeneration, RoutedGenerationError> {
-    generate_routed_with_integer_policy(source, package, positions, routed, contexts, true, None)
+    generate_routed_with_integer_policy(
+        generation, source, package, positions, routed, contexts, true, None,
+    )
 }
 
 #[implements("FR-022-AC-39")]
 fn generate_routed_with_integer_policy(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -890,6 +900,7 @@ fn generate_routed_with_integer_policy(
         let arm = match &kind {
             BackendKind::Kani => {
                 let (arm, kani_claim_map, kani_artifacts) = generate_kani(
+                    generation,
                     source,
                     package,
                     positions,
@@ -1119,6 +1130,7 @@ fn refuse_inconsistent_routing(
 
 /// The Kani arm, and the claim map and oracle crate it derived: one `negotiate_kani_obligations` call over `group`, in ascending request index.
 fn generate_kani(
+    generation: &mut GenerationContext<'_>,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -1197,9 +1209,9 @@ fn generate_kani(
         unwind: context.unwind,
     };
     let outcome = if native {
-        negotiate_kani_native_obligations(&request)
+        negotiate_kani_native_obligations(generation, &request)
     } else {
-        negotiate_kani_obligations(&request)
+        negotiate_kani_obligations(generation, &request)
     }
     .map_err(RoutedGenerationError::Kani)?;
 
@@ -1486,6 +1498,7 @@ mod tests {
                 node_id: node_id(),
                 source_map: Vec::new(),
             },
+            checked_rule: None,
             disposition: ObligationDisposition::InvalidRequest {
                 reason: InvalidObligationItem::UnknownNode,
             },

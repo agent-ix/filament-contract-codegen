@@ -141,7 +141,14 @@ mod tests {
                 ..kani
             }),
         };
-        generate_routed_impl(source, package, positions, &bound, &contexts)
+        generate_routed_impl(
+            crate::generation_context::generation_context!(),
+            source,
+            package,
+            positions,
+            &bound,
+            &contexts,
+        )
     }
 
     fn application_identity(node: &CheckedSemanticNodeV2) -> Option<&str> {
@@ -4464,7 +4471,14 @@ mod tests {
                     .expect("driver selection")
                     .clone(),
             );
-            let result = generate_routed_impl(&checked, &admitted, &positions, &[item], &contexts);
+            let result = generate_routed_impl(
+                crate::generation_context::generation_context!(),
+                &checked,
+                &admitted,
+                &positions,
+                &[item],
+                &contexts,
+            );
             match origin {
                 ProviderOrigin::Process => {
                     let generated = result.expect("a process arm admits the lowered temporal item");

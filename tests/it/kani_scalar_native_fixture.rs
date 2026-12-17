@@ -144,6 +144,7 @@ fn scalar_with_policy(
         generate_routed
     };
     let generation = generate(
+        crate::generation_context::generation_context!(),
         &package,
         &admitted,
         &positions,

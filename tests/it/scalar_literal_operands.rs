@@ -153,6 +153,7 @@ fn assert_generated(
     .with_scalar_selection(&admitted, selection.clone())
     .with_requirement(requirement);
     let generated = generate_routed(
+        crate::generation_context::generation_context!(),
         package,
         &admitted,
         &positions,

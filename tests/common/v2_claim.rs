@@ -63,11 +63,14 @@ pub fn claims_for(
                 dependencies: None,
             })
             .collect::<Vec<_>>();
-        let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-            ceilings: super::proof_ceilings::proof_ceilings(),
-            items: &items,
-            unwind: 8,
-        });
+        let outcome = negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: super::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 8,
+            },
+        );
         let selected = outcome.ok().map(|outcome| {
             outcome
                 .records()

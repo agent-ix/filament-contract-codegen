@@ -718,11 +718,14 @@ fn a_standalone_collection_constraint_remains_unsupported_without_a_harness() {
         function_id: &f.constraints[0],
         node_id: &quantifier.node_id,
     }];
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: proof_ceilings(),
-        unwind: 8,
-        items: &items,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: proof_ceilings(),
+            unwind: 8,
+            items: &items,
+        },
+    )
     .unwrap();
     let KaniObligationOutcome::Emitted {
         records,

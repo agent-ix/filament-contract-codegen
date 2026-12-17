@@ -96,6 +96,7 @@ fn probe_harness(op: ProbeOp, bits: u32) -> KaniV2ClauseObligationHarness {
         Twin::with_two_parameter_precondition((0, upper), (0, upper), op.condition())
             .emitted_package("TwoParameters");
     let outcome = negotiate_kani_obligations_with_options(
+        crate::generation_context::generation_context!(),
         &KaniObligationRequest {
             ceilings: IR1526_PROBE_CEILINGS,
             items: &[ObligationItem::V2Clause {
@@ -272,6 +273,7 @@ fn native_probe_harness(op: NativeOp, bits: u32) -> KaniV2ClauseObligationHarnes
     fs::write(&table, b"[]").unwrap();
     let (package, clause) = native_probe_clause(op, bits);
     let outcome = negotiate_kani_obligations_with_options(
+        crate::generation_context::generation_context!(),
         &KaniObligationRequest {
             ceilings: IR1526_PROBE_CEILINGS,
             items: &[ObligationItem::V2Clause {

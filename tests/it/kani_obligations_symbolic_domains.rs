@@ -336,13 +336,16 @@ fn collection_identity(
     let KaniObligationOutcome::Emitted {
         collection_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind,
+        },
+    )
     .unwrap()
     else {
         panic!("the source-authored collection identity is supported");
@@ -411,11 +414,14 @@ fn collection_harness_with_ceilings(
         records,
         collection_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings,
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings,
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("the source-authored collection claim has a supported disposition");
@@ -470,13 +476,16 @@ fn collection_item_outcome(
         function_id: &function_id,
         node_id: &quantifier,
     };
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind,
+        },
+    )
     .expect("valid collection request")
 }
 
@@ -1314,8 +1323,12 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
             items: std::slice::from_ref(&item),
             unwind: 8,
         };
-        let first = negotiate_kani_obligations(&request).expect("valid bounded request");
-        let second = negotiate_kani_obligations(&request).expect("deterministic replay");
+        let first =
+            negotiate_kani_obligations(crate::generation_context::generation_context!(), &request)
+                .expect("valid bounded request");
+        let second =
+            negotiate_kani_obligations(crate::generation_context::generation_context!(), &request)
+                .expect("deterministic replay");
         let (records, harnesses) = match first {
             KaniObligationOutcome::Emitted {
                 records,
@@ -1520,6 +1533,79 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
     }
 }
 
+#[trace("TC-025", "FR-015-AC-175")]
+#[test]
+fn checked_rule_collection_retains_the_selected_quantifier() {
+    use filament_contract_codegen::{
+        CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, RequirementOccurrence,
+        SelectedCheckedRule,
+    };
+
+    let fixture = emitted();
+    let function = fixture
+        .package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            fixture
+                .package
+                .structural_key(&node.node_id)
+                .is_some_and(|key| node_key_matches(key, fixture.function_key.view()))
+        })
+        .expect("the selected function exists");
+    let occurrence = function
+        .occurrences
+        .first()
+        .expect("checked function occurrence");
+    let selection = RequirementOccurrence {
+        node_id: function.node_id.clone(),
+        role: occurrence.role.clone(),
+        ordinal: occurrence.ordinal,
+    };
+    let quantifier = fixture
+        .package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| application_identity(node) == Some("filament.op.collection.forall"))
+        .expect("the selected quantifier exists");
+    let rule = SelectedCheckedRule {
+        package: &fixture.package,
+        occurrence: &selection,
+        name: "forall",
+        kind: CheckedRuleKind::Collection,
+    };
+    let item = rule.with_inputs(CheckedRuleInputs::Collection {
+        quantifier: &quantifier.node_id,
+    });
+    let result = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: 8,
+        },
+    )
+    .expect("funded checked collection rule");
+    let Some(CheckedRuleHarness::Collection(harness)) = result.checked_rule_harness(0) else {
+        panic!(
+            "checked collection needs its symbolic harness: {:?}",
+            result.records()[0]
+        );
+    };
+    assert_eq!(harness.identity.quantifier_id, quantifier.node_id);
+    assert_eq!(
+        result.records()[0]
+            .checked_rule
+            .as_ref()
+            .unwrap()
+            .occurrence,
+        selection
+    );
+    assert!(harness.rust.contents.contains("item >= 0"));
+}
+
 #[trace("FR-015-AC-96", "FR-015-AC-101", "TC-025")]
 #[test]
 fn collection_claims_nested_under_not_or_disjunction_are_refused() {
@@ -1644,13 +1730,16 @@ fn boolean_sequence_uses_symbolic_slots_for_both_boolean_values() {
         records,
         collection_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("the admitted Boolean sequence has a finite symbolic domain");
@@ -1940,13 +2029,16 @@ fn precondition_collection_outcome(
         link: None,
         dependencies,
     };
-    negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind,
-    })
+    negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind,
+        },
+    )
     .expect("valid V2 item request")
 }
 
@@ -2392,13 +2484,16 @@ fn precondition_collection_source_is_admitted() {
         function_id: &clause,
         node_id: &quantifier,
     };
-    let refused = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&standalone),
-        unwind: 8,
-    })
+    let refused = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&standalone),
+            unwind: 8,
+        },
+    )
     .expect("valid request");
     let KaniObligationOutcome::Emitted {
         collection_harnesses,
@@ -3226,13 +3321,16 @@ fn assert_ordered_set_capacity_refusal(
         records,
         collection_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("the unsupported collection shape settles per item");
@@ -3292,13 +3390,16 @@ fn unsupported_collection_predicate_is_refused_without_harness() {
         records,
         collection_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("an unsupported predicate is an item disposition");
@@ -3362,7 +3463,8 @@ fn collection_domain_larger_than_the_request_memory_ceiling_is_refused_without_h
         records,
         collection_harnesses,
         ..
-    } = negotiate_kani_obligations(&request).unwrap()
+    } = negotiate_kani_obligations(crate::generation_context::generation_context!(), &request)
+        .unwrap()
     else {
         panic!("resource refusal is settled per item");
     };
@@ -3474,13 +3576,16 @@ fn fsl_admitted_collection_without_an_upper_bound_requires_bound_without_harness
         records,
         collection_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .expect("a missing maximum settles per item")
     else {
         panic!("requires-bound is an ordinary disposition");
@@ -3669,13 +3774,16 @@ fn finite_sequence_of_unbounded_integer_elements_requires_bound_when_fsl_admits_
         records,
         collection_harnesses,
         ..
-    } = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: std::slice::from_ref(&item),
-        unwind: 8,
-    })
+    } = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: std::slice::from_ref(&item),
+            unwind: 8,
+        },
+    )
     .unwrap()
     else {
         panic!("the element RequiresBound settles per item");
@@ -4018,13 +4126,16 @@ fn collection_negotiation_accounts_for_each_supported_or_refused_item() {
             node_id: &quantifier,
         },
     ];
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-            Duration::from_secs(600),
-        ),
-        items: &items,
-        unwind: 8,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                Duration::from_secs(600),
+            ),
+            items: &items,
+            unwind: 8,
+        },
+    )
     .expect("each item receives an independent disposition");
     let KaniObligationOutcome::Emitted {
         records,

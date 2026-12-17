@@ -205,6 +205,7 @@ pub(crate) fn routed_nodes(
         let records = crate::common::requirements::records(&requirements);
         let contexts = kani_context("crate::subject", unwind);
         return filament_contract_codegen::generate_routed_native(
+            crate::generation_context::generation_context!(),
             input.source,
             &input.package,
             &input.positions,

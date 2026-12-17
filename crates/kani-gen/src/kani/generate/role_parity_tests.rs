@@ -15,8 +15,8 @@ use crate::kani::generate::collection::{
     lower_collection_claim, take_collection_graph_builds, CollectionDomainRefusal, CollectionGraph,
 };
 use crate::kani::generate::frame::{
-    generate_state_frame_obligations, generate_state_frame_role, StateFrameRequest,
-    StateFrameRoleIdentities,
+    generate_state_frame_obligations, generate_state_frame_role,
+    generate_state_frame_role_with_context, StateFrameRequest, StateFrameRoleIdentities,
 };
 use crate::kani::generate::negotiate::negotiate_kani_obligations;
 use crate::kani::generate::outcome::{
@@ -84,6 +84,62 @@ fn role_identities() -> StateFrameRoleIdentities {
         ),
     )
     .expect("distinct identities")
+}
+
+#[trace("FR-015-AC-177", "TC-025")]
+#[test]
+fn funded_model_frame_fields_stop_after_the_graph_index() {
+    use crate::kani::generate::{context::GenerationContext, outcome::KaniObligationError};
+    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
+    use filament_exact::Cancel;
+
+    let twin = native_twin::Twin::new();
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let (_user, link) = frame_link(&twin, "BalanceNeverDrops");
+    let request = StateFrameRequest {
+        ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+        package: &package,
+        clause: &clause,
+        link: link.as_link(),
+        unwind: 4,
+    };
+    let identities = role_identities();
+    let funded_work = package.resolved_graph().nodes.len() as u64;
+    for role in [StateFrameRole::Contract, StateFrameRole::Frame] {
+        let mut complete = NativeJoinBudget::new(16_000_000, 1_000_000);
+        let cancel = Cancel::new();
+        let obligation = role_identity(&identities, role);
+        let expected = generate_state_frame_role(&request, role, obligation).unwrap();
+        let actual = generate_state_frame_role_with_context(
+            &request,
+            role,
+            obligation,
+            &mut GenerationContext::new(&mut complete, &cancel),
+            0,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(actual, expected);
+        assert!(complete.consumed().work > funded_work);
+
+        let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
+        let stopped = generate_state_frame_role_with_context(
+            &request,
+            role,
+            obligation,
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        );
+        assert!(
+            matches!(
+                stopped,
+                Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
+                if locus == GenerationContext::locus(0, "read Kani state frame model fields")
+                    && paid.work == funded_work
+            ),
+            "{stopped:?}"
+        );
+    }
 }
 
 fn role_identity(
@@ -236,11 +292,14 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
         obligation: role_identity(&identities, role),
         link: link.as_link(),
     });
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings,
-        items: &items,
-        unwind: 4,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings,
+            items: &items,
+            unwind: 4,
+        },
+    )
     .expect("well-formed request");
     let KaniObligationOutcome::Emitted {
         records,
@@ -353,11 +412,14 @@ fn state_frame_one_role_refused_matches_direct_generation() {
         obligation: role_identity(&identities, role),
         link: link.as_link(),
     });
-    let outcome = negotiate_kani_obligations(&KaniObligationRequest {
-        ceilings,
-        items: &items,
-        unwind: 4,
-    })
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings,
+            items: &items,
+            unwind: 4,
+        },
+    )
     .expect("well-formed request");
     let KaniObligationOutcome::Emitted {
         records,
