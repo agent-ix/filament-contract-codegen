@@ -175,6 +175,49 @@ fn memory_stop_overrides_success_report_when_observer_persistence_fails() {
 }
 
 #[test]
+#[trace("FR-028-AC-21", "TC-039")]
+fn missing_memory_scope_terminal_evidence_refuses_and_suppresses_success_report() {
+    let harness = member("memory_terminal_missing", "check", 4);
+    let mut stand_in = StandIn::scaffold("memory-terminal-missing-report");
+    stand_in.containing(&[&harness]);
+    stand_in.installation = stand_in
+        .installation
+        .clone()
+        .with_memory_observation_failure_for_test("terminal scope result was unavailable");
+    let report_present = stand_in.directory.join("success-report-written");
+    let success_report = batch_tests::VERIFY_EVERY_HARNESS
+        .strip_suffix("exit 0\n")
+        .expect("verification fixture ends with an explicit success exit");
+    stand_in.install(&format!(
+        "{success_report}[ -s \"$last\" ] && touch '{}'\nexit 0",
+        report_present.display(),
+    ));
+    let (stand_in, observer) = observed(stand_in, Some(Phase::Proof));
+
+    let result = execute_kani_obligation(&stand_in.request(&harness, T));
+    assert!(
+        report_present.is_file(),
+        "the launcher wrote a success report"
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(KaniExecutionRefusal::CaptureRefused { refusal, .. })
+                if matches!(
+                    refusal.as_ref(),
+                    KaniExecutionRefusal::MemoryEnforcementFailed { detail }
+                        if detail.contains("terminal scope result was unavailable")
+                )
+        ),
+        "unexpected public settlement result: {result:?}"
+    );
+    let events = observer.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].report, Ok(None));
+    no_report_file(&stand_in);
+}
+
+#[test]
 #[trace("FR-017-AC-69")]
 fn launch_observer_owner_identity_applies_to_both_phase_plans() {
     let harnesses = [member("a", "check", 4), member("b", "check", 4)];

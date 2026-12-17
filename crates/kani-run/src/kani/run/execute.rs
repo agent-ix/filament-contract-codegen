@@ -824,21 +824,29 @@ fn start(
         request.installation.require_executable()?;
     }
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        match request
+        if let Err(error) = request
             .installation
             .require_memory_enforcement(request.cancel, deadline)
-            .map_err(|detail| KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })?
         {
-            Ok(()) => {}
-            Err(filament_process_runner::memory::PreflightStop::Cancelled(source)) => {
-                return Ok((
-                    cancelled_before_launch(source),
-                    applied,
-                    not_probed_versions(),
-                ));
-            }
-            Err(filament_process_runner::memory::PreflightStop::TimedOut) => {
-                return Ok((timed_out_before_launch(), applied, not_probed_versions()));
+            match error {
+                super::tool::MemoryEnforcementError::Host(detail) => {
+                    return Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { detail });
+                }
+                super::tool::MemoryEnforcementError::Interrupted {
+                    stop,
+                    cleanup_error,
+                } => {
+                    let mut launch = match stop {
+                        filament_process_runner::memory::PreflightStop::Cancelled(source) => {
+                            cancelled_before_launch(source)
+                        }
+                        filament_process_runner::memory::PreflightStop::TimedOut => {
+                            timed_out_before_launch()
+                        }
+                    };
+                    launch.memory.enforcement_error = cleanup_error;
+                    return Ok((launch, applied, not_probed_versions()));
+                }
             }
         }
         if let Some(source) = request.cancel.cause() {
@@ -921,6 +929,14 @@ fn launch_with_policy(
         if let Some(sampled_bytes) = request.installation.forced_memory_stop_for_test() {
             launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::Exceeded {
                 resident_bytes: sampled_bytes,
+            });
+        }
+        if let Some(detail) = request
+            .installation
+            .forced_memory_observation_failure_for_test()
+        {
+            launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::ObservationFailed {
+                detail: detail.to_owned(),
             });
         }
         launch
@@ -2558,6 +2574,62 @@ mod tests {
             !stand_in.directory.join("calls").exists(),
             "neither a version probe nor a proof invocation should start"
         );
+    }
+
+    #[trace("FR-028-AC-21", "FR-040-AC-1", "TC-039")]
+    #[test]
+    fn memory_preflight_cleanup_failure_preserves_the_caller_stop() {
+        for (stop, expected_cancel) in [
+            (
+                filament_process_runner::memory::PreflightStop::Cancelled(
+                    filament_exact::CancelCause::Requested,
+                ),
+                true,
+            ),
+            (
+                filament_process_runner::memory::PreflightStop::TimedOut,
+                false,
+            ),
+        ] {
+            let mut stand_in = StandIn::verifying("memory-preflight-stop-cleanup");
+            let harness = member("memory_preflight", "check", 3);
+            stand_in.containing(&[&harness]);
+            stand_in.installation = stand_in
+                .installation
+                .clone()
+                .with_memory_preflight_interruption_for_test(
+                    stop,
+                    "transient scope cleanup could not be confirmed",
+                );
+
+            let evidence = execute_kani_obligation(&stand_in.request(&harness, T)).unwrap();
+            if expected_cancel {
+                assert_eq!(
+                    evidence.outcome,
+                    KaniRunOutcome::Cancelled {
+                        source: KaniCancellationSource::Requested
+                    }
+                );
+            } else {
+                assert_eq!(
+                    evidence.outcome,
+                    KaniRunOutcome::Inconclusive {
+                        reason: KaniInconclusiveReason::TimedOut
+                    }
+                );
+            }
+            assert_eq!(
+                evidence.memory.enforcement_error.as_deref(),
+                Some("transient scope cleanup could not be confirmed")
+            );
+            assert!(evidence.checks.is_empty());
+            assert_eq!(evidence.success_checks, 0);
+            assert!(
+                stand_in.calls().is_empty(),
+                "preflight never launches proof"
+            );
+            assert!(!stand_in.directory.join("version-calls").exists());
+        }
     }
 
     /// A launch stopped over a stream or over one that was not read is the refusal that names the

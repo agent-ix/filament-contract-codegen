@@ -26,12 +26,82 @@ pub(super) trait ProcessGroupMemorySource: Debug + Send + Sync {
 #[derive(Debug)]
 pub(super) struct SystemProcessGroupMemory;
 
+/// Host operations for the launch-time scope, separated so the public bounded-run path can be
+/// exercised deterministically without inducing a real cgroup OOM.
+pub(super) trait MemoryScopeControl: Debug + Send + Sync {
+    fn require_support(
+        &self,
+        cancel: &filament_exact::Cancel,
+        deadline: Option<Instant>,
+    ) -> Result<(), PreflightError>;
+    fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<(Command, String)>;
+    fn confirm(
+        &self,
+        unit: &str,
+        limit: u64,
+        cancel: &filament_exact::Cancel,
+        deadline: Option<Instant>,
+    ) -> Result<MemoryScope, PreflightError>;
+    fn settle(
+        &self,
+        scope: &MemoryScope,
+        sample_during_teardown: &mut dyn FnMut(),
+    ) -> io::Result<bool>;
+    fn cleanup_scope(&self, scope: &MemoryScope) -> io::Result<()>;
+    fn cleanup_unconfirmed(&self, unit: &str) -> io::Result<()>;
+}
+
+#[derive(Debug)]
+pub(super) struct SystemMemoryScopeControl;
+
+impl MemoryScopeControl for SystemMemoryScopeControl {
+    fn require_support(
+        &self,
+        cancel: &filament_exact::Cancel,
+        deadline: Option<Instant>,
+    ) -> Result<(), PreflightError> {
+        require_memory_support_before(cancel, deadline)
+    }
+
+    fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<(Command, String)> {
+        memory_limited_command(command, memory_limit_bytes)
+    }
+
+    fn confirm(
+        &self,
+        unit: &str,
+        limit: u64,
+        cancel: &filament_exact::Cancel,
+        deadline: Option<Instant>,
+    ) -> Result<MemoryScope, PreflightError> {
+        confirm_memory_scope(unit, limit, cancel, deadline)
+    }
+
+    fn settle(
+        &self,
+        scope: &MemoryScope,
+        sample_during_teardown: &mut dyn FnMut(),
+    ) -> io::Result<bool> {
+        memory_scope_oom_killed(scope, sample_during_teardown)
+    }
+
+    fn cleanup_scope(&self, scope: &MemoryScope) -> io::Result<()> {
+        kill_memory_scope(scope)
+    }
+
+    fn cleanup_unconfirmed(&self, unit: &str) -> io::Result<()> {
+        kill_memory_scope_by_unit(unit)
+    }
+}
+
 /// Checks that systemd can create a cgroup with a hard memory ceiling and whole-unit OOM teardown.
 pub fn require_process_group_memory_support() -> io::Result<()> {
     require_memory_support_before(&filament_exact::Cancel::new(), None).map_err(|error| match error
     {
         PreflightError::Host(source) => source,
-        PreflightError::Stop(_) => io::Error::other("unexpected stopped memory preflight"),
+        PreflightError::Stop(_) | PreflightError::StopWithCleanup { .. } => {
+            io::Error::other("unexpected stopped memory preflight")
+        }
     })
 }
 
@@ -82,7 +152,29 @@ pub fn require_memory_support_before(
             let cleanup = kill_memory_scope_by_unit(&unit);
             return match (error, cleanup) {
                 (PreflightError::Stop(stop), Ok(())) => Err(PreflightError::Stop(stop)),
-                (PreflightError::Stop(_), Err(cleanup)) => Err(PreflightError::Host(cleanup)),
+                (PreflightError::Stop(stop), Err(cleanup)) => {
+                    Err(PreflightError::StopWithCleanup { stop, cleanup })
+                }
+                (
+                    PreflightError::StopWithCleanup {
+                        stop,
+                        cleanup: prior,
+                    },
+                    Ok(()),
+                ) => Err(PreflightError::StopWithCleanup {
+                    stop,
+                    cleanup: prior,
+                }),
+                (
+                    PreflightError::StopWithCleanup {
+                        stop,
+                        cleanup: prior,
+                    },
+                    Err(cleanup),
+                ) => Err(PreflightError::StopWithCleanup {
+                    stop,
+                    cleanup: io::Error::other(format!("{prior}; scope cleanup failed: {cleanup}")),
+                }),
                 (PreflightError::Host(error), Ok(())) => Err(PreflightError::Host(error)),
                 (PreflightError::Host(error), Err(cleanup)) => Err(PreflightError::Host(
                     io::Error::other(format!("{error}; scope cleanup failed: {cleanup}")),
@@ -97,16 +189,26 @@ pub fn require_memory_support_before(
         if let Err(cleanup) = cleanup {
             return Err(PreflightError::Host(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("host could not create a memory-limited scope and cleanup was unconfirmed: {cleanup}"),
+                format!(
+                    "host could not create a memory-limited scope and cleanup was unconfirmed: {cleanup}"
+                ),
             )));
         }
-        Err(PreflightError::Host(io::Error::new(io::ErrorKind::Unsupported, "host could not create a hard memory-limited process group with whole-group OOM teardown")))
+        Err(PreflightError::Host(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "host could not create a hard memory-limited process group with whole-group OOM teardown",
+        )))
     }
 }
 
 #[derive(Debug)]
 pub enum PreflightError {
     Stop(PreflightStop),
+    /// The caller stop remains primary when manager or scope cleanup also fails.
+    StopWithCleanup {
+        stop: PreflightStop,
+        cleanup: io::Error,
+    },
     Host(io::Error),
 }
 
@@ -157,26 +259,39 @@ fn wait_manager(
     let fallback_deadline = Instant::now().checked_add(Duration::from_secs(5));
     let (cancel, deadline) = stop.unwrap_or((&fallback_cancel, fallback_deadline));
     if let Some(source) = cancel.cause() {
-        stop_manager(child).map_err(PreflightError::Host)?;
-        return Err(PreflightError::Stop(PreflightStop::Cancelled(source)));
+        return Err(stop_manager_preserving(
+            child,
+            PreflightStop::Cancelled(source),
+        ));
     }
     if deadline.is_some_and(|until| Instant::now() >= until) {
-        stop_manager(child).map_err(PreflightError::Host)?;
-        return Err(PreflightError::Stop(PreflightStop::TimedOut));
+        return Err(stop_manager_preserving(child, PreflightStop::TimedOut));
     }
     loop {
         if let Some(source) = cancel.cause() {
-            stop_manager(child).map_err(PreflightError::Host)?;
-            return Err(PreflightError::Stop(PreflightStop::Cancelled(source)));
+            return Err(stop_manager_preserving(
+                child,
+                PreflightStop::Cancelled(source),
+            ));
         }
         if deadline.is_some_and(|until| Instant::now() >= until) {
-            stop_manager(child).map_err(PreflightError::Host)?;
-            return Err(PreflightError::Stop(PreflightStop::TimedOut));
+            return Err(stop_manager_preserving(child, PreflightStop::TimedOut));
         }
         if let Some(status) = child.try_wait().map_err(PreflightError::Host)? {
             return Ok(status);
         }
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn stop_manager_preserving(child: &mut Child, stop: PreflightStop) -> PreflightError {
+    settle_preflight_cleanup(stop, stop_manager(child))
+}
+
+fn settle_preflight_cleanup(stop: PreflightStop, cleanup: io::Result<()>) -> PreflightError {
+    match cleanup {
+        Ok(()) => PreflightError::Stop(stop),
+        Err(cleanup) => PreflightError::StopWithCleanup { stop, cleanup },
     }
 }
 
@@ -187,10 +302,8 @@ pub(super) struct MemoryScope {
     pub unit: String,
     /// cgroup-v2 directory containing every process in the unit.
     pub path: PathBuf,
-    /// Initial cgroup OOM-kill counter.
-    oom_kill_count: u64,
     /// Latest counter observed while the cgroup was available.
-    observed_oom_kills: Arc<AtomicU64>,
+    pub(super) observed_oom_kills: Arc<AtomicU64>,
 }
 
 impl MemoryScope {
@@ -235,9 +348,11 @@ pub(super) fn confirm_memory_scope(
             && matches!(property("ActiveState"), Some("inactive" | "failed"));
         let Some(cgroup) = property("ControlGroup").filter(|value| !value.is_empty()) else {
             if unit_terminal {
-                return Err(PreflightError::Host(io::Error::other(
-                    format!("launch scope reached terminal state before cgroup confirmation (ActiveState={:?}, Result={:?})", property("ActiveState"), property("Result")),
-                )));
+                return Err(PreflightError::Host(io::Error::other(format!(
+                    "launch scope reached terminal state before cgroup confirmation (ActiveState={:?}, Result={:?})",
+                    property("ActiveState"),
+                    property("Result")
+                ))));
             }
             wait_scope_confirmation(cancel, confirmation_deadline)?;
             continue;
@@ -299,6 +414,20 @@ pub(super) fn confirm_memory_scope(
                 "launched cgroup does not enforce the exact memory and swap ceilings",
             )));
         }
+        let Some(oom_group) = read(&path.join("memory.oom.group"))? else {
+            if unit_terminal {
+                return Err(PreflightError::Host(io::Error::other(
+                    "launch scope exited before whole-group OOM enforcement was confirmed",
+                )));
+            }
+            wait_scope_confirmation(cancel, confirmation_deadline)?;
+            continue;
+        };
+        if oom_group.trim() != "1" {
+            return Err(PreflightError::Host(io::Error::other(
+                "launched cgroup does not enable whole-group OOM killing",
+            )));
+        }
         let Some(members) = read(&path.join("cgroup.procs"))? else {
             if unit_terminal {
                 return Err(PreflightError::Host(io::Error::other(
@@ -321,19 +450,10 @@ pub(super) fn confirm_memory_scope(
             wait_scope_confirmation(cancel, confirmation_deadline)?;
             continue;
         }
-        let oom_kill_count = match cgroup_counter(&path, "oom_kill") {
-            Ok(value) => value,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                wait_scope_confirmation(cancel, confirmation_deadline)?;
-                continue;
-            }
-            Err(error) => return Err(PreflightError::Host(error)),
-        };
         return Ok(MemoryScope {
             unit: unit.to_owned(),
             path,
-            oom_kill_count,
-            observed_oom_kills: Arc::new(AtomicU64::new(oom_kill_count)),
+            observed_oom_kills: Arc::new(AtomicU64::new(0)),
         });
     }
 }
@@ -360,39 +480,49 @@ fn cgroup_counter(path: &Path, counter: &str) -> io::Result<u64> {
         .ok_or_else(|| io::Error::other(format!("cgroup has no {counter} memory event counter")))
 }
 
-/// OOM is confirmed by the retained unit result or by its cgroup event counter.
+/// OOM is confirmed only by systemd's terminal OOM result or an observed positive counter.
 pub(super) fn memory_scope_oom_killed(
     scope: &MemoryScope,
     mut sample_during_teardown: impl FnMut(),
 ) -> io::Result<bool> {
-    let current_oom_kills = if scope.path.exists() {
-        let count = cgroup_counter(&scope.path, "oom_kill")?;
-        scope.observed_oom_kills.fetch_max(count, Ordering::Relaxed);
-        count
-    } else {
-        scope.observed_oom_kills.load(Ordering::Relaxed)
-    };
-    kill_memory_scope_with(scope, &mut sample_during_teardown)?;
-    let output = systemctl_show(&scope.unit, "Result")?;
+    memory_scope_oom_killed_with(
+        scope,
+        &mut sample_during_teardown,
+        |sample| kill_memory_scope_with(scope, sample),
+        || terminal_memory_scope_result(&scope.unit),
+    )
+}
+
+fn memory_scope_oom_killed_with(
+    scope: &MemoryScope,
+    sample_during_teardown: &mut dyn FnMut(),
+    mut teardown: impl FnMut(&mut dyn FnMut()) -> io::Result<()>,
+    terminal_result: impl FnOnce() -> io::Result<String>,
+) -> io::Result<bool> {
+    teardown(sample_during_teardown)?;
+    // The cgroup may disappear at teardown; only evidence sampled while it existed is retained.
+    let current_oom_kills = scope.observed_oom_kills.load(Ordering::Relaxed);
+    let result = terminal_result()?;
+    match result.as_str() {
+        "oom-kill" => Ok(true),
+        "success" | "signal" if current_oom_kills > 0 => Ok(true),
+        "success" | "signal" => Err(io::Error::other(
+            "signal termination lacked authoritative memory exhaustion evidence",
+        )),
+        _ => Err(io::Error::other(
+            "host did not provide a terminal memory-scope result",
+        )),
+    }
+}
+
+fn terminal_memory_scope_result(unit: &str) -> io::Result<String> {
+    let output = systemctl_show(unit, "Result")?;
     if !output.status.success() {
         return Err(io::Error::other(
             "host did not retain the terminal memory-scope result",
         ));
     }
-    let result = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    match result.as_str() {
-        "oom-kill" => Ok(true),
-        "success" | "signal" => match current_oom_kills {
-            count if count > scope.oom_kill_count => Ok(true),
-            count if count == scope.oom_kill_count => Ok(false),
-            _ => Err(io::Error::other(
-                "terminal scope result has inconsistent cgroup OOM-kill counter",
-            )),
-        },
-        _ => Err(io::Error::other(
-            "host did not provide consistent terminal memory-scope and OOM evidence",
-        )),
-    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 /// Kill every unit member and confirm that the cgroup has become empty or been removed.
@@ -428,6 +558,7 @@ fn kill_memory_scope_with(
     loop {
         let empty = cgroup_empty(&scope.path)?;
         if empty {
+            sample_during_teardown();
             match confirm_terminal_memory_scope(scope) {
                 Ok(()) => return Ok(()),
                 Err(error) => terminal_error = Some(error),
@@ -543,7 +674,6 @@ pub(super) fn kill_memory_scope_by_unit(unit: &str) -> io::Result<()> {
             let scope = MemoryScope {
                 unit: unit.to_owned(),
                 path: path.clone(),
-                oom_kill_count: 0,
                 observed_oom_kills: Arc::new(AtomicU64::new(0)),
             };
             if confirm_terminal_memory_scope(&scope).is_ok() {
@@ -562,7 +692,7 @@ pub(super) fn kill_memory_scope_by_unit(unit: &str) -> io::Result<()> {
 fn preflight_io(error: PreflightError) -> io::Error {
     match error {
         PreflightError::Host(error) => error,
-        PreflightError::Stop(_) => {
+        PreflightError::Stop(_) | PreflightError::StopWithCleanup { .. } => {
             io::Error::other("unexpected stop while cleaning up memory scope")
         }
     }
@@ -732,6 +862,9 @@ pub struct MemoryObservation {
     /// provided none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peak_resident_bytes: Option<u64>,
+    /// Host cleanup uncertainty retained alongside a caller cancellation or deadline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enforcement_error: Option<String>,
 }
 
 impl MemoryObservation {
@@ -741,6 +874,7 @@ impl MemoryObservation {
             Some(bytes) => Self {
                 source: Some(source.name().to_owned()),
                 peak_resident_bytes: Some(bytes),
+                enforcement_error: None,
             },
             None => Self::default(),
         }
@@ -768,6 +902,57 @@ mod tests {
     }
 
     #[test]
+    fn terminal_oom_result_is_authoritative_without_a_counter_read() {
+        let scope = MemoryScope {
+            unit: "fresh.scope".to_owned(),
+            path: PathBuf::new(),
+            observed_oom_kills: Arc::new(AtomicU64::new(0)),
+        };
+        assert!(memory_scope_oom_killed_with(
+            &scope,
+            &mut || {},
+            |_| Ok(()),
+            || Ok("oom-kill".to_owned()),
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn observed_oom_counter_confirms_signal_termination() {
+        let scope = MemoryScope {
+            unit: "fresh.scope".to_owned(),
+            path: PathBuf::new(),
+            observed_oom_kills: Arc::new(AtomicU64::new(1)),
+        };
+        assert!(memory_scope_oom_killed_with(
+            &scope,
+            &mut || {},
+            |_| Ok(()),
+            || Ok("signal".to_owned()),
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn signal_without_authoritative_oom_evidence_is_refused() {
+        let scope = MemoryScope {
+            unit: "fresh.scope".to_owned(),
+            path: PathBuf::new(),
+            observed_oom_kills: Arc::new(AtomicU64::new(0)),
+        };
+        let error = memory_scope_oom_killed_with(
+            &scope,
+            &mut || {},
+            |_| Ok(()),
+            || Ok("success".to_owned()),
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("lacked authoritative memory exhaustion evidence"));
+    }
+
+    #[test]
     fn manager_preflight_preserves_cancellation_while_command_is_running() {
         let cancel = Arc::new(filament_exact::Cancel::new());
         let requested = Arc::clone(&cancel);
@@ -788,5 +973,25 @@ mod tests {
                 filament_exact::CancelCause::Requested
             )))
         ));
+    }
+
+    #[test]
+    fn preflight_settlement_retains_requested_and_deadline_when_cleanup_fails() {
+        for stop in [
+            PreflightStop::Cancelled(filament_exact::CancelCause::Requested),
+            PreflightStop::TimedOut,
+        ] {
+            let error = settle_preflight_cleanup(
+                stop.clone(),
+                Err(io::Error::other("scope terminal state unavailable")),
+            );
+            assert!(matches!(
+                error,
+                PreflightError::StopWithCleanup {
+                    stop: retained,
+                    cleanup,
+                } if retained == stop && cleanup.to_string().contains("scope terminal state unavailable")
+            ));
+        }
     }
 }

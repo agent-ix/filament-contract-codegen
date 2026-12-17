@@ -249,7 +249,11 @@ Text-admission identity rather than claiming a checked node or contract role.
   (FR-028), recording the ceilings declared for each launch in that phase's evidence and raising
   neither ceiling for the witness phase, so a two-phase run may take up to twice the wall-clock
   ceiling end to end. Each launch enforces `min(identity memory ceiling, 16 GiB)` on its process
-  group (FR-028-AC-21).
+  group (FR-028-AC-21). The launched cgroup confirms `memory.oom.group=1`, so a memory overrun
+  kills the tool and every descendant in that scope; a tool that ends with an exit code did not
+  complete after a memory-group OOM. If the tool ends by signal, the runner classifies memory
+  exhaustion only when systemd reports `Result=oom-kill` or an observed scope OOM-kill counter is
+  positive; otherwise it refuses the run as a memory observation failure.
 - If the witness phase's failed non-unwinding checks, taken as (class, source location) pairs,
   equal the proof phase's failed non-unwinding checks and Kani printed a counterexample block
   headed for the harness path, then the generator shall classify the run as falsified and retain

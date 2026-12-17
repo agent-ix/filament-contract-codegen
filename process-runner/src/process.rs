@@ -9,8 +9,8 @@ use std::{
 };
 
 use crate::launch::{
-    CaptureStream, LaunchFailurePhase, LaunchOutcome, MemoryStop, failure_phase,
-    run_bounded_process_internal,
+    failure_phase, run_bounded_process_internal, CaptureStream, LaunchFailurePhase, LaunchOutcome,
+    MemoryStop,
 };
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
@@ -108,6 +108,8 @@ pub struct ProcessRun {
     pub stdout: Option<Vec<u8>>,
     /// Bounded raw stderr, including a prefix on a stopped or over-limit run; absent if unread.
     pub stderr: Option<Vec<u8>>,
+    /// Host-scope cleanup failure retained without replacing a caller cancellation/deadline.
+    pub memory_enforcement_error: Option<String>,
     /// Typed completion or refusal.
     pub outcome: ProcessOutcome,
 }
@@ -182,6 +184,7 @@ fn run_bounded_process_with_owners(
         stdout,
         stderr,
         outcome,
+        memory_enforcement_error: None,
     };
     if stdin.len() > limits.input_bytes.get() {
         return Ok(finish(false, ProcessOutcome::InputOverLimit, None, None));
@@ -293,14 +296,16 @@ fn run_bounded_process_with_owners(
         Some(streams) => (Some(streams.stdout), Some(streams.stderr)),
         None => (run.partial_stdout, run.partial_stderr),
     };
-    Ok(finish(run.started, outcome, stdout, stderr))
+    let mut result = finish(run.started, outcome, stdout, stderr);
+    result.memory_enforcement_error = run.memory_enforcement_error;
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::{
-        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
     };
 
     use super::*;
@@ -342,9 +347,8 @@ mod tests {
         let owners = LaunchOwners::real().with_process_group_memory(sampler.clone());
         let mut bounds = limits(1, 64);
         bounds.wall_clock = Duration::from_secs(5);
-        bounds.memory_bytes = Some(
-            NonZeroU64::new(1024 * 1024 * 1024).expect("memory cap is positive"),
-        );
+        bounds.memory_bytes =
+            Some(NonZeroU64::new(1024 * 1024 * 1024).expect("memory cap is positive"));
         let run = run_bounded_process_with_owners(
             ProcessRequest {
                 executable: "/bin/sleep".into(),
@@ -365,12 +369,10 @@ mod tests {
             .lock()
             .expect("group lock")
             .expect("the owned group was sampled");
-        assert!(
-            rustix::process::test_kill_process_group(
-                rustix::process::Pid::from_raw(group as i32).expect("valid process-group id")
-            )
-            .is_err()
-        );
+        assert!(rustix::process::test_kill_process_group(
+            rustix::process::Pid::from_raw(group as i32).expect("valid process-group id")
+        )
+        .is_err());
     }
 
     #[trace("FR-045-AC-3", "TC-059")]
@@ -499,11 +501,10 @@ mod tests {
             }
         ));
         assert_eq!(run.stdout.as_ref().map(Vec::len), Some(64));
-        assert!(
-            run.stdout
-                .as_ref()
-                .is_some_and(|bytes| bytes.starts_with(b"y\n"))
-        );
+        assert!(run
+            .stdout
+            .as_ref()
+            .is_some_and(|bytes| bytes.starts_with(b"y\n")));
     }
 
     #[trace("FR-045-AC-3")]

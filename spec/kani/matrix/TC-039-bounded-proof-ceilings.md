@@ -23,7 +23,7 @@ must catch.
 
 1. Generate one harness at two memory ceilings and at two wall-clock ceilings.
 2. Run a harness whose run cannot finish inside a small wall-clock ceiling.
-3. Run a harness whose process group exceeds the enforced memory ceiling (step 25).
+3. Run the process-runner child-overrun control under the enforced memory ceiling (step 25).
 4. Read the evidence of a verified run and of each run above.
 5. Read the family named in a harness identity, a generation refusal and an execution evidence.
 6. Generate a family with no supplied shadow.
@@ -92,9 +92,11 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     report through `PeakMemorySource` injected with a source named `test_peak_source` returning
     123456789 bytes, then one returning 1048576 KiB; read the normalized source and peak. This
     checks unit conversion only, not active Codegen memory-scope enforcement.
-25. Exercise real scope enforcement in the process-runner control, confirming the exact launch-time
-    cgroup cap, the maximum cgroup RSS sample collected through teardown, whole-unit teardown, and
-    terminal scope evidence. Separately start the public proof
+25. Exercise an exact-cap successful launch and a real child-overrun control in the process runner.
+    Confirm the launch-time cap and `memory.oom.group=1`; the kernel kills the child and its parent,
+    which would otherwise write a success marker and exit zero. The runner classifies the signal as
+    memory exhaustion only from systemd `Result=oom-kill` or an observed positive scope counter;
+    peak RSS remains optional evidence. Separately start the public proof
     entry with a launcher that writes a successful report and inject the observed memory stop after
     launch. Check a request below 16 GiB and one above it: the applied ceilings are respectively
     the exact identity value and exactly 16 GiB. In each public-path case, require descendant
@@ -113,9 +115,9 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
 2. The run is stopped and is `inconclusive` with the timed-out reason naming the ceiling, never
    verified or falsified (FR-028-AC-2).
 3. See step 25: the host launch-time memory group stops the process group and descendants; Codegen
-   records the peak RSS sampled over the run and classifies it `Inconclusive(MemoryExhausted)`, never
-   as `TimedOut`, `Failed` or a proof verdict. A successful report already present at stop supplies
-   no partial evidence.
+   classifies an evidenced group OOM as `Inconclusive(MemoryExhausted)`, never as `TimedOut`,
+   `Failed` or a proof verdict. Peak RSS is included when available, and a successful report already
+   present at stop supplies no partial evidence.
 4. Each evidence records every argument's bounds and both ceilings (FR-028-AC-4).
 5. Each names the family (FR-028-AC-5).
 6. The harness records proof subject `production` (FR-028-AC-6).
@@ -173,14 +175,21 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     null, not zero), and the run is not refused and classifies as it otherwise would. A peak taken
     from the launcher process's own resident size, an estimate, or a zero fails this step
     (historical adapter behavior; this does not verify active AC-21 enforcement).
-25. The process-runner control confirms real scope enforcement, records the maximum cgroup RSS
-    sample collected through teardown, and confirms terminal scope teardown. In the public-path
-    injected-stop control, the applied ceiling and typed incomplete settlement are recorded,
-    descendants are torn down, and the success report contributes no checks or verdict.
-26. An unavailable host controller or inability to confirm the launched scope yields
-    `MemoryEnforcementUnavailable` and leaves the invocation marker absent. Missing optional RSS
-    evidence alone is recorded as absent and does not imply host-capability refusal. Version
-    mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
+25. The process-runner controls confirm exact-cap success and whole-group OOM behavior: a child
+    allocation overrun kills the child and its parent before the parent can write its success
+    marker. The signal is classified as memory exhausted only with systemd `oom-kill` or a positive
+    observed OOM counter; RSS peak evidence remains optional. In the public-path injected-stop
+    control, the applied ceiling and typed incomplete settlement are recorded, descendants are
+    torn down, and the success report contributes no checks or verdict.
+26. If host capability preflight cannot create an enforceable memory scope, the run is refused as
+    `MemoryEnforcementUnavailable` before the proof invocation marker or version-probe marker is
+    written. Separately, if the proof launcher has spawned but the requested scope cannot be
+    confirmed, or a signal has neither systemd `oom-kill` nor a readable positive OOM counter, the
+    process runner tears down the scope and returns `MemoryObservationFailed`; Kani refuses as
+    `MemoryEnforcementFailed`, persists no report checks and publishes no verdict. If that
+    teardown cannot be confirmed, the same typed refusal retains the cleanup uncertainty.
+    Missing optional RSS evidence alone is recorded as absent and does not imply host-capability
+    refusal. Version mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
 27. Successful evidence records the Kani/CBMC pair from `tools/kani-toolchain.mk` and the exact
     applied ceiling selected by `min(identity ceiling, 16 GiB)`.
 
