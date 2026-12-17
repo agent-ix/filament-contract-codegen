@@ -350,15 +350,26 @@ pub fn run_function(
     let run_launcher = create_confined_launcher(proof.path(), &target, &executable)?;
     let run = bounded_process(&run_launcher, Vec::new(), request)?;
     request.user_source.verify()?;
-    if let Some(outcome) = classify_process_outcome(&run.outcome) {
-        return Ok(outcome);
-    }
-    Ok(record_outcome(
+    Ok(final_run_outcome(
+        &run.outcome,
         &end_path,
         &result_path,
         &expected,
         request.proof_predicted_panic,
     ))
+}
+
+fn final_run_outcome(
+    parent: &ProcessOutcome,
+    end_path: &Path,
+    result_path: &Path,
+    expected: &Expected,
+    proof_predicted_panic: bool,
+) -> FunctionRunOutcome {
+    match classify_process_outcome(parent) {
+        Some(outcome) => outcome,
+        None => record_outcome(end_path, result_path, expected, proof_predicted_panic),
+    }
 }
 
 fn end_record_path(result_path: &str) -> String {
@@ -426,8 +437,17 @@ fn classify_process_outcome(outcome: &ProcessOutcome) -> Option<FunctionRunOutco
         return Some(outcome);
     }
     match outcome {
-        // The wrapper's status does not preserve the linked child's wait status.
-        ProcessOutcome::Completed { .. } => None,
+        // A successful wrapper's status does not preserve the linked child's wait status; use
+        // its end record. A failed wrapper cannot authorize even a valid-looking child record.
+        ProcessOutcome::Completed { success: true, .. } => None,
+        ProcessOutcome::Completed {
+            success: false,
+            exit_code,
+            signal,
+        } => Some(FunctionRunOutcome::DidNotReturn {
+            exit_code: *exit_code,
+            signal: *signal,
+        }),
         ProcessOutcome::MissingTool
         | ProcessOutcome::InputOverLimit
         | ProcessOutcome::MemoryEnforcementUnavailable { .. }
@@ -1573,7 +1593,40 @@ mod tests {
             }
         );
         write_end("run-expected", serde_json::json!({"status": "returned"}));
-        assert_eq!(outcome(), FunctionRunOutcome::Completed(observed));
+        assert_eq!(outcome(), FunctionRunOutcome::Completed(observed.clone()));
+        assert_eq!(
+            final_run_outcome(
+                &ProcessOutcome::Completed {
+                    success: false,
+                    exit_code: Some(134),
+                    signal: None,
+                },
+                &end_path,
+                &result_path,
+                &expected,
+                false,
+            ),
+            FunctionRunOutcome::DidNotReturn {
+                exit_code: Some(134),
+                signal: None,
+            },
+            "failed parent status must win even when both records are valid"
+        );
+        assert_eq!(
+            final_run_outcome(
+                &ProcessOutcome::Completed {
+                    success: true,
+                    exit_code: Some(0),
+                    signal: None,
+                },
+                &end_path,
+                &result_path,
+                &expected,
+                false,
+            ),
+            FunctionRunOutcome::Completed(observed),
+            "successful parent status delegates end classification to the child record"
+        );
         fs::remove_file(result_path).unwrap();
         fs::remove_file(end_path).unwrap();
     }
