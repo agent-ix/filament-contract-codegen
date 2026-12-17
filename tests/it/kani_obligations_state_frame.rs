@@ -1700,6 +1700,150 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
     ));
 }
 
+#[trace("FR-015-AC-175", "FR-015-AC-177", "TC-025")]
+#[test]
+fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
+    use filament_contract_codegen::{
+        CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, GenerationContext,
+        SelectedCheckedRule,
+    };
+    use filament_contract_model::{
+        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocusSource,
+    };
+    use filament_exact::{Cancel, CancelCause};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, OnceLock,
+    };
+
+    let twin = Twin::new().with_two_level_inherited_fields();
+    let name = "BalanceNeverDrops";
+    let (package, clause) = twin.emitted_package(name);
+    let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let link = checked_rule_deposit_link(&twin, name);
+    let obligation = ObligationIdentity::new(
+        crate::common::v2_claim::resolved_key(&package, &clause),
+        None,
+        1,
+    );
+    let item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name,
+        kind: CheckedRuleKind::Frame,
+    }
+    .with_inputs(CheckedRuleInputs::Frame {
+        obligation: &obligation,
+        link: link.as_link(),
+    });
+    let request = KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings(),
+        items: &[item],
+        unwind: 4,
+    };
+    let run = |limit, cancel: &Cancel| {
+        let mut budget = NativeJoinBudget::new(limit, 1_000_000);
+        let result = negotiate_kani_native_obligations(
+            &mut GenerationContext::new(&mut budget, cancel),
+            &request,
+        );
+        (result, budget)
+    };
+    let live = Cancel::new();
+    let (_, complete) = run(16_000_000, &live);
+    let exact = complete.consumed().work;
+    let (outcome, ledger) = run(exact, &live);
+    let outcome = outcome.expect("exact original work allowance");
+    assert_eq!(ledger.consumed(), complete.consumed());
+    let Some(CheckedRuleHarness::Frame(frame)) = outcome.checked_rule_harness(0) else {
+        panic!("expected inherited frame harness: {:?}", outcome.records());
+    };
+    assert_eq!(
+        frame.identity.property,
+        StateFrameProperty::Frame {
+            granted: vec!["balance".into()],
+            checked: vec!["audit".into()]
+        }
+    );
+
+    // Locate the first owner-reader charge without freezing the preceding graph traversal cost.
+    let mut low = 0;
+    let mut high = exact;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let (result, _) = run(middle, &live);
+        if matches!(result, Err(KaniObligationError::Stopped(
+            CheckedTraversalBudgetError::Exhausted { locus, .. }
+        )) if matches!(locus.form,
+            "classify Kani obligation" | "select Kani rule source occurrence"
+            | "index Kani source occurrence" | "lower checked Kani frame"
+            | "traverse Kani state frame" | "index Kani state frame node"
+        )) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let (first, _) = run(low, &live);
+    let Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted {
+        denied,
+        paid,
+        locus,
+        ..
+    })) = first
+    else {
+        panic!("expected an inherited owner denial, got {first:?}")
+    };
+    assert_eq!(locus.source, NativeJoinLocusSource::PreparationOutput(0));
+    assert_eq!(locus.form, "resolve Kani inherited frame owner");
+    assert_eq!(denied.kind, NativeJoinChargeKind::Work);
+    let one_short = paid.work + u64::try_from(denied.amount).unwrap() - 1;
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let observing = Cancel::observing({
+        let polls = polls.clone();
+        move || {
+            polls.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let (short, ledger) = run(one_short, &observing);
+    assert!(
+        matches!(short, Err(KaniObligationError::Stopped(stop))
+            if stop == CheckedTraversalBudgetError::Exhausted { denied, bound: one_short, paid, locus }
+        ),
+        "{short:?}"
+    );
+    assert_eq!(ledger.consumed(), paid);
+    assert_eq!(ledger.first_unpaid(), Some(denied));
+    assert_eq!(ledger.first_unpaid_locus(), Some(locus));
+
+    let stop_poll = polls.load(Ordering::Relaxed);
+    assert!(stop_poll > 0);
+    polls.store(0, Ordering::Relaxed);
+    let handle = Arc::new(OnceLock::<Cancel>::new());
+    let weak_handle = Arc::downgrade(&handle);
+    let cancel = Cancel::observing(move || {
+        if polls.fetch_add(1, Ordering::Relaxed) + 1 == stop_poll {
+            weak_handle
+                .upgrade()
+                .unwrap()
+                .get()
+                .unwrap()
+                .cancel(CancelCause::Requested);
+        }
+    });
+    assert!(handle.set(cancel.clone()).is_ok());
+    let (cancelled, ledger) = run(16_000_000, &cancel);
+    assert!(
+        matches!(cancelled, Err(KaniObligationError::Stopped(stop))
+            if stop == CheckedTraversalBudgetError::Cancelled { cause: CancelCause::Requested, paid, locus }
+        ),
+        "{cancelled:?}"
+    );
+    assert_eq!(ledger.consumed(), paid);
+    assert_eq!(ledger.first_unpaid(), None);
+}
+
 fn checked_rule_deposit_link(
     twin: &Twin,
     name: &str,

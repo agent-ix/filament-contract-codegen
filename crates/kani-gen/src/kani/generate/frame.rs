@@ -27,16 +27,17 @@
 //! the prover; `execute_kani_obligation` does.
 
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::{num::NonZeroU64, time::Duration};
 
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
-    ApplicationOperator, CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView,
-    CheckedModelFieldReadError, CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId,
-    CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedScopedDeletion, CheckedTerm,
-    CheckedTraversalFootprint, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
-    CompositeTypeForm, LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, StateForm,
-    ValueForm,
+    compare_checked_node_ids, ApplicationOperator, CheckedBorrowedModelObjectFields,
+    CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
+    CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
+    CheckedNodeTag, CheckedPackageV2, CheckedTerm, CheckedTraversalFootprint,
+    CompleteLoweringProfileV2, CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm,
+    NativeJoinLocus, NativeJoinLocusSource, StateForm, ValueForm,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -361,19 +362,48 @@ pub(super) fn generate_state_frame_role_with_context(
         )
     })
     .map_err(KaniObligationError::Stopped)?;
-    let prepared = match prepare_with_graph(request, graph) {
+    let mut fields = None;
+    let prepared = match prepare_with_graph(request, graph, |object, declaration, name| {
+        let stored = match &mut fields {
+            Some(stored) => stored,
+            None => fields.insert(read_model_fields(
+                request.package,
+                object,
+                context,
+                index,
+                FRAME_OWNER,
+            )?),
+        };
+        let table = match stored {
+            Ok(table) => table,
+            // Without an authenticated owner this is still a foreign grant. A role that
+            // needs the state table reports its retained model-field refusal below.
+            Err(_) => return Ok(false),
+        };
+        inherited_frame_owner(table, name, declaration, context, index)
+    })? {
         Ok(prepared) => prepared,
         Err(refusal) => return Ok(Err(refusal)),
     };
     if let Err(refusal) = prepared.validate_role(role) {
         return Ok(Err(refusal));
     }
-    let fields = match model_state_fields_with_context(
-        request.package,
-        &prepared.shape.scope.object,
-        context,
-        index,
+    let fields = match fields.map_or_else(
+        || {
+            read_model_fields(
+                request.package,
+                &prepared.shape.scope.object,
+                context,
+                index,
+                FRAME_MODEL_FIELDS,
+            )
+        },
+        Ok,
     )? {
+        Ok(fields) => fields,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let fields = match model_state_fields_with_context(&fields, context, index)? {
         Ok(fields) => fields,
         Err(refusal) => return Ok(Err(refusal)),
     };
@@ -585,22 +615,49 @@ impl Prepared<'_> {
 }
 
 fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFrameRefusal> {
-    prepare_with_graph(request, ClauseGraphView::new(request.package))
+    let mut fields = None;
+    match prepare_with_graph(
+        request,
+        ClauseGraphView::new(request.package),
+        |object, owner, name| {
+            let table = fields.get_or_insert_with(|| request.package.model_object_fields(object));
+            Ok::<_, Infallible>(
+                table
+                    .as_ref()
+                    .ok()
+                    .and_then(|table| table.field(name))
+                    .is_some_and(|field| field.declaring_node_id() == owner),
+            )
+        },
+    ) {
+        Ok(prepared) => prepared,
+        Err(never) => match never {},
+    }
 }
 
-fn prepare_with_graph<'g>(
+fn prepare_with_graph<'g, E>(
     request: &StateFrameRequest<'g>,
     graph: ClauseGraphView<'g>,
-) -> Result<Prepared<'g>, StateFrameRefusal> {
-    validate_request(request)?;
-    if crate::core::ir::frame::is_imported_operation_clause(request.package, request.clause) {
-        return Err(StateFrameRefusal::ConditionNotSupported {
-            at: request.clause.clone(),
-        });
+    inherited_owner: impl FnMut(&CheckedNodeId, &CheckedNodeId, &str) -> Result<bool, E>,
+) -> Result<Result<Prepared<'g>, StateFrameRefusal>, E> {
+    if let Err(refusal) = validate_request(request) {
+        return Ok(Err(refusal));
     }
-    lower_clause(request)?;
-    let shape = ClauseShape::read(&graph, request.clause)?;
-    let grants = shape.frame_grants(&graph);
+    if crate::core::ir::frame::is_imported_operation_clause(request.package, request.clause) {
+        return Ok(Err(StateFrameRefusal::ConditionNotSupported {
+            at: request.clause.clone(),
+        }));
+    }
+    let shape = match lower_clause(request).and_then(|_| ClauseShape::read(&graph, request.clause))
+    {
+        Ok(shape) => shape,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let grants = frame_grants(
+        &shape.scope,
+        graph.term(&shape.scope.frame),
+        inherited_owner,
+    )?;
     let condition = shape.condition(&graph, request.clause);
     // A node that does not decode is a ground of the clause itself, not of one harness, so it
     // refuses both roles. The frame is read first, as it always has been.
@@ -609,15 +666,15 @@ fn prepare_with_graph<'g>(
         .flatten()
     {
         if matches!(refusal, StateFrameRefusal::MalformedClause { .. }) {
-            return Err(refusal.clone());
+            return Ok(Err(refusal.clone()));
         }
     }
-    Ok(Prepared {
+    Ok(Ok(Prepared {
         graph,
         shape,
         grants,
         condition,
-    })
+    }))
 }
 
 /// `field` must be a field of the bound model object.
@@ -922,56 +979,6 @@ impl ClauseShape {
         })
     }
 
-    /// The frame's granted field names; refuses every effect with no finite encoding.
-    #[implements("FR-015-AC-80")]
-    fn frame_grants(
-        &self,
-        graph: &ClauseGraphView<'_>,
-    ) -> Result<BTreeSet<String>, StateFrameRefusal> {
-        let frame = &self.scope.frame;
-        let malformed = || StateFrameRefusal::MalformedClause { at: frame.clone() };
-        let body = graph.term(frame).ok_or_else(malformed)?;
-        let CheckedTerm::Frame {
-            modifies,
-            creates,
-            deletes,
-            deletes_scoped,
-        } = body
-        else {
-            return Err(malformed());
-        };
-        frame_effect_preflight(frame, modifies, creates, deletes, deletes_scoped)?;
-        let mut granted = BTreeSet::new();
-        for entry in modifies {
-            // The reader admits only receiver and every-object field scopes (FR-040-AC-18).
-            // The single-object harness renders both the same way.
-            let CheckedFrameModification::Field {
-                declaration, name, ..
-            } = entry
-            else {
-                unreachable!("relationship modifications were refused by the frame preflight");
-            };
-            // A name read from the graph, not one the caller supplied.
-            if !is_identifier(name) {
-                return Err(malformed());
-            }
-            // A declaration on the selected object follows the original path: its name is
-            // checked later by require_state_field, preserving MemberAbsent/UnknownStateField
-            // ordering. Only a distinct declaring owner needs the effective model table.
-            frame_field_owner(&self.scope.object, declaration, name, frame, || {
-                let effective_fields = graph
-                    .package()
-                    .model_object_fields(&self.scope.object)
-                    .map_err(|error| model_fields_refusal(&self.scope.object, error))?;
-                Ok(effective_fields
-                    .field(name)
-                    .map(|field| field.declaring_node_id().clone()))
-            })?;
-            granted.insert(name.to_string());
-        }
-        Ok(granted)
-    }
-
     /// The condition as one integer comparison of the pre and post reads of one field.
     fn condition<'g>(
         &'g self,
@@ -1228,62 +1235,94 @@ fn model_fields_refusal(
     }
 }
 
-/// Keep selected-owner frame names on the original `require_state_field` path. Resolve the
-/// effective field owner only when the checked frame names a distinct ancestor declaration.
-fn frame_field_owner(
-    selected: &CheckedNodeId,
-    declaration: &CheckedNodeId,
-    field: &str,
-    frame: &CheckedNodeId,
-    owner: impl FnOnce() -> Result<Option<CheckedNodeId>, StateFrameRefusal>,
-) -> Result<(), StateFrameRefusal> {
-    if declaration == selected {
-        return Ok(());
-    }
-    let effective_owner = owner()?.ok_or_else(|| StateFrameRefusal::BoundNotResolved {
-        field: field.to_owned(),
-        cause: BoundNotResolvedCause::MemberAbsent {
-            object: selected.clone(),
-        },
-    })?;
-    if declaration == &effective_owner {
-        Ok(())
-    } else {
-        Err(StateFrameRefusal::FrameEffectUnsupported {
-            frame: frame.clone(),
-            effect: UnsupportedFrameEffect::ForeignField,
-        })
-    }
-}
-
-/// Preserve the frame's older refusal order before any inherited-owner accessor lookup.
-fn frame_effect_preflight(
-    frame: &CheckedNodeId,
-    modifies: &[CheckedFrameModification],
-    creates: &[CheckedNodeId],
-    deletes: &[CheckedNodeId],
-    deletes_scoped: &[CheckedScopedDeletion],
-) -> Result<(), StateFrameRefusal> {
-    let unsupported = |effect| StateFrameRefusal::FrameEffectUnsupported {
-        frame: frame.clone(),
-        effect,
+/// Read effects in frame order. Owner reads can stop the whole request on its caller's budget.
+#[implements("FR-015-AC-80")]
+fn frame_grants<E>(
+    scope: &StateFrameScope,
+    body: Option<&CheckedTerm>,
+    mut inherited_owner: impl FnMut(&CheckedNodeId, &CheckedNodeId, &str) -> Result<bool, E>,
+) -> Result<Result<BTreeSet<String>, StateFrameRefusal>, E> {
+    let malformed = || StateFrameRefusal::MalformedClause {
+        at: scope.frame.clone(),
+    };
+    let Some(CheckedTerm::Frame {
+        modifies,
+        creates,
+        deletes,
+        deletes_scoped,
+    }) = body
+    else {
+        return Ok(Err(malformed()));
+    };
+    let unsupported = |effect| {
+        Ok(Err(StateFrameRefusal::FrameEffectUnsupported {
+            frame: scope.frame.clone(),
+            effect,
+        }))
     };
     if !creates.is_empty() {
-        return Err(unsupported(UnsupportedFrameEffect::Creates));
+        return unsupported(UnsupportedFrameEffect::Creates);
     }
-    // A scoped delete (the receiver or a reference parameter) is a delete.
     if !deletes.is_empty() || !deletes_scoped.is_empty() {
-        return Err(unsupported(UnsupportedFrameEffect::Deletes));
+        return unsupported(UnsupportedFrameEffect::Deletes);
     }
-    // Relationships have historically refused before field-name validation. Keep that
-    // ordering ahead of inherited-owner lookup, which may itself need a model accessor.
-    if modifies
-        .iter()
-        .any(|entry| !matches!(entry, CheckedFrameModification::Field { .. }))
-    {
-        return Err(unsupported(UnsupportedFrameEffect::Relationship));
+    let mut granted = BTreeSet::new();
+    for entry in modifies {
+        // The single-object harness treats receiver and every-object field scopes alike.
+        let CheckedFrameModification::Field {
+            declaration, name, ..
+        } = entry
+        else {
+            return unsupported(UnsupportedFrameEffect::Relationship);
+        };
+        // Same-view names follow the original path and are checked by require_state_field.
+        if declaration != &scope.object && !inherited_owner(&scope.object, declaration, name)? {
+            return unsupported(UnsupportedFrameEffect::ForeignField);
+        }
+        if !is_identifier(name) {
+            return Ok(Err(malformed()));
+        }
+        granted.insert(name.to_string());
     }
-    Ok(())
+    Ok(Ok(granted))
+}
+
+const FRAME_MODEL_FIELDS: &str = "read Kani state frame model fields";
+const FRAME_OWNER: &str = "resolve Kani inherited frame owner";
+
+/// Compare against the actual declaring node on the same ledger as the effective table read.
+fn inherited_frame_owner(
+    fields: &CheckedBorrowedModelObjectFields<'_>,
+    name: &str,
+    declaration: &CheckedNodeId,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<bool, KaniObligationError> {
+    for field in fields.fields() {
+        context
+            .work(
+                index,
+                FRAME_OWNER,
+                1 + name.len().min(field.name().len()) as u128,
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        if field.name() == name {
+            return compare_checked_node_ids(
+                declaration,
+                field.declaring_node_id(),
+                &mut context.traversal(),
+                GenerationContext::locus(index, FRAME_OWNER),
+            )
+            .map(|order| order.is_eq())
+            .map_err(|error| match error {
+                CheckedNodeComparisonError::Budget(stop) => KaniObligationError::Stopped(stop),
+                CheckedNodeComparisonError::Allocation { requested, .. } => {
+                    KaniObligationError::CheckedSelectionAllocation { requested }
+                }
+            });
+        }
+    }
+    Ok(false)
 }
 
 /// Read the bound model's state once, in its declared field order.
@@ -1303,38 +1342,46 @@ fn model_state_fields(
 }
 
 #[implements("FR-015-AC-177")]
-fn model_state_fields_with_context(
-    package: &CheckedPackageV2,
+fn read_model_fields<'p>(
+    package: &'p CheckedPackageV2,
     object: &CheckedNodeId,
     context: &mut GenerationContext<'_>,
     index: usize,
-) -> Result<Result<Vec<ModelStateField>, StateFrameRefusal>, KaniObligationError> {
-    let form = "read Kani state frame model fields";
+    form: &'static str,
+) -> Result<Result<CheckedBorrowedModelObjectFields<'p>, StateFrameRefusal>, KaniObligationError> {
     let locus = GenerationContext::locus(index, form);
-    let fields =
-        match package.model_object_fields_with_budget(object, &mut context.traversal(), locus) {
-            Ok(fields) => fields,
-            Err(
-                CheckedModelFieldReadError::Budget(stop)
-                | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)),
-            ) => return Err(KaniObligationError::Stopped(stop)),
-            Err(
-                CheckedModelFieldReadError::Allocation { requested }
-                | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Allocation {
-                    requested,
-                    ..
-                }),
-            ) => return Err(KaniObligationError::CheckedSelectionAllocation { requested }),
-            Err(CheckedModelFieldReadError::Object(error)) => {
-                return Ok(Err(model_fields_refusal(object, error)))
-            }
-            Err(CheckedModelFieldReadError::Record(_)) => {
-                return Ok(Err(model_fields_refusal(
-                    object,
-                    CheckedModelFieldsError::NotModelObjectType,
-                )))
-            }
-        };
+    match package.model_object_fields_with_budget(object, &mut context.traversal(), locus) {
+        Ok(fields) => Ok(Ok(fields)),
+        Err(
+            CheckedModelFieldReadError::Budget(stop)
+            | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)),
+        ) => return Err(KaniObligationError::Stopped(stop)),
+        Err(
+            CheckedModelFieldReadError::Allocation { requested }
+            | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Allocation {
+                requested,
+                ..
+            }),
+        ) => return Err(KaniObligationError::CheckedSelectionAllocation { requested }),
+        Err(CheckedModelFieldReadError::Object(error)) => {
+            return Ok(Err(model_fields_refusal(object, error)))
+        }
+        Err(CheckedModelFieldReadError::Record(_)) => {
+            return Ok(Err(model_fields_refusal(
+                object,
+                CheckedModelFieldsError::NotModelObjectType,
+            )))
+        }
+    }
+}
+
+fn model_state_fields_with_context(
+    fields: &CheckedBorrowedModelObjectFields<'_>,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<Vec<ModelStateField>, StateFrameRefusal>, KaniObligationError> {
+    let form = FRAME_MODEL_FIELDS;
+    let locus = GenerationContext::locus(index, form);
     let mut state = Vec::new();
     for field in fields.fields() {
         context
@@ -1635,103 +1682,117 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
-    /// Selected-owner names remain subject to the state-field refusal, while model-owner
-    /// resolution stays lazy so an accessor error cannot pre-empt it.
-    #[trace("TC-025")]
-    #[test]
-    fn selected_frame_field_owner_defers_absent_name_to_state_field_check() {
-        let selected = CheckedNodeId {
+    fn test_scope() -> StateFrameScope {
+        let node = |name: &str| CheckedNodeId {
             package: "frame-test".into(),
             path: vec![filament_contract_model::CheckedNodePathSegment::Name(
-                "Account".into(),
+                name.into(),
             )],
             ordinal: 0,
         };
-        let mut accessor_called = false;
+        StateFrameScope {
+            operation: "deposit".into(),
+            object: node("Account"),
+            anchor: node("anchor"),
+            frame: node("frame"),
+        }
+    }
+
+    #[trace("TC-025")]
+    #[test]
+    fn selected_frame_field_owner_defers_absent_name_to_state_field_check() {
+        let scope = test_scope();
+        let body = CheckedTerm::Frame {
+            modifies: vec![CheckedFrameModification::Field {
+                declaration: scope.object.clone(),
+                name: "ghost".into(),
+                scope: filament_contract_model::CheckedFieldScope::Receiver,
+            }],
+            creates: vec![],
+            deletes: vec![],
+            deletes_scoped: vec![],
+        };
+        let grants = frame_grants::<Infallible>(&scope, Some(&body), |_, _, _| {
+            panic!("selected-owner entries skip ancestor lookup")
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(grants.len(), 1);
         assert_eq!(
-            frame_field_owner(&selected, &selected, "ghost", &selected, || {
-                accessor_called = true;
-                Err(StateFrameRefusal::FrameEffectUnsupported {
-                    frame: selected.clone(),
-                    effect: UnsupportedFrameEffect::Creates,
-                })
-            }),
-            Ok(())
-        );
-        assert!(
-            !accessor_called,
-            "selected-owner entries skip ancestor lookup"
-        );
-        assert_eq!(
-            require_state_field(&[], "ghost"),
+            require_state_field(&[], grants.first().unwrap()),
             Err(StateFrameRefusal::UnknownStateField {
-                field: "ghost".to_owned(),
+                field: "ghost".into()
             })
         );
     }
 
-    /// Creates, deletes and relationship effects refuse before the inherited-owner accessor.
-    #[trace("TC-025")]
+    #[trace("FR-015-AC-29", "TC-025")]
     #[test]
-    fn frame_effect_preflight_refuses_before_owner_lookup() {
-        let frame = CheckedNodeId {
-            package: "frame-test".into(),
-            path: vec![filament_contract_model::CheckedNodePathSegment::Name(
-                "frame".into(),
-            )],
-            ordinal: 0,
+    fn frame_effect_refusal_follows_production_grant_order() {
+        let scope = test_scope();
+        let field = CheckedFrameModification::Field {
+            declaration: scope.anchor.clone(),
+            name: "balance".into(),
+            scope: filament_contract_model::CheckedFieldScope::Receiver,
         };
-        let object = CheckedNodeId {
-            package: "frame-test".into(),
-            path: vec![filament_contract_model::CheckedNodePathSegment::Name(
-                "Account".into(),
-            )],
-            ordinal: 0,
+        let relationship = CheckedFrameModification::Relationship {
+            declaration: scope.anchor.clone(),
         };
         let cases = [
             (
+                vec![field.clone(), relationship.clone()],
                 vec![],
-                vec![object.clone()],
                 vec![],
-                vec![],
-                UnsupportedFrameEffect::Creates,
+                UnsupportedFrameEffect::ForeignField,
+                1,
             ),
             (
-                vec![],
-                vec![],
-                vec![object.clone()],
-                vec![],
-                UnsupportedFrameEffect::Deletes,
-            ),
-            (
-                vec![CheckedFrameModification::Relationship {
-                    declaration: object.clone(),
-                }],
-                vec![],
+                vec![relationship.clone(), field.clone()],
                 vec![],
                 vec![],
                 UnsupportedFrameEffect::Relationship,
+                0,
+            ),
+            (
+                vec![field.clone(), relationship.clone()],
+                vec![scope.object.clone()],
+                vec![scope.object.clone()],
+                UnsupportedFrameEffect::Creates,
+                0,
+            ),
+            (
+                vec![field, relationship],
+                vec![],
+                vec![scope.object.clone()],
+                UnsupportedFrameEffect::Deletes,
+                0,
             ),
         ];
-        for (modifies, creates, deletes, deletes_scoped, effect) in cases {
-            let result =
-                frame_effect_preflight(&frame, &modifies, &creates, &deletes, &deletes_scoped);
+        for (modifies, creates, deletes, effect, expected_lookups) in cases {
+            let body = CheckedTerm::Frame {
+                modifies,
+                creates,
+                deletes,
+                deletes_scoped: vec![],
+            };
+            let mut lookups = 0;
+            let result = frame_grants::<Infallible>(&scope, Some(&body), |object, owner, name| {
+                assert_eq!(
+                    (object, owner, name),
+                    (&scope.object, &scope.anchor, "balance")
+                );
+                lookups += 1;
+                Ok(false)
+            })
+            .unwrap();
+            assert_eq!(lookups, expected_lookups);
             assert_eq!(
                 result,
                 Err(StateFrameRefusal::FrameEffectUnsupported {
-                    frame: frame.clone(),
-                    effect,
+                    frame: scope.frame.clone(),
+                    effect
                 })
             );
-            let mut owner_lookup_called = false;
-            if result.is_ok() {
-                frame_field_owner(&object, &object, "ghost", &frame, || {
-                    owner_lookup_called = true;
-                    Ok(Some(object.clone()))
-                })
-                .expect("frame preflight must stop first");
-            }
-            assert!(!owner_lookup_called, "preflight refusals skip owner lookup");
         }
     }
 
