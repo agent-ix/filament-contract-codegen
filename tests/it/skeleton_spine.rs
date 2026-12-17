@@ -1081,7 +1081,7 @@ fn ir1106_function_replay_rejects_crossed_full_generated_identity() {
 
     let mut wrong_clause = identity.clone();
     wrong_clause.clause = ClauseRef::new(
-        RequirementRef::parse("test/skeleton-spine", "FR-201", 1).unwrap(),
+        RequirementRef::parse("test/skeleton-spine", "FR-200", 1).unwrap(),
         ClauseId::new("another-clause").unwrap(),
     );
     let mut wrong_span = identity.clone();
