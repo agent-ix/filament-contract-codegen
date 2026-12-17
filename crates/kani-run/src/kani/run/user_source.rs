@@ -19,8 +19,7 @@ use super::{
     tool::KaniInstallation,
 };
 
-/// Cargo dependency name that generated Rust uses as an absolute extern-prelude path.
-pub const USER_CRATE_ALIAS: &str = "filament_user_crate";
+pub use filament_codegen_kani_gen::kani::abi::USER_CRATE_ALIAS;
 
 /// Inputs to a proof of a user library using an already generated harness.
 pub struct KaniUserProofRequest<'a> {

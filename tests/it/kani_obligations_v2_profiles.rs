@@ -213,10 +213,10 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
         "kani::assume((i128::from(parameter_amount_current) <= i128::from(pre_balance_current)));",
     );
     let copy = position(
-        "let mut linked_state = crate::subject::Account { balance: pre_balance_current };",
+        "let mut linked_state = ::filament_user_crate::subject::Account { balance: pre_balance_current };",
     );
     let call =
-        position("crate::subject::Account::check(&mut linked_state, parameter_amount_current);");
+        position("::filament_user_crate::subject::Account::check(&mut linked_state, parameter_amount_current);");
     let domain = position("the produced V2 state field lies in its admitted domain");
     let expected = position("let expected = ");
     let holds = position("the V2 postcondition holds for the produced state");
@@ -294,10 +294,10 @@ fn the_postcondition_subject_receives_a_mut_copy_and_the_pre_state_survives() {
     let harness = postcondition_harness(&healthy());
     let source = harness.rust.contents.as_str();
     let copy = source
-        .find("let mut linked_state = crate::subject::Account { balance: pre_balance_current };")
+        .find("let mut linked_state = ::filament_user_crate::subject::Account { balance: pre_balance_current };")
         .expect("the copy");
     let call = source
-        .find("crate::subject::Account::check(&mut linked_state, parameter_amount_current);")
+        .find("::filament_user_crate::subject::Account::check(&mut linked_state, parameter_amount_current);")
         .expect("the call");
     assert!(copy < call);
     assert!(
@@ -502,7 +502,10 @@ fn run_with_subject(
     harness: &KaniV2ClauseObligationHarness,
     subject: &str,
 ) -> KaniExecutionEvidence {
-    let lib = format!("{}{subject}", harness.rust.contents);
+    let lib = format!(
+        "extern crate self as filament_user_crate;\n{}{subject}",
+        harness.rust.contents
+    );
     let scratch = ScratchCrate::new_native(label, &lib);
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");

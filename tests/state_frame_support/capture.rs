@@ -135,7 +135,11 @@ pub fn subject_source() -> &'static str {
 /// Complete library text that embeds the original generated harness and subject unchanged.
 #[implements("FR-017-AC-70")]
 pub fn compiled_source(harness: &StateFrameHarness) -> String {
-    format!("{}\n{}\n", subject_source(), harness.rust.contents,)
+    format!(
+        "{}\nextern crate self as filament_user_crate;\n{}\n",
+        subject_source(),
+        harness.rust.contents
+    )
 }
 
 /// Read the actual two native pre-state draws under explicit original decoder bounds.

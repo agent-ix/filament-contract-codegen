@@ -1961,11 +1961,14 @@ abstraction Bindings using link {
             .iter()
             .find(|harness| harness.identity.clause == post)
             .unwrap();
-        assert!(harness.rust.contents.contains("crate::Ledger { cents:"));
+        assert!(harness
+            .rust
+            .contents
+            .contains("::filament_user_crate::Ledger { cents:"));
         assert!(harness.rust.contents.contains(" as i16"));
         assert!(
             harness.rust.contents.contains(
-                "crate::Ledger::debit(&mut linked_state, parameter_amount_current as i8)"
+                "::filament_user_crate::Ledger::debit(&mut linked_state, parameter_amount_current as i8)"
             ),
             "{}",
             harness.rust.contents
@@ -2063,7 +2066,7 @@ abstraction Bindings using link {
         };
         let source = &harness.rust.contents;
         assert!(
-            source.contains("i128::from(crate::Ledger::result(&mut linked_state))"),
+            source.contains("i128::from(::filament_user_crate::Ledger::result(&mut linked_state))"),
             "{source}"
         );
         assert!(source.contains("subject >= 0_i128"), "{source}");

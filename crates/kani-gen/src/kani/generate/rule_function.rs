@@ -85,7 +85,11 @@ impl RuleFunctionLink<'_> {
 }
 
 pub(super) fn crate_path(parts: &[String]) -> String {
-    format!("crate::{}", parts.join("::"))
+    format!(
+        "::{}::{}",
+        crate::kani::abi::USER_CRATE_ALIAS,
+        parts.join("::")
+    )
 }
 
 pub(super) fn fits_width(range: IntegerRange, width: u32) -> bool {

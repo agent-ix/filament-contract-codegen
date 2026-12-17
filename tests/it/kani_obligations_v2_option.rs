@@ -15,12 +15,12 @@ use filament_contract_codegen::{
 };
 use ix_trace_rs::trace;
 
-use super::kani_obligations_state_frame::native_twin::Twin;
+use super::kani_obligations_state_frame::{capture_recipe, native_twin::Twin};
 use super::kani_obligations_v2_clause_controls::{
     append_inside_module, assert_two_phase_structure, host_source, remove_appended, run_installed,
     ScratchCrate, RESULT_CHECK,
 };
-use super::kani_obligations_v2_control::{negotiate_packages, negotiate_twin};
+use super::kani_obligations_v2_control::negotiate_twin;
 
 const GUARDED: &str = "result = (present(amount) implies value(amount) <= 1000)";
 const PRESENT: &str = "result = present(amount)";
@@ -36,12 +36,64 @@ fn option_twin(condition: &str) -> Twin {
     Twin::with_bounded_amount_implication_condition(condition).with_option_amount()
 }
 
+fn linked_option_twin(condition: &str) -> Twin {
+    let expression = condition
+        .strip_prefix("result = ")
+        .expect("Boolean result fixture");
+    option_twin(&format!("result = ({expression} and self.balance >= 0)"))
+}
+
+fn option_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    capture_recipe::bound_link::link_for(
+        twin,
+        "BalanceNeverDrops",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::check_option" receiver "self" (amount to "amount");
+}
+"#,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    )
+}
+
 fn composite_twin(condition: &str) -> Twin {
     Twin::with_bounded_amount_implication_condition(condition).with_record_option_amount()
 }
 
 fn harness_of(twin: &Twin) -> KaniV2ClauseObligationHarness {
-    negotiate_twin(twin).expect("the option clause lowers")
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = option_link(twin);
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
+        dependencies: None,
+    };
+    let result = negotiate_kani_native_obligations(&KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            std::time::Duration::from_secs(30 * 60),
+        ),
+        items: &[item],
+        unwind: 3,
+    })
+    .unwrap();
+    let KaniObligationOutcome::Emitted {
+        mut v2_clause_harnesses,
+        records,
+        ..
+    } = result
+    else {
+        panic!("option request rejected: {:?}", result.records());
+    };
+    assert_eq!(v2_clause_harnesses.len(), 1, "{records:?}");
+    v2_clause_harnesses.remove(0)
 }
 
 /// Keep direct generated-oracle option controls. The product Kani harness is native now, but
@@ -53,14 +105,8 @@ fn direct_oracle_source(twin: &Twin) -> String {
     oracle.source
 }
 
-fn subject_of(parameters: &str, body: &str) -> String {
-    format!(
-        "\npub mod subject {{\n    #[allow(unused_variables)]\n    pub fn check({parameters}) -> bool {{ {body} }}\n}}\n"
-    )
-}
-
 fn scalar_subject(body: &str) -> String {
-    subject_of("present: bool, value: i64", body)
+    format!("\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_option(&mut self, amount: Option<i64>) -> bool {{ let present = amount.is_some(); let value = amount.unwrap_or_default(); {body} }} }}\n")
 }
 
 // ---- the draw: a presence bool and native payload leaves (FR-054-AC-1, AC-2, AC-9) -----------
@@ -85,7 +131,7 @@ fn carries_a_value_in_an_enum_arm(source: &str) -> bool {
 #[trace("FR-054-AC-1", "TC-068")]
 #[test]
 fn tc_068_an_option_is_drawn_as_a_presence_bool_and_a_native_i64() {
-    let harness = harness_of(&option_twin(GUARDED));
+    let harness = harness_of(&linked_option_twin(GUARDED));
     let source = &harness.rust.contents;
     assert_eq!(
         source
@@ -123,13 +169,14 @@ fn tc_068_an_option_is_drawn_as_a_presence_bool_and_a_native_i64() {
 #[trace("FR-054-AC-1", "FR-054-AC-2", "FR-054-AC-4", "TC-068")]
 #[test]
 fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload() {
-    let twin = option_twin(GUARDED);
+    let twin = linked_option_twin(GUARDED);
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = option_link(&twin);
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
+        link: Some(link.as_link()),
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
@@ -153,9 +200,9 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
     let source = &harness.rust.contents;
     assert!(source.contains("parameter_amount_present_current: bool = kani::any()"));
     assert!(source.contains("parameter_amount_value_current: i64 = kani::any()"));
-    assert!(source.contains(
-        "crate::subject::check(parameter_amount_present_current, parameter_amount_value_current)"
-    ));
+    assert!(source.contains("::filament_user_crate::Account::check_option(&mut linked_state"));
+    assert!(source
+        .contains("parameter_amount_present_current.then_some(parameter_amount_value_current)"));
     assert!(source.contains("!parameter_amount_present_current"));
     assert!(!source.contains("filament_exact"));
     assert!(!source.contains("nx::NativeInteger"));
@@ -197,7 +244,7 @@ const SCALAR_ENUMERATION: &str = r#"
             for value in -2..=1003_i64 {
                 let outcome = std::panic::catch_unwind(|| {
                     crate::kani::concrete_playback_run(
-                        vec![vec![u8::from(present)], value.to_le_bytes().to_vec()],
+                        vec![vec![0; 8], vec![0; 8], vec![u8::from(present)], value.to_le_bytes().to_vec()],
                         prove_clause,
                     )
                 });
@@ -276,7 +323,7 @@ const ABSENT_RULE: &str =
 #[trace("FR-054-AC-2", "TC-068")]
 #[test]
 fn tc_068_the_abstract_domain_of_an_int_option_is_exactly_1002_draws() {
-    let harness = harness_of(&option_twin(GUARDED));
+    let harness = harness_of(&linked_option_twin(GUARDED));
     let subject = scalar_subject(GUARDED_SUBJECT);
     let draws = enumerate("ir1448-ac2-healthy", &harness, &subject, str::to_owned);
     let admitted = admitted_draws(&draws);
@@ -354,9 +401,11 @@ fn tc_068_a_record_option_is_not_reachable_the_checked_record_carries_no_fields(
 #[trace("FR-054-AC-3", "TC-068")]
 #[test]
 fn tc_068_the_presence_claim_lowers_to_the_presence_draw() {
-    let source = harness_of(&option_twin(PRESENT)).rust.contents;
+    let source = harness_of(&linked_option_twin(PRESENT)).rust.contents;
     assert!(
-        source.contains("let expected = parameter_amount_present_current;"),
+        source.lines().any(|line| line.contains("let expected =")
+            && line.contains("parameter_amount_present_current")
+            && line.contains("post_balance_current")),
         "option.present reads the flattened presence leaf:\n{source}"
     );
     assert!(
@@ -372,7 +421,7 @@ fn tc_068_the_presence_claim_lowers_to_the_presence_draw() {
 fn tc_068_the_negated_presence_oracle_fails_the_presence_claim_at_every_admitted_draw() {
     // Host enumeration of the equivalent-package mutant (`not present`) against the subject
     // `present`: every one of the 1002 admitted draws, presence 1 / payload 0 included, fails.
-    let harness = harness_of(&option_twin(NOT_PRESENT));
+    let harness = harness_of(&linked_option_twin(NOT_PRESENT));
     let draws = enumerate(
         "ir1448-ac3-host",
         &harness,
@@ -391,9 +440,9 @@ fn tc_068_the_negated_presence_oracle_fails_the_presence_claim_at_every_admitted
 #[trace("FR-054-AC-4", "FR-054-AC-6", "TC-068")]
 #[test]
 fn tc_068_a_guarded_value_read_uses_the_flattened_payload_only_when_present() {
-    let source = harness_of(&option_twin(GUARDED)).rust.contents;
+    let source = harness_of(&linked_option_twin(GUARDED)).rust.contents;
     assert!(source.contains(
-        "let expected = ! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128);"
+        "! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128)"
     ), "the guarded value read uses the flattened payload only in the present branch: {source}");
     assert!(source.contains(
         "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
@@ -404,13 +453,13 @@ fn tc_068_a_guarded_value_read_uses_the_flattened_payload_only_when_present() {
 #[trace("FR-054-AC-5", "TC-068")]
 #[test]
 fn tc_068_the_native_guarded_value_read_keeps_the_absent_payload_canonical() {
-    let source = harness_of(&option_twin(GUARDED)).rust.contents;
+    let source = harness_of(&linked_option_twin(GUARDED)).rust.contents;
     assert!(source.contains(
         "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
     ));
     let draws = enumerate(
         "ir1448-ac5-native-guarded",
-        &harness_of(&option_twin(GUARDED)),
+        &harness_of(&linked_option_twin(GUARDED)),
         &scalar_subject(GUARDED_SUBJECT),
         str::to_owned,
     );
@@ -421,7 +470,7 @@ fn tc_068_the_native_guarded_value_read_keeps_the_absent_payload_canonical() {
 #[trace("FR-054-AC-6", "TC-068")]
 #[test]
 fn tc_068_the_native_guard_keeps_absent_and_present_payload_cases_distinct() {
-    let source = harness_of(&option_twin(GUARDED)).rust.contents;
+    let source = harness_of(&linked_option_twin(GUARDED)).rust.contents;
     let guarded = "! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128)";
     assert!(
         source.contains(guarded),
@@ -565,25 +614,57 @@ fn tc_068_an_option_of_a_native_integer_is_refused_generically_not_with_requires
 #[trace("FR-054-AC-15", "TC-068")]
 #[test]
 fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
-    let (supported_package, supported_clause) =
-        option_twin(GUARDED).emitted_package("BalanceNeverDrops");
+    let twin = linked_option_twin(GUARDED);
+    let (supported_package, supported_clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = option_link(&twin);
     let (refused_package, refused_clause) =
         Twin::with_bounded_amount_implication_condition(PRESENT)
             .with_scalar_option_amount("string")
             .emitted_package("BalanceNeverDrops");
-    let mut outcomes = negotiate_packages(&[
-        (&refused_package, &refused_clause),
-        (&supported_package, &supported_clause),
-    ]);
-    let sibling = outcomes
-        .remove(1)
-        .expect("the sibling is supported")
-        .expect("the sibling keeps its harness");
-    let standalone = harness_of(&option_twin(GUARDED));
+    let refused_claim = crate::common::v2_claim::claim_for(&refused_package, &refused_clause);
+    let supported_claim = crate::common::v2_claim::claim_for(&supported_package, &supported_clause);
+    let items = [
+        ObligationItem::V2Clause {
+            package: &refused_package,
+            clause: &refused_clause,
+            claim: &refused_claim,
+            link: None,
+            dependencies: None,
+        },
+        ObligationItem::V2Clause {
+            package: &supported_package,
+            clause: &supported_clause,
+            claim: &supported_claim,
+            link: Some(link.as_link()),
+            dependencies: None,
+        },
+    ];
+    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            std::time::Duration::from_secs(30 * 60),
+        ),
+        items: &items,
+        unwind: 3,
+    })
+    .unwrap();
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        records,
+        ..
+    } = outcome
+    else {
+        panic!("the linked sibling emits: {:?}", outcome.records());
+    };
+    let [sibling] = v2_clause_harnesses.as_slice() else {
+        panic!("{records:?}")
+    };
+    let standalone = harness_of(&linked_option_twin(GUARDED));
     assert_eq!(sibling.rust.contents, standalone.rust.contents);
     assert!(matches!(
-        outcomes.remove(0),
-        Err(UnsupportedObligation::OptionNotLowered { .. })
+        records[0].disposition,
+        filament_contract_codegen::ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::OptionNotLowered { .. },
+        }
     ));
 }
 
@@ -702,7 +783,13 @@ fn assert_falsified(label: &str, twin: &Twin, subject: &str, expected: &[Vec<u8>
         })
         .collect::<Vec<_>>();
     println!("IR1448 playback {vectors:?}");
-    assert_eq!(vectors, expected, "{counterexample}");
+    let [balance, audit, option @ ..] = vectors.as_slice() else {
+        panic!("{counterexample}")
+    };
+    for field in [balance, audit] {
+        assert!((0..=1000).contains(&i64::from_le_bytes(field.as_slice().try_into().unwrap())));
+    }
+    assert_eq!(option, expected, "{counterexample}");
 }
 
 fn payload(value: i64) -> Vec<u8> {
@@ -715,7 +802,7 @@ fn payload(value: i64) -> Vec<u8> {
 fn tc_068_installed_presence_claim_verifies() {
     assert_verified(
         "ir1448-ac3-healthy",
-        &option_twin(PRESENT),
+        &linked_option_twin(PRESENT),
         &scalar_subject("present"),
     );
 }
@@ -728,7 +815,7 @@ fn tc_068_installed_negated_presence_read_is_falsified() {
     // subject `present` disagrees with `not present` at every draw.
     assert_falsified(
         "ir1448-ac3-mutant",
-        &option_twin(NOT_PRESENT),
+        &linked_option_twin(NOT_PRESENT),
         &scalar_subject("present"),
         &[vec![0], payload(0)],
     );
@@ -740,7 +827,7 @@ fn tc_068_installed_negated_presence_read_is_falsified() {
 fn tc_068_installed_guarded_value_claim_verifies() {
     assert_verified(
         "ir1448-ac4-healthy",
-        &option_twin(GUARDED),
+        &linked_option_twin(GUARDED),
         &scalar_subject(GUARDED_SUBJECT),
     );
 }
@@ -751,7 +838,7 @@ fn tc_068_installed_guarded_value_claim_verifies() {
 fn tc_068_installed_value_below_the_bound_is_falsified_at_1000() {
     assert_falsified(
         "ir1448-ac4-mutant",
-        &option_twin(GUARDED),
+        &linked_option_twin(GUARDED),
         &scalar_subject(BELOW_SUBJECT),
         &[vec![1], payload(1000)],
     );
@@ -763,7 +850,7 @@ fn tc_068_installed_value_below_the_bound_is_falsified_at_1000() {
 fn tc_068_installed_present_and_value_subject_is_falsified_when_absent() {
     assert_falsified(
         "ir1448-ac7-mutant",
-        &option_twin(GUARDED),
+        &linked_option_twin(GUARDED),
         &scalar_subject(AND_SUBJECT),
         &[vec![0], payload(0)],
     );

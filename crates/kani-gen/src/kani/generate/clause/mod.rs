@@ -644,6 +644,7 @@ fn state_parameters(signature: &ResultPostcondition) -> Option<Vec<StateParamete
     signature
         .parameters
         .iter()
+        .filter(|parameter| !matches!(parameter.scalar, MachineScalar::Option { .. }))
         .map(|parameter| {
             let MachineScalar::Integer { minimum, maximum } = parameter.scalar else {
                 return None;
@@ -737,6 +738,20 @@ fn read_state_postcondition(
         node_id: clause.clone(),
     };
     let parameters = state_parameters(signature).ok_or_else(refusal)?;
+    let options = signature
+        .parameters
+        .iter()
+        .filter_map(|parameter| {
+            let MachineScalar::Option { leaves } = &parameter.scalar else {
+                return None;
+            };
+            Some((
+                &parameter.name,
+                leaves,
+                option_symbolics(&parameter.name, leaves),
+            ))
+        })
+        .collect::<Vec<_>>();
     let mut fields = StateFieldDomains::new();
     for input in &condition.inputs {
         if input.side == ClauseInputSide::Result {
@@ -748,6 +763,23 @@ fn read_state_postcondition(
                 Some(MachineScalar::Option { .. }) | None => false,
             };
             if !matches_result || input.leaf != ClauseLeaf::Whole {
+                return Err(refusal());
+            }
+        } else if input.side == ClauseInputSide::Parameter && input.leaf != ClauseLeaf::Whole {
+            let (_, leaves, _) = options
+                .iter()
+                .find(|(name, _, _)| *name == &input.name)
+                .ok_or_else(refusal)?;
+            let admitted = match &input.leaf {
+                ClauseLeaf::Presence => input.boolean && (input.lower, input.upper) == (0, 1),
+                ClauseLeaf::Payload(path) => leaves.iter().any(|leaf| {
+                    leaf.path == *path
+                        && leaf.boolean == input.boolean
+                        && (leaf.lower, leaf.upper) == (input.lower, input.upper)
+                }),
+                ClauseLeaf::Whole => false,
+            };
+            if !admitted {
                 return Err(refusal());
             }
         } else {
@@ -786,6 +818,14 @@ fn read_state_postcondition(
     }
     for parameter in &parameters {
         bindings.push(NativeBinding::parameter(&parameter.name, &parameter.drawn));
+    }
+    for (name, _, draws) in &options {
+        bindings.extend(draws.iter().map(|(leaf, symbolic)| NativeBinding {
+            side: ClauseInputSide::Parameter,
+            name,
+            leaf: leaf.clone(),
+            symbolic,
+        }));
     }
     let independent_result = matches!(signature.result, Some(MachineScalar::Boolean))
         .then(|| result_expectation_term(&condition.term))
@@ -2538,7 +2578,23 @@ fn render_state_postcondition(
     let mut arguments = Vec::new();
     let linked = lowered.linked()?;
     let state_fields = linked.draw_fields(&mut body, &state.reads);
-    for parameter in &state.parameters {
+    for parameter in &signature.parameters {
+        if let MachineScalar::Option { leaves } = &parameter.scalar {
+            draw_option(
+                true,
+                &parameter.name,
+                leaves,
+                &mut body,
+                &mut arguments,
+                &mut BTreeSet::new(),
+            )?;
+            continue;
+        }
+        let parameter = state
+            .parameters
+            .iter()
+            .find(|field| field.name == parameter.name)
+            .ok_or_else(refusal)?;
         body.push(Statement::Input {
             name: parameter.drawn.clone(),
             ty: KaniPrimitiveType::I64,

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
 #[path = "../../state_frame_support/export_link.rs"]
-mod export_link;
+pub(super) mod export_link;
 
 pub(super) const MODEL: &str = "cg/constrained";
 pub(super) const OBJECT: &str = "ix://cg/constrained/Node";

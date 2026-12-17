@@ -268,6 +268,7 @@ pub(super) fn lower(
         }
     }
     let mut operations = Vec::new();
+    let mut user_crate = None;
     for (choice, operation) in census.operations().iter().enumerate() {
         let matches = request
             .operations
@@ -280,6 +281,22 @@ pub(super) fn lower(
         let [binding] = matches.as_slice() else {
             return Err(R::OperationBindings);
         };
+        let link_refused = |source| R::RuleFunction { source };
+        let directory = binding
+            .link
+            .user_crate
+            .canonicalize()
+            .map_err(|_| link_refused(link_error(ResolveCode::SourceRead, operation.name())))?;
+        match &user_crate {
+            Some(first) if first != &directory => {
+                return Err(link_refused(link_error(
+                    ResolveCode::DifferentUserCrate,
+                    operation.name(),
+                )));
+            }
+            None => user_crate = Some(directory),
+            Some(_) => {}
+        }
         let parameters = operation
             .parameters()
             .iter()
@@ -309,7 +326,6 @@ pub(super) fn lower(
                 .collect(),
             ..RangeFacts::default()
         };
-        let link_refused = |source| R::RuleFunction { source };
         let resolved = binding.link.resolve(&facts).map_err(link_refused)?;
         check_declaring_object(package, operation.declaring_node_id(), &resolved)
             .map_err(link_refused)?;

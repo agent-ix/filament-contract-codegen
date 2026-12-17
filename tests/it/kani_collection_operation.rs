@@ -399,7 +399,7 @@ fn step(&mut self, limit: i64, enabled: bool) {
         let main = format!("\nfn main() {{ let draws = std::env::args().nth(2).unwrap().split(',').map(|part| part.parse::<i64>().unwrap()).collect(); kani::seed(draws); {}::{}(); kani::finish(); }}", harness.identity.module_symbol, harness.identity.harness_symbol);
         fs::write(
             scratch.path.join("main.rs"),
-            format!("{subject}\n{generated}\n{main}"),
+            format!("extern crate self as filament_user_crate;\n{subject}\n{generated}\n{main}"),
         )
         .unwrap();
         let deps = std::env::current_exe()

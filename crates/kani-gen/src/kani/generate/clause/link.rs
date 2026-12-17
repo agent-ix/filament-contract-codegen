@@ -139,13 +139,34 @@ impl LoweredV2Clause {
                     .iter()
                     .find(|parameter| parameter.name == rust.model_name)
                     .ok_or_else(|| refuse(ResolveCode::InvalidFunction, &rust.model_name))?;
-                let valid = match parameter.scalar {
+                let valid = match &parameter.scalar {
                     MachineScalar::Boolean => rust.rust_type == "bool",
                     MachineScalar::Integer { .. } => rust
                         .model_range
                         .zip(rust.rust_width)
                         .is_some_and(|(range, width)| fits_width(range, width)),
-                    MachineScalar::Option { .. } => false,
+                    MachineScalar::Option { leaves } => {
+                        let [leaf] = leaves.as_slice() else {
+                            return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
+                        };
+                        leaf.path.is_empty()
+                            && match rust.rust_type.as_str() {
+                                "Option<bool>" => leaf.boolean,
+                                rust => rust
+                                    .strip_prefix("Option<i")
+                                    .and_then(|tail| tail.strip_suffix('>'))
+                                    .and_then(|width| width.parse::<u32>().ok())
+                                    .zip(
+                                        i64::try_from(leaf.lower)
+                                            .ok()
+                                            .zip(i64::try_from(leaf.upper).ok()),
+                                    )
+                                    .is_some_and(|(width, (lower, upper))| {
+                                        !leaf.boolean
+                                            && fits_width(IntegerRange { lower, upper }, width)
+                                    }),
+                            }
+                    }
                 };
                 if !valid {
                     return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
@@ -247,12 +268,19 @@ impl LinkedClause {
     ) -> Result<String, UnsupportedObligation> {
         let mut arguments = vec!["&mut linked_state".to_owned()];
         for (model, rust_type) in &self.parameters {
+            if let Some(payload) = rust_type
+                .strip_prefix("Option<")
+                .and_then(|tail| tail.strip_suffix('>'))
+            {
+                let value = cast_argument(format!("parameter_{model}_value_current"), payload);
+                arguments.push(format!(
+                    "parameter_{model}_present_current.then_some({value})"
+                ));
+                continue;
+            }
             let name =
                 argument(model).ok_or_else(|| refuse(ResolveCode::InvalidFunction, model))?;
-            arguments.push(match rust_type.as_str() {
-                "bool" | "i64" => name,
-                _ => format!("{name} as {rust_type}"),
-            });
+            arguments.push(cast_argument(name, rust_type));
         }
         Ok(format!("{}({})", self.function, arguments.join(", ")))
     }
@@ -286,5 +314,12 @@ impl LinkedClause {
             }
         }
         Ok(())
+    }
+}
+
+fn cast_argument(name: String, rust_type: &str) -> String {
+    match rust_type {
+        "bool" | "i64" => name,
+        _ => format!("{name} as {rust_type}"),
     }
 }

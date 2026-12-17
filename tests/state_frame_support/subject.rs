@@ -46,6 +46,10 @@ impl Account {
         self.deposit_by_amount(amount);
         true
     }
+
+    pub fn check_option(&mut self, amount: Option<i64>) -> bool {
+        amount.is_none_or(|value| value <= 1000)
+    }
 }
 
 /// Credits one unit to `balance`, the field the frame grants.

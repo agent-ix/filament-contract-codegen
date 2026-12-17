@@ -36,6 +36,9 @@ use std::{
     time::Duration,
 };
 
+use filament_contract_codegen::kani::run::user_source::{
+    execute_kani_user_proof, KaniUserProofRequest,
+};
 use filament_contract_codegen::{
     derive_v2_clause_descriptor, generate_v2_clause_claim_map, generate_v2_clause_native_oracle,
     generate_v2_clause_oracle,
@@ -1409,7 +1412,7 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
     assert!(harness
         .rust
         .contents
-        .contains("crate::Account::deposit_by_amount_result"));
+        .contains("::filament_user_crate::Account::deposit_by_amount_result"));
     assert!(harness.rust.contents.contains("let expected ="));
     assert!(harness.rust.contents.contains("subject_result == expected"));
     assert!(harness.rust.contents.contains("post_balance_current"));
@@ -1460,7 +1463,7 @@ fn native_v2_linked_wrong_result_fails_the_independent_assertion() {
             "extern crate self as kani;\npub fn any<T: Default>() -> T {{ T::default() }}\npub fn assume(condition: bool) {{ assert!(condition); }}\n#[macro_export]\nmacro_rules! cover {{ ($condition:expr, $message:expr) => {{ let _ = ($condition, $message); }}; }}\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn deposit_by_amount_result(&mut self, _: i64) -> bool {{ {result} }} }}\n"
         );
         let source = format!(
-            "{stub}{}",
+            "extern crate self as filament_user_crate;\n{stub}{}",
             harness
                 .rust
                 .contents
@@ -1716,6 +1719,7 @@ fn native_v2_postcondition_oracle_typechecks_with_direct_dependencies() {
     assert_eq!(harness.rust.contents.matches("#[kani::proof]").count(), 1);
     assert_eq!(harness.rust.contents.matches("#[cfg(kani)]").count(), 1);
     let stubs = r#"extern crate self as kani;
+extern crate self as filament_user_crate;
 pub fn any<T: Default>() -> T { T::default() }
 pub fn assume(_: bool) {}
 #[macro_export]
@@ -3410,10 +3414,10 @@ fn tc_025_a_postcondition_yields_a_contract_harness_and_a_scoped_frame_harness()
     );
 
     let post = &generated.postcondition.rust.contents;
-    assert!(
-        post.contains("let mut post = crate::Account { balance: pre.balance, audit: pre.audit };")
-    );
-    assert!(post.contains("crate::Account::deposit(&mut post);"));
+    assert!(post.contains(
+        "let mut post = ::filament_user_crate::Account { balance: pre.balance, audit: pre.audit };"
+    ));
+    assert!(post.contains("::filament_user_crate::Account::deposit(&mut post);"));
     assert!(post.contains("post.balance >= pre.balance"));
     let frame = &generated.frame.rust.contents;
     assert!(frame.contains("assert!(post.audit == pre.audit,"));
@@ -3453,6 +3457,153 @@ fn tc_025_a_postcondition_yields_a_contract_harness_and_a_scoped_frame_harness()
         unwound.frame.identity.options,
         generated.frame.identity.options
     );
+}
+
+fn out_of_line_user_crate() -> super::scratch_crate::TemporaryDirectory {
+    let user = super::scratch_crate::TemporaryDirectory::new("ir1666-staged-library");
+    fs::create_dir_all(user.path.join("src")).unwrap();
+    fs::write(
+        user.path.join("Cargo.toml"),
+        "[package]\nname = 'out-of-line-bank'\nversion = '0.0.0'\nedition = '2021'\n[lib]\nname = 'original_bank'\n",
+    ).unwrap();
+    fs::write(user.path.join("src/lib.rs"), "pub mod account;").unwrap();
+    fs::write(user.path.join("src/account.rs"),
+        "pub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit(&mut self) { if self.balance < 1_000 { self.balance += 1; } } }",
+    ).unwrap();
+    user
+}
+
+fn out_of_line_link(
+    twin: &Twin,
+    directory: &std::path::Path,
+) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    capture_recipe::bound_link::link_for(
+        twin,
+        "BalanceNeverDrops",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "account::Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "account::Account::deposit" receiver "self" ();
+}
+"#,
+        directory,
+    )
+}
+
+#[trace("FR-015-AC-174", "FR-017-AC-74")]
+#[test]
+#[ignore = "kani lane: run through ix-build with installed Kani"]
+fn linked_out_of_line_state_frame_runs_in_the_staged_user_crate() {
+    let user = out_of_line_user_crate();
+    let twin = Twin::new();
+    let link = out_of_line_link(&twin, &user.path);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let generated = generate_state_frame_obligations(
+        &StateFrameRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            package: &package,
+            clause: &clause,
+            link: link.as_link(),
+            unwind: 4,
+        },
+        twin.minted_role_identities("BalanceNeverDrops"),
+    )
+    .expect("the out-of-line method generates both state-frame roles");
+    assert!(generated
+        .frame
+        .rust
+        .contents
+        .contains("::filament_user_crate::account::Account::deposit"));
+    let evidence = execute_kani_user_proof(&KaniUserProofRequest {
+        manifest_path: &user.path.join("Cargo.toml"),
+        harness: filament_contract_codegen::KaniExecutableHarness::StateFrame(&generated.frame),
+        installation: &KaniInstallation::discover().expect("installed Kani"),
+        cancel: &filament_exact::Cancel::new(),
+        home_directory: None,
+    })
+    .expect("the staged proof runs");
+    assert!(
+        matches!(evidence.execution.outcome, KaniRunOutcome::Verified),
+        "{evidence:?}"
+    );
+}
+
+#[trace("FR-015-AC-174")]
+#[test]
+fn linked_nested_declarations_refuse_by_name_before_harness_emission() {
+    let user = out_of_line_user_crate();
+    let source_path = user.path.join("src/account.rs");
+    let original = fs::read_to_string(&source_path).unwrap();
+    let twin = Twin::new();
+    let link = out_of_line_link(&twin, &user.path);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    for (needle, replacement, reason, element) in [
+        ("pub audit", "audit", "inaccessible", "audit"),
+        (
+            "pub fn deposit",
+            "fn deposit",
+            "inaccessible",
+            "account::Account::deposit",
+        ),
+        (
+            "pub struct Account",
+            "#[cfg(test)] pub struct Account",
+            "conditional_declaration",
+            "account::Account",
+        ),
+        (
+            "impl Account",
+            "#[cfg(test)] impl Account",
+            "conditional_declaration",
+            "account::Account::deposit",
+        ),
+        (
+            "pub fn deposit",
+            "#[cfg_attr(test, inline)] pub fn deposit",
+            "conditional_declaration",
+            "account::Account::deposit",
+        ),
+        (
+            "pub fn deposit",
+            "pub fn other",
+            "method_outside_type_file",
+            "account::Account::deposit",
+        ),
+    ] {
+        fs::write(&source_path, original.replace(needle, replacement)).unwrap();
+        if reason == "method_outside_type_file" {
+            fs::write(
+                user.path.join("src/lib.rs"),
+                "pub mod account; mod operation;",
+            )
+            .unwrap();
+            fs::write(
+                user.path.join("src/operation.rs"),
+                "impl crate::account::Account { pub fn deposit(&mut self) {} }",
+            )
+            .unwrap();
+        }
+        let outcome = generate_state_frame_obligations(
+            &StateFrameRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                    KANI_TIMEOUT,
+                ),
+                package: &package,
+                clause: &clause,
+                link: link.as_link(),
+                unwind: 4,
+            },
+            twin.minted_role_identities("BalanceNeverDrops"),
+        )
+        .unwrap_err();
+        let StateFrameRefusal::RuleFunction { source } = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(serde_json::to_value(source.code).unwrap(), reason);
+        assert_eq!(source.element, element);
+    }
 }
 
 /// A frame that grants nothing checks every field, so a different frame is a different proof.
@@ -4176,11 +4327,11 @@ fn tc_025_a_supported_state_frame_item_returns_the_harness_the_engine_generates(
     .item();
     let (_, harnesses) = emitted_state_frame(negotiate(&[own_subject]));
     let source = &harnesses[0].rust.contents;
-    assert!(source.contains("crate::Account::withdraw(&mut post)"));
+    assert!(source.contains("::filament_user_crate::Account::withdraw(&mut post)"));
     assert!(!source.contains(REQUEST_SUBJECT));
     assert_eq!(
         harnesses[0].identity.subject_path,
-        "crate::Account::withdraw"
+        "::filament_user_crate::Account::withdraw"
     );
 }
 

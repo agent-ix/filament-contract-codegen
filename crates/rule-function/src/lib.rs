@@ -3,18 +3,17 @@
 
 //! Resolves an admitted FSL rule binding to its concrete Rust function.
 
-use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-};
+mod source;
+
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use fsl_package::BoundItem;
 use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
 use ix_trace_rs::implements;
 use syn::{spanned::Spanned, Field, Fields, ImplItem, Item, ItemImpl, ItemStruct, Type};
+
+use source::{linked_attributes, require_public, LibrarySource};
 
 /// Inclusive integer range from an admitted model declaration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,6 +128,26 @@ pub enum ResolveCode {
     WrongSelection,
     /// The model domain cannot be represented by the Rust type.
     InvalidDomain,
+    /// A linked out-of-line module has neither conventional source file.
+    MissingModuleFile,
+    /// A linked out-of-line module has both conventional source files.
+    AmbiguousModuleFile,
+    /// A linked declaration has an unsupported path override.
+    PathAttribute,
+    /// A linked declaration depends on configuration.
+    ConditionalDeclaration,
+    /// A linked source resolves outside the user crate.
+    SourceOutsideCrate,
+    /// A linked name resolves through a public re-export.
+    Reexport,
+    /// The receiver's source module does not define the linked method.
+    MethodOutsideTypeFile,
+    /// An element of the linked path is inaccessible to the staged proof crate.
+    Inaccessible,
+    /// One proof names implementation code in different user crates.
+    DifferentUserCrate,
+    /// The Verus source-preserving target requires all linked modules to be inline.
+    OutOfLineVerusModule,
 }
 
 /// A failed FSL-to-Rust target resolution.
@@ -143,118 +162,33 @@ pub struct ResolveError {
 
 /// Resolve the checked rule's Rust link and attach model ranges from checked lowering.
 ///
-/// `user_crate` is the absolute path of the crate root source file. This function consumes
-/// the FSL `BoundItem` export as the sole source of link spellings.
+/// The input names the Verus library root source file.
+/// The FSL `BoundItem` supplies the link spellings.
 #[implements("FR-059-AC-2", "FR-059-AC-3", "FSpec-FR-350-AC-8")]
 pub fn resolve(
     bound: &BoundItem,
     user_crate: &Path,
     ranges: &RangeFacts,
 ) -> Result<ResolvedFunction, ResolveError> {
-    resolve_source(bound, user_crate, ranges, true)
+    resolve_source(bound, LibrarySource::from_verus(user_crate)?, ranges, true)
 }
 
-/// Resolve a link for a Kani harness written in the selected user crate.
-///
-/// The path names the crate directory. A library target takes precedence over
-/// the conventional binary target. Manifests and source files are read without
-/// running Cargo or compiling the user's code.
+/// Resolve the authored implementation that a staged Kani proof calls through its library dependency.
 pub fn resolve_in_crate(
     bound: &BoundItem,
     user_crate: &Path,
     ranges: &RangeFacts,
 ) -> Result<ResolvedFunction, ResolveError> {
-    let source = crate_source(user_crate)?;
-    resolve_source(bound, &source, ranges, false)
-}
-
-fn crate_source(directory: &Path) -> Result<PathBuf, ResolveError> {
-    let root = directory.canonicalize().map_err(|_| ResolveError {
-        code: ResolveCode::SourceRead,
-        element: directory.display().to_string(),
-    })?;
-    let manifest_path = checked_crate_file(&root, &root.join("Cargo.toml"))?;
-    let manifest = read_source(&manifest_path)
-        .map_err(|code| ResolveError {
-            code,
-            element: manifest_path.display().to_string(),
-        })?
-        .parse::<toml::Table>()
-        .ok()
-        .filter(|table| table.get("package").is_some_and(toml::Value::is_table))
-        .ok_or_else(|| ResolveError {
-            code: ResolveCode::SourceRead,
-            element: manifest_path.display().to_string(),
-        })?;
-    let default_lib = root.join("src/lib.rs");
-    let source = if let Some(lib) = manifest.get("lib") {
-        match lib.get("path") {
-            Some(toml::Value::String(path)) => root.join(path),
-            None if lib.is_table() => default_lib,
-            _ => {
-                return Err(ResolveError {
-                    code: ResolveCode::SourceRead,
-                    element: manifest_path.display().to_string(),
-                });
-            }
-        }
-    } else if manifest["package"]
-        .get("autolib")
-        .and_then(toml::Value::as_bool)
-        != Some(false)
-        && default_lib.exists()
-    {
-        default_lib
-    } else if manifest.get("bin").is_none()
-        && manifest["package"]
-            .get("autobins")
-            .and_then(toml::Value::as_bool)
-            != Some(false)
-    {
-        root.join("src/main.rs")
-    } else {
-        return Err(ResolveError {
-            code: ResolveCode::SourceRead,
-            element: manifest_path.display().to_string(),
-        });
-    };
-    checked_crate_file(&root, &source)
-}
-
-fn checked_crate_file(root: &Path, path: &Path) -> Result<PathBuf, ResolveError> {
-    path.canonicalize()
-        .ok()
-        .filter(|file| file.starts_with(root) && file.is_file())
-        .ok_or_else(|| ResolveError {
-            code: ResolveCode::SourceRead,
-            element: path.display().to_string(),
-        })
+    resolve_source(bound, LibrarySource::from_crate(user_crate)?, ranges, false)
 }
 
 fn resolve_source(
     bound: &BoundItem,
-    user_crate: &Path,
+    library: LibrarySource,
     ranges: &RangeFacts,
     verus_profile: bool,
 ) -> Result<ResolvedFunction, ResolveError> {
-    let fail = |code, element: &str| ResolveError {
-        code,
-        element: element.to_owned(),
-    };
-    if !user_crate.is_absolute() {
-        return Err(fail(
-            ResolveCode::SourceRead,
-            user_crate.display().to_string().as_str(),
-        ));
-    }
-    let source = read_source(user_crate)
-        .map_err(|code| fail(code, user_crate.display().to_string().as_str()))?;
-    let tree = syn::parse_file(&source).map_err(|_| {
-        fail(
-            ResolveCode::InvalidFunction,
-            bound.item.to_string().as_str(),
-        )
-    })?;
+    let fail = |code, element: &str| source::error(code, element);
     let frames: Vec<_> = bound
         .bindings
         .iter()
@@ -304,13 +238,26 @@ fn resolve_source(
     let (type_name, modules) = receiver_path
         .split_last()
         .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
-    let items = module_items(&tree, modules, !verus_profile)
-        .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
-    let receiver_struct = unique(items.iter().filter_map(|item| match item {
+    let selected = library.select(modules, verus_profile)?;
+    let items = selected.items.as_slice();
+    let mut receiver_struct = None;
+    for item in items.iter().filter_map(|item| match item {
         Item::Struct(item) if item.ident == type_name => Some(item),
         _ => None,
-    }))
-    .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
+    }) {
+        linked_attributes(&item.attrs, object.rust_type.as_str())?;
+        if receiver_struct.replace(item).is_some() {
+            return Err(fail(
+                ResolveCode::InvalidReceiver,
+                object.rust_type.as_str(),
+            ));
+        }
+    }
+    let receiver_struct = receiver_struct
+        .ok_or_else(|| source::unresolved(items, type_name, object.rust_type.as_str()))?;
+    if !verus_profile {
+        require_public(&receiver_struct.vis, object.rust_type.as_str())?;
+    }
     if receiver_struct.attrs.iter().any(|attr| {
         verus_profile || !(attr.path().is_ident("derive") || attr.path().is_ident("doc"))
     }) || !receiver_struct.generics.params.is_empty()
@@ -322,8 +269,11 @@ fn resolve_source(
             object.rust_type.as_str(),
         ));
     }
-    let (implementation, method) = inherent_method(items, type_name, method_name)
-        .ok_or_else(|| fail(ResolveCode::InvalidFunction, frame.function.as_str()))?;
+    let (implementation, method) =
+        inherent_method(items, &receiver_path, method_name, frame.function.as_str())?;
+    if !verus_profile {
+        require_public(&method.vis, frame.function.as_str())?;
+    }
     let signature = &method.sig;
     let Some(receiver_arg) = signature.receiver() else {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
@@ -369,6 +319,10 @@ fn resolve_source(
         let rust_name = rust_field.as_str();
         let field = named_field(receiver_struct, rust_name)
             .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
+        linked_attributes(&field.attrs, rust_name)?;
+        if !verus_profile {
+            require_public(&field.vis, rust_name)?;
+        }
         if field
             .attrs
             .iter()
@@ -435,7 +389,7 @@ fn resolve_source(
         parameters,
         return_type,
         assumed_ranges: ranges.assumed.clone(),
-        source,
+        source: selected.source,
         receiver_span: receiver_struct.span().byte_range(),
         implementation_span: implementation.span().byte_range(),
         body_span: method.block.span().byte_range(),
@@ -483,35 +437,6 @@ fn path_components(spelling: &str) -> Option<Vec<String>> {
     Some(parts.collect())
 }
 
-fn module_items<'a>(
-    tree: &'a syn::File,
-    modules: &[String],
-    check_parents: bool,
-) -> Option<&'a [Item]> {
-    let mut items = tree.items.as_slice();
-    if tree
-        .attrs
-        .iter()
-        .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
-    {
-        return None;
-    }
-    for name in modules {
-        if check_parents && shadows_primitive(items, false) {
-            return None;
-        }
-        let module = unique(items.iter().filter_map(|item| match item {
-            Item::Mod(module) if module.ident == name => Some(module),
-            _ => None,
-        }))?;
-        if !module.attrs.is_empty() {
-            return None;
-        }
-        items = module.content.as_ref()?.1.as_slice();
-    }
-    Some(items)
-}
-
 fn unique<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
     let value = values.next()?;
     values.next().is_none().then_some(value)
@@ -520,7 +445,7 @@ fn unique<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
 fn primitive_name(ident: &syn::Ident) -> bool {
     matches!(
         ident.to_string().trim_start_matches("r#"),
-        "i8" | "i16" | "i32" | "i64" | "i128" | "bool" | "Vec"
+        "i8" | "i16" | "i32" | "i64" | "i128" | "bool" | "Vec" | "Option"
     )
 }
 
@@ -557,34 +482,53 @@ fn shadows_primitive(items: &[Item], verus_profile: bool) -> bool {
 
 fn inherent_method<'a>(
     items: &'a [Item],
-    type_name: &str,
+    receiver: &[String],
     method_name: &str,
-) -> Option<(&'a ItemImpl, &'a syn::ImplItemFn)> {
-    unique(
-        items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Impl(implementation)
-                    if implementation.trait_.is_none()
-                        && plain_type_path(&implementation.self_ty)
-                            .is_some_and(|path| path.is_ident(type_name)) =>
-                {
-                    Some(implementation)
-                }
-                _ => None,
-            })
-            .flat_map(|implementation| {
-                implementation
-                    .items
-                    .iter()
-                    .filter_map(move |item| match item {
-                        ImplItem::Fn(method) if method.sig.ident == method_name => {
-                            Some((implementation, method))
-                        }
-                        _ => None,
-                    })
-            }),
-    )
+    element: &str,
+) -> Result<(&'a ItemImpl, &'a syn::ImplItemFn), ResolveError> {
+    let mut found = None;
+    for implementation in items.iter().filter_map(|item| match item {
+        Item::Impl(implementation)
+            if implementation.trait_.is_none()
+                && impl_of_receiver(&implementation.self_ty, receiver) =>
+        {
+            Some(implementation)
+        }
+        _ => None,
+    }) {
+        for method in implementation.items.iter().filter_map(|item| match item {
+            ImplItem::Fn(method) if method.sig.ident == method_name => Some(method),
+            _ => None,
+        }) {
+            linked_attributes(&implementation.attrs, element)?;
+            linked_attributes(&method.attrs, element)?;
+            if found.replace((implementation, method)).is_some() {
+                return Err(source::error(ResolveCode::InvalidFunction, element));
+            }
+        }
+    }
+    found.ok_or_else(|| source::error(ResolveCode::MethodOutsideTypeFile, element))
+}
+
+fn impl_of_receiver(ty: &Type, receiver: &[String]) -> bool {
+    let Some(path) = plain_type_path(ty) else {
+        return false;
+    };
+    let names = path
+        .segments
+        .iter()
+        .map(|part| part.ident.to_string())
+        .collect::<Vec<_>>();
+    if path.leading_colon.is_some() || path.segments.iter().any(|part| !part.arguments.is_empty()) {
+        return false;
+    }
+    match names.as_slice() {
+        [name] | [_, name] if names.len() == 1 || names[0] == "self" => {
+            receiver.last() == Some(name)
+        }
+        [root, rest @ ..] if root == "crate" => rest == receiver,
+        _ => false,
+    }
 }
 
 fn plain_type_path(ty: &Type) -> Option<&syn::Path> {
@@ -616,6 +560,36 @@ fn abi_type(ty: &Type, verus_profile: bool) -> Option<(String, Option<u32>)> {
     let path = plain_type_path(ty)?;
     if path.is_ident("bool") {
         return Some(("bool".to_owned(), None));
+    }
+    let segment = path.segments.last()?;
+    let path_names = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>();
+    if matches!(
+        path_names
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["Option"] | ["std" | "core", "option", "Option"]
+    ) {
+        let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+            return None;
+        };
+        if args.args.len() != 1 {
+            return None;
+        }
+        let Some(syn::GenericArgument::Type(element)) = args.args.first() else {
+            return None;
+        };
+        let payload = if plain_type_path(element).is_some_and(|path| path.is_ident("bool")) {
+            "bool".to_owned()
+        } else {
+            format!("i{}", signed_width_type(element)?)
+        };
+        return Some((format!("Option<{payload}>"), None));
     }
     if path
         .segments
