@@ -161,13 +161,18 @@ yield no harness.
     at that declared position, and each out-of-range, missing, duplicate or foreign binding refuses with a
     typed reason and no replay (FR-025-AC-19, PARTIAL, IR-1447: linked i64 union drawing and B playback are exercised. The separate malformed-playback fixture matrix remains open).
 20. For a payload union input, assert the fixed selector-then-member-then-component layout against
-    the sealed identity and generated `kani::any` source. Verify active declared-domain assumptions,
-    inactive canonical values, exact-count playback and reconstruction of every component. Missing,
-    extra, duplicate, foreign, reordered, crossed-member, wrong-type, wrong-bound and noncanonical
-    inactive draws each refuse with no replay (FR-025-AC-20).
+    the sealed identity and generated `kani::any` source in logical argument identifier order.
+    Verify active declared-domain assumptions, inactive canonical values, exact-count positional
+    playback and reconstruction of every component. Missing/extra count, incompatible primitive,
+    invalid tag, active out-of-domain and noncanonical inactive playback refuse with no replay.
+    A same-type, same-domain value permutation is positional and is not claimed detectable by raw
+    playback. Producer-side reorder/duplicate/foreign identifier and source binding controls are
+    checked before sealing; a modified identity, record or source fails the private seal gate before
+    decoding. Also exercise missing/detached/wrong-arity metadata and byte-identical old nullary
+    identity/source/playback (FR-025-AC-22).
 21. For a linked postcondition result union, verify that the returned tagged value is the scrutinee,
     is not drawn, and stays distinct from the independent case expectation. A changed returned tag or
-    payload falsifies the clause, and a wrong result declaration or component is refused (FR-025-AC-21).
+    payload falsifies the clause, and a wrong result declaration or component is refused (FR-025-AC-23).
 
 ## Status
 
