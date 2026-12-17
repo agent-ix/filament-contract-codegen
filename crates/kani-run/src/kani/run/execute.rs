@@ -1081,6 +1081,7 @@ fn take_report(
         LaunchOutcome::Cancelled { .. }
         | LaunchOutcome::TimedOut
         | LaunchOutcome::MemoryLimitExceeded
+        | LaunchOutcome::MemoryEnforcementUnavailable { .. }
         | LaunchOutcome::MemoryObservationFailed { .. }
         | LaunchOutcome::OutputOverLimit { .. }
         | LaunchOutcome::OutputUnread { .. } => Ok(None),
@@ -2029,6 +2030,9 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
         }),
         LaunchOutcome::TimedOut => Ok(Concluded::TimedOut),
         LaunchOutcome::MemoryLimitExceeded => Ok(Concluded::MemoryExhausted),
+        LaunchOutcome::MemoryEnforcementUnavailable { detail } => {
+            Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })
+        }
         LaunchOutcome::MemoryObservationFailed { detail } => {
             Err(KaniExecutionRefusal::MemoryEnforcementFailed { detail })
         }
@@ -3063,6 +3067,22 @@ mod tests {
             !stand_in.directory.join("calls").exists(),
             "neither a version probe nor a proof invocation should start"
         );
+    }
+
+    #[trace("FR-028-AC-21", "FR-017-AC-71", "TC-039")]
+    #[test]
+    fn process_runner_enforcement_unavailable_remains_a_typed_kani_refusal() {
+        let refusal = match settle(LaunchOutcome::MemoryEnforcementUnavailable {
+            detail: "no hard process-group memory scope".to_owned(),
+        }) {
+            Ok(_) => panic!("an unavailable host must be refused"),
+            Err(refusal) => refusal,
+        };
+        assert!(matches!(
+            refusal,
+            KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail }
+                if detail == "no hard process-group memory scope"
+        ));
     }
 
     #[trace("FR-028-AC-21", "FR-040-AC-1", "TC-039")]

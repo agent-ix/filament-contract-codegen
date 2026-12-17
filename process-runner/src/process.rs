@@ -69,6 +69,11 @@ pub enum ProcessOutcome {
     },
     /// The owned process group exceeded its caller-selected memory ceiling.
     MemoryLimitExceeded,
+    /// The host cannot provide the required hard process-group memory ceiling.
+    MemoryEnforcementUnavailable {
+        /// Why the host could not enforce the requested ceiling.
+        detail: String,
+    },
     /// Memory use could not be sampled while enforcing the caller's ceiling.
     MemoryObservationFailed {
         /// Why memory use could not be sampled.
@@ -313,6 +318,10 @@ fn run_bounded_process_with_owners_and_env_removed(
             }
             (LaunchOutcome::TimedOut, None) => (ProcessOutcome::TimedOut, None),
             (LaunchOutcome::MemoryLimitExceeded, _) => (ProcessOutcome::MemoryLimitExceeded, None),
+            (LaunchOutcome::MemoryEnforcementUnavailable { detail }, _) => (
+                ProcessOutcome::MemoryEnforcementUnavailable { detail },
+                None,
+            ),
             (LaunchOutcome::MemoryObservationFailed { detail }, _) => {
                 (ProcessOutcome::MemoryObservationFailed { detail }, None)
             }
@@ -337,6 +346,56 @@ mod tests {
     use super::*;
     use crate::{memory::ProcessGroupMemorySource, owners::LaunchOwners};
     use ix_trace_rs::trace;
+
+    #[derive(Debug)]
+    struct UnavailableMemoryScope;
+
+    impl crate::memory::MemoryScopeControl for UnavailableMemoryScope {
+        fn require_support(
+            &self,
+            _cancel: &Cancel,
+            _deadline: Option<Instant>,
+        ) -> Result<(), crate::memory::PreflightError> {
+            Err(crate::memory::PreflightError::Host(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "host has no hard process-group memory scope",
+            )))
+        }
+
+        fn wrap(
+            &self,
+            _command: std::process::Command,
+            _memory_limit_bytes: u64,
+        ) -> io::Result<(std::process::Command, String)> {
+            unreachable!("an unavailable host must be refused before wrapping")
+        }
+
+        fn confirm(
+            &self,
+            _unit: &str,
+            _limit: u64,
+            _cancel: &Cancel,
+            _deadline: Option<Instant>,
+        ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
+            unreachable!("an unavailable host must be refused before launch")
+        }
+
+        fn settle(
+            &self,
+            _scope: &crate::memory::MemoryScope,
+            _sample_during_teardown: &mut dyn FnMut(),
+        ) -> crate::memory::MemoryScopeSettlement {
+            unreachable!("an unavailable host has no scoped child")
+        }
+
+        fn cleanup_scope(&self, _scope: &crate::memory::MemoryScope) -> io::Result<()> {
+            unreachable!("an unavailable host has no scoped child")
+        }
+
+        fn cleanup_unconfirmed(&self, _unit: &str) -> io::Result<()> {
+            unreachable!("an unavailable host has no systemd unit")
+        }
+    }
 
     fn limits(input_bytes: usize, output_bytes: usize) -> ProcessLimits {
         ProcessLimits {
@@ -427,6 +486,34 @@ mod tests {
         assert!(matches!(
             run.outcome,
             ProcessOutcome::Completed { success: true, .. }
+        ));
+    }
+
+    #[trace("FR-045-AC-3", "TC-059")]
+    #[test]
+    fn unavailable_process_group_memory_enforcement_is_a_typed_pre_spawn_outcome() {
+        let owners =
+            LaunchOwners::real().with_memory_scope_control(Arc::new(UnavailableMemoryScope));
+        let mut bounded = limits(1, 64);
+        bounded.memory_bytes =
+            Some(NonZeroU64::new(1024 * 1024 * 1024).expect("memory cap is positive"));
+        let run = run_bounded_process_with_owners(
+            ProcessRequest {
+                executable: std::env::current_exe().expect("test executable path"),
+                arguments: Vec::new(),
+                stdin: Vec::new(),
+                limits: bounded,
+                cancel: Cancel::new(),
+            },
+            owners,
+        )
+        .unwrap();
+
+        assert!(!run.started);
+        assert!(matches!(
+            run.outcome,
+            ProcessOutcome::MemoryEnforcementUnavailable { ref detail }
+                if detail.contains("hard process-group memory scope")
         ));
     }
 

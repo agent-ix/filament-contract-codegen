@@ -65,12 +65,13 @@ pub(crate) fn synthetic_evidence(
 }
 
 /// Every inconclusive reason the classifier has today.
-const REASONS: [KaniInconclusiveReason; 7] = [
+const REASONS: [KaniInconclusiveReason; 8] = [
     KaniInconclusiveReason::FailedWithoutCounterexample,
     KaniInconclusiveReason::NoVerdict,
     KaniInconclusiveReason::MissingCoverSummary,
     KaniInconclusiveReason::VacuousProof,
     KaniInconclusiveReason::UnwindBoundExhausted,
+    KaniInconclusiveReason::MemoryExhausted,
     KaniInconclusiveReason::TimedOut,
     KaniInconclusiveReason::WitnessDisagreed,
 ];
@@ -220,11 +221,10 @@ fn tc_040_a_vacuous_proof_and_an_unsatisfied_cover_are_proved_with_zero_checks()
     }
 }
 
-/// The timed-out reason maps to `Incomplete(TimedOut)` and the exhausted-unwind-bound reason to
-/// `Incomplete(ResourceExhausted)`.
+/// Time, memory and unwind ceilings map to their corresponding incomplete resource causes.
 #[trace("TC-040", "FR-029-AC-3")]
 #[test]
-fn tc_040_a_timeout_and_an_exhausted_unwind_bound_are_incomplete() {
+fn tc_040_time_memory_and_unwind_limits_are_incomplete() {
     assert!(matches!(
         map_run(&inconclusive(KaniInconclusiveReason::TimedOut), None),
         TerminalValue::Incomplete(IncompleteCause::TimedOut)
@@ -234,6 +234,10 @@ fn tc_040_a_timeout_and_an_exhausted_unwind_bound_are_incomplete() {
             &inconclusive(KaniInconclusiveReason::UnwindBoundExhausted),
             None
         ),
+        TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
+    ));
+    assert!(matches!(
+        map_run(&inconclusive(KaniInconclusiveReason::MemoryExhausted), None),
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     ));
 }
@@ -1584,6 +1588,9 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
         KaniRunOutcome::Inconclusive { reason } => match reason {
             R::VacuousProof => repeated_terminal(|| proved(0)),
             R::TimedOut => repeated_terminal(|| Incomplete(IncompleteCause::TimedOut)),
+            R::MemoryExhausted => {
+                repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
+            }
             R::UnwindBoundExhausted => {
                 repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
             }

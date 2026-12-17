@@ -130,6 +130,7 @@ fn status_for_process(process: &ProcessRun) -> (SolverStatus, Option<i32>) {
         ProcessOutcome::TimedOut => (SolverStatus::StoppedAtWallClockLimit, None),
         ProcessOutcome::OutputOverLimit { .. } => (SolverStatus::StoppedAtOutputLimit, None),
         ProcessOutcome::MemoryLimitExceeded => (SolverStatus::StoppedAtMemoryLimit, None),
+        ProcessOutcome::MemoryEnforcementUnavailable { .. } => (SolverStatus::ProcessFailed, None),
         ProcessOutcome::MemoryObservationFailed { .. } => (SolverStatus::ProcessFailed, None),
         ProcessOutcome::Cancelled { .. } => (SolverStatus::Cancelled, None),
         ProcessOutcome::Completed { success: true, .. } if process.started => (
@@ -209,7 +210,11 @@ fn ran_result(queries: Vec<Z3QueryResult>, verdict: CrossCheckVerdict) -> Z3Cros
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, num::NonZeroUsize, time::Duration};
+    use std::{
+        cell::RefCell,
+        num::{NonZeroU64, NonZeroUsize},
+        time::Duration,
+    };
 
     use crate::replay::{CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
     use ix_trace_rs::trace;
@@ -536,6 +541,7 @@ mod tests {
             started: false,
             stdout: None,
             stderr: None,
+            memory_enforcement_error: None,
             outcome: ProcessOutcome::MissingTool,
         };
         let (status, termination_signal) = status_for_process(&process);
@@ -558,6 +564,46 @@ mod tests {
         assert!(matches!(
             result.queries[0].process.as_ref().map(|run| &run.outcome),
             Some(ProcessOutcome::MissingTool)
+        ));
+    }
+
+    #[trace("FR-290-AC-21")]
+    #[test]
+    fn z3_memory_enforcement_unavailable_is_retained_in_the_process_record() {
+        let process = ProcessRun {
+            executable: "/test/z3".into(),
+            arguments: Vec::new(),
+            limits: ProcessLimits {
+                input_bytes: NonZeroUsize::new(1024).expect("positive input limit"),
+                wall_clock: Duration::from_secs(1),
+                output_bytes: NonZeroUsize::new(1024).expect("positive output limit"),
+                memory_bytes: Some(NonZeroU64::new(1024).expect("positive memory limit")),
+            },
+            started: false,
+            stdout: None,
+            stderr: None,
+            memory_enforcement_error: None,
+            outcome: ProcessOutcome::MemoryEnforcementUnavailable {
+                detail: "no hard process-group memory scope".into(),
+            },
+        };
+        let (status, termination_signal) = status_for_process(&process);
+        assert_eq!(status, SolverStatus::ProcessFailed);
+        let mut process = Some(process);
+        let result = run_encoded_queries(encoded(), |_| {
+            Some(Z3Invocation {
+                status,
+                termination_signal,
+                process: process.take(),
+            })
+        });
+
+        assert_eq!(result.queries.len(), 2);
+        assert_eq!(result.queries[0].status, SolverStatus::ProcessFailed);
+        assert!(matches!(
+            result.queries[0].process.as_ref().map(|run| &run.outcome),
+            Some(ProcessOutcome::MemoryEnforcementUnavailable { detail })
+                if detail == "no hard process-group memory scope"
         ));
     }
 }

@@ -133,6 +133,12 @@ pub fn require_memory_support_before(
         Some((cancel, deadline)),
     ) {
         Ok(status) => status,
+        Err(PreflightError::Host(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(PreflightError::Host(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this host has no systemd user scope for hard process-group memory enforcement",
+            )));
+        }
         Err(error) => return Err(error),
     };
     if !manager.success() {
