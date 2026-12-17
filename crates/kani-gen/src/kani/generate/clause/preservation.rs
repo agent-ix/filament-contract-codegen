@@ -380,6 +380,7 @@ fn lower(
         native_integer: true,
         native_expectation: None,
         function_helpers: String::new(),
+        function_unwind: None,
         arithmetic: Vec::new(),
         symbolic_name: None,
         result_postcondition: None,
