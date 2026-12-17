@@ -1282,7 +1282,7 @@ fn frame_implementation(
                 .model_range
                 .map_or(width > 64, |range| !fits_width(range, width))
             {
-                return Err(refuse(ResolveCode::InvalidDomain, name));
+                return Err(refuse(ResolveCode::InvalidDomain, name.clone()));
             }
             Ok((
                 name.clone(),

@@ -130,7 +130,6 @@ use crate::{
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
-        V2ClauseObligationClaim,
     },
     kani::tractability::{GenerationOptions, IntegerRoute, TractabilityDecider, TractabilityTable},
     oracle::checked_graph::CheckedGraph,
@@ -1557,14 +1556,21 @@ fn classify_v2_clause<'a>(
                 ClauseGenerator::Existing
                 | ClauseGenerator::Condition
                 | ClauseGenerator::Record => {
-                    let lowered =
-                        lower_v2_clause(view, clause, kind, claim, route, decider, context, index);
+                    let lowered = match lower_v2_clause(
+                        view, clause, kind, claim, route, decider, context, index,
+                    ) {
+                        Ok(lowered) => Ok(lowered),
+                        Err(ClauseLoweringError::Refused(refusal)) => Err(refusal),
+                        Err(ClauseLoweringError::Stopped(stop)) => {
+                            return Err(KaniObligationError::Stopped(stop));
+                        }
+                    };
                     context
                         .work(index, "lower Kani clause", 0)
                         .map_err(KaniObligationError::Stopped)?;
                     match lowered {
                         Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
-                        Err(ClauseLoweringError::Refused(reason))
+                        Err(reason)
                             if matches!(generator, ClauseGenerator::Existing) && !native =>
                         {
                             match lower_collection_operation(
@@ -1580,10 +1586,7 @@ fn classify_v2_clause<'a>(
                                 }
                             }
                         }
-                        Err(ClauseLoweringError::Refused(reason)) => Outcome::Unsupported(reason),
-                        Err(ClauseLoweringError::Stopped(stop)) => {
-                            return Err(KaniObligationError::Stopped(stop))
-                        }
+                        Err(reason) => Outcome::Unsupported(reason),
                     }
                 }
             },
@@ -2415,6 +2418,7 @@ fn reject_duplicates_and_mixtures(states: &mut [ItemState]) {
 #[cfg(test)]
 mod tests {
     use crate::kani::generate::role_parity_tests::{bound_link, native_twin as linked_twin};
+    use crate::kani::identity::V2ClauseObligationClaim;
     use fsl_foundation::QualifiedName;
     use fsl_replay_spine::spine::call_site::call_site;
 

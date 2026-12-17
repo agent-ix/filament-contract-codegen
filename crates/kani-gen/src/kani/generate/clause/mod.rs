@@ -4305,6 +4305,67 @@ mod postcondition_signature_tests {
     use filament_contract_model::CheckedOperationReadErrorCode;
     use ix_trace_rs::trace;
 
+    #[trace("FR-015-AC-177", "TC-025")]
+    #[test]
+    fn funded_model_operation_census_propagates_native_denial_and_cancellation() {
+        use super::super::context::GenerationContext;
+        use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
+        use filament_exact::{Cancel, CancelCause};
+
+        let (package, clause) =
+            native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
+        let view = ClauseGraphView::new(&package);
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: crate::kani::identity::V2ClauseObligationRecord {
+                occurrence: crate::core::requirement::RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Postcondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let run = |generation: &mut GenerationContext<'_>| {
+            lower(
+                &view,
+                &clause,
+                ObligationKind::Postcondition,
+                &claim,
+                IntegerRoute::General,
+                &crate::kani::tractability::TractabilityTable::empty(),
+                generation,
+                1,
+            )
+        };
+        let locus = GenerationContext::locus(1, "read Kani clause model operations");
+        let cancel = Cancel::new();
+        let mut funded = NativeJoinBudget::new(16_000_000, 1_000_000);
+        assert!(run(&mut GenerationContext::new(&mut funded, &cancel)).is_ok());
+        let work = funded.consumed().work;
+        assert!(work > 0);
+
+        let mut budget = NativeJoinBudget::new(work, 1_000_000);
+        let mut generation = GenerationContext::new(&mut budget, &cancel);
+        generation.charge(0, "prior admitted work").unwrap();
+        assert!(matches!(
+            run(&mut generation),
+            Err(ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Exhausted { locus: denied_at, paid, .. }))
+                if denied_at == locus && paid.work == 1
+        ));
+
+        let mut budget = NativeJoinBudget::new(work, 1_000_000);
+        cancel.cancel(CancelCause::Requested);
+        assert!(matches!(
+            run(&mut GenerationContext::new(&mut budget, &cancel)),
+            Err(ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Cancelled {
+                cause: CancelCause::Requested, locus: cancelled_at, ..
+            })) if cancelled_at == locus
+        ));
+    }
+
     #[trace("FR-025-AC-11", "TC-036")]
     #[test]
     fn refused_complete_census_keeps_its_original_typed_work_record() {
