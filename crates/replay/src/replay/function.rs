@@ -50,6 +50,7 @@ use crate::{
     kani::output::playback::{Playback, WitnessDecodeLimits},
     kani::terminal::ReplaySettlement,
     replay::{
+        e9::FunctionReplayRequest,
         obligation::{contract_arguments, function_contract_identity, ObligationIdentityError},
         witness::{decode_falsification, decode_playback, first_out_of_domain, DecodeFailure},
     },
@@ -129,6 +130,13 @@ pub struct ReplayParameter<'a> {
 /// Why a falsification produced no replay verdict.
 #[derive(Debug)]
 pub enum SpineReplayError {
+    /// The typed playback could not be decoded.
+    Decode(DecodeFailure),
+    /// A decoded argument lies outside its declared proof domain.
+    Domain {
+        /// The argument that failed the domain check.
+        argument: String,
+    },
     /// A decoded value names an argument no [`ReplayParameter`] binds.
     UnboundArgument {
         /// The decoded value's name.
@@ -152,7 +160,6 @@ pub enum SpineReplayError {
     /// An input-sourced function evaluation returned no Boolean value.
     NoInputValue,
     /// The typed harness identity was created from a different FSL package/site.
-    #[cfg(test)]
     PackageIdentity,
     /// The harness has no function-contract obligation identity.
     Identity(ObligationIdentityError),
@@ -165,6 +172,13 @@ pub enum SpineReplayError {
 impl fmt::Display for SpineReplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Decode(cause) => write!(f, "the Kani playback did not decode: {}", cause.code),
+            Self::Domain { argument } => {
+                write!(
+                    f,
+                    "the value of `{argument}` is outside its declared domain"
+                )
+            }
             Self::UnboundArgument { argument } => {
                 write!(
                     f,
@@ -185,7 +199,6 @@ impl fmt::Display for SpineReplayError {
             Self::ModelIntake(cause) => write!(f, "model package intake was refused: {cause:?}"),
             Self::WrongArm => f.write_str("a witness-sourced request settled on the input arm"),
             Self::NoInputValue => f.write_str("the FSL input evaluation returned no Boolean value"),
-            #[cfg(test)]
             Self::PackageIdentity => {
                 f.write_str("the harness identity belongs to another FSL package")
             }
@@ -293,6 +306,27 @@ fn replay_falsification_through(
     request: impl FnOnce(EnvelopeSource) -> Result<ReplayRequestWire, SpineReplayError>,
     execute: Execute<'_>,
 ) -> Result<WitnessArmResult, SpineReplayError> {
+    let witness = falsification_witness(harness, check_text, values, parameters)?;
+    let request = request(EnvelopeSource::Witness(witness))?;
+    match execute(request) {
+        Ok(ReplayResult::Witness(result)) => Ok(result),
+        Ok(
+            ReplayResult::Input(_)
+            | ReplayResult::ObservedTemporal(_)
+            | ReplayResult::ModelGraph(_)
+            | ReplayResult::ProtocolAnalysis(_)
+            | ReplayResult::Hybrid(_),
+        ) => Err(SpineReplayError::WrongArm),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+fn falsification_witness(
+    harness: &str,
+    check_text: &str,
+    values: &[(String, WitnessValue)],
+    parameters: &[ReplayParameter<'_>],
+) -> Result<Witness, SpineReplayError> {
     if [harness, check_text]
         .iter()
         .any(|field| field.contains(['|', '<', '>']))
@@ -353,19 +387,7 @@ fn replay_falsification_through(
         .into_iter()
         .map(|(_, name, text)| (name, text))
         .collect::<Vec<_>>();
-    let witness = render_witness(harness, check_text, &bindings)?;
-    let request = request(EnvelopeSource::Witness(witness))?;
-    match execute(request) {
-        Ok(ReplayResult::Witness(result)) => Ok(result),
-        Ok(
-            ReplayResult::Input(_)
-            | ReplayResult::ObservedTemporal(_)
-            | ReplayResult::ModelGraph(_)
-            | ReplayResult::ProtocolAnalysis(_)
-            | ReplayResult::Hybrid(_),
-        ) => Err(SpineReplayError::WrongArm),
-        Err(refusal) => Err(refusal),
-    }
+    Ok(render_witness(harness, check_text, &bindings)?)
 }
 
 /// One raw document supplied to frame or state-clause replay. Its identity is declared in its bytes.
@@ -971,6 +993,70 @@ impl ReplayPackage {
 
     pub fn source_matches(&self, source: &[u8]) -> bool {
         self.inputs.source.bytes.as_slice() == source
+    }
+
+    /// Builds the typed E-9 request for one decoded falsification without executing FSL.
+    ///
+    /// # Errors
+    ///
+    /// [`SpineReplayError`] when the proving-run binding, playback, witness, request, or model
+    /// package intake is not admitted.
+    #[allow(clippy::result_large_err)]
+    pub fn prepare_counterexample(
+        &self,
+        identity: &KaniObligationIdentity,
+        playback: &Playback<'_>,
+    ) -> Result<FunctionReplayRequest, SpineReplayError> {
+        if !self.matches_kani_identity(identity) {
+            return Err(SpineReplayError::PackageIdentity);
+        }
+        let values = decode_falsification(
+            identity.harness_symbol.as_str(),
+            identity.module_symbol.as_str(),
+            &identity.arguments,
+            playback,
+            self.inputs.decode_limits,
+        )
+        .map_err(SpineReplayError::Decode)?;
+        if let Some(argument) = first_out_of_domain(&identity.arguments, &values) {
+            return Err(SpineReplayError::Domain {
+                argument: argument.to_owned(),
+            });
+        }
+        let obligation = self
+            .obligation_identity(identity)
+            .map_err(SpineReplayError::Identity)?;
+        let harness = identity.harness_path().to_string();
+        let witness = falsification_witness(
+            &harness,
+            identity.clause.clause().as_str(),
+            &values,
+            &self.parameters(),
+        )?;
+        let packet = backend_function_packet(
+            self,
+            obligation.clone(),
+            identity.function.clone(),
+            identity.declaration.clone(),
+            EnvelopeSource::Witness(witness),
+        );
+        let envelope = WitnessEnvelope::reconstruct(packet.clone(), self.inputs.replay_limits)
+            .map_err(|cause| SpineReplayError::Packet(FunctionPacketError::Admission(cause)))?;
+        let wire = self
+            .request_from_envelope_for_arm(&envelope, obligation, FunctionPacketArm::Witness)
+            .map_err(SpineReplayError::Packet)?;
+        decode_replay_request(wire.clone(), self.inputs.replay_limits).map_err(|refusal| {
+            SpineReplayError::Refused(Box::new(ReplayRefusal::Request(refusal)))
+        })?;
+        let model_packages =
+            crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
+                .map_err(|cause| SpineReplayError::ModelIntake(Box::new(cause)))?;
+        Ok(FunctionReplayRequest {
+            wire,
+            model_packages,
+            replay_limits: self.inputs.replay_limits,
+            envelope,
+        })
     }
 
     /// Evaluates this selected Boolean function as a FSL semantic oracle.
@@ -1734,11 +1820,12 @@ impl<'a> From<&'a SpineReplayError> for ReplaySettlement<'a> {
             | SpineReplayError::FieldDelimiter
             | SpineReplayError::Transcript(_)
             | SpineReplayError::WrongArm
+            | SpineReplayError::Decode(_)
+            | SpineReplayError::Domain { .. }
             | SpineReplayError::Identity(_)
             | SpineReplayError::Packet(_)
             | SpineReplayError::DependencySelectionMismatch(_) => Self::CgDefect,
             SpineReplayError::NoInputValue => Self::CgDefect,
-            #[cfg(test)]
             SpineReplayError::PackageIdentity => Self::CgDefect,
             SpineReplayError::Refused(refusal) => Self::Refused(refusal),
             SpineReplayError::ModelIntake(_) => Self::CgDefect,
@@ -2029,7 +2116,7 @@ pub fn replay_float_witness(
 /// The verdict one witness-arm settlement decides: only an agreement with backend evidence in
 /// the `violation` category reproduces the backend's falsification; every other settlement is
 /// evidence failure, carrying FSL's disagreement cause when it has one.
-fn verdict_of(
+pub(crate) fn verdict_of(
     settlement: WitnessSettlement,
     category: Category,
     disagreement: Option<DisagreementCause>,

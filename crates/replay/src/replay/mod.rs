@@ -56,6 +56,8 @@ pub mod composite_leaves;
 // The shadow-aware production route of a composite bounded-shadow run.
 // Implements: FR-029-AC-19, FR-029-AC-25, FR-029-AC-30, FR-033-AC-19
 pub mod composite_shadow_route;
+/// The typed handoff from Codegen replay adapters to Driver's E-9 executor.
+pub mod e9;
 // Native replay of a frame counterexample.
 // Implements: FR-015-AC-33
 pub mod frame;

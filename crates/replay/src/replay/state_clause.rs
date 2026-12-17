@@ -35,10 +35,8 @@ use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::catalog::InternalFault;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
 use fsl_foundation::{InvalidQualifiedName, QualifiedName};
-use fsl_replay::{
-    derive_state_clause_witness, replay_state_clause, DerivationRefusal, ReplayRefusal,
-    ReplayRequestWire, StateClauseReplayResult,
-};
+use fsl_model_intake::ModelPackageInput;
+use fsl_replay::{DerivationRefusal, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     identity::DeclaredDomain,
     outcome::call_site_refusal::{CallSiteRefusal, ClauseName, OperationName},
@@ -67,6 +65,7 @@ use crate::{
         terminal::ReplaySettlement,
     },
     replay::{
+        e9::StateClauseReplayRequest,
         function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
         witness::{decode_playback, DecodeFailure},
     },
@@ -491,6 +490,53 @@ pub struct StateClauseReplay {
     replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
 
+/// State-clause request context while Driver performs the separating-witness derivation.
+pub struct StateClauseReplayPreparation {
+    /// The exact request admitted and built by Codegen.
+    pub wire: ReplayRequestWire,
+    /// The typed packet that supplied the initial envelope.
+    pub packet: WitnessPacket<StateClauseCounterexample>,
+    /// The normalized domain packages needed by witness derivation.
+    pub model_packages: ModelPackageInput,
+    /// The admitted initial envelope supplied to FSL's derivation call.
+    pub envelope: WitnessEnvelope<StateClauseCounterexample>,
+    replay_limits: fsl_replay_base::bounds::ReplayLimits,
+}
+
+impl StateClauseReplayPreparation {
+    /// Returns the values Driver passes to `derive_state_clause_witness`.
+    pub fn derivation_parts(
+        &self,
+    ) -> (
+        &ReplayRequestWire,
+        &ModelPackageInput,
+        &WitnessEnvelope<StateClauseCounterexample>,
+        fsl_replay_base::bounds::ReplayLimits,
+    ) {
+        (
+            &self.wire,
+            &self.model_packages,
+            &self.envelope,
+            self.replay_limits,
+        )
+    }
+
+    /// Adds FSL's typed derivation result and returns the final E-9 request.
+    pub fn with_derived_witness(
+        mut self,
+        derived: Result<Option<SeparatingWitnessRecord>, DerivationRefusal>,
+    ) -> Result<StateClauseReplayRequest, StateClauseReplayError> {
+        carry_derived_witness(&mut self.packet, derived)?;
+        let envelope = WitnessEnvelope::reconstruct(self.packet, self.replay_limits)
+            .map_err(StateClauseReplayError::Envelope)?;
+        Ok(StateClauseReplayRequest {
+            wire: self.wire,
+            envelope,
+            replay_limits: self.replay_limits,
+        })
+    }
+}
+
 impl StateClauseReplayInputs<'_> {
     /// Decodes a parsed falsified operation-contract harness playback into this input's symbolic
     /// pre state. `self.playback` must be empty; the caller obtains the
@@ -778,53 +824,25 @@ impl StateClauseReplay {
         })
     }
 
-    /// Replays the counterexample through [`fsl_replay::replay_state_clause`].
+    /// Prepares the request for Driver's derivation and `fsl_replay::replay_state_clause` calls.
     ///
     /// # Errors
     ///
-    /// As [`Self::replay_through`].
-    pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
-        let replay_limits = self.replay_limits;
-        self.replay_through(|wire, envelope| {
-            let packages =
-                crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
-                    .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
-            replay_state_clause(wire, &packages, envelope, replay_limits)
-        })
-    }
-
-    /// Admits the envelope and hands the request and the envelope to `executor`, returning the
-    /// executor's result as it is. [`Self::replay`] passes `fsl_replay::replay_state_clause`; a
-    /// caller that observes or wraps the call passes a function that ends in it.
-    ///
-    /// # Errors
-    ///
-    /// [`StateClauseReplayError::Envelope`] when the packet is no admitted envelope (the executor
-    /// is not called), and [`StateClauseReplayError::Refused`] when the executor refuses.
-    pub fn replay_through(
-        self,
-        executor: impl FnOnce(
-            ReplayRequestWire,
-            &WitnessEnvelope<StateClauseCounterexample>,
-        ) -> Result<StateClauseReplayResult, ReplayRefusal>,
-    ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
-        let mut packet = self.packet;
-        let envelope = WitnessEnvelope::reconstruct(packet.clone(), self.replay_limits)
+    /// [`StateClauseReplayError::Envelope`] when its packet is not an admitted envelope or
+    /// [`StateClauseReplayError::ModelIntake`] when the provided packages cannot be normalized.
+    pub fn prepare_e9(self) -> Result<StateClauseReplayPreparation, StateClauseReplayError> {
+        let envelope = WitnessEnvelope::reconstruct(self.packet.clone(), self.replay_limits)
             .map_err(StateClauseReplayError::Envelope)?;
         let model_packages =
             crate::replay::intake::package_input(self.wire.documents.iter().map(Vec::as_slice))
                 .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
-        let derived = derive_state_clause_witness(
-            self.wire.clone(),
-            &model_packages,
-            &envelope,
-            self.replay_limits,
-        );
-        carry_derived_witness(&mut packet, derived)?;
-        let envelope = WitnessEnvelope::reconstruct(packet, self.replay_limits)
-            .map_err(StateClauseReplayError::Envelope)?;
-        executor(self.wire, &envelope)
-            .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
+        Ok(StateClauseReplayPreparation {
+            wire: self.wire,
+            packet: self.packet,
+            model_packages,
+            envelope,
+            replay_limits: self.replay_limits,
+        })
     }
 }
 

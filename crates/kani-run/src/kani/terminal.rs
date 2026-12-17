@@ -10,7 +10,8 @@
 //! no `proof_category` function exists here.
 
 use filament_codegen_core::core::fsl_replay::{
-    OperatorParityResult, Refinement, ReplayRefusal, StateClauseReplayResult, Std001Code,
+    FrameReplayResult, OperatorParityResult, Refinement, ReplayRefusal, StateClauseReplayResult,
+    Std001Code,
 };
 use filament_contract_ir::kani::{
     KaniCancellationSource, KaniOutcome, KaniOutcomeError, KaniOutcomeKind,
@@ -123,6 +124,53 @@ impl<'a> From<&'a StateClauseReplayResult> for ReplaySettlement<'a> {
             }
             // The envelope is on the witness arm, so the result is: an input-arm result is not
             // one this adapter asked for.
+            ReplayResult::Input(_)
+            | ReplayResult::ObservedTemporal(_)
+            | ReplayResult::ModelGraph(_)
+            | ReplayResult::ProtocolAnalysis(_)
+            | ReplayResult::Hybrid(_) => Self::CgDefect,
+        }
+    }
+}
+
+impl<'a> From<&'a FrameReplayResult> for ReplaySettlement<'a> {
+    #[implements("FR-029-AC-16")]
+    fn from(result: &'a FrameReplayResult) -> Self {
+        match result.result() {
+            ReplayResult::Witness(arm) => {
+                match (arm.settlement(), arm.category(), arm.disagreement()) {
+                    (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation, _) => {
+                        Self::Reproduced
+                    }
+                    (
+                        WitnessSettlement::Inconclusive,
+                        _,
+                        Some(DisagreementCause::Verdicts { proved, replayed }),
+                    ) => Self::Disagreement(DisagreementCause::Verdicts {
+                        proved: *proved,
+                        replayed: *replayed,
+                    }),
+                    (
+                        WitnessSettlement::Inconclusive,
+                        _,
+                        Some(DisagreementCause::NoValue { proved, replayed }),
+                    ) => Self::Disagreement(DisagreementCause::NoValue {
+                        proved: *proved,
+                        replayed: *replayed,
+                    }),
+                    (
+                        WitnessSettlement::Inconclusive,
+                        _,
+                        Some(
+                            DisagreementCause::Witness { .. }
+                            | DisagreementCause::HybridTrace(_)
+                            | DisagreementCause::Failure { .. },
+                        ),
+                    ) => Self::CgDefect,
+                    (WitnessSettlement::Inconclusive, _, None)
+                    | (WitnessSettlement::ReproducedWithEvaluatedWitness, _, _) => Self::CgDefect,
+                }
+            }
             ReplayResult::Input(_)
             | ReplayResult::ObservedTemporal(_)
             | ReplayResult::ModelGraph(_)

@@ -23,17 +23,15 @@ use filament_exact::NodeKey;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::InvalidQualifiedName;
 use fsl_package::ObligationIdentity;
-use fsl_replay::{
-    decode_replay_request, replay_frame, FrameReplayResult, ReplayRefusal, ReplayRequestWire,
-};
+use fsl_replay::{decode_replay_request, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     bounds::ReplayLimits,
     outcome::call_site_refusal::{CallSiteRefusal, OperationName},
     result::ReplaySource,
     target::{FrameOperation, ReplayTargetMembers, RequestTargetWire},
     witness::{
-        ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript,
-        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+        ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript, WitnessEnvelope,
+        WitnessPacket, WitnessRefusal, WitnessValue,
     },
 };
 use fsl_replay_spine::spine::call_site::OperationSite;
@@ -48,6 +46,7 @@ use crate::{
         terminal::ReplaySettlement,
     },
     replay::{
+        e9::FrameReplayRequest,
         function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
         obligation::{frame_identity, frame_kind, ObligationIdentityError},
         state_clause::{IntegerValue, ObjectRef, SnapshotLink, SnapshotPopulation},
@@ -896,14 +895,14 @@ impl FrameReplay {
         })
     }
 
-    /// Replays the counterexample through [`fsl_replay::replay_frame`].
+    /// Prepares the validated request for Driver's `fsl_replay::replay_frame` call.
     ///
     /// # Errors
     ///
     /// [`FrameReplayError::ClaimMismatch`] when a changed request or packet no longer carries
     /// FSL's selected frame claim, [`FrameReplayError::Envelope`] when the packet is no admitted
     /// envelope, and [`FrameReplayError::Refused`] when FSL refuses the request or envelope.
-    pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
+    pub fn prepare_e9(self) -> Result<FrameReplayRequest, FrameReplayError> {
         let Self {
             wire,
             packet,
@@ -957,14 +956,12 @@ impl FrameReplay {
         }
         let envelope = WitnessEnvelope::reconstruct(packet, replay_limits)
             .map_err(FrameReplayError::Envelope)?;
-        let model_packages =
-            crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
-                .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
-        replay_frame(wire, &model_packages, &envelope, replay_limits).map_err(|refusal| {
-            FrameReplayError::Refused {
-                refusal: Box::new(refusal),
-                unranged,
-            }
+        crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
+            .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
+        Ok(FrameReplayRequest {
+            wire,
+            envelope,
+            replay_limits,
         })
     }
 }
