@@ -559,8 +559,8 @@ pub use routed::capability::{
     negotiate_contract_package, negotiate_item, project_contract_package_incomplete,
     project_contract_package_refusal, BackendId, BackendKind, BackendProviderEnvelope, Candidates,
     ContractItemSettlement, ContractNegotiationError, ContractPackageIncompleteProjection,
-    ContractPackageRefusalProjection, EnvelopeRefusal, ItemSettlement, KaniForm, RequestItem,
-    RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
+    ContractPackageRefusalProjection, EnvelopeRefusal, ItemSettlement, KaniForm, KaniRequestInput,
+    RequestItem, RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
 };
 pub use routed::generate::{
     generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,

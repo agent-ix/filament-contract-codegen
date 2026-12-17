@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 
 use filament_contract_codegen::{
     negotiate_item, BackendProfile, Candidate, Candidates, CapabilityKind, Cause, Dynamics,
-    EvidenceKind, ExtentClassification, ExtentDomain, FairnessKind, ItemRequirements, Mode,
-    NegotiationDescriptor, ObligationForm, ProviderOrigin, Reduction, RequestItem,
-    RequestedEvidence, RequestedKind, Requirement, SettlementDisposition, StateGraphForm,
+    EvidenceKind, ExtentClassification, ExtentDomain, FairnessKind, ItemRequirements,
+    KaniRequestInput, Mode, NegotiationDescriptor, ObligationForm, ProviderOrigin, Reduction,
+    RequestItem, RequestedEvidence, RequestedKind, Requirement, SettlementDisposition,
+    StateGraphForm,
 };
 use filament_exact::PathSegment;
 use fsl_replay::{DomainKey, DomainKind, NodeKey};
@@ -71,7 +72,7 @@ fn item_for(backend: &str, extent: ExtentClassification) -> RequestItem {
         candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
             backend,
         ))]),
-        kani_form: None,
+        kani_input: None,
         requirements: ItemRequirements::default(),
     }
 }
@@ -340,6 +341,51 @@ fn item_without_a_form_settles_except_on_a_kani_candidate() {
             "candidates": [{"identity": "kani"}],
         })
     );
+}
+
+/// The linked verifier prepares the checked rule after generic negotiation.
+#[trace("FR-711-AC-3", "TC-1741")]
+#[test]
+fn linked_kani_and_verus_preserve_the_generic_disposition() {
+    for backend in ["kani", "verus"] {
+        let manifest = [engine(
+            backend,
+            ProviderOrigin::Linked,
+            &[Mode::Bounded],
+            &[DomainKind::Integer],
+        )];
+        let input = |extent| RequestItem {
+            kani_input: Some(KaniRequestInput::CheckedRuleByLinkedProvider),
+            ..item_for(backend, extent)
+        };
+        assert_eq!(
+            settle(&manifest, &input(extent(Mode::Bounded, false, vec![]))),
+            supported(backend),
+        );
+        assert_eq!(
+            settle(&manifest, &input(extent(Mode::Unbounded, true, vec![]))),
+            SettlementDisposition::RequiresBound {
+                backend: backend.to_owned(),
+            },
+        );
+        assert_eq!(
+            settle(
+                &manifest,
+                &input(extent(
+                    Mode::Unbounded,
+                    true,
+                    vec![domain(DomainKind::Population)],
+                )),
+            ),
+            SettlementDisposition::Unsupported {
+                cause: Cause::UnsupportedDomain {
+                    kind: KIND,
+                    domain: DomainKind::Population,
+                    backend: backend.to_owned(),
+                },
+            },
+        );
+    }
 }
 
 /// The generic arm settles before the Kani arm reads its form: an unadvertised mode is not hidden by a missing form.

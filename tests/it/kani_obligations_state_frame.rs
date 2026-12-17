@@ -9118,7 +9118,7 @@ abstraction Bindings using links {{
                         KANI_TIMEOUT,
                     ),
                     items: &items,
-                    unwind: 4,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
                 },
             )
             .expect("multiple selected preservation constraints negotiate")
