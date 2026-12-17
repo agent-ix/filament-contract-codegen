@@ -982,20 +982,11 @@ fn admit_version_then<T>(
         Err(KaniVersionCheckFailure::Stopped { stop, .. }) => {
             Ok(Err(probe_stop_without_proof_identity(stop)))
         }
-        Err(KaniVersionCheckFailure::Unavailable {
-            point,
-            expected,
-            observed,
-            cause,
-        }) => Err(KaniExecutionRefusal::ToolVersionMismatch {
-            expected,
-            observed,
-            point,
-            cause,
-        }),
+        Err(failure) => Err(version_check_refusal(failure)),
     }
 }
 
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
 fn version_check_refusal(failure: KaniVersionCheckFailure) -> KaniExecutionRefusal {
     match failure {
         KaniVersionCheckFailure::Stopped { .. } => {
@@ -1012,6 +1003,9 @@ fn version_check_refusal(failure: KaniVersionCheckFailure) -> KaniExecutionRefus
             point,
             cause,
         },
+        KaniVersionCheckFailure::MemoryEnforcementUnavailable { detail } => {
+            KaniExecutionRefusal::MemoryEnforcementUnavailable { detail }
+        }
     }
 }
 
@@ -3082,6 +3076,21 @@ mod tests {
             refusal,
             KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail }
                 if detail == "no hard process-group memory scope"
+        ));
+    }
+
+    #[trace("FR-017-AC-71", "FR-028-AC-21", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn version_probe_enforcement_refusal_maps_to_typed_kani_refusal() {
+        let refusal = version_check_refusal(
+            KaniVersionCheckFailure::MemoryEnforcementUnavailable {
+                detail: "version probe memory scope unavailable".to_owned(),
+            },
+        );
+        assert!(matches!(
+            refusal,
+            KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail }
+                if detail == "version probe memory scope unavailable"
         ));
     }
 

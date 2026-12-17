@@ -77,6 +77,8 @@ pub enum KaniVersionCheckFailure {
         observed: Vec<KaniToolVersionObservation>,
         cause: Option<String>,
     },
+    /// The host could not provide the memory enforcement required for a bounded probe.
+    MemoryEnforcementUnavailable { detail: String },
 }
 
 /// The bounded stop from a version request, with proof-launch identity deliberately excluded.
@@ -88,6 +90,7 @@ pub struct VersionProbeStop {
 enum KaniVersionProbeFailure {
     Stopped(VersionProbeStop),
     Unavailable(String),
+    MemoryEnforcementUnavailable { detail: String },
 }
 
 /// Why a run records no tool versions.
@@ -262,6 +265,9 @@ fn probe_version(
         LaunchOutcome::TimedOut => Err(KaniVersionProbeFailure::Unavailable(format!(
             "version probe exceeded its {budget:?} probe limit"
         ))),
+        LaunchOutcome::MemoryEnforcementUnavailable { detail } => {
+            Err(KaniVersionProbeFailure::MemoryEnforcementUnavailable { detail })
+        }
         LaunchOutcome::MemoryLimitExceeded
         | LaunchOutcome::MemoryObservationFailed { .. }
         | LaunchOutcome::OutputOverLimit { .. }
@@ -292,7 +298,11 @@ fn select_probe_deadline(
 
 #[cfg(test)]
 mod deadline_tests {
-    use super::select_probe_deadline;
+    use super::{
+        map_check_error, select_probe_deadline, KaniVersionCheckFailure,
+        KaniVersionProbeFailure,
+    };
+    use filament_process_runner::version::{VersionCheckError, VersionProbePoint};
     use ix_trace_rs::trace;
     use std::time::{Duration, Instant};
 
@@ -325,6 +335,27 @@ mod deadline_tests {
         assert_eq!(selected_deadline, Some(now + budget));
         assert!(caller_limited, "ties are assigned to the caller deadline");
     }
+
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn host_enforcement_refusal_survives_selection_and_final_probe_mapping() {
+        for point in [VersionProbePoint::Selection, VersionProbePoint::Final] {
+            let failure = map_check_error(
+                VersionCheckError::Probe {
+                    point,
+                    source: KaniVersionProbeFailure::MemoryEnforcementUnavailable {
+                        detail: "host cannot enforce launcher memory".to_owned(),
+                    },
+                },
+                None,
+            );
+            assert!(matches!(
+                failure,
+                KaniVersionCheckFailure::MemoryEnforcementUnavailable { ref detail }
+                    if detail == "host cannot enforce launcher memory"
+            ));
+        }
+    }
 }
 
 fn map_check_error(
@@ -346,6 +377,9 @@ fn map_check_error(
                 }],
                 cause: Some(cause),
             },
+            KaniVersionProbeFailure::MemoryEnforcementUnavailable { detail } => {
+                KaniVersionCheckFailure::MemoryEnforcementUnavailable { detail }
+            }
         },
         VersionCheckError::Unsupported {
             supported,
