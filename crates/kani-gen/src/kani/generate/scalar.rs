@@ -1158,7 +1158,6 @@ pub(super) fn false_bound_harness_for_test(
         &KaniObligationRequest {
             ceilings: identity.ceilings,
             items: &[],
-            subject_path: "crate::subject",
             unwind: identity.unwind,
         },
         &lowered,
@@ -1819,7 +1818,7 @@ mod tests {
                     for seconds in [30, 600] {
                         let request = KaniObligationRequest {
                             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings_with_wall_clock(std::time::Duration::from_secs(seconds)),
-                            items: &[], subject_path: "crate::unused", unwind,
+                            items: &[], unwind,
                         };
                         let lowered = LoweredScalarClaim {
                             node_id: checked_node_id("2"),
@@ -1908,7 +1907,6 @@ mod tests {
         let request = KaniObligationRequest {
             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
             items: &[],
-            subject_path: "crate::unused",
             unwind: 2,
         };
         for oracle_source in [

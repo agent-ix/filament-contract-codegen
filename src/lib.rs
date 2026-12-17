@@ -605,6 +605,7 @@ pub use kani::generate::outcome::{
     StateFrameLoweringRefusal, StateFrameRefusal, StateFrameRole, UnsupportedFrameEffect,
     UnsupportedObligation, V2ClauseControlReason, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
 };
+pub use kani::generate::rule_function::{OwnedRuleFunctionLink, RuleFunctionLink};
 pub use kani::identity::{
     CollectionElementIdentity, CollectionIfBranch, CollectionKindIdentity,
     CollectionObjectFieldIdentity, CollectionObligationIdentity,
@@ -669,12 +670,12 @@ pub use replay::function::{
     SpineReplayError,
 };
 pub use replay::obligation::ObligationIdentityError;
+#[cfg(any(test, feature = "test-support"))]
+pub use replay::retained_frame::replay_retained_frame;
 pub use replay::retained_frame::{
     prepare_retained_frame, RetainedFrameMember, RetainedFrameReplayError,
     RetainedFrameReplayRequest,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use replay::retained_frame::replay_retained_frame;
 pub use replay::scalar::{
     decode_enum_falsification, decode_float_falsification, decode_scalar_falsification,
     EnumWitness, FloatWitness, SCALAR_PLAYBACK_BYTES,

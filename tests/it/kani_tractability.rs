@@ -108,7 +108,6 @@ fn request<'a>(items: &'a [ObligationItem<'a>]) -> KaniObligationRequest<'a> {
     KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items,
-        subject_path: "crate::request::unrelated",
         unwind: 3,
     }
 }
@@ -122,6 +121,7 @@ fn item<'a>(
         package,
         clause,
         claim,
+        link: None,
         dependencies: None,
     }
 }

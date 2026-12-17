@@ -4,6 +4,7 @@
 //! declaration by type. The projection's admitted declaration identity and member name select
 //! the retained field table; unsupported shapes remain typed refusals for the negotiator.
 
+mod link;
 mod operation;
 
 use filament_contract_model::{
@@ -337,6 +338,11 @@ fn prepare_collection(
     lowered: &LoweredCollectionClaim,
 ) -> Result<(HarnessSpec, CollectionObligationIdentity), UnsupportedObligation> {
     let field = &lowered.field;
+    let subject_path = lowered
+        .operation
+        .as_ref()
+        .and_then(|operation| operation.spec.method.as_ref())
+        .map_or("", |method| method.function.as_str());
     let minimum_length = collection_i64(i128::from(field.minimum_length), &field.quantifier)?;
     let maximum_length = collection_i64(i128::from(field.maximum_length), &field.quantifier)?;
     let array_len = collection_array_length(field.maximum_length, &field.quantifier)?;
@@ -413,7 +419,7 @@ fn prepare_collection(
             .map(|operation| &operation.spec.identity),
         (
             &lowered.package,
-            request.subject_path,
+            subject_path,
             super::outcome::node_label(&field.function).to_string(),
             super::outcome::node_label(&field.quantifier).to_string(),
             super::outcome::node_label(&field.projection).to_string(),
@@ -458,7 +464,7 @@ fn prepare_collection(
     let identity = CollectionObligationIdentity {
         ceilings: request.ceilings,
         package: lowered.package.clone(),
-        subject_path: request.subject_path.to_owned(),
+        subject_path: subject_path.to_owned(),
         function_id: field.function.clone(),
         quantifier_id: field.quantifier.clone(),
         projection_id: field.projection.clone(),
@@ -563,9 +569,16 @@ pub(super) fn render_collection_operation(
         .ok_or(UnsupportedObligation::RenderFailed)?;
     operation::validate(request, operation, &lowered.field.function)?;
     let (spec, collection) = prepare_collection(request, lowered)?;
+    if let Some(refusal) = &operation.link_refusal {
+        return Err(refusal.clone());
+    }
     let context = &operation.spec.identity;
-    let mut operation_spec = operation.spec.clone();
-    operation_spec.subject_path = request.subject_path.to_owned();
+    let operation_spec = operation.spec.clone();
+    let subject_path = operation_spec
+        .method
+        .as_ref()
+        .map_or("", |method| method.function.as_str())
+        .to_owned();
     let spec = spec.into_collection_operation(operation_spec)?;
     let rust = render_collection_artifact(&spec, &collection)?;
     let assertion = crate::kani::identity::collection_precondition_totality_assertion();
@@ -608,7 +621,7 @@ pub(super) fn render_collection_operation(
         },
         requires: Vec::new(),
         oracle_symbol: "oracle_clause".to_owned(),
-        subject_path: request.subject_path.to_owned(),
+        subject_path,
         arguments: Vec::new(),
         state_fields: Vec::new(),
         module_symbol: spec.path().module.clone(),
@@ -628,6 +641,12 @@ pub(super) fn render_collection_operation(
 }
 
 impl LoweredCollectionClaim {
+    pub(super) fn retain_link_refusal(&mut self, refusal: UnsupportedObligation) {
+        if let Some(operation) = &mut self.operation {
+            operation.link_refusal = Some(refusal);
+        }
+    }
+
     /// The whole-object clause's parameters and state reads, as a claim states them. A
     /// sequence-valued field's domain is its inclusive cardinality range plus its element domain
     /// (FR-015-AC-133).
@@ -1497,7 +1516,6 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            subject_path: "crate::capacity_precedence",
             unwind,
         };
         assert!(matches!(
@@ -1731,19 +1749,13 @@ pub mod tests {
         }
     }
 
-    fn rendered_module(
-        claim: &LoweredCollectionClaim,
-        subject_path: &str,
-        unwind: u32,
-        memory_bytes: u64,
-    ) -> String {
+    fn rendered_module(claim: &LoweredCollectionClaim, unwind: u32, memory_bytes: u64) -> String {
         let request = KaniObligationRequest {
             ceilings: crate::kani::identity::ProofCeilings {
                 memory_bytes: std::num::NonZeroU64::new(memory_bytes).expect("nonzero"),
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            subject_path,
             unwind,
         };
         render_collection(&request, claim)
@@ -1768,10 +1780,10 @@ pub mod tests {
 
         const MEMORY: u64 = 1 << 30;
         let base = base_claim();
-        let original = rendered_module(&base, "crate::subject", 8, MEMORY);
+        let original = rendered_module(&base, 8, MEMORY);
         assert_eq!(
             original,
-            rendered_module(&base, "crate::subject", 8, MEMORY),
+            rendered_module(&base, 8, MEMORY),
             "the path is deterministic"
         );
         type Change = fn(&mut LoweredCollectionClaim);
@@ -1821,19 +1833,12 @@ pub mod tests {
             change(&mut changed);
             assert_ne!(
                 original,
-                rendered_module(&changed, "crate::subject", 8, MEMORY),
+                rendered_module(&changed, 8, MEMORY),
                 "{name} is part of the harness identity"
             );
         }
-        assert_ne!(original, rendered_module(&base, "crate::other", 8, MEMORY));
-        assert_ne!(
-            original,
-            rendered_module(&base, "crate::subject", 9, MEMORY)
-        );
-        assert_ne!(
-            original,
-            rendered_module(&base, "crate::subject", 8, MEMORY / 2)
-        );
+        assert_ne!(original, rendered_module(&base, 9, MEMORY));
+        assert_ne!(original, rendered_module(&base, 8, MEMORY / 2));
     }
 
     #[test]
@@ -1905,7 +1910,6 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            subject_path: "crate::subject",
             unwind: 8,
         };
         assert!(matches!(
@@ -1928,7 +1932,6 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            subject_path: "crate::subject",
             unwind: 8,
         };
         let harness =

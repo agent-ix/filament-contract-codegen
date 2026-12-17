@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::oracle::operator_catalog::{OperandOrder, Operator, ScalarKaniOperator};
 
+/// Cargo dependency alias shared by generation and the staged proof runner (FR-017-AC-74).
+pub const USER_CRATE_ALIAS: &str = "filament_user_crate";
+
 // Construct and destructure the Exact type exhaustively so an added field must be rendered.
 macro_rules! scalar_harness_limits {
     ($($field:ident: $value:expr),+ $(,)?) => {

@@ -12,6 +12,9 @@ use fsl_replay::{
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
+#[path = "../../state_frame_support/export_link.rs"]
+pub(super) mod export_link;
+
 pub(super) const MODEL: &str = "cg/constrained";
 pub(super) const OBJECT: &str = "ix://cg/constrained/Node";
 pub(super) const SMALL: &str = "ix://cg/constrained/Small";
@@ -67,6 +70,7 @@ pub(super) struct Fixture {
     pub(super) context: CheckedNodeId,
     pub(super) safety: CheckedNodeId,
     pub(super) constraints: Vec<CheckedNodeId>,
+    links: std::cell::OnceCell<Vec<OwnedRuleFunctionLink>>,
 }
 fn clause_source(safety: &str, constraints: &[&str]) -> String {
     let mut source=format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ {safety} }}\n");
@@ -152,6 +156,7 @@ pub(super) fn fixture_source(bytes: Vec<u8>, name: &str, source: String) -> Fixt
         context,
         safety,
         constraints,
+        links: std::cell::OnceCell::new(),
     }
 }
 pub(super) fn initial(n: i64) -> BTreeMap<String, SnapshotValue> {
@@ -168,16 +173,46 @@ pub(super) fn initial_positive_aux(n: i64) -> BTreeMap<String, SnapshotValue> {
     state
 }
 pub(super) fn bindings(f: &Fixture) -> Vec<ConstrainedOperationBinding<'_>> {
+    let links = f.links.get_or_init(|| {
+        let source = format!(
+            r#"{}
+post LinkedIdle using v on M::Node::idle {{ self.n >= 0 }}
+post LinkedNudge using v on M::Node::nudge {{ self.n >= 0 }}
+abstraction LinkedOperations using v {{
+    type M::Node to "subject::Node" {{ n to "n"; flag to "flag"; aux to "aux"; }};
+    population M::nodes to "nodes";
+    operation M::Node::idle to "subject::Node::idle" receiver "self" (enabled to "enabled");
+    operation M::Node::nudge to "subject::Node::nudge" receiver "self" (delta to "delta");
+}}
+"#,
+            f.source
+        );
+        let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let user_crate = repository.join("tests/it/constrained_method/user_crate");
+        let user_crate = if user_crate.is_dir() {
+            user_crate
+        } else {
+            repository.join("../../tests/it/constrained_method/user_crate")
+        };
+        export_link::export_from_source(
+            SourceIdentity::new("agent-ix", format!("{}.native", f.name)),
+            &f.name,
+            &source,
+            &f.document,
+            &["LinkedIdle", "LinkedNudge"],
+            &user_crate,
+        )
+    });
     vec![
         ConstrainedOperationBinding {
             declaring_node: &f.context,
             name: "idle",
-            subject_path: "crate::subject::idle",
+            link: links[0].as_link(),
         },
         ConstrainedOperationBinding {
             declaring_node: &f.context,
             name: "nudge",
-            subject_path: "crate::subject::nudge",
+            link: links[1].as_link(),
         },
     ]
 }
@@ -236,7 +271,6 @@ pub(super) fn emit_method_with_unwind(
         ceilings: proof_ceilings(),
         unwind,
         items: &[item],
-        subject_path: "crate::subject",
     })
     .unwrap();
     match outcome {

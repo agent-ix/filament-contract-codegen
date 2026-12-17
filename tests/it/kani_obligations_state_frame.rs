@@ -36,6 +36,9 @@ use std::{
     time::Duration,
 };
 
+use filament_contract_codegen::kani::run::user_source::{
+    execute_kani_user_proof, KaniUserProofRequest,
+};
 use filament_contract_codegen::{
     derive_v2_clause_descriptor, generate_v2_clause_claim_map, generate_v2_clause_native_oracle,
     generate_v2_clause_oracle,
@@ -87,8 +90,8 @@ const OTHER_OBJECT: u32 = 4012;
 const RESULT: u32 = 4014;
 
 const STATE_FIELDS: [&str; 2] = [model::FIELDS[0].0, model::FIELDS[1].0];
-const STATE_PATH: &str = "crate::subject::Account";
 const SUBJECT_PATH: &str = "crate::subject::deposit";
+const REQUEST_SUBJECT: &str = "crate::request::unrelated";
 
 #[trace("FR-014-AC-38")]
 #[test]
@@ -417,252 +420,63 @@ fn fsl_bounded_operation_parameter_becomes_a_clause_input() {
     );
 }
 
-/// The result-only subject returns an integer; its result is checked and reaches the oracle.
-#[trace("FR-025-AC-11", "FR-025-AC-12", "FR-025-AC-13", "TC-036")]
+/// A result-only oracle reads the model result through its own input.
+#[trace("FR-025-AC-11", "FR-025-AC-12", "TC-036")]
 #[test]
-fn fsl_result_binder_is_not_drawn_as_a_postcondition_parameter() {
+fn fsl_result_binder_is_an_oracle_input() {
     let (package, clause) =
         Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        dependencies: None,
-    }]);
-    assert!(matches!(
-        outcome.records()[0].disposition,
-        ObligationDisposition::Supported { .. }
-    ));
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        ..
-    } = outcome
-    else {
-        panic!("the admitted result postcondition emits");
+    let oracle = generate_v2_clause_oracle(&package, &clause).expect("result-only oracle");
+    let [result] = oracle.descriptor.inputs.as_slice() else {
+        panic!("only the result is read");
     };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one result postcondition harness");
-    };
-    assert!(harness.identity.arguments.is_empty());
-    assert!(!harness.rust.contents.contains("kani::any()"));
-    assert!(harness.rust.contents.contains("let subject_result: i64 ="));
-    assert!(harness.rust.contents.contains("subject_result >= 0"));
-    assert!(harness.rust.contents.contains("subject_result <= 1000"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("rt::Integer::from(subject_result)"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("oracle_clause(&result_result"));
-    let domain = harness
-        .rust
-        .contents
-        .find("subject_result >= 0")
-        .expect("domain assertion");
-    let oracle_call = harness
-        .rust
-        .contents
-        .find("let outcome = oracle_clause(")
-        .expect("oracle call");
-    let clause = harness
-        .rust
-        .contents
-        .find("the V2 postcondition holds")
-        .expect("clause assertion");
-    let cover = harness
-        .rust
-        .contents
-        .find("kani::cover!")
-        .expect("final cover");
-    assert!(domain < oracle_call && oracle_call < clause && clause < cover);
-    let source = syn::parse_file(&harness.rust.contents).expect("generated Rust parses");
-    let proof = source
-        .items
-        .iter()
-        .find_map(|item| match item {
-            syn::Item::Mod(module) if module.ident == harness.identity.module_symbol.as_str() => {
-                module
-                    .content
-                    .as_ref()?
-                    .1
-                    .iter()
-                    .find_map(|item| match item {
-                        syn::Item::Fn(function)
-                            if function.sig.ident == harness.identity.harness_symbol.as_str() =>
-                        {
-                            Some(function)
-                        }
-                        _ => None,
-                    })
-            }
-            _ => None,
-        })
-        .expect("generated postcondition proof");
-    let domain_assertions = proof
-        .block
-        .stmts
-        .iter()
-        .filter_map(|statement| match statement {
-            syn::Stmt::Macro(statement)
-                if statement.mac.path.is_ident("assert")
-                    && statement
-                        .mac
-                        .tokens
-                        .to_string()
-                        .contains("subject_result >= 0") =>
-            {
-                Some(statement)
-            }
-            _ => None,
-        })
-        .count();
-    assert_eq!(domain_assertions, 1, "the produced domain is an assertion");
-    assert!(!proof.block.stmts.iter().any(|statement| matches!(statement,
-        syn::Stmt::Macro(statement)
-            if statement.mac.path.segments.last().is_some_and(|segment| segment.ident == "assume")
-                && statement.mac.tokens.to_string().contains("subject_result")
-    )));
+    assert_eq!(result.name, "result_result");
+    assert_eq!((result.lower, result.upper), (0, 1000));
 }
 
-/// A native result predicate is evaluated only after the subject result has been bound, while
-/// the produced-result range remains an independent assertion.
-#[trace("FR-025-AC-11", "FR-025-AC-12", "FR-025-AC-13", "TC-036")]
+/// The native and general oracles retain the same result binding and its checked domain.
+#[trace("FR-025-AC-11", "FR-025-AC-12", "TC-036")]
 #[test]
-fn native_tc_036_integer_result_predicate_uses_the_returned_value() {
+fn native_tc_036_integer_result_predicate_uses_the_result_input() {
     let (package, clause) =
         Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
-        ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-        items: &[item],
-        subject_path: "crate::subject::check",
-        unwind: 3,
-    })
-    .expect("the native result clause is admitted");
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        records,
-        ..
-    } = outcome
-    else {
-        panic!("the native result clause emits a harness");
-    };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one native result harness; records={records:#?}");
-    };
-    let source = &harness.rust.contents;
-    let call = source
-        .find("let subject_result: i64 = crate::subject::check();")
-        .expect("the subject result is called");
-    let binding = source
-        .find("let result_result = subject_result;")
-        .expect("the returned value is bound as the clause result");
-    let domain = source
-        .find("subject_result >= 0")
-        .expect("the independent produced-result assertion");
-    let predicate = source
-        .find("let expected =")
-        .expect("the checked result predicate");
-    assert!(call < binding && binding < domain && domain < predicate);
-    assert!(
-        source.contains("i128 :: from (result_result) >= 0_i128"),
-        "the predicate reads the subject's returned value:\n{source}"
-    );
-    assert!(!source.contains("filament_exact"), "{source}");
-    assert!(!source.contains("oracle_clause"), "{source}");
+    let native = generate_v2_clause_native_oracle(&package, &clause).expect("native result oracle");
+    let general = generate_v2_clause_oracle(&package, &clause).expect("general result oracle");
+    assert_eq!(native.descriptor, general.descriptor);
+    assert_eq!(native.descriptor.inputs[0].name, "result_result");
+    assert!(native.source.contains("result_result"));
 }
 
-/// An unused result is still produced and checked, while the parameter is the sole draw.
-#[trace("FR-025-AC-11", "FR-025-AC-12", "FR-025-AC-13", "TC-036")]
+/// An unused result is absent from the oracle input list.
+#[trace("FR-025-AC-11", "TC-036")]
 #[test]
-fn fsl_result_unused_binder_still_checks_produced_domain() {
+fn fsl_unused_result_is_not_an_oracle_input() {
     let (package, clause) =
         Twin::with_unused_bounded_result_postcondition().emitted_package("DepositParameter");
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        dependencies: None,
-    }]);
-    assert!(matches!(
-        outcome.records()[0].disposition,
-        ObligationDisposition::Supported { .. }
-    ));
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        ..
-    } = outcome
-    else {
-        panic!("the admitted result and parameter postcondition emits");
+    let oracle = generate_v2_clause_oracle(&package, &clause).expect("parameter oracle");
+    let [parameter] = oracle.descriptor.inputs.as_slice() else {
+        panic!("only the referenced parameter is read");
     };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one result and parameter postcondition harness");
-    };
-    let [argument] = harness.identity.arguments.as_slice() else {
-        panic!("only the operation parameter is drawn");
-    };
-    assert_eq!(argument.identifier, "parameter_other_current");
-    assert_eq!((argument.minimum, argument.maximum), (0, 1000));
-    assert_eq!(harness.rust.contents.matches("kani::any()").count(), 1);
-    assert!(harness.rust.contents.contains("subject_result: i64"));
-    assert!(harness.rust.contents.contains("subject_result >= 0"));
-    assert!(harness.rust.contents.contains("subject_result <= 1000"));
-    assert!(harness
-        .rust
-        .contents
-        .contains(&format!("{REQUEST_SUBJECT}(parameter_other_current)")));
+    assert_eq!(parameter.name, "parameter_other");
+    assert_eq!((parameter.lower, parameter.upper), (0, 1000));
 }
 
-/// Signature order controls the subject call while logical draws ascend by parameter name.
-#[trace("FR-025-AC-1", "FR-025-AC-11", "FR-025-AC-12", "TC-036")]
+/// The oracle binds only the referenced operation parameter and result by their model names.
+#[trace("FR-025-AC-11", "TC-036")]
 #[test]
-fn fsl_result_postcondition_keeps_declared_parameter_call_order() {
+fn fsl_result_oracle_reads_the_referenced_parameter_and_result() {
     let (package, clause) =
         Twin::with_two_parameter_result_postcondition().emitted_package("ResultWithParameters");
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        dependencies: None,
-    }]);
-    assert!(matches!(
-        outcome.records()[0].disposition,
-        ObligationDisposition::Supported { .. }
-    ));
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        ..
-    } = outcome
-    else {
-        panic!("ordered result postcondition emits");
-    };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one ordered result postcondition harness");
-    };
+    let oracle = generate_v2_clause_oracle(&package, &clause).expect("two-input oracle");
     assert_eq!(
-        harness
-            .identity
-            .arguments
+        oracle
+            .descriptor
+            .inputs
             .iter()
-            .map(|argument| argument.identifier.as_str())
+            .map(|input| input.name.as_str())
             .collect::<Vec<_>>(),
-        ["parameter_offset_current", "parameter_other_current"]
+        ["parameter_other", "result_result"]
     );
-    assert!(harness.rust.contents.contains(&format!(
-        "{REQUEST_SUBJECT}(parameter_other_current, parameter_offset_current)"
-    )));
-    assert_eq!(harness.rust.contents.matches("kani::any()").count(), 2);
-    assert!(harness
-        .rust
-        .contents
-        .contains("rt::Integer::from(subject_result)"));
 }
 
 /// The emitted Boolean result oracle reads the exact returned bit for both values.
@@ -677,38 +491,6 @@ fn fsl_result_boolean_uses_the_same_subject_value_for_both_bits() {
     };
     assert_eq!(input.name, "result_result");
     assert!(input.boolean);
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        dependencies: None,
-    }]);
-    assert!(matches!(
-        outcome.records()[0].disposition,
-        ObligationDisposition::Supported { .. }
-    ));
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        ..
-    } = outcome
-    else {
-        panic!("Boolean result postcondition emits");
-    };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one Boolean result harness");
-    };
-    assert!(harness.identity.arguments.is_empty());
-    assert!(!harness.rust.contents.contains("kani::any()"));
-    assert!(harness.rust.contents.contains("let subject_result: bool ="));
-    assert!(harness
-        .rust
-        .contents
-        .contains("let result_result = subject_result;"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("oracle_clause(result_result)"));
-    assert!(harness.rust.contents.contains(&oracle.source));
 
     let directory = super::scratch_crate::TemporaryDirectory::new("ir948-boolean-result-oracle");
     fs::write(
@@ -741,78 +523,32 @@ fn fsl_result_boolean_uses_the_same_subject_value_for_both_bits() {
     );
 }
 
-/// Boolean parameters are drawn, then passed by value to both the subject and clause oracle.
-#[trace("FR-025-AC-11", "FR-025-AC-12", "TC-036")]
+/// The Boolean result oracle binds the parameter and result as distinct Boolean values.
+#[trace("FR-025-AC-11", "TC-036")]
 #[test]
 fn fsl_result_boolean_parameter_preserves_value_binding() {
     let (package, clause) =
         Twin::with_boolean_result_parameter_postcondition().emitted_package("DepositResult");
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        dependencies: None,
-    }]);
-    assert!(matches!(
-        outcome.records()[0].disposition,
-        ObligationDisposition::Supported { .. }
-    ));
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        ..
-    } = outcome
-    else {
-        panic!("Boolean parameter and result emit");
+    let oracle = generate_v2_clause_oracle(&package, &clause).expect("Boolean operation oracle");
+    let [parameter, result] = oracle.descriptor.inputs.as_slice() else {
+        panic!("one Boolean parameter and the result");
     };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one Boolean parameter and result harness");
-    };
-    let [parameter] = harness.identity.arguments.as_slice() else {
-        panic!("only the Boolean parameter is drawn");
-    };
-    assert_eq!(parameter.identifier, "parameter_other_current");
-    assert_eq!((parameter.minimum, parameter.maximum), (0, 1));
-    assert!(harness
-        .rust
-        .contents
-        .contains("let parameter_other_current: bool = kani::any()"));
-    assert!(harness
-        .rust
-        .contents
-        .contains(&format!("{REQUEST_SUBJECT}(parameter_other_current)")));
-    assert!(harness
-        .rust
-        .contents
-        .contains("oracle_clause(parameter_other, result_result"));
+    assert_eq!(parameter.name, "parameter_other");
+    assert_eq!(result.name, "result_result");
+    assert!(parameter.boolean && result.boolean);
 }
 
-/// A selected operation with no declared result is called as returning `()`, with the
-/// operation parameter as the only draw.
-#[trace("FR-025-AC-12", "TC-036")]
+/// The oracle for an operation without a result reads only its operation parameter.
+#[trace("FR-025-AC-11", "TC-036")]
 #[test]
-fn fsl_operation_without_a_result_returns_unit_and_draws_only_its_parameter() {
+fn fsl_operation_without_a_result_reads_only_its_parameter() {
     let (package, clause) =
         Twin::with_bounded_amount_condition("amount < 1000").emitted_package("BalanceNeverDrops");
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        dependencies: None,
-    }]);
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        ..
-    } = outcome
-    else {
-        panic!("the admitted postcondition without a result emits");
+    let oracle = generate_v2_clause_oracle(&package, &clause).expect("parameter-only oracle");
+    let [parameter] = oracle.descriptor.inputs.as_slice() else {
+        panic!("only the operation parameter is read");
     };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one postcondition harness");
-    };
-    assert!(harness.rust.contents.contains("let subject: () ="));
-    assert!(!harness.rust.contents.contains("subject_result"));
-    assert_eq!(harness.identity.arguments.len(), 1);
-    assert_eq!(harness.rust.contents.matches("kani::any()").count(), 1);
+    assert_eq!(parameter.name, "parameter_amount");
 }
 
 /// An unbounded selected result is refused before any scalar harness is exposed.
@@ -825,6 +561,7 @@ fn fsl_result_unbounded_refuses_without_a_scalar_harness() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }]);
     assert!(matches!(
@@ -865,6 +602,7 @@ fn fsl_parameter_precondition_is_a_separate_v2_cover_obligation() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }]);
     let [record] = outcome.records() else {
@@ -922,6 +660,7 @@ fn fsl_precondition_draws_selected_own_field_domain() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }]);
     assert!(matches!(
@@ -993,6 +732,7 @@ fn fsl_two_parameter_precondition_draws_each_declared_domain() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }]);
     assert!(matches!(
@@ -1049,6 +789,7 @@ fn fsl_two_parameter_precondition_refuses_unrenderable_domains() {
             package: &package,
             clause: &clause,
             claim: &crate::common::v2_claim::claim_for(&package, &clause),
+            link: None,
             dependencies: None,
         }]);
         assert!(matches!(
@@ -1108,6 +849,7 @@ fn fsl_v2_precondition_embeds_exact_referenced_clause_oracle() {
             package: &package,
             clause: &clause,
             claim: &crate::common::v2_claim::claim_for(&package, &clause),
+            link: None,
             dependencies: None,
         }]);
         let KaniObligationOutcome::Emitted {
@@ -1154,6 +896,7 @@ fn inline_v2_precondition_embeds_exact_clause_oracle() {
         package: &admitted.package,
         clause: &admitted.clause,
         claim: &crate::common::v2_claim::claim_for(&admitted.package, &admitted.clause),
+        link: None,
         dependencies: None,
     }]);
     let KaniObligationOutcome::Emitted {
@@ -1196,6 +939,7 @@ fn ordinary_v2_clause_cannot_settle_as_a_collection_totality_failure() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }]);
     let KaniObligationOutcome::Emitted {
@@ -1252,12 +996,12 @@ fn v2_clause_census_refuses_invalid_declared_dependencies() {
             package: &package,
             clause: &clause,
             claim: &crate::common::v2_claim::claim_for(&package, &clause),
+            link: None,
             dependencies: Some(dependencies),
         }];
         negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &item,
-            subject_path: REQUEST_SUBJECT,
             unwind: 3,
         })
         .expect("request shape")
@@ -1330,12 +1074,12 @@ fn v2_clause_census_is_order_independent_and_records_readiness() {
             package: &package,
             clause: &clause,
             claim: &crate::common::v2_claim::claim_for(&package, &clause),
+            link: None,
             dependencies: Some(dependencies),
         }];
         let outcome = negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &item,
-            subject_path: REQUEST_SUBJECT,
             unwind: 3,
         })
         .expect("request shape");
@@ -1428,12 +1172,12 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[item],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
     .expect("the authentic clause request is well formed");
@@ -1539,22 +1283,25 @@ fn assert_forgets_between_cover_condition_and_cover(text: &str, forgotten: &[&st
     assert!(assertion < reached, "every assertion precedes the forgets");
 }
 
-/// A generated native harness never drops a fat runtime value, and the cover still observes it.
+/// A linked native machine harness uses its checked predicate directly and keeps the final cover.
 #[trace("TC-025", "FR-015-AC-143", "FR-015-AC-144")]
 #[test]
-fn native_clause_harness_forgets_fat_values_before_the_final_cover() {
-    let (package, clause) =
-        Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
+fn linked_native_clause_harness_uses_no_fat_runtime_values() {
+    let twin = Twin::with_bounded_amount_condition(
+        "amount < 1000 implies (amount + 1 <= 1000 and self.balance >= 0)",
+    );
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = amount_method_link(&twin);
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[item],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
     .unwrap();
@@ -1570,13 +1317,10 @@ fn native_clause_harness_forgets_fat_values_before_the_final_cover() {
     };
     let text = &harness.rust.contents;
     syn::parse_file(text).expect("valid Rust");
-    assert_forgets_between_cover_condition_and_cover(text, &["meter"]);
-    // The native outcome is Copy, so forgetting it would be a no-op the compiler denies.
-    assert!(!text.contains("core::mem::forget(outcome);"));
-    assert!(text.contains("core::mem::forget(arithmetic_outcome_0);"));
-    assert!(text.contains("core::mem::forget(arithmetic_meter_0);"));
-    assert!(text.contains("matches!(&outcome, Ok(true))"));
+    assert!(!text.contains("core::mem::forget("));
+    assert!(!text.contains("let mut meter"));
     assert!(!text.contains("rt::Outcome::Completed(true)"));
+    assert!(text.rfind("assert!(").unwrap() < text.find("kani::cover!(").unwrap());
 }
 
 /// The general (non-native) harness keeps the full runtime outcome, which is not `Copy`, so it
@@ -1584,18 +1328,17 @@ fn native_clause_harness_forgets_fat_values_before_the_final_cover() {
 #[trace("TC-025", "FR-015-AC-143", "FR-015-AC-149")]
 #[test]
 fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cover() {
-    let (package, clause) =
-        Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
+    let (package, clause) = Twin::with_balance_invariant().emitted_package("BalanceNonnegative");
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     };
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[item],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
     .unwrap();
@@ -1618,20 +1361,23 @@ fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cov
 #[trace("FR-015-AC-126", "TC-025")]
 #[test]
 fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation() {
-    let (package, clause) =
-        Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = ((amount < 1000 implies amount + 1 <= 1000) and self.balance >= 0)",
+    );
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = amount_link(&twin, "deposit_by_amount_result");
     let oracle = generate_v2_clause_native_oracle(&package, &clause)
         .expect("the checked guarded arithmetic is native eligible");
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[item],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
     .expect("the original clause request is well formed");
@@ -1658,77 +1404,91 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
         harness.identity.native_integer_selection,
         oracle.native_integer_selection
     );
-    assert!(harness.rust.contents.contains("nx::NativeIntegerPlan::new"));
     assert!(!harness.rust.contents.contains("_i128_i128"));
-    assert!(harness.rust.contents.contains("arithmetic subterm agrees"));
-    assert!(harness.rust.contents.contains("let subject_result: bool ="));
-    assert!(harness.rust.contents.contains("subject_result == expected"));
-    assert!(harness.rust.contents.contains("arithmetic subterm agrees"));
     assert!(harness
         .rust
         .contents
-        .contains("let result_result = subject_result;"));
+        .contains("the generated clause intermediates stay within their derived domains"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("::filament_user_crate::Account::deposit_by_amount_result"));
+    assert!(harness.rust.contents.contains("let expected ="));
+    assert!(harness.rust.contents.contains("subject_result == expected"));
+    assert!(harness.rust.contents.contains("post_balance_current"));
     syn::parse_file(&harness.rust.contents).expect("the native harness is valid Rust syntax");
 }
 
-#[trace("FR-015-AC-119", "FR-015-AC-126", "TC-025")]
+#[trace(
+    "FR-015-AC-119",
+    "FR-015-AC-126",
+    "FR-015-AC-174",
+    "FR-025-AC-13",
+    "TC-025"
+)]
 #[test]
-fn native_v2_boolean_result_subject_mutation_fails_the_generated_assertion() {
-    let (package, clause) =
-        Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
+fn native_v2_linked_wrong_result_fails_the_independent_assertion() {
+    let twin = Twin::with_bounded_amount_implication_condition(
+        "result = ((amount < 1000 implies amount + 1 <= 1000) and self.balance >= 0)",
+    );
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = amount_link(&twin, "deposit_by_amount_result");
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[item],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
-    .expect("admitted Boolean-result clause request");
+    .expect("admitted linked state clause request");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
+        records,
         ..
     } = outcome
     else {
-        panic!("Boolean-result clause emits a harness");
+        panic!("linked state clause emits a harness");
     };
     let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one generated Boolean-result harness");
+        panic!("one generated linked state harness: {records:?}");
     };
     let directory = super::scratch_crate::TemporaryDirectory::new("ir948-result-subject-control");
-    fs::create_dir_all(directory.path.join("src")).expect("scratch source directory");
-    write_v2_precondition_fixture(&directory.path, harness);
-    super::scratch_crate::resolve_seeded_lock(&directory.path);
-    for (subject_result, should_pass) in [(true, true), (false, false)] {
+    for (result, should_pass) in [(true, true), (false, false)] {
         let stub = format!(
-            "extern crate self as kani;\npub fn any<T: Default>() -> T {{ T::default() }}\npub fn assume(_: bool) {{}}\n#[macro_export]\nmacro_rules! cover {{ ($condition:expr, $message:expr) => {{ let _ = ($condition, $message); }}; }}\npub mod request {{ pub fn unrelated(_: i64) -> bool {{ {subject_result} }} }}\n"
+            "extern crate self as kani;\npub fn any<T: Default>() -> T {{ T::default() }}\npub fn assume(condition: bool) {{ assert!(condition); }}\n#[macro_export]\nmacro_rules! cover {{ ($condition:expr, $message:expr) => {{ let _ = ($condition, $message); }}; }}\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn deposit_by_amount_result(&mut self, _: i64) -> bool {{ {result} }} }}\n"
         );
         let source = format!(
-            "{stub}{}",
+            "extern crate self as filament_user_crate;\n{stub}{}",
             harness
                 .rust
                 .contents
                 .replace("#[kani::proof]", "#[test]")
                 .replace("#[cfg(kani)]", "")
         );
-        fs::write(directory.path.join("src/lib.rs"), source).expect("generated proof source");
-        let output = std::process::Command::new("cargo")
-            .args(["test", "--locked", "--offline", "--lib", "--quiet"])
-            .env(
-                "CARGO_TARGET_DIR",
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
-            )
+        fs::write(directory.path.join("proof.rs"), source).expect("generated proof source");
+        let compile = std::process::Command::new("rustc")
+            .args(["--edition=2021", "--test", "proof.rs", "-o", "proof"])
             .current_dir(&directory.path)
+            .output()
+            .expect("compile the generated proof body");
+        assert!(
+            compile.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let output = std::process::Command::new(directory.path.join("proof"))
+            .arg("--test-threads=4")
             .output()
             .expect("execute generated proof without Kani");
         assert_eq!(
             output.status.success(),
             should_pass,
-            "subject {subject_result}: {}",
+            "produced result {result}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         if !should_pass {
@@ -1749,18 +1509,21 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
     let path = |name| {
         PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("explicit {name} required")))
     };
-    let (package, clause) =
-        Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
+    let twin = Twin::with_bounded_amount_condition(
+        "amount < 1000 implies (amount + 1 <= 1000 and self.balance >= 0)",
+    );
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = amount_method_link(&twin);
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[item],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
     .expect("the original clause request is well formed");
@@ -1784,7 +1547,7 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
     let transcript = fs::read_to_string(path("IR705_HELPER_COUNTEREXAMPLE")).unwrap();
     let limits = filament_contract_codegen::WitnessDecodeLimits {
         bytes: 1024 * 1024,
-        values: 1,
+        values: harness.identity.state_fields.len() + harness.identity.arguments.len(),
     };
     let playback = filament_contract_codegen::parse_assertion_playback(
         &transcript,
@@ -1797,8 +1560,8 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
     let decoded =
         filament_contract_codegen::decode_v2_clause_falsification(harness, &playback, limits)
             .expect("actual playback joins the original sealed harness");
-    let [(name, fsl_replay::WitnessValue::Integer(amount))] = decoded.as_slice() else {
-        panic!("one typed original integer draw: {decoded:?}");
+    let [.., (name, fsl_replay::WitnessValue::Integer(amount))] = decoded.as_slice() else {
+        panic!("the linked receiver draws followed by the integer parameter: {decoded:?}");
     };
     assert_eq!(name, &harness.identity.arguments[0].identifier);
     assert!((0..=1000).contains(amount));
@@ -1813,18 +1576,19 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
 #[trace("FR-016-AC-2", "TC-026")]
 #[test]
 fn native_v2_decoder_enforces_original_inclusive_bounds() {
-    let (package, clause) =
-        Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
+    let twin = Twin::with_bounded_amount_condition("self.balance >= amount");
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = amount_method_link(&twin);
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[item],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
     .unwrap();
@@ -1841,18 +1605,25 @@ fn native_v2_decoder_enforces_original_inclusive_bounds() {
     let [argument] = harness.identity.arguments.as_slice() else {
         panic!("one parameter");
     };
+    let [first, second] = harness.identity.state_fields.as_slice() else {
+        panic!("the linked receiver's model fields");
+    };
     assert_eq!((argument.minimum, argument.maximum), (0, 1000));
     // These hand-built bytes test only the parser and cannot count as Kani proof evidence.
     let decode = |value: i64| {
-        let bytes = value.to_le_bytes().map(|byte| byte.to_string()).join(", ");
+        let bytes = [0_i64, 0, value]
+            .map(|value| {
+                let bytes = value.to_le_bytes().map(|byte| byte.to_string()).join(", ");
+                format!("        // {value}\n        vec![{bytes}],\n")
+            })
+            .concat();
         let transcript = format!(
             "/// Test generated for harness `{}::{}`\n\
 /// Check for `assertion`: \"synthetic domain decoder control\"\n\
 #[test]\n\
 fn kani_concrete_playback_synthetic() {{\n\
     let concrete_vals: Vec<Vec<u8>> = vec![\n\
-        // {value}\n\
-        vec![{bytes}],\n\
+{bytes}\n\
     ];\n\
     kani::concrete_playback_run(concrete_vals, synthetic);\n\
 }}\n",
@@ -1860,7 +1631,7 @@ fn kani_concrete_playback_synthetic() {{\n\
         );
         let limits = filament_contract_codegen::WitnessDecodeLimits {
             bytes: 4096,
-            values: 1,
+            values: 3,
         };
         let playback = filament_contract_codegen::parse_assertion_playback(
             &transcript,
@@ -1876,10 +1647,20 @@ fn kani_concrete_playback_synthetic() {{\n\
         let decoded = decode(value).expect("inclusive endpoint decoded");
         assert_eq!(
             decoded,
-            vec![(
-                argument.identifier.clone(),
-                fsl_replay::WitnessValue::Integer(i128::from(value))
-            )]
+            vec![
+                (
+                    first.identifier.clone(),
+                    fsl_replay::WitnessValue::Integer(0)
+                ),
+                (
+                    second.identifier.clone(),
+                    fsl_replay::WitnessValue::Integer(0)
+                ),
+                (
+                    argument.identifier.clone(),
+                    fsl_replay::WitnessValue::Integer(i128::from(value))
+                ),
+            ]
         );
     }
     for value in [-1_i64, 1001] {
@@ -1891,18 +1672,19 @@ fn kani_concrete_playback_synthetic() {{\n\
 #[trace("FR-015-AC-126", "TC-025")]
 #[test]
 fn native_v2_postcondition_oracle_typechecks_with_direct_dependencies() {
-    let (package, clause) =
-        Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
+    let twin = Twin::with_bounded_amount_condition("self.balance >= amount");
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = amount_method_link(&twin);
     let item = ObligationItem::V2Clause {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[item],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
     .unwrap();
@@ -1937,11 +1719,13 @@ fn native_v2_postcondition_oracle_typechecks_with_direct_dependencies() {
     assert_eq!(harness.rust.contents.matches("#[kani::proof]").count(), 1);
     assert_eq!(harness.rust.contents.matches("#[cfg(kani)]").count(), 1);
     let stubs = r#"extern crate self as kani;
+extern crate self as filament_user_crate;
 pub fn any<T: Default>() -> T { T::default() }
 pub fn assume(_: bool) {}
 #[macro_export]
 macro_rules! cover { ($condition:expr, $message:expr) => { let _ = ($condition, $message); }; }
-pub mod request { pub fn unrelated(_: i64) -> bool { true } }
+pub struct Account { pub balance: i64, pub audit: i64 }
+impl Account { pub fn deposit_by_amount(&mut self, amount: i64) { self.balance = amount; } }
 "#;
     let source = format!(
         "{stubs}{}",
@@ -1972,30 +1756,33 @@ pub mod request { pub fn unrelated(_: i64) -> bool { true } }
 #[trace("FR-015-AC-125", "TC-025")]
 #[test]
 fn native_v2_chained_probe_uses_selected_intermediate_interval() {
-    let (package, clause) =
-        Twin::with_bounded_amount_condition("amount < 1000 implies (amount + 1) * 2 <= 2000")
-            .emitted_package("BalanceNeverDrops");
+    let twin = Twin::with_bounded_amount_condition(
+        "self.balance >= 0 and (amount < 1000 implies (amount + 1) * 2 <= 2000)",
+    );
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = amount_method_link(&twin);
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &[ObligationItem::V2Clause {
             package: &package,
             clause: &clause,
             claim: &crate::common::v2_claim::claim_for(&package, &clause),
+            link: Some(link.as_link()),
             dependencies: None,
         }],
-        subject_path: REQUEST_SUBJECT,
         unwind: 3,
     })
     .expect("the checked clause request");
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
+        records,
         ..
     } = outcome
     else {
         panic!("the bounded native clause is admitted");
     };
     let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one native postcondition harness");
+        panic!("one native postcondition harness: {records:?}");
     };
     let selected = harness
         .identity
@@ -2058,6 +1845,32 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
     );
 }
 
+fn amount_method_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    amount_link(twin, "deposit_by_amount")
+}
+
+fn amount_link(twin: &Twin, method: &str) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let relation = format!(
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {{
+    type Bank::Account to "Account" {{ balance to "balance"; audit to "audit"; }};
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::{method}" receiver "self" (amount to "amount");
+}}
+"#
+    );
+    capture_recipe::bound_link::link_for(
+        twin,
+        "BalanceNeverDrops",
+        &relation,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    )
+}
+
 /// Equal checked clauses regenerate the same bytes, while unwind and subject request facts
 /// remain distinct harness identities for each supported scalar V2 clause kind.
 #[trace("FR-015-AC-47", "TC-025")]
@@ -2070,7 +1883,7 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
             ObligationKind::Precondition,
         ),
         (
-            Twin::with_bounded_amount_implication(),
+            Twin::new(),
             "BalanceNeverDrops",
             ObligationKind::Postcondition,
         ),
@@ -2081,17 +1894,20 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
         ),
     ] {
         let (package, clause) = twin.emitted_package(clause_name);
-        let item = ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &crate::common::v2_claim::claim_for(&package, &clause),
-            dependencies: None,
-        };
-        let generated = |unwind, subject_path| {
+        let claim = crate::common::v2_claim::claim_for(&package, &clause);
+        let generated = |unwind, method: &str| {
+            let link = (kind == ObligationKind::Postcondition)
+                .then(|| capture_recipe::frame_link(&twin, clause_name, "deposit", method));
+            let item = ObligationItem::V2Clause {
+                package: &package,
+                clause: &clause,
+                claim: &claim,
+                link: link.as_ref().map(|link| link.as_link()),
+                dependencies: None,
+            };
             let request = KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: std::slice::from_ref(&item),
-                subject_path,
                 unwind,
             };
             let outcome = if kind == ObligationKind::Precondition {
@@ -2102,21 +1918,22 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
             .expect("valid clause request");
             let KaniObligationOutcome::Emitted {
                 v2_clause_harnesses,
+                records,
                 ..
             } = outcome
             else {
                 panic!("one valid {kind:?} clause");
             };
             let [harness] = v2_clause_harnesses.as_slice() else {
-                panic!("one generated {kind:?} harness");
+                panic!("one generated {kind:?} harness: {records:?}");
             };
             assert_eq!(harness.identity.kind, kind);
             harness.clone()
         };
-        let first = generated(3, "crate::subject::deposit");
-        let same = generated(3, "crate::subject::deposit");
-        let changed_unwind = generated(4, "crate::subject::deposit");
-        let changed_subject = generated(3, "crate::subject::other");
+        let first = generated(3, "deposit");
+        let same = generated(3, "deposit");
+        let changed_unwind = generated(4, "deposit");
+        let changed_subject = generated(3, "deposit_debiting");
         assert_eq!(first, same, "{kind:?}");
         assert_eq!(first.rust.contents, same.rust.contents, "{kind:?}");
         assert_eq!(first.record.contents, same.record.contents, "{kind:?}");
@@ -2125,13 +1942,12 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
             first.record.contents, changed_unwind.record.contents,
             "{kind:?}"
         );
-        assert_ne!(first.identity, changed_subject.identity, "{kind:?}");
-        assert_ne!(
-            first.record.contents, changed_subject.record.contents,
-            "{kind:?}"
-        );
-        if kind == ObligationKind::Invariant {
-            assert!(!first.rust.contents.contains("crate::subject::deposit"));
+        if kind == ObligationKind::Postcondition {
+            assert_ne!(first.identity, changed_subject.identity);
+            assert_ne!(first.record.contents, changed_subject.record.contents);
+        } else {
+            assert_eq!(first, changed_subject);
+            assert!(first.identity.subject_path.is_empty());
             assert!(!changed_subject
                 .rust
                 .contents
@@ -2149,12 +1965,12 @@ fn v2_precondition_fixture_harness(
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     };
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: std::slice::from_ref(&item),
-        subject_path: REQUEST_SUBJECT,
         unwind: 8,
     })
     .expect("valid precondition request");
@@ -3076,10 +2892,6 @@ pub(crate) fn ir295_healthy_fixture() -> Fixture {
     emitted_fixture(&Twin::new(), "BalanceNeverDrops")
 }
 
-pub(crate) fn ir295_state_fields() -> &'static [&'static str] {
-    &STATE_FIELDS
-}
-
 /// The selected model fixture, with graph identities taken from FSL's emitted package.
 pub(crate) fn emitted_fixture(twin: &Twin, clause_name: &str) -> Fixture {
     let (package, clause) = twin.emitted_package(clause_name);
@@ -3103,14 +2915,17 @@ pub(crate) fn emitted_fixture(twin: &Twin, clause_name: &str) -> Fixture {
     }
 }
 
-fn request<'a>(fixture: &'a Fixture, fields: &'a [&'a str]) -> StateFrameRequest<'a> {
+fn request<'a>(fixture: &'a Fixture, _fields: &[&str]) -> StateFrameRequest<'a> {
     StateFrameRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         package: &fixture.package,
         clause: &fixture.clause,
-        state_path: STATE_PATH,
-        state_fields: fields,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &fixture.package,
+            &fixture.clause,
+            "deposit",
+        )
+        .as_link(),
         unwind: 4,
     }
 }
@@ -3132,9 +2947,10 @@ fn both_state_obligation_identities_change_with_either_required_ceiling() {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         package: &package,
         clause: &clause,
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &package, &clause, "deposit",
+        )
+        .as_link(),
         unwind: 4,
     };
     let baseline = generate_state_frame_obligations(
@@ -3188,7 +3004,7 @@ fn generated_from_twin(
 fn generated_from_twin_with_ceilings(
     twin: &Twin,
     clause_name: &str,
-    fields: &[&str],
+    _fields: &[&str],
     subject_path: &str,
     ceilings: filament_contract_codegen::ProofCeilings,
 ) -> StateFrameObligations {
@@ -3198,9 +3014,13 @@ fn generated_from_twin_with_ceilings(
             ceilings,
             package: &package,
             clause: &clause,
-            state_path: STATE_PATH,
-            state_fields: fields,
-            subject_path,
+            link: capture_recipe::frame_link(
+                twin,
+                clause_name,
+                "deposit",
+                subject_path.rsplit("::").next().unwrap(),
+            )
+            .as_link(),
             unwind: 4,
         },
         twin.minted_role_identities(clause_name),
@@ -3594,8 +3414,10 @@ fn tc_025_a_postcondition_yields_a_contract_harness_and_a_scoped_frame_harness()
     );
 
     let post = &generated.postcondition.rust.contents;
-    assert!(post.contains("let mut post = pre.clone();"));
-    assert!(post.contains("crate::subject::deposit(&mut post);"));
+    assert!(post.contains(
+        "let mut post = ::filament_user_crate::Account { balance: pre.balance, audit: pre.audit };"
+    ));
+    assert!(post.contains("::filament_user_crate::Account::deposit(&mut post);"));
     assert!(post.contains("post.balance >= pre.balance"));
     let frame = &generated.frame.rust.contents;
     assert!(frame.contains("assert!(post.audit == pre.audit,"));
@@ -3635,6 +3457,153 @@ fn tc_025_a_postcondition_yields_a_contract_harness_and_a_scoped_frame_harness()
         unwound.frame.identity.options,
         generated.frame.identity.options
     );
+}
+
+fn out_of_line_user_crate() -> super::scratch_crate::TemporaryDirectory {
+    let user = super::scratch_crate::TemporaryDirectory::new("ir1666-staged-library");
+    fs::create_dir_all(user.path.join("src")).unwrap();
+    fs::write(
+        user.path.join("Cargo.toml"),
+        "[package]\nname = 'out-of-line-bank'\nversion = '0.0.0'\nedition = '2021'\n[lib]\nname = 'original_bank'\n",
+    ).unwrap();
+    fs::write(user.path.join("src/lib.rs"), "pub mod account;").unwrap();
+    fs::write(user.path.join("src/account.rs"),
+        "pub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit(&mut self) { if self.balance < 1_000 { self.balance += 1; } } }",
+    ).unwrap();
+    user
+}
+
+fn out_of_line_link(
+    twin: &Twin,
+    directory: &std::path::Path,
+) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    capture_recipe::bound_link::link_for(
+        twin,
+        "BalanceNeverDrops",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "account::Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "account::Account::deposit" receiver "self" ();
+}
+"#,
+        directory,
+    )
+}
+
+#[trace("FR-015-AC-174", "FR-017-AC-74")]
+#[test]
+#[ignore = "kani lane: run through ix-build with installed Kani"]
+fn linked_out_of_line_state_frame_runs_in_the_staged_user_crate() {
+    let user = out_of_line_user_crate();
+    let twin = Twin::new();
+    let link = out_of_line_link(&twin, &user.path);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let generated = generate_state_frame_obligations(
+        &StateFrameRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+            package: &package,
+            clause: &clause,
+            link: link.as_link(),
+            unwind: 4,
+        },
+        twin.minted_role_identities("BalanceNeverDrops"),
+    )
+    .expect("the out-of-line method generates both state-frame roles");
+    assert!(generated
+        .frame
+        .rust
+        .contents
+        .contains("::filament_user_crate::account::Account::deposit"));
+    let evidence = execute_kani_user_proof(&KaniUserProofRequest {
+        manifest_path: &user.path.join("Cargo.toml"),
+        harness: filament_contract_codegen::KaniExecutableHarness::StateFrame(&generated.frame),
+        installation: &KaniInstallation::discover().expect("installed Kani"),
+        cancel: &filament_exact::Cancel::new(),
+        home_directory: None,
+    })
+    .expect("the staged proof runs");
+    assert!(
+        matches!(evidence.execution.outcome, KaniRunOutcome::Verified),
+        "{evidence:?}"
+    );
+}
+
+#[trace("FR-015-AC-174")]
+#[test]
+fn linked_nested_declarations_refuse_by_name_before_harness_emission() {
+    let user = out_of_line_user_crate();
+    let source_path = user.path.join("src/account.rs");
+    let original = fs::read_to_string(&source_path).unwrap();
+    let twin = Twin::new();
+    let link = out_of_line_link(&twin, &user.path);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    for (needle, replacement, reason, element) in [
+        ("pub audit", "audit", "inaccessible", "audit"),
+        (
+            "pub fn deposit",
+            "fn deposit",
+            "inaccessible",
+            "account::Account::deposit",
+        ),
+        (
+            "pub struct Account",
+            "#[cfg(test)] pub struct Account",
+            "conditional_declaration",
+            "account::Account",
+        ),
+        (
+            "impl Account",
+            "#[cfg(test)] impl Account",
+            "conditional_declaration",
+            "account::Account::deposit",
+        ),
+        (
+            "pub fn deposit",
+            "#[cfg_attr(test, inline)] pub fn deposit",
+            "conditional_declaration",
+            "account::Account::deposit",
+        ),
+        (
+            "pub fn deposit",
+            "pub fn other",
+            "method_outside_type_file",
+            "account::Account::deposit",
+        ),
+    ] {
+        fs::write(&source_path, original.replace(needle, replacement)).unwrap();
+        if reason == "method_outside_type_file" {
+            fs::write(
+                user.path.join("src/lib.rs"),
+                "pub mod account; mod operation;",
+            )
+            .unwrap();
+            fs::write(
+                user.path.join("src/operation.rs"),
+                "impl crate::account::Account { pub fn deposit(&mut self) {} }",
+            )
+            .unwrap();
+        }
+        let outcome = generate_state_frame_obligations(
+            &StateFrameRequest {
+                ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                    KANI_TIMEOUT,
+                ),
+                package: &package,
+                clause: &clause,
+                link: link.as_link(),
+                unwind: 4,
+            },
+            twin.minted_role_identities("BalanceNeverDrops"),
+        )
+        .unwrap_err();
+        let StateFrameRefusal::RuleFunction { source } = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(serde_json::to_value(source.code).unwrap(), reason);
+        assert_eq!(source.element, element);
+    }
 }
 
 /// A frame that grants nothing checks every field, so a different frame is a different proof.
@@ -3816,22 +3785,17 @@ fn tc_025_malformed_requests_and_non_clause_nodes_are_refused() {
         }),
         StateFrameRefusal::UnwindOutOfRange { unwind: 0 }
     );
-    assert_eq!(
+    let mut wrong =
+        capture_recipe::synthetic_frame_link(&fixture.package, &fixture.clause, "deposit").clone();
+    wrong.user_crate = wrong.user_crate.join("missing");
+    assert!(matches!(
         refused(StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            subject_path: "not a path",
+            link: wrong.as_link(),
             ..request(&fixture, &STATE_FIELDS)
         }),
-        StateFrameRefusal::InvalidPath {
-            path: "not a path".to_owned()
-        }
-    );
-    assert_eq!(
-        refused(request(&fixture, &["balance", "balance"])),
-        StateFrameRefusal::InvalidField {
-            name: "balance".to_owned()
-        }
-    );
+        StateFrameRefusal::RuleFunction { source } if source.element.ends_with("/missing")
+    ));
     let frame_node = refused(StateFrameRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         clause: &fixture.frame,
@@ -3906,13 +3870,6 @@ fn tc_025_a_non_identifier_graph_field_name_is_a_malformed_clause() {
         refusal(&keyword_grant, &STATE_FIELDS),
         StateFrameRefusal::MalformedClause {
             at: fixture(&keyword_grant).frame
-        }
-    );
-    // The caller's own field list is the one place `InvalidField` is still named.
-    assert_eq!(
-        refusal(&Shape::HEALTHY, &["balance", "not-an-identifier"]),
-        StateFrameRefusal::InvalidField {
-            name: "not-an-identifier".to_owned()
         }
     );
 }
@@ -4116,18 +4073,13 @@ impl World {
     }
 }
 
-/// The subject the request's own `subject_path` names, which no `StateFrame` item reads.
-const REQUEST_SUBJECT: &str = "crate::request::unrelated";
-
 /// The fields of a `StateFrame` item, so a test can change one and keep the rest.
 #[derive(Clone, Copy)]
 struct Spec<'a> {
     package: &'a CheckedPackageV2,
     clause: &'a CheckedNodeId,
     role: StateFrameRole,
-    state_path: &'a str,
-    state_fields: &'a [&'a str],
-    subject_path: &'a str,
+    link: filament_contract_codegen::RuleFunctionLink<'a>,
 }
 
 impl<'a> Spec<'a> {
@@ -4137,9 +4089,7 @@ impl<'a> Spec<'a> {
             clause: self.clause,
             role: self.role,
             obligation: crate::common::state_frame_identities::for_role(self.role),
-            state_path: self.state_path,
-            state_fields: self.state_fields,
-            subject_path: self.subject_path,
+            link: self.link,
         }
     }
 }
@@ -4148,15 +4098,16 @@ fn selected_spec<'a>(
     package: &'a CheckedPackageV2,
     clause: &'a CheckedNodeId,
     role: StateFrameRole,
-    state_fields: &'a [&'a str],
+    _state_fields: &[&str],
 ) -> Spec<'a> {
     Spec {
         package,
         clause,
         role,
-        state_path: STATE_PATH,
-        state_fields,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            package, clause, "deposit",
+        )
+        .as_link(),
     }
 }
 
@@ -4165,9 +4116,12 @@ fn spec(world: &World, shape: usize, role: StateFrameRole) -> Spec<'_> {
         package: &world.package,
         clause: &world.ids(shape).clause,
         role,
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &world.package,
+            &world.ids(shape).clause,
+            "deposit",
+        )
+        .as_link(),
     }
 }
 
@@ -4179,7 +4133,6 @@ fn negotiate(items: &[ObligationItem<'_>]) -> KaniObligationOutcome {
     negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items,
-        subject_path: REQUEST_SUBJECT,
         unwind: 4,
     })
     .expect("a well-formed request")
@@ -4289,9 +4242,10 @@ fn tc_025_every_state_frame_item_has_a_record_whatever_an_earlier_item_refused()
         package: &package,
         clause: &also,
         role: Contract,
-        state_path: "not a path",
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &package, &also, "deposit",
+        )
+        .as_link(),
     }
     .item();
     let outcome = negotiate(&[items[0], bad_path]);
@@ -4320,9 +4274,12 @@ fn tc_025_a_supported_state_frame_item_returns_the_harness_the_engine_generates(
         clause: &fixture.clause,
         role,
         obligation: crate::common::state_frame_identities::for_role(role),
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &fixture.package,
+            &fixture.clause,
+            "deposit",
+        )
+        .as_link(),
     };
     let items = [selected(Frame), selected(Contract)];
     let (records, harnesses) = emitted_state_frame(negotiate(&items));
@@ -4331,9 +4288,12 @@ fn tc_025_a_supported_state_frame_item_returns_the_harness_the_engine_generates(
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &fixture.package,
             clause: &fixture.clause,
-            state_path: STATE_PATH,
-            state_fields: &STATE_FIELDS,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &fixture.package,
+                &fixture.clause,
+                "deposit",
+            )
+            .as_link(),
             unwind: 4,
         },
         crate::common::state_frame_identities::roles(),
@@ -4357,18 +4317,21 @@ fn tc_025_a_supported_state_frame_item_returns_the_harness_the_engine_generates(
         package: &fixture.package,
         clause: &fixture.clause,
         role: Contract,
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: "crate::subject::withdraw",
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &fixture.package,
+            &fixture.clause,
+            "withdraw",
+        )
+        .as_link(),
     }
     .item();
     let (_, harnesses) = emitted_state_frame(negotiate(&[own_subject]));
     let source = &harnesses[0].rust.contents;
-    assert!(source.contains("crate::subject::withdraw(&mut post)"));
+    assert!(source.contains("::filament_user_crate::Account::withdraw(&mut post)"));
     assert!(!source.contains(REQUEST_SUBJECT));
     assert_eq!(
         harnesses[0].identity.subject_path,
-        "crate::subject::withdraw"
+        "::filament_user_crate::Account::withdraw"
     );
 }
 
@@ -4386,9 +4349,10 @@ fn tc_025_a_state_frame_item_with_no_bound_is_requires_bound() {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
             clause: &audit,
-            state_path: STATE_PATH,
-            state_fields: &STATE_FIELDS,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package, &audit, "deposit",
+            )
+            .as_link(),
             unwind: 4,
         },
         crate::common::state_frame_identities::roles(),
@@ -4627,9 +4591,6 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
     use StateFrameRole::{Contract, Frame};
     let twin = Twin::with_distinct_balance_clauses();
     let fixture = emitted_fixture(&twin, "BalanceNeverDrops");
-    let spare_a = twin.emitted_package("SpareA").1;
-    let spare_b = twin.emitted_package("SpareB").1;
-    let spare_c = twin.emitted_package("SpareC").1;
     let other = emitted_fixture(
         &Twin::build(&[], &CLAUSES, 0).with_source_identity("test:state-frame-other"),
         "BalanceNeverDrops",
@@ -4637,26 +4598,6 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
     let absent = package::id(&key(9999));
     let items = [
         selected_spec(&fixture.package, &fixture.clause, Contract, &STATE_FIELDS).item(),
-        Spec {
-            state_path: "not a path",
-            ..selected_spec(&fixture.package, &spare_a, Contract, &STATE_FIELDS)
-        }
-        .item(),
-        Spec {
-            subject_path: "not a path",
-            ..selected_spec(&fixture.package, &spare_a, Frame, &STATE_FIELDS)
-        }
-        .item(),
-        Spec {
-            state_fields: &["balance", "bad-name"],
-            ..selected_spec(&fixture.package, &spare_b, Contract, &STATE_FIELDS)
-        }
-        .item(),
-        Spec {
-            state_fields: &["balance"],
-            ..selected_spec(&fixture.package, &spare_c, Contract, &STATE_FIELDS)
-        }
-        .item(),
         Spec {
             clause: &absent,
             ..selected_spec(&fixture.package, &fixture.clause, Frame, &STATE_FIELDS)
@@ -4678,97 +4619,47 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
         ObligationDisposition::InvalidRequest { reason } => reason.clone(),
         other => panic!("expected invalid_request, got {other:?}"),
     };
-    // Each engine-invalid item alone, beside a supported one, rejects the request: the engine's
-    // invalid grounds are not only the arm's duplicate and mixed-package grounds.
-    for engine_invalid in &items[1..=3] {
-        let outcome = negotiate(&[items[0], *engine_invalid]);
-        assert!(
-            matches!(outcome, KaniObligationOutcome::Rejected { .. }),
-            "{:?}",
-            outcome.records()[1]
-        );
-    }
     assert!(is_supported(&records[0]), "accounted though withheld");
-    assert_eq!(
-        invalid(&records[1]),
-        InvalidObligationItem::InvalidStatePath {
-            path: "not a path".to_owned()
-        }
-    );
+    assert_eq!(invalid(&records[1]), InvalidObligationItem::UnknownNode);
     assert_eq!(
         invalid(&records[2]),
-        InvalidObligationItem::InvalidStatePath {
-            path: "not a path".to_owned()
-        }
-    );
-    assert_eq!(
-        invalid(&records[3]),
-        InvalidObligationItem::InvalidStateField {
-            name: "bad-name".to_owned()
-        }
-    );
-    assert!(
-        is_supported(&records[4]),
-        "omitting audit cannot narrow coverage"
-    );
-    let omitted_field = negotiate(&[items[0], items[4]]);
-    let KaniObligationOutcome::Emitted {
-        state_frame_harnesses,
-        ..
-    } = omitted_field
-    else {
-        panic!("caller omission leaves the model-complete frame supported");
-    };
-    assert_eq!(state_frame_harnesses[1].identity.state_fields, STATE_FIELDS);
-    assert_eq!(invalid(&records[5]), InvalidObligationItem::UnknownNode);
-    assert_eq!(
-        invalid(&records[6]),
         InvalidObligationItem::DuplicateItem { first_index: 0 }
     );
     assert_eq!(
-        invalid(&records[7]),
+        invalid(&records[3]),
         InvalidObligationItem::MixedStatePackages
     );
 }
 
 /// A request holding `StateFrame` items is refused whole, with the existing error and no record,
-/// for no items, too many, an unparsable request subject path (checked though no `StateFrame`
-/// item reads it) and an unwind bound outside the range.
+/// for no items, too many items and an unwind bound outside the range.
 #[trace("FR-015-AC-65", "TC-025")]
 #[test]
 fn tc_025_a_state_frame_request_is_refused_whole_for_the_requests_own_faults() {
     let world = world_for(&[OK]);
     let one = [item(&world, OK, StateFrameRole::Contract)];
-    let refuse = |items: &[ObligationItem<'_>], subject_path: &str, unwind: u32| {
+    let refuse = |items: &[ObligationItem<'_>], unwind: u32| {
         negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             items,
-            subject_path,
             unwind,
         })
         .expect_err("the request is refused")
     };
-    assert_eq!(
-        refuse(&[], REQUEST_SUBJECT, 4),
-        KaniObligationError::EmptyRequest
-    );
+    assert_eq!(refuse(&[], 4), KaniObligationError::EmptyRequest);
     let too_many = vec![one[0]; MAX_OBLIGATION_ITEMS + 1];
     assert_eq!(
-        refuse(&too_many, REQUEST_SUBJECT, 4),
+        refuse(&too_many, 4),
         KaniObligationError::TooManyItems {
             count: MAX_OBLIGATION_ITEMS + 1
         }
     );
     assert_eq!(
-        refuse(&one, "not a path", 4),
-        KaniObligationError::InvalidSubjectPath
-    );
-    assert_eq!(
-        refuse(&one, REQUEST_SUBJECT, 0),
+        refuse(&one, 0),
         KaniObligationError::InvalidUnwind { unwind: 0 }
     );
     assert_eq!(
-        refuse(&one, REQUEST_SUBJECT, MAX_OBLIGATION_UNWIND + 1),
+        refuse(&one, MAX_OBLIGATION_UNWIND + 1),
         KaniObligationError::InvalidUnwind {
             unwind: MAX_OBLIGATION_UNWIND + 1
         }
@@ -4782,7 +4673,7 @@ fn tc_025_a_state_frame_request_is_refused_whole_for_the_requests_own_faults() {
 #[test]
 fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse() {
     let world = world_for(&[NEGATION_GRANTS_ALL, GRANTS_ALL]);
-    let refuse = |shape: usize, fields: &[&str]| {
+    let refuse = |shape: usize, _fields: &[&str]| {
         generate_state_frame_obligations(
             &StateFrameRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
@@ -4790,9 +4681,12 @@ fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse
                 ),
                 package: &world.package,
                 clause: &world.ids(shape).clause,
-                state_path: STATE_PATH,
-                state_fields: fields,
-                subject_path: SUBJECT_PATH,
+                link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                    &world.package,
+                    &world.ids(shape).clause,
+                    "deposit",
+                )
+                .as_link(),
                 unwind: 4,
             },
             crate::common::state_frame_identities::roles(),
@@ -4843,9 +4737,12 @@ fn tc_025_the_two_roles_of_a_state_clause_settle_independently() {
                 ),
                 package: &fixture.package,
                 clause: &fixture.clause,
-                state_path: STATE_PATH,
-                state_fields: &STATE_FIELDS,
-                subject_path: SUBJECT_PATH,
+                link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                    &fixture.package,
+                    &fixture.clause,
+                    "deposit",
+                )
+                .as_link(),
                 unwind: 4,
             },
             crate::common::state_frame_identities::roles(),
@@ -5071,9 +4968,10 @@ fn tc_035_other_admitted_frame_request_and_foreign_item_refuse() {
         clause: &clause,
         role: StateFrameRole::Frame,
         obligation: crate::common::state_frame_identities::for_role(StateFrameRole::Frame),
-        state_path: STATE_PATH,
-        state_fields: &STATE_FIELDS,
-        subject_path: SUBJECT_PATH,
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &package, &clause, "deposit",
+        )
+        .as_link(),
     };
     let items = [
         item,
@@ -5082,15 +4980,17 @@ fn tc_035_other_admitted_frame_request_and_foreign_item_refuse() {
             clause: &other_clause,
             role: StateFrameRole::Frame,
             obligation: crate::common::state_frame_identities::for_role(StateFrameRole::Frame),
-            state_path: STATE_PATH,
-            state_fields: &STATE_FIELDS,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package,
+                &other_clause,
+                "deposit",
+            )
+            .as_link(),
         },
     ];
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
         items: &items,
-        subject_path: SUBJECT_PATH,
         unwind: 4,
     })
     .expect("two admitted frame requests");
@@ -5668,8 +5568,7 @@ fn tc_035_a_non_frame_and_a_mismatched_field_set_are_refused_before_the_call_sit
     );
 }
 
-/// The harness derives its complete state field set and order from the bound model object, not
-/// from the caller's optional list. A missing caller entry therefore remains checked.
+/// The harness records the complete model state field set in model order.
 #[trace("FR-024-AC-23", "TC-035")]
 #[test]
 fn tc_035_the_record_carries_every_bound_model_field() {
@@ -5686,30 +5585,14 @@ fn tc_035_the_record_carries_every_bound_model_field() {
         generated.frame.identity
     );
 
-    let caller_omits_a_field = generate_state_frame_obligations(
-        &StateFrameRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            state_fields: &["balance"],
-            ..request(&fixture, &STATE_FIELDS)
-        },
-        crate::common::state_frame_identities::roles(),
-    )
-    .expect("the model fields define the generated state");
-    let reversed_record: Value =
-        serde_json::from_str(&caller_omits_a_field.frame.record.contents).expect("record");
     assert_eq!(
-        reversed_record["identity"]["state_fields"],
-        json!(["balance", "audit"])
-    );
-    assert_eq!(caller_omits_a_field.frame.record, generated.frame.record);
-    assert_eq!(
-        caller_omits_a_field.frame.identity.property,
+        generated.frame.identity.property,
         StateFrameProperty::Frame {
             granted: vec!["balance".to_owned()],
             checked: vec!["audit".to_owned()],
         }
     );
-    assert!(caller_omits_a_field
+    assert!(generated
         .frame
         .rust
         .contents
@@ -5801,9 +5684,10 @@ fn tc_025_model_member_types_without_i64_ranges_remain_unranged() {
                 ),
                 package: &package,
                 clause: &clause,
-                state_path: STATE_PATH,
-                state_fields: &STATE_FIELDS,
-                subject_path: SUBJECT_PATH,
+                link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                    &package, &clause, "deposit",
+                )
+                .as_link(),
                 unwind: 4,
             },
             crate::common::state_frame_identities::roles(),
@@ -5860,9 +5744,10 @@ fn selected_model_clock_reference_field_is_unranged_in_generated_frame_identity(
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
             clause: &clause,
-            state_path: STATE_PATH,
-            state_fields: &STATE_FIELDS,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package, &clause, "deposit",
+            )
+            .as_link(),
             unwind: 4,
         },
         crate::common::state_frame_identities::roles(),
@@ -5924,9 +5809,10 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
             clause: &clause,
-            state_path: STATE_PATH,
-            state_fields: &STATE_FIELDS,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package, &clause, "deposit",
+            )
+            .as_link(),
             unwind: 4,
         },
         crate::common::state_frame_identities::roles(),
@@ -6075,9 +5961,10 @@ fn tc_035_a_source_model_range_within_jcs_safe_integer_replays_without_override(
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
             clause: &clause,
-            state_path: STATE_PATH,
-            state_fields: &STATE_FIELDS,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package, &clause, "deposit",
+            )
+            .as_link(),
             unwind: 4,
         },
         twin.minted_role_identities("BalanceNeverDrops"),
@@ -6150,9 +6037,10 @@ fn tc_025_wide_model_override_preserves_unranged_context_without_a_replay_claim(
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
             clause: &clause,
-            state_path: STATE_PATH,
-            state_fields: &STATE_FIELDS,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package, &clause, "deposit",
+            )
+            .as_link(),
             unwind: 4,
         },
         twin.minted_role_identities("BalanceNeverDrops"),
@@ -6702,9 +6590,10 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
             clause: &clause,
-            state_path: STATE_PATH,
-            state_fields: &STATE_FIELDS,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package, &clause, "deposit",
+            )
+            .as_link(),
             unwind: 4,
         },
         crate::common::state_frame_identities::roles(),
@@ -6771,15 +6660,15 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
 fn tc_025_model_field_table_supplies_all_fields_in_model_order() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let fields = ["audit", "balance"];
     let generated = generate_state_frame_obligations(
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
             package: &package,
             clause: &clause,
-            state_path: STATE_PATH,
-            state_fields: &fields,
-            subject_path: SUBJECT_PATH,
+            link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                &package, &clause, "deposit",
+            )
+            .as_link(),
             unwind: 4,
         },
         crate::common::state_frame_identities::roles(),
@@ -6797,31 +6686,35 @@ fn tc_025_model_field_table_supplies_all_fields_in_model_order() {
         STATE_FIELDS
     );
 
+    let mut incomplete = capture_recipe::synthetic_frame_link(&package, &clause, "deposit").clone();
+    for (_, binding) in &mut incomplete.bound.bindings {
+        if let fsl_semantics::check::CheckedBinding::Object(object) = binding {
+            object.fields.retain(|name, _| name.as_str() != "audit");
+        }
+    }
     let absent = generate_state_frame_obligations(
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            state_fields: &["balance", "ghost", "audit"],
+            link: incomplete.as_link(),
             ..StateFrameRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
                     KANI_TIMEOUT,
                 ),
                 package: &package,
                 clause: &clause,
-                state_path: STATE_PATH,
-                state_fields: &fields,
-                subject_path: SUBJECT_PATH,
+                link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+                    &package, &clause, "deposit",
+                )
+                .as_link(),
                 unwind: 4,
             }
         },
         crate::common::state_frame_identities::roles(),
     )
-    .expect_err("a requested name absent from the accessor refuses");
+    .expect_err("a model field without a Rust mapping refuses");
     assert!(matches!(
         absent,
-        StateFrameRefusal::BoundNotResolved {
-            field,
-            cause: BoundNotResolvedCause::MemberAbsent { .. },
-        } if field == "ghost"
+        StateFrameRefusal::RuleFunction { source } if source.element == "audit"
     ));
 }
 
@@ -7175,7 +7068,7 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
     ));
 }
 
-/// The forbidden frame counterexample Kani finds despite omitting `audit` from the caller list is
+/// The forbidden frame counterexample Kani finds on the ungranted `audit` field is
 /// executed natively, then replayed through
 /// `FrameReplay::new` and `replay` from its harness's identity and the bounded parse of its
 /// complete retained playback text:
@@ -7193,9 +7086,8 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_035_real_kani_frame_counterexample_replays_through_qsl() {
-    let forbidden =
-        capture_recipe::forbidden_harness_with_state_fields(SMALL_FRAME_CEILINGS, &["balance"])
-            .expect("omitting audit cannot narrow the model-complete frame");
+    let forbidden = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS)
+        .expect("the model-complete frame generates");
     let counterexample = falsified(
         prove(&forbidden),
         "changed `audit`, which its frame does not modify",
@@ -7293,6 +7185,7 @@ fn fsl_state_invariant_is_a_separate_v2_assertion_obligation() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }]);
     let [record] = outcome.records() else {
@@ -7386,6 +7279,7 @@ fn fsl_invariant_draws_each_selected_model_field_it_reads() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }]);
     let KaniObligationOutcome::Emitted {
@@ -7425,6 +7319,7 @@ fn fsl_invariant_unbounded_field_refuses_without_harness() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }]);
     let [record] = outcome.records() else {
@@ -7463,13 +7358,13 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }];
     let generate = |unwind| {
         let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            subject_path: REQUEST_SUBJECT,
             unwind,
         })
         .unwrap();
@@ -7526,6 +7421,7 @@ fn fsl_invariant_arithmetic_is_refused_without_unchecked_harness() {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     }];
     let outcome = negotiate(&items);
@@ -7584,24 +7480,28 @@ fn v2_unsupported_clause_operator_names_exact_identity_without_suppressing_sibli
             package: &package,
             clause: &refused_clauses[0],
             claim: &crate::common::v2_claim::claim_for(&package, &refused_clauses[0]),
+            link: None,
             dependencies: None,
         },
         ObligationItem::V2Clause {
             package: &package,
             clause: &refused_clauses[1],
             claim: &crate::common::v2_claim::claim_for(&package, &refused_clauses[1]),
+            link: None,
             dependencies: None,
         },
         ObligationItem::V2Clause {
             package: &package,
             clause: &refused_clauses[2],
             claim: &crate::common::v2_claim::claim_for(&package, &refused_clauses[2]),
+            link: None,
             dependencies: None,
         },
         ObligationItem::V2Clause {
             package: &supported_package,
             clause: &supported_clause,
             claim: &crate::common::v2_claim::claim_for(&supported_package, &supported_clause),
+            link: None,
             dependencies: None,
         },
     ]);
@@ -7673,9 +7573,9 @@ fn fsl_invariant_emitted_oracles_execute_healthy_mutant_and_two_field_conditions
                     package: &package,
                     clause: &clause,
                     claim: &crate::common::v2_claim::claim_for(&package, &clause),
+                    link: None,
                     dependencies: None,
                 }],
-                subject_path: REQUEST_SUBJECT,
                 unwind: 3,
             };
             let outcome = if native {
@@ -7792,6 +7692,7 @@ fn fsl_constant_invariants_need_no_symbolic_input_or_subject() {
             package: &package,
             clause: &clause,
             claim: &crate::common::v2_claim::claim_for(&package, &clause),
+            link: None,
             dependencies: None,
         }]);
         let KaniObligationOutcome::Emitted {

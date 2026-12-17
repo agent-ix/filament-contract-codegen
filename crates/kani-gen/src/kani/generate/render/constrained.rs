@@ -79,7 +79,7 @@ pub(in crate::kani::generate) fn initial(
     literal(&value, &field.domain)
 }
 
-fn ty(domain: &SymbolicBounds) -> String {
+pub(in crate::kani::generate) fn ty(domain: &SymbolicBounds) -> String {
     match domain {
         SymbolicBounds::Boolean => "bool".into(),
         SymbolicBounds::Integer { .. } => "i64".into(),
@@ -102,6 +102,22 @@ fn check(value: &str, domain: &SymbolicBounds, unique: bool) -> String {
             let inner = check("*item", element, false);
             format!("({value}.len() >= {minimum_length}usize && {value}.len() <= {maximum_length}usize && {value}.iter().all(|item| {inner}) {})",if unique {format!("&& {value}.iter().enumerate().all(|(index,item)| !{value}[..index].contains(item))")} else {String::new()})
         }
+    }
+}
+
+fn rust_input(value: &str, width: Option<u32>) -> String {
+    match width {
+        None | Some(64) => value.to_owned(),
+        Some(width) => format!("{value} as i{width}"),
+    }
+}
+
+fn rust_output_check(value: &str, domain: &SymbolicBounds, unique: bool) -> String {
+    match domain {
+        SymbolicBounds::Integer { minimum, maximum } => {
+            format!("({value} >= {minimum}_i128 && {value} <= {maximum}_i128)")
+        }
+        _ => check(value, domain, unique),
     }
 }
 fn draw(
@@ -405,30 +421,45 @@ pub(super) fn render(
                     .map_err(|_| R::Render)?;
                 }
             }
-            let mut arguments = (0..identity.fields.len())
-                .map(|field| format!("&mut state.{field}"))
+            let members = operation
+                .rust_fields
+                .iter()
+                .enumerate()
+                .map(|(index, (name, width))| {
+                    format!("{name}: {}", rust_input(&format!("state.{index}"), *width))
+                })
                 .collect::<Vec<_>>();
-            arguments.extend(
-                (0..operation.parameters.len()).map(|parameter| format!("parameter_{parameter}")),
-            );
-            let result_type = operation
-                .result
-                .as_ref()
-                .map(|domain| ty(&domain.bounds))
-                .unwrap_or_else(|| "()".into());
             writeln!(
                 source,
-                "let result: {result_type} = {}({});",
+                "let mut subject = {} {{ {} }};",
+                operation.rust_receiver,
+                members.join(","),
+            )
+            .map_err(|_| R::Render)?;
+            let mut arguments = vec!["&mut subject".to_owned()];
+            arguments.extend(
+                operation.rust_parameters.iter().map(|(parameter, width)| {
+                    rust_input(&format!("parameter_{parameter}"), *width)
+                }),
+            );
+            writeln!(
+                source,
+                "let result = {}({});",
                 operation.subject_path,
                 arguments.join(",")
             )
             .map_err(|_| R::Render)?;
             if let Some(domain) = &operation.result {
+                let result = if operation.rust_integer_result {
+                    "i128::from(result)"
+                } else {
+                    "result"
+                };
                 writeln!(
                     source,
                     "assert!({}, \"operation result outside admitted domain\");",
-                    check(
-                        "result",
+                    rust_output_check(
+                        result,
                         &domain.bounds,
                         domain.collection_kind
                             == Some(crate::kani::identity::CollectionKindIdentity::OrderedSet)
@@ -438,13 +469,33 @@ pub(super) fn render(
             } else {
                 source.push_str("let _ = result;\n");
             }
-            for (index, field) in identity.fields.iter().enumerate() {
-                writeln!(
-                    source,
-                    "assert!({}, \"operation state outside admitted domain\");",
-                    check(&format!("state.{index}"), &field.domain, field.unique)
-                )
-                .map_err(|_| R::Render)?;
+            for (index, (field, (name, width))) in identity
+                .fields
+                .iter()
+                .zip(&operation.rust_fields)
+                .enumerate()
+            {
+                if width.is_some() {
+                    let field_access = format!("i128::from(subject.{name})");
+                    writeln!(source,
+                        "assert!({}, \"operation state outside admitted domain\");\nstate.{index} = {field_access} as i64;",
+                        rust_output_check(&field_access, &field.domain, field.unique),
+                    ).map_err(|_| R::Render)?;
+                } else {
+                    if matches!(field.domain, SymbolicBounds::Sequence { .. }) {
+                        writeln!(
+                            source,
+                            "assert!({}, \"operation state outside admitted domain\");",
+                            rust_output_check(
+                                &format!("subject.{name}"),
+                                &field.domain,
+                                field.unique
+                            ),
+                        )
+                        .map_err(|_| R::Render)?;
+                    }
+                    writeln!(source, "state.{index} = subject.{name};").map_err(|_| R::Render)?;
+                }
             }
             source.push_str("},\n");
         }

@@ -198,7 +198,7 @@ fn outcome_with(
     package: &CheckedPackageV2,
     paths: &[&[usize]],
     unwind: u32,
-    subject_path: &str,
+    _subject_path: &str,
 ) -> KaniObligationOutcome {
     let clause = clause(package);
     let occurrence = first_occurrence(package, &clause);
@@ -214,7 +214,6 @@ fn outcome_with(
     negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: ceilings(),
         items: &items,
-        subject_path,
         unwind,
     })
     .unwrap()
@@ -539,7 +538,6 @@ fn locations_refuse_without_a_harness_and_never_cross_clauses() {
         negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: ceilings(),
             items: &[item],
-            subject_path: "crate::graph_subject",
             unwind: 8,
         })
         .unwrap()
@@ -687,7 +685,6 @@ fn imported_operation_graph_claim_missing_path_is_located_first() {
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: ceilings(),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::graph_subject",
         unwind: 8,
     })
     .expect("valid graph request");
@@ -904,7 +901,6 @@ fn a_domain_beyond_the_unwind_or_the_memory_ceiling_refuses_without_reducing_it(
                 wall_clock: Duration::from_secs(60),
             },
             items: &[item],
-            subject_path: "crate::graph_subject",
             unwind: 64,
         })
         .unwrap()
@@ -942,7 +938,6 @@ fn dispositions_at(
     } = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: ceilings(),
         items: &items,
-        subject_path: "crate::graph_subject",
         unwind: 8,
     })
     .unwrap()
@@ -1352,7 +1347,6 @@ fn one_node_under_two_clauses_is_two_items_with_different_identities() {
     } = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: ceilings(),
         items: &items,
-        subject_path: "crate::graph_subject",
         unwind: 8,
     })
     .unwrap()
@@ -1389,7 +1383,6 @@ fn one_node_under_two_clauses_is_two_items_with_different_identities() {
         negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: ceilings(),
             items: &repeated,
-            subject_path: "crate::graph_subject",
             unwind: 8,
         })
         .unwrap()

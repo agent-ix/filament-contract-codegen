@@ -164,10 +164,12 @@ fn checked_inhabitant(
         .iter()
         .find(|candidate| candidate.rust_name == *field_name)
         .ok_or_else(missing)?;
-    let bits = resolved_field.rust_width;
-    let limit = 1_i128 << (bits - 1);
-    if i128::from(range.lower) < -limit || i128::from(range.upper) >= limit {
-        return Err(unsupported(Unsupported::InexactIntegerRepresentation));
+    let bits = resolved_field.rust_width.ok_or_else(missing)?;
+    if bits < 64 {
+        let limit = 1_i64 << (bits - 1);
+        if range.lower < -limit || range.upper >= limit {
+            return Err(unsupported(Unsupported::InexactIntegerRepresentation));
+        }
     }
     if !resolved.single_field_receiver || !(range.lower..=range.upper).contains(&0) {
         return Err(unsupported(Unsupported::ReceiverInhabitant));

@@ -21,6 +21,9 @@ const MODEL: &str = "ir1091.operation/domain";
 const OBJECT: &str = "ix://ir1091.operation/domain/Node";
 const SMALL: &str = "ix://ir1091.operation/domain/Small";
 
+#[path = "../state_frame_support/export_link.rs"]
+mod export_link;
+
 fn origin(identity: &str) -> Value {
     json!({"generated":{"generatorIdentity":"ix://ir1091.operation/spec", "generatorVersion":"1.0.0", "inputIdentities":[identity]}})
 }
@@ -108,23 +111,95 @@ pub(crate) fn negotiate(
     package: &CheckedPackageV2,
     ids: &[CheckedNodeId],
 ) -> KaniObligationOutcome {
-    negotiate_with_request(package, ids, "crate::subject", 8)
+    negotiate_with_request(package, ids, false, 8)
+}
+
+fn linked_collection_fixture(
+    package: &CheckedPackageV2,
+    claim: &V2ClauseObligationClaim,
+    alternate: bool,
+) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let result = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .filter(|node| node.semantic_form.as_ref() == "object_type")
+        .filter_map(|node| package.model_operations(&node.node_id, 65_536).ok())
+        .any(|census| {
+            census
+                .operations()
+                .iter()
+                .any(|operation| operation.name() == "step" && operation.result().is_some())
+        });
+    let mut doc = document();
+    let method = if result {
+        doc["types"][1]["operations"][0]["returns"] = json!({"typeRef":SMALL,"nullable":false,"multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}});
+        "step_result"
+    } else if alternate {
+        "alternate"
+    } else {
+        "step"
+    };
+    let source = format!(
+        r#"language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+model M = "{MODEL}";
+post CollectionReady using v on M::Node::step {{ self.m_count >= 0 }}
+abstraction Bindings using v {{
+    type M::Node to "CollectionSubject" {{ z_items to "z_items"; a_unread to "a_unread"; m_count to "m_count"; }};
+    operation M::Node::step to "CollectionSubject::{method}" receiver "self" (limit to "limit", enabled to "enabled");
+}}
+"#
+    );
+    let bytes = filament_canonical::to_vec(&doc, filament_canonical::Limits::new(1 << 20)).unwrap();
+    let mut link = export_link::export_from_source(
+        SourceIdentity::new("agent-ix", "collection-rust-link.native"),
+        "collection-rust-link",
+        &source,
+        &bytes,
+        &["CollectionReady"],
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/it/kani_collection_user_crate"
+        )),
+    )
+    .pop()
+    .unwrap();
+    // The common binding is checked once against the fixture declaration. Each
+    // collection expression control supplies its own selected occurrence.
+    link.bound.item = fsl_replay::OccurrenceKey::new(
+        claim.obligation.node().clone(),
+        fsl_replay::Origin::new(
+            fsl_replay::Role::new(claim.record.occurrence.role.as_wire()),
+            claim.record.occurrence.ordinal,
+        ),
+    );
+    link
 }
 
 fn negotiate_with_request(
     package: &CheckedPackageV2,
     ids: &[CheckedNodeId],
-    subject_path: &str,
+    alternate: bool,
     unwind: u32,
 ) -> KaniObligationOutcome {
     let claims = crate::common::v2_claim::claims_for(package, ids);
+    let links = claims
+        .iter()
+        .map(|claim| {
+            (claim.record.kind == ObligationKind::Postcondition)
+                .then(|| linked_collection_fixture(package, claim, alternate))
+        })
+        .collect::<Vec<_>>();
     let items = ids
         .iter()
         .zip(&claims)
-        .map(|(clause, claim)| ObligationItem::V2Clause {
+        .zip(&links)
+        .map(|((clause, claim), link)| ObligationItem::V2Clause {
             package,
             clause,
             claim,
+            link: link.as_ref().map(|link| link.as_link()),
             dependencies: None,
         })
         .collect::<Vec<_>>();
@@ -133,7 +208,6 @@ fn negotiate_with_request(
             Duration::from_secs(600),
         ),
         items: &items,
-        subject_path,
         unwind,
     })
     .unwrap()
@@ -198,7 +272,10 @@ fn operation_context_retains_every_field_and_parameter_in_declared_order() {
             && *actual.declaring_node_id() == field.declaring_node_id)));
     assert!(harness.rust.contents.contains("build_typed_prestate"));
     assert!(harness.rust.contents.contains("inspect_typed_poststate"));
-    assert!(harness.rust.contents.contains("crate::subject(&mut post.field_0, &mut post.field_1, &mut post.field_2, parameter_0, parameter_1)"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("crate::CollectionSubject::step(&mut subject, parameter_0, parameter_1)"));
 }
 
 struct Executable {
@@ -259,7 +336,14 @@ pub fn finish() { assert!(DRAWS.lock().unwrap().is_empty(), "every declared stat
             String::from_utf8_lossy(&output.stderr)
         );
         let subject = r#"
-fn subject(items: &mut filament_exact::Value, unread: &mut filament_exact::Value, count: &mut filament_exact::Value, limit: i64, enabled: bool) {
+struct CollectionSubject {
+    z_items: filament_exact::Value,
+    a_unread: filament_exact::Value,
+    m_count: filament_exact::Value,
+}
+impl CollectionSubject {
+fn step(&mut self, limit: i64, enabled: bool) {
+    let (items, unread, count) = (&mut self.z_items, &mut self.a_unread, &mut self.m_count);
     assert_eq!(limit, 2, "operation parameter order and value");
     assert!(enabled, "Boolean parameter reaches the subject");
     assert!(matches!(unread, filament_exact::Value::Boolean(true)), "unread field reaches the subject");
@@ -291,6 +375,7 @@ fn subject(items: &mut filament_exact::Value, unread: &mut filament_exact::Value
         _ => panic!("unknown subject action"),
     }
 }
+}
 "#;
         let context = harness.identity.collection_operation.as_ref().unwrap();
         let subject = if let Some(result) = &context.result {
@@ -301,18 +386,20 @@ fn subject(items: &mut filament_exact::Value, unread: &mut filament_exact::Value
                 }
             };
             let subject = subject.replace(
-                "limit: i64, enabled: bool) {",
-                &format!("limit: i64, enabled: bool) -> {ty} {{"),
+                "fn step(&mut self, limit: i64, enabled: bool) {",
+                &format!("fn step_result(&mut self, limit: i64, enabled: bool) -> {ty} {{"),
             );
-            let last = subject.rfind('}').unwrap();
-            format!("{}\n{value}\n}}\n", &subject[..last])
+            let (body, _) = subject
+                .rsplit_once("\n}\n}\n")
+                .expect("method and impl terminators");
+            format!("{body}\n{value}\n}}\n}}\n")
         } else {
             subject.to_owned()
         };
         let main = format!("\nfn main() {{ let draws = std::env::args().nth(2).unwrap().split(',').map(|part| part.parse::<i64>().unwrap()).collect(); kani::seed(draws); {}::{}(); kani::finish(); }}", harness.identity.module_symbol, harness.identity.harness_symbol);
         fs::write(
             scratch.path.join("main.rs"),
-            format!("{subject}\n{generated}\n{main}"),
+            format!("extern crate self as filament_user_crate;\n{subject}\n{generated}\n{main}"),
         )
         .unwrap();
         let deps = std::env::current_exe()
@@ -784,13 +871,13 @@ fn retained_prestate_order_is_an_authored_obligation_separate_from_collection_do
 fn whole_object_identity_regenerates_and_changes_with_unread_domains() {
     let package = fixture(&document(), "");
     let ids = clauses(&package);
-    let generated = |unwind, subject_path| {
-        postcondition(negotiate_with_request(&package, &ids, subject_path, unwind))
+    let generated = |unwind, alternate| {
+        postcondition(negotiate_with_request(&package, &ids, alternate, unwind))
     };
-    let first = generated(8, "crate::subject");
-    let same = generated(8, "crate::subject");
-    let changed_unwind = generated(9, "crate::subject");
-    let changed_subject = generated(8, "crate::other_subject");
+    let first = generated(8, false);
+    let same = generated(8, false);
+    let changed_unwind = generated(9, false);
+    let changed_subject = generated(8, true);
     assert_eq!(first, same);
     assert_eq!(first.rust.contents, same.rust.contents);
     assert_eq!(first.record.contents, same.record.contents);
@@ -1127,10 +1214,12 @@ fn collection_outcome(
     claim: &V2ClauseObligationClaim,
     unwind: u32,
 ) -> KaniObligationOutcome {
+    let link = linked_collection_fixture(package, claim, false);
     let item = ObligationItem::V2Clause {
         package,
         clause,
         claim,
+        link: Some(link.as_link()),
         dependencies: None,
     };
     negotiate_kani_obligations(&KaniObligationRequest {
@@ -1138,7 +1227,6 @@ fn collection_outcome(
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::subject",
         unwind,
     })
     .unwrap()
@@ -1514,16 +1602,16 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
         "imported operation clause was generated as a local obligation: {outcome:?}"
     );
 
-    let state_fields = ["m_count"];
     let frame_request = filament_contract_codegen::StateFrameRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
             Duration::from_secs(600),
         ),
         package: &package,
         clause: &imported,
-        state_path: "crate::State",
-        state_fields: &state_fields,
-        subject_path: "crate::subject",
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &package, &imported, "deposit",
+        )
+        .as_link(),
         unwind: 4,
     };
     assert!(matches!(
@@ -1570,6 +1658,7 @@ fn imported_operation_clause_with_foreign_key_keeps_node_key_refusal() {
         package: &package,
         clause: &imported,
         claim: &claim,
+        link: None,
         dependencies: None,
     };
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
@@ -1577,7 +1666,6 @@ fn imported_operation_clause_with_foreign_key_keeps_node_key_refusal() {
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::subject",
         unwind: 8,
     })
     .expect("valid request");
@@ -1630,7 +1718,10 @@ fn constrained_method_refuses_imported_operation_preconditions() {
     let operations = [ConstrainedOperationBinding {
         declaring_node: &context,
         name: "step",
-        subject_path: "crate::subject::step",
+        link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
+            &package, &safety, "deposit",
+        )
+        .as_link(),
     }];
     let request = ConstrainedMethodRequest {
         safety: ConstrainedClauseSelection {
@@ -1663,7 +1754,6 @@ fn constrained_method_refuses_imported_operation_preconditions() {
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::subject",
         unwind: 8,
     })
     .expect("valid constrained request");
@@ -1775,7 +1865,6 @@ fn constrained_method_ignores_unrelated_imported_operation_precondition() {
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::subject",
         unwind: 8,
     })
     .expect("valid constrained request");

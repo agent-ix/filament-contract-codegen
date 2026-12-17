@@ -713,9 +713,6 @@ fn validate_request(request: &KaniObligationRequest<'_>) -> Result<(), KaniOblig
             count: request.items.len(),
         });
     }
-    if syn::parse_str::<syn::Path>(request.subject_path).is_err() {
-        return Err(KaniObligationError::InvalidSubjectPath);
-    }
     if request.unwind == 0 || request.unwind > MAX_OBLIGATION_UNWIND {
         return Err(KaniObligationError::InvalidUnwind {
             unwind: request.unwind,
@@ -894,7 +891,11 @@ fn classify<'a>(
                 Err(reason) => {
                     use super::outcome::constrained::ConstrainedMethodRefusal as R;
                     let outcome = match reason {
-                        R::UnsupportedDomain | R::Census { .. } | R::Condition | R::Render => {
+                        R::UnsupportedDomain
+                        | R::Census { .. }
+                        | R::RuleFunction { .. }
+                        | R::Condition
+                        | R::Render => {
                             Outcome::Unsupported(UnsupportedObligation::ConstrainedMethod {
                                 reason,
                             })
@@ -928,11 +929,13 @@ fn classify<'a>(
             package,
             clause,
             claim,
+            link,
             dependencies,
         } => classify_v2_clause(
             checked_lookup(checked_lookups, package),
             clause,
             claim,
+            link,
             dependencies,
             route,
             decider,
@@ -986,17 +989,13 @@ fn classify<'a>(
             clause,
             role,
             obligation,
-            state_path,
-            state_fields,
-            subject_path,
+            link,
         } => classify_state_frame(
             &StateFrameRequest {
                 ceilings,
                 package,
                 clause,
-                state_path,
-                state_fields,
-                subject_path,
+                link,
                 unwind,
             },
             role,
@@ -1011,6 +1010,7 @@ fn classify_v2_clause<'a>(
     lookup: &mut CheckedLookup<'a>,
     clause: &'a CheckedNodeId,
     claim: &V2ClauseObligationClaim,
+    link: Option<super::rule_function::RuleFunctionLink<'_>>,
     dependencies: Option<&[ProofDependencyRequest<'_>]>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
@@ -1134,6 +1134,19 @@ fn classify_v2_clause<'a>(
             }
             Err(reason) => outcome = Outcome::Invalid(reason),
         }
+    }
+    // Resolve once per item and retain the result until rendering. Unsupported
+    // links still participate in the normal sibling precondition accounting.
+    match &mut outcome {
+        Outcome::LoweredV2Clause(lowered) => {
+            lowered.link_refusal = lowered.bind_link(package, claim, link).err();
+        }
+        Outcome::LoweredCollectionOperation(lowered) => {
+            if let Err(refusal) = lowered.bind_link(package, claim, link) {
+                lowered.retain_link_refusal(refusal);
+            }
+        }
+        _ => {}
     }
     ItemState {
         kind,
@@ -1285,8 +1298,7 @@ fn collection_refusal(node_id: &CheckedNodeId, reason: CollectionUnsupportedReas
     })
 }
 
-/// One `StateFrame` item: its harness, or the record its engine refusal maps to. The item's own
-/// subject path is what the harness calls.
+/// One `StateFrame` item: its harness, or the record its engine refusal maps to.
 fn classify_state_frame<'a>(
     request: &StateFrameRequest<'a>,
     role: StateFrameRole,
@@ -1869,6 +1881,7 @@ fn reject_duplicates_and_mixtures(states: &mut [ItemState]) {
 
 #[cfg(test)]
 mod tests {
+    use crate::kani::generate::role_parity_tests::{bound_link, native_twin as linked_twin};
     use fsl_foundation::QualifiedName;
     use fsl_replay_spine::spine::call_site::call_site;
 
@@ -1876,6 +1889,194 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[trace("FR-015-AC-77", "FR-015-AC-174", "FR-038-AC-4")]
+    #[test]
+    fn linked_withdraw_uses_narrow_receiver_field_and_parameter() {
+        let twin = linked_twin::Twin::with_withdraw_profile(
+            (0, 100),
+            "amount <= self.balance",
+            "self.balance <= pre(self.balance) - amount and self.balance >= pre(self.balance) - amount",
+            "self.balance >= 0",
+        );
+        let user = tempfile::tempdir().unwrap();
+        std::fs::create_dir(user.path().join("src")).unwrap();
+        std::fs::write(
+            user.path().join("Cargo.toml"),
+            "[package]\nname = \"linked-bank\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
+        let path = user.path().join("src/lib.rs");
+        let implementation = "pub struct Ledger { pub cents: i16 }\nimpl Ledger { pub fn debit(&mut self, debit: i8) { self.cents -= i16::from(debit); } }";
+        std::fs::write(&path, implementation).unwrap();
+        let link = bound_link::link_for(
+            &twin,
+            "Debited",
+            r#"
+profile link = "filament.model.complete/v1";
+abstraction Bindings using link {
+    type Bank::Account to "Ledger" { balance to "cents"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::withdraw to "Ledger::debit" receiver "self" (amount to "debit");
+}
+"#,
+            user.path(),
+        );
+        let (package, post) = twin.emitted_package("Debited");
+        let (_, pre) = twin.emitted_package("CanAfford");
+        let pre_claim = claim_for(&package, &pre);
+        let post_claim = claim_for(&package, &post);
+        let generate = |link| {
+            let items = [
+                ObligationItem::V2Clause {
+                    package: &package,
+                    clause: &pre,
+                    claim: &pre_claim,
+                    link: None,
+                    dependencies: None,
+                },
+                ObligationItem::V2Clause {
+                    package: &package,
+                    clause: &post,
+                    claim: &post_claim,
+                    link,
+                    dependencies: None,
+                },
+            ];
+            negotiate_kani_native_obligations(&KaniObligationRequest {
+                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                items: &items,
+                unwind: 4,
+            })
+            .unwrap()
+        };
+        let KaniObligationOutcome::Emitted {
+            v2_clause_harnesses,
+            ..
+        } = generate(Some(link.as_link()))
+        else {
+            panic!("linked method emits a harness");
+        };
+        let harness = v2_clause_harnesses
+            .iter()
+            .find(|harness| harness.identity.clause == post)
+            .unwrap();
+        assert!(harness
+            .rust
+            .contents
+            .contains("::filament_user_crate::Ledger { cents:"));
+        assert!(harness.rust.contents.contains(" as i16"));
+        assert!(
+            harness.rust.contents.contains(
+                "::filament_user_crate::Ledger::debit(&mut linked_state, parameter_amount_current as i8)"
+            ),
+            "{}",
+            harness.rust.contents
+        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("i128::from(linked_state.cents)"));
+        let missing = generate(None);
+        assert!(matches!(
+            &missing.records()[1].disposition,
+            ObligationDisposition::Unsupported { reason: UnsupportedObligation::RuleFunction { source } }
+                if source.code == filament_codegen_rule_function::ResolveCode::MissingBinding
+                    && source.element == "withdraw"
+        ));
+        std::fs::write(&path, implementation.replace("cents", "unbound")).unwrap();
+        let wrong = generate(Some(link.as_link()));
+        assert!(matches!(
+            &wrong.records()[1].disposition,
+            ObligationDisposition::Unsupported { reason: UnsupportedObligation::RuleFunction { source } }
+                if source.code == filament_codegen_rule_function::ResolveCode::InvalidField
+                    && source.element == "cents"
+        ));
+    }
+
+    #[trace("FR-015-AC-174", "FR-025-AC-12", "FR-025-AC-13")]
+    #[test]
+    fn result_link_uses_the_exported_receiver_and_refuses_its_absence() {
+        let user = tempfile::tempdir().unwrap();
+        std::fs::create_dir(user.path().join("src")).unwrap();
+        std::fs::write(
+            user.path().join("Cargo.toml"),
+            "[package]\nname = \"linked-bank-result\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user.path().join("src/lib.rs"),
+            "pub struct Ledger { pub cents: i16, pub audit: i16 }\nimpl Ledger { pub fn result(&mut self) -> i16 { 0 } }",
+        ).unwrap();
+        let relation = r#"
+profile link = "filament.model.complete/v1";
+abstraction Bindings using link {
+    type Bank::Account to "Ledger" { balance to "cents"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Ledger::result" receiver "self" ();
+}
+"#;
+        let generate = |twin: linked_twin::Twin| {
+            let link = bound_link::link_for(&twin, "DepositResult", relation, user.path());
+            let (package, clause) = twin.emitted_package("DepositResult");
+            let claim = claim_for(&package, &clause);
+            let item = ObligationItem::V2Clause {
+                package: &package,
+                clause: &clause,
+                claim: &claim,
+                link: Some(link.as_link()),
+                dependencies: None,
+            };
+            negotiate_kani_native_obligations(&KaniObligationRequest {
+                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                items: std::slice::from_ref(&item),
+                unwind: 4,
+            })
+            .unwrap()
+        };
+        let outcome = generate(linked_twin::Twin::with_bounded_result_postcondition());
+        assert!(
+            matches!(
+                &outcome.records()[0].disposition,
+                ObligationDisposition::Unsupported { reason: UnsupportedObligation::RuleFunction { source } }
+                    if source.code == filament_codegen_rule_function::ResolveCode::MissingBinding
+                        && source.element.starts_with("object type for ")
+            ),
+            "{:?}",
+            outcome.records()[0].disposition
+        );
+        let outcome = generate(
+            linked_twin::Twin::with_bounded_result_postcondition_condition(
+                "result >= 0 and self.balance >= 0",
+            ),
+        );
+        let KaniObligationOutcome::Emitted {
+            v2_clause_harnesses,
+            records,
+            ..
+        } = outcome
+        else {
+            panic!(
+                "the selected result with a receiver generates: {:?}",
+                outcome.records()
+            );
+        };
+        let [harness] = v2_clause_harnesses.as_slice() else {
+            panic!("expected one linked result harness: {records:?}");
+        };
+        let source = &harness.rust.contents;
+        assert!(
+            source.contains("i128::from(::filament_user_crate::Ledger::result(&mut linked_state))"),
+            "{source}"
+        );
+        assert!(source.contains("subject >= 0_i128"), "{source}");
+        assert!(source.contains("subject <= 1000_i128"), "{source}");
+        assert!(
+            source.contains("subject_result") && source.contains("post_balance_current"),
+            "{source}"
+        );
+        assert!(source.contains("subject <= 1000_i128"), "{source}");
+    }
 
     /// A claim that matches `clause`: its true occurrence and kind, with the selected clause's own
     /// parameters and state reads read back from the generator's refusal when it names them.
@@ -1923,12 +2124,12 @@ mod tests {
             package,
             clause,
             claim: &claim,
+            link: None,
             dependencies: None,
         };
         let outcome = negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
             items: std::slice::from_ref(&probe),
-            subject_path: "crate::request::unrelated",
             unwind: 8,
         });
         if let Ok(outcome) = outcome {
@@ -1962,19 +2163,20 @@ mod tests {
                 package: &package,
                 clause: &postcondition,
                 claim: &claim_for(&package, &postcondition),
+                link: None,
                 dependencies: None,
             },
             ObligationItem::V2Clause {
                 package: &package,
                 clause: &first,
                 claim: &claim_for(&package, &first),
+                link: None,
                 dependencies: None,
             },
         ];
         let outcome = negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
             items: &items,
-            subject_path: "crate::subject::deposit",
             unwind: 8,
         })
         .expect("admitted request");
@@ -2009,18 +2211,21 @@ mod tests {
                     package: &package,
                     clause: &postcondition,
                     claim: &claim_for(&package, &postcondition),
+                    link: None,
                     dependencies: None,
                 },
                 ObligationItem::V2Clause {
                     package: &package,
                     clause: &first,
                     claim: &claim_for(&package, &first),
+                    link: None,
                     dependencies: None,
                 },
                 ObligationItem::V2Clause {
                     package: &package,
                     clause: &second,
                     claim: &claim_for(&package, &second),
+                    link: None,
                     dependencies: None,
                 },
             ];
@@ -2030,7 +2235,6 @@ mod tests {
                 let outcome = negotiate_kani_obligations(&KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items: &ordered,
-                    subject_path: "crate::subject::deposit",
                     unwind: 8,
                 })
                 .expect("admitted request");
@@ -2141,19 +2345,20 @@ mod tests {
             package: &package,
             clause: &clause,
             claim: &claim_for(&package, &clause),
+            link: None,
             dependencies: None,
         };
         let refused = ObligationItem::V2Clause {
             package: &package,
             clause: non_clause,
             claim: &claim_for(&package, non_clause),
+            link: None,
             dependencies: None,
         };
         let evaluate = |items: &[ObligationItem<'_>]| {
             negotiate_kani_obligations(&KaniObligationRequest {
                 ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                 items,
-                subject_path: "crate::subject::deposit",
                 unwind: 8,
             })
             .unwrap()
@@ -2293,13 +2498,13 @@ mod tests {
                         package: &package,
                         clause,
                         claim,
+                        link: None,
                         dependencies: None,
                     })
                     .collect::<Vec<_>>();
                 let request = KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items: &items,
-                    subject_path: "crate::subject::deposit",
                     unwind: 8,
                 };
                 request_lookup_work::take();
@@ -2463,7 +2668,6 @@ mod tests {
                 negotiate_kani_obligations(&KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items,
-                    subject_path: "crate::unused",
                     unwind: 8,
                 })
                 .expect("valid request receives supported and typed-refused records")
@@ -2592,7 +2796,6 @@ mod tests {
             negotiate_kani_obligations(&KaniObligationRequest {
                 ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                 items,
-                subject_path: "crate::unused",
                 unwind: 8,
             })
             .unwrap()

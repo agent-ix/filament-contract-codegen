@@ -575,11 +575,10 @@ fn routed_item_constructor_refuses_mismatched_and_unknown_linked_descriptors() {
     );
 }
 
-pub(crate) fn kani_context(subject_path: &str, unwind: u32) -> GenerationContexts<'_> {
+pub(crate) fn kani_context(_subject_path: &str, unwind: u32) -> GenerationContexts<'_> {
     GenerationContexts {
         kani: Some(KaniGenerationContext {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            subject_path,
             unwind,
             requirement_records: &requirements::NO_RECORDS,
         }),
@@ -766,7 +765,6 @@ fn fr015(
     let outcome = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: &items,
-        subject_path: "crate::subject",
         unwind: 1,
     })
     .expect("FR-015 accepts the request");
@@ -954,18 +952,6 @@ fn tc_033_a_kani_group_refusal_is_returned_unchanged() {
         ),
         Err(RoutedGenerationError::Kani(
             KaniObligationError::InvalidUnwind { unwind: 0 }
-        ))
-    );
-    assert_eq!(
-        generate_routed(
-            input.source,
-            &input.package,
-            &input.positions,
-            &routed,
-            &kani_context("not a path", 1)
-        ),
-        Err(RoutedGenerationError::Kani(
-            KaniObligationError::InvalidSubjectPath
         ))
     );
 }
@@ -3335,7 +3321,6 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     let changed_limits = GenerationContexts {
         kani: Some(KaniGenerationContext {
             ceilings: changed_ceilings,
-            subject_path: "crate::subject",
             unwind: 1,
             requirement_records: &requirements::NO_RECORDS,
         }),

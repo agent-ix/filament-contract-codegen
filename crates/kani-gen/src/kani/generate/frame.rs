@@ -29,12 +29,14 @@
 use std::collections::BTreeSet;
 use std::{num::NonZeroU64, time::Duration};
 
+use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
     ApplicationOperator, CheckedFrameModification, CheckedMemberType, CheckedNodeId,
     CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm, CompleteLoweringProfileV2,
     CompleteLoweringRecordV2, LiteralKind, StateForm, ValueForm,
 };
 use fsl_package::ObligationIdentity;
+use ix_trace_rs::implements;
 use serde::Serialize;
 
 use crate::oracle::operator_catalog::{FrameSymbol, Operator as CatalogOperator};
@@ -52,7 +54,10 @@ use crate::{
         UnsupportedFrameEffect, MAX_OBLIGATION_UNWIND,
     },
     kani::generate::render::render as render_spec,
-    kani::generate::spec::{FrameAssertion, FrameSpec, HarnessSpec},
+    kani::generate::rule_function::{
+        check_receiver_object, crate_path, fits_width, link_error, RuleFunctionLink,
+    },
+    kani::generate::spec::{FrameAssertion, FrameField, FrameSpec, HarnessSpec},
     kani::identity::{
         StateComparison, StateFieldDomain, StateFrameHarness, StateFrameIdentity,
         StateFrameProperty, StateFrameScope, StateUnrangedField, StateUnrangedReason,
@@ -79,11 +84,8 @@ const STATE_FRAME_LOWERING_TAGS: [CheckedNodeTag; 8] = [
 
 /// What a caller supplies to generate the obligations of one postcondition clause.
 ///
-/// Subject ABI: `state_path` names a `Clone` struct with one public `i64` field for every
-/// effective field of the bound model object, in model order, and `subject_path` names
-/// `fn(&mut State)`, the operation the clause's anchor names. `state_fields` supplies additional
-/// caller-known names to validate; it cannot narrow the symbolic fields. Only the clause's own
-/// field is bounded, by the integer range the IR carries for it.
+/// The FSL link selects the Rust receiver, field names, integer widths and method.
+/// The admitted model determines the complete set and order of symbolic fields.
 #[derive(Clone, Copy, Debug)]
 pub struct StateFrameRequest<'a> {
     /// Resource ceilings recorded by every generated harness.
@@ -92,13 +94,8 @@ pub struct StateFrameRequest<'a> {
     pub package: &'a CheckedPackageV2,
     /// The `state`/`state_clause` node of a `postcondition` clause.
     pub clause: &'a CheckedNodeId,
-    /// Rust path of the state struct.
-    pub state_path: &'a str,
-    /// Caller-known fields of the subject state type. The frame proof derives its complete field set
-    /// from the admitted model object and does not let this list narrow coverage.
-    pub state_fields: &'a [&'a str],
-    /// Rust path of the operation subject.
-    pub subject_path: &'a str,
+    /// FSL binding export and directory of the user crate.
+    pub link: RuleFunctionLink<'a>,
     /// Loop unwind bound, `1..=MAX_OBLIGATION_UNWIND`.
     pub unwind: u32,
 }
@@ -224,15 +221,17 @@ enum Side {
 /// # Errors
 ///
 /// A [`StateFrameRefusal`] naming why no harness can be produced; nothing is partially returned.
+#[implements("FR-015-AC-26")]
 pub fn generate_state_frame_obligations(
     request: &StateFrameRequest<'_>,
     identities: StateFrameRoleIdentities,
 ) -> Result<StateFrameObligations, StateFrameRefusal> {
     let prepared = prepare(request)?;
     first_refusal(request, &prepared)?;
+    let implementation = frame_implementation(request, &prepared)?;
     let StateFrameRoleIdentities { contract, frame } = identities;
-    let frame = frame_harness(request, &prepared, &frame)?;
-    let postcondition = contract_harness(request, &prepared, &contract)?;
+    let frame = frame_harness(request, &prepared, &implementation, &frame)?;
+    let postcondition = contract_harness(request, &prepared, &implementation, &contract)?;
     Ok(StateFrameObligations {
         postcondition,
         frame,
@@ -323,6 +322,7 @@ pub fn generate_state_frame_role(
         &plan.unranged,
         plan.property,
         &plan.module,
+        &plan.implementation,
     )
 }
 
@@ -340,6 +340,7 @@ struct StateFramePlan {
     unranged: Vec<StateUnrangedField>,
     property: StateFrameProperty,
     module: String,
+    implementation: FrameImplementation,
 }
 
 fn plan_state_frame_role(
@@ -364,6 +365,7 @@ fn plan_state_frame_role(
                     left_is_pre: condition.left == Side::Pre,
                 },
                 module: format!("post_{}", short(request.package, request.clause)?),
+                implementation: frame_implementation(request, &prepared)?,
             })
         }
         StateFrameRole::Frame => {
@@ -387,6 +389,7 @@ fn plan_state_frame_role(
                     short(request.package, &prepared.shape.scope.anchor)?,
                     short(request.package, request.clause)?
                 ),
+                implementation: frame_implementation(request, &prepared)?,
             })
         }
     }
@@ -458,6 +461,7 @@ fn require_state_field(
 fn contract_harness(
     request: &StateFrameRequest<'_>,
     prepared: &Prepared<'_>,
+    implementation: &FrameImplementation,
     obligation: &ObligationIdentity,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
     let Prepared {
@@ -478,6 +482,7 @@ fn contract_harness(
         &unranged,
         condition.property(),
         &format!("post_{}", short(request.package, request.clause)?),
+        implementation,
     )
 }
 
@@ -487,6 +492,7 @@ fn contract_harness(
 fn frame_harness(
     request: &StateFrameRequest<'_>,
     prepared: &Prepared<'_>,
+    implementation: &FrameImplementation,
     obligation: &ObligationIdentity,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
     let Prepared {
@@ -516,6 +522,7 @@ fn frame_harness(
             short(request.package, &shape.scope.anchor)?,
             short(request.package, request.clause)?
         ),
+        implementation,
     )
 }
 
@@ -524,21 +531,6 @@ fn validate_request(request: &StateFrameRequest<'_>) -> Result<(), StateFrameRef
         return Err(StateFrameRefusal::UnwindOutOfRange {
             unwind: request.unwind,
         });
-    }
-    for path in [request.state_path, request.subject_path] {
-        if syn::parse_str::<syn::Path>(path).is_err() {
-            return Err(StateFrameRefusal::InvalidPath {
-                path: path.to_owned(),
-            });
-        }
-    }
-    let mut seen = BTreeSet::new();
-    for field in request.state_fields {
-        if !is_identifier(field) || !seen.insert(*field) {
-            return Err(StateFrameRefusal::InvalidField {
-                name: (*field).to_owned(),
-            });
-        }
     }
     Ok(())
 }
@@ -1041,8 +1033,6 @@ fn state_domains(
 }
 
 /// The bound model object is the authority for which fields the frame obligation must cover.
-/// The request's Rust field list is retained for callers that construct the subject ABI, but it
-/// cannot narrow the proof's field set.
 fn model_state_fields(
     request: &StateFrameRequest<'_>,
     object: &CheckedNodeId,
@@ -1051,10 +1041,7 @@ fn model_state_fields(
         .package
         .model_object_fields(object)
         .map_err(|error| StateFrameRefusal::BoundNotResolved {
-            field: request
-                .state_fields
-                .first()
-                .map_or_else(|| "<bound-state>".to_owned(), |field| (*field).to_owned()),
+            field: "<bound-state>".to_owned(),
             cause: BoundNotResolvedCause::ModelFieldsUnavailable {
                 object: object.clone(),
                 error,
@@ -1065,22 +1052,94 @@ fn model_state_fields(
         .iter()
         .map(|field| field.name().to_owned())
         .collect::<Vec<_>>();
-    for requested in request.state_fields {
-        if !names.iter().any(|field| field == requested) {
-            return Err(StateFrameRefusal::BoundNotResolved {
-                field: (*requested).to_owned(),
-                cause: BoundNotResolvedCause::MemberAbsent {
-                    object: object.clone(),
-                },
-            });
-        }
-    }
     for name in &names {
         if !is_identifier(name) {
             return Err(StateFrameRefusal::InvalidField { name: name.clone() });
         }
     }
     Ok(names)
+}
+
+struct FrameImplementation {
+    state_path: String,
+    subject_path: String,
+    fields: Vec<(String, FrameField)>,
+}
+
+#[implements("FR-015-AC-174")]
+fn frame_implementation(
+    request: &StateFrameRequest<'_>,
+    prepared: &Prepared<'_>,
+) -> Result<FrameImplementation, StateFrameRefusal> {
+    let object = &prepared.shape.scope.object;
+    let fields = model_state_fields(request, object)?;
+    let mut facts = RangeFacts::default();
+    for name in &fields {
+        if let Ok((lower, upper)) = field_range(&prepared.graph, object, name) {
+            facts
+                .fields
+                .insert(name.clone(), IntegerRange { lower, upper });
+        }
+    }
+    let resolved = request
+        .link
+        .resolve_for_clause(request.package, request.clause, &facts)
+        .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
+    check_receiver_object(request.package, object, &resolved)
+        .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
+    let refuse = |code, name| StateFrameRefusal::RuleFunction {
+        source: link_error(code, name),
+    };
+    let subject_path = crate_path(&resolved.function);
+    let state_path = crate_path(&resolved.receiver);
+    if resolved.model_operation != prepared.shape.scope.operation {
+        return Err(refuse(
+            ResolveCode::WrongSelection,
+            resolved.model_operation,
+        ));
+    }
+    if let Some(parameter) = resolved.parameters.first() {
+        return Err(refuse(
+            ResolveCode::InvalidFunction,
+            parameter.model_name.clone(),
+        ));
+    }
+    let linked = fields
+        .into_iter()
+        .map(|name| {
+            let field = resolved
+                .fields
+                .iter()
+                .find(|field| field.model_name == name)
+                .ok_or_else(|| refuse(ResolveCode::InvalidField, name.clone()))?;
+            let width = field
+                .rust_width
+                .ok_or_else(|| refuse(ResolveCode::InvalidField, name.clone()))?;
+            // Existing state playback stores i64 draws. Narrow draws cover the whole
+            // Rust field range, and a wider Rust field must have an admitted i64 range.
+            if field
+                .model_range
+                .map_or(width > 64, |range| !fits_width(range, width))
+            {
+                return Err(refuse(ResolveCode::InvalidDomain, name));
+            }
+            Ok((
+                name,
+                FrameField {
+                    name: field.rust_name.clone(),
+                    width,
+                },
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if linked.len() != resolved.receiver_field_count {
+        return Err(refuse(ResolveCode::InvalidReceiver, state_path));
+    }
+    Ok(FrameImplementation {
+        state_path,
+        subject_path,
+        fields: linked,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1095,6 +1154,7 @@ fn render(
     unranged: &[StateUnrangedField],
     property: StateFrameProperty,
     module: &str,
+    implementation: &FrameImplementation,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
     let invalid_symbol = |error: SymbolError| StateFrameRefusal::InvalidGeneratedSyntax {
         error: error.to_string(),
@@ -1103,13 +1163,22 @@ fn render(
         module: ModuleSymbol::try_from(module).map_err(invalid_symbol)?,
         harness: HarnessSymbol::try_from(HARNESS).map_err(invalid_symbol)?,
     };
+    let rust_field = |name: &str| {
+        implementation
+            .fields
+            .iter()
+            .find_map(|(model, rust)| (model == name).then(|| rust.name.clone()))
+            .ok_or_else(|| StateFrameRefusal::UnknownStateField {
+                field: name.to_owned(),
+            })
+    };
     let assertion = match &property {
         StateFrameProperty::Postcondition {
             field,
             comparison,
             left_is_pre,
         } => FrameAssertion::Postcondition {
-            field: field.clone(),
+            field: rust_field(field)?,
             operator: comparison.rust(),
             left_is_pre: *left_is_pre,
             message: postcondition_check_text(&scope.operation, field, *comparison, *left_is_pre),
@@ -1118,15 +1187,15 @@ fn render(
             checked
                 .iter()
                 .map(|field| {
-                    (
-                        field.clone(),
+                    Ok((
+                        rust_field(field)?,
                         format!(
                             "operation `{}` changed `{field}`, which its frame does not modify",
                             scope.operation
                         ),
-                    )
+                    ))
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, StateFrameRefusal>>()?,
         ),
     };
     let subjects = [
@@ -1151,10 +1220,22 @@ fn render(
         path,
         FrameSpec {
             prefix,
-            state_path: request.state_path.to_owned(),
-            subject_path: request.subject_path.to_owned(),
-            state_fields: model_state_fields(request, &scope.object)?,
-            domains: domains.to_vec(),
+            state_path: implementation.state_path.clone(),
+            subject_path: implementation.subject_path.clone(),
+            state_fields: implementation
+                .fields
+                .iter()
+                .map(|(_, rust)| rust.clone())
+                .collect(),
+            domains: domains
+                .iter()
+                .map(|domain| {
+                    Ok(StateFieldDomain {
+                        field: rust_field(&domain.field)?,
+                        ..domain.clone()
+                    })
+                })
+                .collect::<Result<Vec<_>, StateFrameRefusal>>()?,
             assertion,
         },
         match &property {
@@ -1190,11 +1271,15 @@ fn render(
         scope: scope.clone(),
         property,
         obligation: obligation.clone(),
-        state_fields: model_state_fields(request, &scope.object)?,
+        state_fields: implementation
+            .fields
+            .iter()
+            .map(|(model, _)| model.clone())
+            .collect(),
         domains: domains.to_vec(),
         unranged: unranged.to_vec(),
-        state_path: request.state_path.to_owned(),
-        subject_path: request.subject_path.to_owned(),
+        state_path: implementation.state_path.clone(),
+        subject_path: implementation.subject_path.clone(),
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),
         solver: spec.solver(),
@@ -1325,7 +1410,12 @@ mod tests {
                 prefix: format!("// Operation: {operation:?}\n"),
                 state_path: "crate::State".to_owned(),
                 subject_path: "crate::operate".to_owned(),
-                state_fields: vec!["balance".to_owned(), "audit".to_owned()],
+                state_fields: ["balance", "audit"]
+                    .map(|name| FrameField {
+                        name: name.to_owned(),
+                        width: 64,
+                    })
+                    .into(),
                 domains: Vec::new(),
                 assertion,
             },

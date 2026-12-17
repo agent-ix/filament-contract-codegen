@@ -175,7 +175,6 @@ fn scalar_with_policy(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings_with_wall_clock(wall_clock),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),

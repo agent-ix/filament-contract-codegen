@@ -88,7 +88,6 @@ fn direct_outcome_guarded(code: u32, guard: Option<u32>) -> KaniObligationOutcom
     negotiate_kani_obligations(&KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items: &items,
-        subject_path: "crate::subject",
         unwind: 1,
     })
     .expect("FR-015 accepts the request")
@@ -363,7 +362,6 @@ impl Scenario {
             &GenerationContexts {
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    subject_path: "crate::subject",
                     unwind: 1,
                     requirement_records: &records,
                 }),
@@ -935,7 +933,6 @@ fn not_applicable_items_with_records_are_refused() {
             &GenerationContexts {
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    subject_path: "crate::subject",
                     unwind: 1,
                     requirement_records: &records,
                 }),
@@ -987,7 +984,6 @@ fn not_applicable_items_with_records_are_refused() {
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 1,
                 requirement_records: &records,
             }),
@@ -1790,7 +1786,6 @@ fn a_guard_inside_the_closure_but_not_a_requested_root_is_not_lowered() {
         negotiate_kani_obligations(&KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            subject_path: "crate::subject",
             unwind: 1,
         })
         .expect("FR-015 accepts the request")
@@ -1881,7 +1876,6 @@ pub(crate) fn ac35_native_harness(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                subject_path: "crate::subject",
                 unwind: 3,
                 requirement_records: &records,
             }),

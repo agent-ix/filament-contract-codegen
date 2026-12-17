@@ -3,6 +3,8 @@
 
 //! Resolves an admitted FSL rule binding to its concrete Rust function.
 
+mod source;
+
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
@@ -10,6 +12,8 @@ use fsl_package::BoundItem;
 use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
 use ix_trace_rs::implements;
 use syn::{spanned::Spanned, Field, Fields, ImplItem, Item, ItemImpl, ItemStruct, Type};
+
+use source::{can_shadow_type, linked_attributes, require_public, LibrarySource};
 
 /// Inclusive integer range from an admitted model declaration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,8 +42,10 @@ pub struct ResolvedField {
     pub model_name: String,
     /// Bound Rust field name.
     pub rust_name: String,
-    /// Signed Rust integer width, in bits.
-    pub rust_width: u32,
+    /// Rust type spelling.
+    pub rust_type: String,
+    /// Signed Rust integer width, in bits, for integer fields.
+    pub rust_width: Option<u32>,
     /// Checked model range, if this field participates in numeric lowering.
     pub model_range: Option<IntegerRange>,
 }
@@ -53,8 +59,10 @@ pub struct ResolvedParameter {
     pub rust_name: String,
     /// Rust type spelling.
     pub rust_type: String,
-    /// Signed Rust integer width, in bits.
-    pub rust_width: u32,
+    /// Signed Rust integer width, in bits, for integer parameters.
+    pub rust_width: Option<u32>,
+    /// Zero-based argument position after the receiver in the Rust declaration.
+    pub rust_position: usize,
     /// Checked model range, if this parameter participates in numeric lowering.
     pub model_range: Option<IntegerRange>,
 }
@@ -62,6 +70,12 @@ pub struct ResolvedParameter {
 /// A Rust receiver and function selected by one FSL `BoundItem`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedFunction {
+    /// Name of the declared operation in the FSL frame binding.
+    pub model_operation: String,
+    /// The FSL node of the object that declares the linked operation.
+    pub declaring_object: filament_exact::NodeKey,
+    /// The FSL node of the object bound to the Rust receiver.
+    pub receiver_object: filament_exact::NodeKey,
     /// Qualified function path from the FSL binding.
     pub function: Vec<String>,
     /// Qualified receiver type from the FSL object binding.
@@ -88,10 +102,13 @@ pub struct ResolvedFunction {
     pub mutable_receiver: bool,
     /// Whether the receiver has only the one mapped field.
     pub single_field_receiver: bool,
+    /// Number of named fields in the receiver declaration.
+    pub receiver_field_count: usize,
 }
 
 /// Why a link from an FSL rule to Rust could not be resolved.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ResolveCode {
     /// The user crate source could not be read.
     SourceRead,
@@ -107,10 +124,34 @@ pub enum ResolveCode {
     InvalidFunction,
     /// A bound field did not resolve to a supported signed integer field.
     InvalidField,
+    /// The link does not belong to the requested clause or operation.
+    WrongSelection,
+    /// The model domain cannot be represented by the Rust type.
+    InvalidDomain,
+    /// A linked out-of-line module has neither conventional source file.
+    MissingModuleFile,
+    /// A linked out-of-line module has both conventional source files.
+    AmbiguousModuleFile,
+    /// A linked declaration has an unsupported path override.
+    PathAttribute,
+    /// A linked declaration depends on configuration.
+    ConditionalDeclaration,
+    /// A linked source resolves outside the user crate.
+    SourceOutsideCrate,
+    /// A linked name resolves through a public re-export.
+    Reexport,
+    /// The receiver's source module does not define the linked method.
+    MethodOutsideTypeFile,
+    /// An element of the linked path is inaccessible to the staged proof crate.
+    Inaccessible,
+    /// One proof names implementation code in different user crates.
+    DifferentUserCrate,
+    /// The Verus source-preserving target requires all linked modules to be inline.
+    OutOfLineVerusModule,
 }
 
 /// A failed FSL-to-Rust target resolution.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, thiserror::Error)]
 #[error("cannot resolve FSL rule link ({code:?}): {element}")]
 pub struct ResolveError {
     /// Stable machine-readable failure category.
@@ -121,37 +162,40 @@ pub struct ResolveError {
 
 /// Resolve the checked rule's Rust link and attach model ranges from checked lowering.
 ///
-/// `user_crate` is the absolute path of the crate root source file. This function consumes
-/// the FSL `BoundItem` export as the sole source of link spellings.
+/// The input names the Verus library root source file.
+/// The FSL `BoundItem` supplies the link spellings.
 #[implements("FR-059-AC-2", "FR-059-AC-3", "FSpec-FR-350-AC-8")]
 pub fn resolve(
     bound: &BoundItem,
     user_crate: &Path,
     ranges: &RangeFacts,
 ) -> Result<ResolvedFunction, ResolveError> {
-    let fail = |code, element: &str| ResolveError {
-        code,
-        element: element.to_owned(),
-    };
-    if !user_crate.is_absolute() {
-        return Err(fail(
-            ResolveCode::SourceRead,
-            user_crate.display().to_string().as_str(),
-        ));
-    }
-    let source = read_source(user_crate)
-        .map_err(|code| fail(code, user_crate.display().to_string().as_str()))?;
-    let tree = syn::parse_file(&source).map_err(|_| {
-        fail(
-            ResolveCode::InvalidFunction,
-            bound.item.to_string().as_str(),
-        )
-    })?;
+    resolve_source(bound, LibrarySource::from_verus(user_crate)?, ranges, true)
+}
+
+/// Resolve the authored implementation that a staged Kani proof calls through its library dependency.
+pub fn resolve_in_crate(
+    bound: &BoundItem,
+    user_crate: &Path,
+    ranges: &RangeFacts,
+) -> Result<ResolvedFunction, ResolveError> {
+    resolve_source(bound, LibrarySource::from_crate(user_crate)?, ranges, false)
+}
+
+fn resolve_source(
+    bound: &BoundItem,
+    library: LibrarySource,
+    ranges: &RangeFacts,
+    verus_profile: bool,
+) -> Result<ResolvedFunction, ResolveError> {
+    let fail = |code, element: &str| source::error(code, element);
     let frames: Vec<_> = bound
         .bindings
         .iter()
         .filter_map(|(key, value)| match (key, value) {
-            (AbstractionKey::Frame(_), CheckedBinding::Frame(frame)) => Some(frame.binding()),
+            (AbstractionKey::Frame(key), CheckedBinding::Frame(frame)) => {
+                Some((key, frame.binding()))
+            }
             _ => None,
         })
         .collect();
@@ -159,15 +203,21 @@ pub fn resolve(
         .bindings
         .iter()
         .filter_map(|(key, value)| match (key, value) {
-            (AbstractionKey::Object(_), CheckedBinding::Object(object)) => Some(object),
+            (AbstractionKey::Object(key), CheckedBinding::Object(object)) => Some((key, object)),
             _ => None,
         })
         .collect();
-    let [frame] = frames.as_slice() else {
-        return Err(fail(ResolveCode::MissingBinding, "operation frame"));
+    let [(operation, frame)] = frames.as_slice() else {
+        return Err(fail(
+            ResolveCode::MissingBinding,
+            &format!("operation frame for {}", bound.item),
+        ));
     };
-    let [object] = objects.as_slice() else {
-        return Err(fail(ResolveCode::MissingBinding, "object type"));
+    let [(object_key, object)] = objects.as_slice() else {
+        return Err(fail(
+            ResolveCode::MissingBinding,
+            &format!("object type for {}", bound.item),
+        ));
     };
     if frame.receiver != RustReceiver::SelfValue {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
@@ -188,25 +238,41 @@ pub fn resolve(
     let (type_name, modules) = receiver_path
         .split_last()
         .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
-    let items = module_items(&tree, modules)
-        .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
-    let receiver_struct = unique(items.iter().filter_map(|item| match item {
+    let selected = library.select(modules, verus_profile)?;
+    let items = selected.items.as_slice();
+    let mut receiver_struct = None;
+    for item in items.iter().filter_map(|item| match item {
         Item::Struct(item) if item.ident == type_name => Some(item),
         _ => None,
-    }))
-    .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
-    if !receiver_struct.attrs.is_empty()
-        || !receiver_struct.generics.params.is_empty()
+    }) {
+        linked_attributes(&item.attrs, object.rust_type.as_str())?;
+        if receiver_struct.replace(item).is_some() {
+            return Err(fail(
+                ResolveCode::InvalidReceiver,
+                object.rust_type.as_str(),
+            ));
+        }
+    }
+    let receiver_struct = receiver_struct
+        .ok_or_else(|| source::unresolved(items, type_name, object.rust_type.as_str()))?;
+    if !verus_profile {
+        require_public(&receiver_struct.vis, object.rust_type.as_str())?;
+    }
+    if receiver_struct.attrs.iter().any(|attr| {
+        verus_profile || !(attr.path().is_ident("derive") || attr.path().is_ident("doc"))
+    }) || !receiver_struct.generics.params.is_empty()
         || receiver_struct.generics.where_clause.is_some()
-        || shadows_primitive(items)
     {
         return Err(fail(
             ResolveCode::InvalidReceiver,
             object.rust_type.as_str(),
         ));
     }
-    let (implementation, method) = inherent_method(items, type_name, method_name)
-        .ok_or_else(|| fail(ResolveCode::InvalidFunction, frame.function.as_str()))?;
+    let (implementation, method) =
+        inherent_method(items, &receiver_path, method_name, frame.function.as_str())?;
+    if !verus_profile {
+        require_public(&method.vis, frame.function.as_str())?;
+    }
     let signature = &method.sig;
     let Some(receiver_arg) = signature.receiver() else {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
@@ -232,38 +298,66 @@ pub fn resolve(
         syn::ReturnType::Default => None,
         syn::ReturnType::Type(_, ty) => Some(ty.as_ref()),
     };
-    let return_type = return_ty.map(TypeSpelling::to_token_stream_string);
+    let return_type = match return_ty {
+        None => None,
+        Some(Type::Tuple(unit)) if !verus_profile && unit.elems.is_empty() => None,
+        Some(ty) if verus_profile => {
+            if !plain_type_path(ty)
+                .and_then(syn::Path::get_ident)
+                .is_some_and(|name| name == "bool" && !can_shadow_type(items, name))
+            {
+                return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+            }
+            Some(ty.to_token_stream_string())
+        }
+        Some(ty) => {
+            let (spelling, _) = abi_type(ty, false, items)
+                .ok_or_else(|| fail(ResolveCode::InvalidFunction, frame.function.as_str()))?;
+            Some(spelling)
+        }
+    };
     let mut fields = Vec::new();
     for (model_name, rust_field) in &object.fields {
         let rust_name = rust_field.as_str();
         let field = named_field(receiver_struct, rust_name)
             .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
-        if !field.attrs.is_empty() {
+        linked_attributes(&field.attrs, rust_name)?;
+        if !verus_profile {
+            require_public(&field.vis, rust_name)?;
+        }
+        if field
+            .attrs
+            .iter()
+            .any(|attribute| verus_profile || !attribute.path().is_ident("doc"))
+        {
             return Err(fail(ResolveCode::InvalidField, rust_name));
         }
-        let rust_width =
-            signed_width(field).ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
+        let (rust_type, rust_width) = abi_type(&field.ty, verus_profile, items)
+            .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
         fields.push(ResolvedField {
             model_name: model_name.as_str().to_owned(),
             rust_name: rust_name.to_owned(),
+            rust_type,
             rust_width,
             model_range: ranges.fields.get(model_name.as_str()).copied(),
         });
     }
-    let single_field_receiver =
-        matches!(&receiver_struct.fields, Fields::Named(fields) if fields.named.len() == 1);
+    let receiver_field_count = receiver_struct.fields.len();
+    let single_field_receiver = receiver_field_count == 1;
     let parameters = frame.parameters.iter().map(|(name, rust_name)| {
         let spelling = rust_name.as_str();
-        let argument = signature.inputs.iter().filter_map(|arg| match arg {
-            syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some(argument),
+        let (rust_position, argument) = signature.inputs.iter().skip(1).enumerate().find_map(|(index, arg)| match arg {
+            syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some((index, argument)),
             _ => None,
-        }).next().ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
+        }).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
+        let (rust_type, rust_width) =
+            abi_type(&argument.ty, verus_profile, items).ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?;
         Ok(ResolvedParameter {
             model_name: name.as_str().to_owned(),
             rust_name: spelling.to_owned(),
-            rust_type: argument.ty.to_token_stream_string(),
-            rust_width: signed_width_type(&argument.ty)
-                .ok_or_else(|| fail(ResolveCode::InvalidFunction, spelling))?,
+            rust_type,
+            rust_width,
+            rust_position,
             model_range: ranges.parameters.get(name.as_str()).copied(),
         })
     }).collect::<Result<Vec<_>, ResolveError>>()?;
@@ -277,25 +371,34 @@ pub fn resolve(
     }) {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
-    let plain_return =
-        return_ty.is_none_or(|ty| plain_type_path(ty).is_some_and(|path| path.is_ident("bool")));
-    if !plain_return || parameters.is_empty() != return_type.is_some() {
+    if verus_profile && parameters.is_empty() != return_type.is_some() {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
     Ok(ResolvedFunction {
+        model_operation: operation.operation.as_str().to_owned(),
+        declaring_object: fsl_semantics::model::key::object_type_node_key(&operation.declaring)
+            .map_err(|_| {
+                fail(
+                    ResolveCode::WrongSelection,
+                    operation.declaring.node.as_str(),
+                )
+            })?,
+        receiver_object: fsl_semantics::model::key::object_type_node_key(object_key)
+            .map_err(|_| fail(ResolveCode::WrongSelection, object_key.node.as_str()))?,
         function,
         receiver: receiver_path,
         fields,
         parameters,
         return_type,
         assumed_ranges: ranges.assumed.clone(),
-        source,
+        source: selected.source,
         receiver_span: receiver_struct.span().byte_range(),
         implementation_span: implementation.span().byte_range(),
         body_span: method.block.span().byte_range(),
         return_type_span: return_ty.map(|ty| ty.span().byte_range()),
         mutable_receiver: receiver_arg.mutability.is_some(),
         single_field_receiver,
+        receiver_field_count,
     })
 }
 
@@ -336,74 +439,60 @@ fn path_components(spelling: &str) -> Option<Vec<String>> {
     Some(parts.collect())
 }
 
-fn module_items<'a>(tree: &'a syn::File, modules: &[String]) -> Option<&'a [Item]> {
-    let mut items = tree.items.as_slice();
-    if tree
-        .attrs
-        .iter()
-        .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
-    {
-        return None;
-    }
-    for name in modules {
-        let module = unique(items.iter().filter_map(|item| match item {
-            Item::Mod(module) if module.ident == name => Some(module),
-            _ => None,
-        }))?;
-        if !module.attrs.is_empty() {
-            return None;
-        }
-        items = module.content.as_ref()?.1.as_slice();
-    }
-    Some(items)
-}
-
 fn unique<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
     let value = values.next()?;
     values.next().is_none().then_some(value)
 }
 
-fn shadows_primitive(items: &[Item]) -> bool {
-    items.iter().any(|item| match item {
-        Item::Macro(_) | Item::Use(_) => true,
-        Item::Type(item) => item.ident == "i64" || item.ident == "bool",
-        Item::Struct(item) => item.ident == "i64" || item.ident == "bool",
-        Item::Enum(item) => item.ident == "i64" || item.ident == "bool",
-        Item::Union(item) => item.ident == "i64" || item.ident == "bool",
-        _ => false,
-    })
-}
-
 fn inherent_method<'a>(
     items: &'a [Item],
-    type_name: &str,
+    receiver: &[String],
     method_name: &str,
-) -> Option<(&'a ItemImpl, &'a syn::ImplItemFn)> {
-    unique(
-        items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Impl(implementation)
-                    if implementation.trait_.is_none()
-                        && plain_type_path(&implementation.self_ty)
-                            .is_some_and(|path| path.is_ident(type_name)) =>
-                {
-                    Some(implementation)
-                }
-                _ => None,
-            })
-            .flat_map(|implementation| {
-                implementation
-                    .items
-                    .iter()
-                    .filter_map(move |item| match item {
-                        ImplItem::Fn(method) if method.sig.ident == method_name => {
-                            Some((implementation, method))
-                        }
-                        _ => None,
-                    })
-            }),
-    )
+    element: &str,
+) -> Result<(&'a ItemImpl, &'a syn::ImplItemFn), ResolveError> {
+    let mut found = None;
+    for implementation in items.iter().filter_map(|item| match item {
+        Item::Impl(implementation)
+            if implementation.trait_.is_none()
+                && impl_of_receiver(&implementation.self_ty, receiver) =>
+        {
+            Some(implementation)
+        }
+        _ => None,
+    }) {
+        for method in implementation.items.iter().filter_map(|item| match item {
+            ImplItem::Fn(method) if method.sig.ident == method_name => Some(method),
+            _ => None,
+        }) {
+            linked_attributes(&implementation.attrs, element)?;
+            linked_attributes(&method.attrs, element)?;
+            if found.replace((implementation, method)).is_some() {
+                return Err(source::error(ResolveCode::InvalidFunction, element));
+            }
+        }
+    }
+    found.ok_or_else(|| source::error(ResolveCode::MethodOutsideTypeFile, element))
+}
+
+fn impl_of_receiver(ty: &Type, receiver: &[String]) -> bool {
+    let Some(path) = plain_type_path(ty) else {
+        return false;
+    };
+    let names = path
+        .segments
+        .iter()
+        .map(|part| part.ident.to_string())
+        .collect::<Vec<_>>();
+    if path.leading_colon.is_some() || path.segments.iter().any(|part| !part.arguments.is_empty()) {
+        return false;
+    }
+    match names.as_slice() {
+        [name] | [_, name] if names.len() == 1 || names[0] == "self" => {
+            receiver.last() == Some(name)
+        }
+        [root, rest @ ..] if root == "crate" => rest == receiver,
+        _ => false,
+    }
 }
 
 fn plain_type_path(ty: &Type) -> Option<&syn::Path> {
@@ -425,12 +514,113 @@ fn named_field<'a>(receiver: &'a ItemStruct, name: &str) -> Option<&'a Field> {
     )
 }
 
-fn signed_width(field: &Field) -> Option<u32> {
-    signed_width_type(&field.ty)
+fn abi_type(ty: &Type, verus_profile: bool, items: &[Item]) -> Option<(String, Option<u32>)> {
+    let path = plain_type_path(ty)?;
+    if path.leading_colon.is_none() && can_shadow_type(items, &path.segments.first()?.ident) {
+        return None;
+    }
+    if let Some(width) = primitive_ident(path).and_then(signed_width) {
+        return Some((format!("i{width}"), Some(width)));
+    }
+    if verus_profile {
+        return None;
+    }
+    if primitive_ident(path).is_some_and(|name| name == "bool") {
+        return Some(("bool".to_owned(), None));
+    }
+    let segment = path.segments.last()?;
+    let path_names = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>();
+    if matches!(
+        path_names
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["Option"] | ["std" | "core", "option", "Option"]
+    ) {
+        let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+            return None;
+        };
+        if args.args.len() != 1 {
+            return None;
+        }
+        let Some(syn::GenericArgument::Type(element)) = args.args.first() else {
+            return None;
+        };
+        let (payload, width) = abi_type(element, false, items)?;
+        if payload != "bool" && width.is_none() {
+            return None;
+        }
+        return Some((format!("Option<{payload}>"), None));
+    }
+    if path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .eq(["Vec"])
+        || path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .eq(["std", "vec", "Vec"])
+    {
+        let syn::PathArguments::AngleBracketed(arguments) = &path.segments.last()?.arguments else {
+            return None;
+        };
+        if arguments.args.len() != 1 {
+            return None;
+        }
+        let syn::GenericArgument::Type(element) = arguments.args.first()? else {
+            return None;
+        };
+        let (kind, _) = abi_type(element, false, items)?;
+        return Some((format!("Vec<{kind}>"), None));
+    }
+    if path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .eq(["filament_exact", "Value"])
+        && path
+            .segments
+            .iter()
+            .all(|segment| segment.arguments.is_empty())
+    {
+        return Some(("filament_exact::Value".to_owned(), None));
+    }
+    None
 }
 
-fn signed_width_type(ty: &Type) -> Option<u32> {
-    let name = plain_type_path(ty)?.get_ident()?.to_string();
+fn primitive_ident(path: &syn::Path) -> Option<&syn::Ident> {
+    if let Some(name) = path.get_ident() {
+        return Some(name);
+    }
+    if path.leading_colon.is_some()
+        && path
+            .segments
+            .iter()
+            .all(|segment| segment.arguments.is_empty())
+    {
+        let mut segments = path.segments.iter();
+        let prefix = &segments.next()?.ident;
+        let module = &segments.next()?.ident;
+        let name = &segments.next()?.ident;
+        if (prefix == "core" || prefix == "std")
+            && module == "primitive"
+            && segments.next().is_none()
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn signed_width(name: &syn::Ident) -> Option<u32> {
+    let name = name.to_string();
     match name.as_str() {
         "i8" => Some(8),
         "i16" => Some(16),
@@ -447,5 +637,62 @@ trait TypeSpelling {
 impl TypeSpelling for Type {
     fn to_token_stream_string(&self) -> String {
         quote::ToTokens::to_token_stream(self).to_string()
+    }
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    fn abi(spelling: &str, source: &str, verus_profile: bool) -> Option<(String, Option<u32>)> {
+        let ty = syn::parse_str(spelling).unwrap();
+        let file = syn::parse_file(source).unwrap();
+        abi_type(&ty, verus_profile, &file.items)
+    }
+
+    #[trace("FR-015-AC-174")]
+    #[test]
+    fn unrelated_types_and_imports_do_not_shadow_the_selected_abi() {
+        let source = "mod Vec {} mod other { pub struct Standalone; } pub use other::*; use other::Standalone as Option;";
+        for verus_profile in [false, true] {
+            assert_eq!(
+                abi("i64", source, verus_profile),
+                Some(("i64".to_owned(), Some(64)))
+            );
+        }
+        assert_eq!(abi("Vec<i64>", source, false), None);
+        assert_eq!(abi("Option<i64>", source, false), None);
+        assert_eq!(
+            abi("::std::vec::Vec<i64>", source, false),
+            Some(("Vec<i64>".to_owned(), None))
+        );
+    }
+
+    #[trace("FR-015-AC-174")]
+    #[test]
+    fn a_glob_that_can_shadow_the_abi_requires_an_absolute_type() {
+        for source in [
+            "mod other; pub use other::*;",
+            "mod other { pub type i64 = i16; } pub use other::*;",
+        ] {
+            assert_eq!(abi("i64", source, false), None);
+            assert_eq!(
+                abi("::core::primitive::i64", source, false),
+                Some(("i64".to_owned(), Some(64)))
+            );
+        }
+        assert_eq!(abi("Option<i64>", "use other::Type as i64;", false), None);
+    }
+
+    #[trace("FR-015-AC-174")]
+    #[test]
+    fn conditional_or_duplicate_glob_modules_cannot_hide_an_abi_shadow() {
+        for source in [
+            "#[cfg(test)] mod helpers {} #[cfg(not(test))] mod helpers { pub type i64 = i16; } pub use helpers::*;",
+            "mod helpers {} mod helpers { pub type i64 = i32; } pub use helpers::*;",
+        ] {
+            assert_eq!(abi("i64", source, false), None);
+        }
     }
 }

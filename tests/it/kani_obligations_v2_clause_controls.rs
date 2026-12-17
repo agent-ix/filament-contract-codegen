@@ -21,22 +21,23 @@ use std::{
 };
 
 use filament_contract_codegen::{
+    execute_kani_concrete_playback, execute_kani_obligation, negotiate_kani_native_obligations,
     KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
     KaniInconclusiveReason, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
     KaniRunOutcome, KaniV2ClauseObligationHarness, MemoryObservation, MemoryUnit, ObligationItem,
-    PeakMemorySource, PeakReading, ProofCeilings, execute_kani_concrete_playback,
-    execute_kani_obligation, negotiate_kani_native_obligations,
+    PeakMemorySource, PeakReading, ProofCeilings,
 };
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 use crate::scratch_crate::{
-    TemporaryDirectory, agreement_target, lock_agreement_build, resolve_seeded_lock,
-    runtime_dependency, write_manifest,
+    agreement_target, lock_agreement_build, resolve_seeded_lock, runtime_dependency,
+    write_manifest, TemporaryDirectory,
 };
 
-pub(crate) const SUBJECT: &str = "crate::subject::check";
 const DOMAIN_SIZE: usize = 1001;
+const IR917_MIXED_CONDITION: &str =
+    "result = ((amount < 1000 implies amount + 1 <= 1000) and self.balance >= 0)";
 const HEALTHY_SUBJECT: &str = "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 1 <= 1000)";
 const ARITHMETIC_MESSAGE: &str = "arithmetic subterm agrees with independent i128 expectation";
 const EXACT_SITE: &str = "left.0.checked_add(right.0)";
@@ -81,7 +82,10 @@ const ENUMERATION_TEST: &str = r#"
         std::panic::set_hook(Box::new(|_| {}));
         for amount_current in 0..=1000_i64 {
             let harness = std::panic::catch_unwind(|| {
-                crate::kani::concrete_playback_run(vec![amount_current.to_le_bytes().to_vec()], prove_clause)
+                crate::kani::concrete_playback_run(
+                    vec![vec![0; 8], vec![0; 8], amount_current.to_le_bytes().to_vec()],
+                    prove_clause,
+                )
             });
             let subject = std::panic::catch_unwind(|| crate::subject::check(amount_current));
             let expected = !(i128::from(amount_current) < 1000_i128) || (i128::from(amount_current) + 1_i128 <= 1000_i128);
@@ -106,7 +110,7 @@ fn playback_test_with(subject_preamble: bool) -> String {
         ""
     };
     format!(
-        "    #[test]\n    #[should_panic(expected = \"{ARITHMETIC_MESSAGE}\")]\n    fn playback_999() {{\n{preamble}        crate::kani::concrete_playback_run(vec![999_i64.to_le_bytes().to_vec()], prove_clause);\n    }}\n"
+        "    #[test]\n    #[should_panic(expected = \"{ARITHMETIC_MESSAGE}\")]\n    fn playback_999() {{\n{preamble}        crate::kani::concrete_playback_run(vec![vec![0; 8], vec![0; 8], 999_i64.to_le_bytes().to_vec()], prove_clause);\n    }}\n"
     )
 }
 
@@ -162,7 +166,8 @@ fn the_fsl_source_of_the_clause_fixture_carries_the_deposit_body_as_a_function_n
 }
 
 fn fixture() -> KaniV2ClauseObligationHarness {
-    fixture_of(Twin::with_bounded_amount_implication(), "BalanceNeverDrops")
+    let twin = Twin::with_bounded_amount_implication_condition(IR917_MIXED_CONDITION);
+    fixture_with_link(twin, "BalanceNeverDrops")
 }
 
 fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
@@ -171,12 +176,12 @@ fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
         package: &package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
         dependencies: None,
     };
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: INSTALLED_CEILINGS,
         items: &[item],
-        subject_path: SUBJECT,
         unwind: 3,
     })
     .expect("the clause negotiates");
@@ -189,6 +194,102 @@ fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
     };
     assert_eq!(v2_clause_harnesses.len(), 1, "one contract harness");
     v2_clause_harnesses.remove(0)
+}
+
+fn fixture_with_link(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
+    let relation = r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
+}
+"#;
+    let link = super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
+        &twin,
+        clause_name,
+        relation,
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    );
+    let (package, clause) = twin.emitted_package(clause_name);
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
+        dependencies: None,
+    };
+    let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
+        ceilings: INSTALLED_CEILINGS,
+        items: &[item],
+        unwind: 3,
+    })
+    .expect("the linked mixed clause negotiates");
+    let KaniObligationOutcome::Emitted {
+        mut v2_clause_harnesses,
+        ..
+    } = outcome
+    else {
+        panic!("the linked mixed clause emits a harness");
+    };
+    assert_eq!(v2_clause_harnesses.len(), 1, "one linked contract harness");
+    v2_clause_harnesses.remove(0)
+}
+
+fn result_only_without_object() -> KaniObligationOutcome {
+    let (package, clause) =
+        Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: None,
+        dependencies: None,
+    };
+    negotiate_kani_native_obligations(&KaniObligationRequest {
+        ceilings: INSTALLED_CEILINGS,
+        items: &[item],
+        unwind: 3,
+    })
+    .expect("an unlinked result-only package is a typed disposition")
+}
+
+#[trace("FR-025-AC-11", "FR-025-AC-12", "TC-036")]
+#[test]
+fn result_only_clause_without_an_object_link_keeps_the_missing_binding_refusal() {
+    let outcome = result_only_without_object();
+    assert!(matches!(
+        &outcome.records()[0].disposition,
+        filament_contract_codegen::ObligationDisposition::Unsupported {
+            reason: filament_contract_codegen::UnsupportedObligation::RuleFunction { source }
+        } if format!("{:?}", source.code) == "MissingBinding"
+    ));
+    assert!(matches!(
+        &outcome,
+        KaniObligationOutcome::Emitted {
+            v2_clause_harnesses,
+            ..
+        } if v2_clause_harnesses.is_empty()
+    ));
+}
+
+/// Scratch crates provide the linked operation with the same receiver shape as the admitted
+/// FSL export. Its result delegates to the existing subject expression so the legacy mutant
+/// controls continue to vary only that expression.
+fn linked_account_module() -> &'static str {
+    r#"
+extern crate self as filament_user_crate;
+pub struct Account { pub balance: i64, pub audit: i64 }
+impl Account {
+    pub fn deposit_by_amount_result(&mut self, amount: i64) -> bool {
+        self.balance = self.balance.saturating_add(amount).min(1000);
+        crate::subject::check(amount)
+    }
+}
+"#
 }
 
 pub(crate) fn subject_module(body: &str) -> String {
@@ -499,12 +600,10 @@ fn assert_record_wording(printed: &str) {
     assert_eq!(value["symbolic_proof"], false);
     assert_eq!(value["domain"], "Int[0, 1000]");
     assert_eq!(value["domain_size"], 1001);
-    assert!(
-        value["wording"]
-            .as_str()
-            .unwrap()
-            .contains("enumeration evidence")
-    );
+    assert!(value["wording"]
+        .as_str()
+        .unwrap()
+        .contains("enumeration evidence"));
 }
 
 /// The enumeration of one scratch crate: builds it, runs the 1001 values, prints and returns its
@@ -519,9 +618,10 @@ fn enumerate(
     let with_test = append_inside_module(sealed, ENUMERATION_TEST);
     assert_eq!(remove_appended(&with_test, ENUMERATION_TEST), *sealed);
     let lib = format!(
-        "{}{HOST_KANI}{}",
+        "{}{HOST_KANI}{}{}",
         host_source(&with_test),
-        subject_module(subject_body)
+        subject_module(subject_body),
+        linked_account_module()
     );
     let scratch = ScratchCrate::new(label, &lib, owner);
     let (success, output) = scratch.host_test("enumerate_clause_domain");
@@ -693,9 +793,10 @@ fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the
     let with_test = append_inside_module(sealed, &appended);
     assert_eq!(remove_appended(&with_test, &appended), *sealed);
     let lib = format!(
-        "{}{HOST_KANI}{}",
+        "{}{HOST_KANI}{}{}",
         host_source(&with_test),
-        subject_module(HEALTHY_SUBJECT)
+        subject_module(HEALTHY_SUBJECT),
+        linked_account_module()
     );
 
     // The plus-one owner mutant: the playback test passes by the arithmetic assertion's message.
@@ -732,11 +833,12 @@ fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the
     let with_bare_test = append_inside_module(sealed, &appended);
     assert_eq!(remove_appended(&with_bare_test, &appended), *sealed);
     let other_lib = format!(
-        "{}{HOST_KANI}{}",
+        "{}{HOST_KANI}{}{}",
         host_source(&with_bare_test),
         subject_module(
             "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)"
-        )
+        ),
+        linked_account_module()
     );
     let other = ScratchCrate::new("ir1509-playback-other-check", &other_lib, None);
     let (success, output) = other.host_test("playback_999");
@@ -765,7 +867,12 @@ fn kani_crate(
     subject_body: &str,
 ) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
     let harness = fixture();
-    let lib = format!("{}{}", harness.rust.contents, subject_module(subject_body));
+    let lib = format!(
+        "{}{}{}",
+        harness.rust.contents,
+        subject_module(subject_body),
+        linked_account_module()
+    );
     (ScratchCrate::new(label, &lib, owner), harness)
 }
 
@@ -825,7 +932,7 @@ pub(crate) fn run_installed(
     InstalledRun { evidence }
 }
 
-/// The `i64` values Kani's playback assigns the harness's one symbolic draw.
+/// The `i64` values Kani's playback assigns to the receiver fields and operation parameter.
 fn playback_values(counterexample: &str) -> Vec<i64> {
     counterexample
         .lines()
@@ -857,6 +964,13 @@ pub(crate) fn assert_two_phase_falsified(
         values.iter().all(|value| (0..=1000).contains(value)),
         "in-domain playback: {values:?}"
     );
+    let state_draws = harness.identity.state_fields.len();
+    let draw_count = state_draws + 1;
+    assert_eq!(values.len() % draw_count, 0, "{counterexample}");
+    let values = values
+        .chunks_exact(draw_count)
+        .map(|draws| draws[state_draws])
+        .collect::<Vec<_>>();
     println!("IR1509 playback values={values:?} failing check `{check}`");
     values
 }
@@ -1184,7 +1298,7 @@ fn kani_playback_test(name: &str, expect_arithmetic_panic: bool, subject_preambl
         ""
     };
     format!(
-        "    #[test]\n{attribute}    fn {name}() {{\n{preamble}        kani::concrete_playback_run(vec![999_i64.to_le_bytes().to_vec()], prove_clause);\n    }}\n"
+        "    #[test]\n{attribute}    fn {name}() {{\n{preamble}        kani::concrete_playback_run(vec![vec![0; 8], vec![0; 8], 999_i64.to_le_bytes().to_vec()], prove_clause);\n    }}\n"
     )
 }
 
@@ -1287,7 +1401,11 @@ fn run_installed_playback(
     );
     fs::write(
         scratch.directory.path.join("src/lib.rs"),
-        format!("{with_test}{}", subject_module(subject_body)),
+        format!(
+            "{with_test}{}{}",
+            subject_module(subject_body),
+            linked_account_module()
+        ),
     )
     .unwrap();
     let test_name = format!("{}::{name}", harness.identity.module_symbol);
@@ -1422,99 +1540,6 @@ fn tc_027_kani_playback_at_999_controls_do_not_satisfy_the_arithmetic_expectatio
     );
 }
 
-/// The result-bearing subject `check() -> i64`, drawing nothing, returns `value`.
-fn result_subject_module(value: i64) -> String {
-    format!("\npub mod subject {{\n    pub fn check() -> i64 {{ {value} }}\n}}\n")
-}
-
-fn run_result_domain(label: &str, produced: i64) -> InstalledRun {
-    let harness = fixture_of(Twin::with_bounded_result_postcondition(), "DepositResult");
-    let lib = format!(
-        "{}{}",
-        harness.rust.contents,
-        result_subject_module(produced)
-    );
-    let scratch = ScratchCrate::new_native(label, &lib);
-    run_installed(&scratch, &harness)
-}
-
-fn run_result_predicate(label: &str, condition: &str, produced: i64) -> InstalledRun {
-    let harness = fixture_of(
-        Twin::with_bounded_result_postcondition_condition(condition),
-        "DepositResult",
-    );
-    let lib = format!(
-        "{}{}",
-        harness.rust.contents,
-        result_subject_module(produced)
-    );
-    let scratch = ScratchCrate::new_native(label, &lib);
-    run_installed(&scratch, &harness)
-}
-
-/// A produced Integer inside the admitted `Int[0, 1000]` result domain verifies.
-#[trace("FR-025-AC-13", "TC-036")]
-#[test]
-#[ignore = "kani lane: run serially through `make kani`"]
-fn tc_036_real_kani_runner_verifies_an_in_domain_produced_result() {
-    let run = run_result_domain("ir948-result-domain-healthy", 1000);
-    assert!(
-        matches!(run.evidence.outcome, KaniRunOutcome::Verified),
-        "{:?}",
-        run.evidence.outcome
-    );
-}
-
-/// A produced Integer outside the domain (1001 satisfies the clause `result >= 0`) falsifies
-/// exactly the domain assertion, so the clause cannot mask an out-of-domain return.
-#[trace("FR-025-AC-13", "TC-036")]
-#[test]
-#[ignore = "kani lane: run serially through `make kani`"]
-fn tc_036_real_kani_runner_falsifies_an_out_of_domain_produced_result() {
-    let run = run_result_domain("ir948-result-domain-out", 1001);
-    let KaniRunOutcome::Falsified { counterexample } = &run.evidence.outcome else {
-        panic!("expected Falsified, got {:?}", run.evidence.outcome);
-    };
-    assert!(
-        counterexample.contains("the produced V2 result lies in its admitted domain"),
-        "the failing check is the domain assertion:\n{counterexample}"
-    );
-    assert!(
-        !counterexample.contains("the V2 postcondition holds for the produced result"),
-        "the clause assertion is not the failing one:\n{counterexample}"
-    );
-    let failed = run
-        .evidence
-        .checks
-        .iter()
-        .filter(|check| format!("{:?}", check.status) == "Failure")
-        .count();
-    assert_eq!(failed, 1, "only the domain assertion fails");
-}
-
-/// A returned value can satisfy its produced domain while falsifying the separately evaluated
-/// result predicate; binding the subject result must not conflate the two checks.
-#[trace("FR-025-AC-11", "FR-025-AC-12", "FR-025-AC-13", "TC-036")]
-#[test]
-#[ignore = "kani lane: focused native result-predicate control"]
-fn tc_036_real_kani_runner_falsifies_an_in_domain_result_predicate() {
-    let run = run_result_predicate("ir948-result-predicate", "result >= 1", 0);
-    let KaniRunOutcome::Falsified { counterexample } = &run.evidence.outcome else {
-        panic!(
-            "expected predicate Falsified, got {:?}",
-            run.evidence.outcome
-        );
-    };
-    assert!(
-        counterexample.contains("the produced V2 result agrees with the machine-integer clause"),
-        "the predicate assertion fails for in-domain zero:\n{counterexample}"
-    );
-    assert!(
-        !counterexample.contains("the produced V2 result lies in its admitted domain"),
-        "the produced-result domain remains satisfied:\n{counterexample}"
-    );
-}
-
 /// The FSL precondition `other > 1000` over the `Int[0, 1000]` parameter `other` cannot hold on
 /// any admitted input, so the installed proof ends with its final cover unsatisfied, neither
 /// resource exhaustion nor a vacuous `Verified`.
@@ -1570,8 +1595,8 @@ fn the_matrix_status_of_the_enumeration_rows_says_enumeration_evidence_without_p
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_070_real_kani_runs_the_clause_the_table_lets_through_and_refuses_the_measured_bad_multiply() {
     use filament_contract_codegen::{
-        GENERATOR_VERSION, GenerationOptions, IntegerRoute, KERNEL_VERSION,
-        negotiate_kani_obligations_with_options,
+        negotiate_kani_obligations_with_options, GenerationOptions, IntegerRoute,
+        GENERATOR_VERSION, KERNEL_VERSION,
     };
     let scratch = TemporaryDirectory::new("ir1526-kani-table");
     let table = scratch.path.join("table.json");
@@ -1607,9 +1632,9 @@ fn tc_070_real_kani_runs_the_clause_the_table_lets_through_and_refuses_the_measu
                     package,
                     clause,
                     claim: &crate::common::v2_claim::claim_for(package, clause),
+                    link: None,
                     dependencies: None,
                 }],
-                subject_path: SUBJECT,
                 unwind: 3,
             },
             &options,

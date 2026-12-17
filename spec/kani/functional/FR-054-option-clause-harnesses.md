@@ -90,6 +90,11 @@ value, `0` for an integer leaf and `false` for a Boolean leaf.
 When the presence draw is true, the harness SHALL constrain each integer leaf inside its declared
 bound by the rule of FR-015-AC-11.
 
+For a linked operation with a scalar option parameter, the method receives a Rust `Option`
+at the resolved parameter position. The harness constructs `None` for an absent draw and
+`Some` with the checked payload for a present draw. The clause expectation continues to read
+the flattened draws. Constructing the method argument adds no draw or allocation.
+
 ### Operations
 
 When a clause applies `filament.op.option.present`, the oracle SHALL return the presence draw.

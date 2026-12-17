@@ -28,8 +28,10 @@ pub mod negotiate;
 pub mod outcome;
 // The validated harness path and the persisted per-harness record.
 pub mod record;
+// The single Kani input for a linked Rust implementation.
 #[cfg(test)]
 mod role_parity_tests;
+pub mod rule_function;
 // The scalar family.
 pub mod scalar;
 // The bounded-shadow generator and its refinement obligation (FR-028-AC-13 to AC-20).

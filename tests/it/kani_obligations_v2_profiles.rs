@@ -59,9 +59,9 @@ fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
             package: &package,
             clause: &node,
             claim: &claims[0],
+            link: None,
             dependencies: None,
         }],
-        subject_path: "crate::subject::check",
         unwind: UNWIND,
     })
     .expect("the clause negotiates");
@@ -76,7 +76,24 @@ fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
     v2_clause_harnesses.remove(0)
 }
 
-const BANK_SUBJECT_PATH: &str = "crate::subject::check";
+fn withdraw_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
+        twin,
+        "Debited",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "subject::Account" { balance to "balance"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::withdraw to "subject::Account::check" receiver "self" (amount to "amount");
+}
+"#,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/it/kani_profile_user_crate"
+        )),
+    )
+}
 
 /// A customer subject of `withdraw` that is both compiled into the test (`$name`) and handed to
 /// Kani as source (`$text`): it receives the state field by `&mut` and then the operation
@@ -87,13 +104,13 @@ macro_rules! bank_subject {
             $($body)*
         }
         const $text: &str = concat!(
-            "\npub mod subject {\n    pub fn check(",
-            stringify!($balance),
-            ": &mut i64, ",
+            "\npub mod subject {\n    pub struct Account { pub balance: i64 }\n    impl Account { pub fn check(&mut self, ",
             stringify!($amount),
-            ": i64) { ",
+            ": i64) { let ",
+            stringify!($balance),
+            " = &mut self.balance; ",
             stringify!($($body)*),
-            " }\n}\n"
+            " } }\n}\n"
         );
     };
 }
@@ -121,6 +138,7 @@ fn negotiate_postcondition(twin: &Twin) -> (KaniObligationOutcome, CheckedNodeId
     let (_, pre) = twin.emitted_package("CanAfford");
     let nodes = [pre, post.clone()];
     let claims = crate::common::v2_claim::claims_for(&package, &nodes);
+    let link = withdraw_link(twin);
     let items = nodes
         .iter()
         .zip(&claims)
@@ -128,13 +146,13 @@ fn negotiate_postcondition(twin: &Twin) -> (KaniObligationOutcome, CheckedNodeId
             package: &package,
             clause,
             claim,
+            link: (clause == &post).then(|| link.as_link()),
             dependencies: None,
         })
         .collect::<Vec<_>>();
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: CEILINGS,
         items: &items,
-        subject_path: BANK_SUBJECT_PATH,
         unwind: UNWIND,
     })
     .expect("the clauses negotiate");
@@ -194,9 +212,11 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
     let requires = position(
         "kani::assume((i128::from(parameter_amount_current) <= i128::from(pre_balance_current)));",
     );
-    let copy = position("let mut post_balance_current: i64 = pre_balance_current;");
+    let copy = position(
+        "let mut linked_state = ::filament_user_crate::subject::Account { balance: pre_balance_current };",
+    );
     let call =
-        position("crate::subject::check(&mut post_balance_current, parameter_amount_current);");
+        position("::filament_user_crate::subject::Account::check(&mut linked_state, parameter_amount_current);");
     let domain = position("the produced V2 state field lies in its admitted domain");
     let expected = position("let expected = ");
     let holds = position("the V2 postcondition holds for the produced state");
@@ -235,9 +255,9 @@ fn an_intermediate_that_may_overflow_i128_is_typed_before_harness_emission() {
             package: &package,
             clause: &clause,
             claim: &claims[0],
+            link: None,
             dependencies: None,
         }],
-        subject_path: BANK_SUBJECT_PATH,
         unwind: UNWIND,
     })
     .expect("the request is structurally valid");
@@ -274,10 +294,10 @@ fn the_postcondition_subject_receives_a_mut_copy_and_the_pre_state_survives() {
     let harness = postcondition_harness(&healthy());
     let source = harness.rust.contents.as_str();
     let copy = source
-        .find("let mut post_balance_current: i64 = pre_balance_current;")
+        .find("let mut linked_state = ::filament_user_crate::subject::Account { balance: pre_balance_current };")
         .expect("the copy");
     let call = source
-        .find("crate::subject::check(&mut post_balance_current, parameter_amount_current);")
+        .find("::filament_user_crate::subject::Account::check(&mut linked_state, parameter_amount_current);")
         .expect("the call");
     assert!(copy < call);
     assert!(
@@ -418,6 +438,7 @@ fn the_postcondition_renders_and_fsl_admits_the_specified_equality_text() {
     let package = &located[0].0;
     let nodes = located.iter().map(|l| l.1.clone()).collect::<Vec<_>>();
     let claims = crate::common::v2_claim::claims_for(package, &nodes);
+    let link = withdraw_link(&twin);
     let items = nodes
         .iter()
         .zip(&claims)
@@ -425,13 +446,13 @@ fn the_postcondition_renders_and_fsl_admits_the_specified_equality_text() {
             package,
             clause,
             claim,
+            link: (clause == &nodes[1]).then(|| link.as_link()),
             dependencies: None,
         })
         .collect::<Vec<_>>();
     let outcome = negotiate_kani_native_obligations(&KaniObligationRequest {
         ceilings: CEILINGS,
         items: &items,
-        subject_path: "crate::subject::check",
         unwind: UNWIND,
     })
     .expect("the request negotiates");
@@ -481,7 +502,10 @@ fn run_with_subject(
     harness: &KaniV2ClauseObligationHarness,
     subject: &str,
 ) -> KaniExecutionEvidence {
-    let lib = format!("{}{subject}", harness.rust.contents);
+    let lib = format!(
+        "extern crate self as filament_user_crate;\n{}{subject}",
+        harness.rust.contents
+    );
     let scratch = ScratchCrate::new_native(label, &lib);
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");

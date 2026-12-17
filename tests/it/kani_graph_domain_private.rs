@@ -628,7 +628,6 @@ fn request() -> KaniObligationRequest<'static> {
     KaniObligationRequest {
         ceilings: proof_ceilings_with_wall_clock(Duration::from_secs(1800)),
         items: &[],
-        subject_path: "crate::graph_subject",
         unwind: 8,
     }
 }

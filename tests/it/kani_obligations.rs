@@ -59,14 +59,10 @@ use serde_json::json;
 /// time-heavy on these small obligations; this is a ceiling against a genuine hang, not a
 /// performance target.
 pub(crate) const REAL_KANI_TIMEOUT: Duration = Duration::from_secs(600);
-fn request<'a>(
-    items: &'a [ObligationItem<'a>],
-    subject_path: &'a str,
-) -> KaniObligationRequest<'a> {
+fn request<'a>(items: &'a [ObligationItem<'a>], _subject_path: &str) -> KaniObligationRequest<'a> {
     KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(REAL_KANI_TIMEOUT),
         items,
-        subject_path,
         unwind: 4,
     }
 }
@@ -1784,12 +1780,6 @@ fn tc_025_every_item_is_accounted_before_any_harness_is_exposed() {
             "crate::withdraw",
             4,
             KaniObligationError::EmptyRequest,
-        ),
-        (
-            &items[..],
-            "not a path",
-            4,
-            KaniObligationError::InvalidSubjectPath,
         ),
         (
             &items[..],

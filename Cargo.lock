@@ -842,10 +842,14 @@ dependencies = [
  "filament-codegen-core",
  "filament-codegen-oracle",
  "filament-codegen-replay",
+ "filament-codegen-rule-function",
  "filament-contract-ir",
  "filament-contract-model",
  "filament-exact",
+ "filament-semantic-value",
  "fsl-cst",
+ "fsl-eval",
+ "fsl-forms",
  "fsl-foundation",
  "fsl-model-intake",
  "fsl-package",
@@ -859,6 +863,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syn 2.0.119",
+ "tempfile",
  "thiserror",
 ]
 
@@ -879,6 +884,8 @@ dependencies = [
  "filament-process-runner",
  "filament-semantic-value",
  "fsl-cst",
+ "fsl-eval",
+ "fsl-forms",
  "fsl-foundation",
  "fsl-model-intake",
  "fsl-package",
@@ -996,13 +1003,17 @@ name = "filament-codegen-rule-function"
 version = "0.1.0"
 dependencies = [
  "filament-codegen-core",
+ "filament-exact",
  "fsl-package",
  "fsl-semantics",
  "ix-trace-rs",
  "proc-macro2",
  "quote",
+ "serde",
  "syn 2.0.119",
+ "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

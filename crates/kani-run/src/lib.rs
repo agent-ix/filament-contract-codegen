@@ -17,6 +17,9 @@ pub use filament_codegen_core::core::{artifact::Artifact, test_support};
 pub use filament_codegen_kani_gen::kani::{abi, census, generate, identity, tractability};
 
 #[cfg(test)]
+pub use filament_codegen_kani_gen::kani::generate::rule_function::OwnedRuleFunctionLink;
+
+#[cfg(test)]
 pub use kani::output::playback::{parse_assertion_playback, WitnessDecodeLimits};
 
 #[cfg(test)]

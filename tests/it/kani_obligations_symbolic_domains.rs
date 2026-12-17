@@ -302,7 +302,7 @@ fn emitted_from_document_and_body(document: Value, body: &str) -> Emitted {
 fn collection_identity(
     fixture: &Emitted,
     operation: &str,
-    subject_path: &str,
+    _subject_path: &str,
     unwind: u32,
 ) -> filament_contract_codegen::CollectionObligationIdentity {
     let function_id = fixture
@@ -341,7 +341,6 @@ fn collection_identity(
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path,
         unwind,
     })
     .unwrap()
@@ -415,7 +414,6 @@ fn collection_harness_with_ceilings(
     } = negotiate_kani_obligations(&KaniObligationRequest {
         ceilings,
         items: std::slice::from_ref(&item),
-        subject_path: "crate::collection_subject",
         unwind: 8,
     })
     .unwrap()
@@ -477,7 +475,6 @@ fn collection_item_outcome(
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::test_subject",
         unwind,
     })
     .expect("valid collection request")
@@ -742,10 +739,7 @@ fn replay_collection_function(
         },
     );
     replay(fsl_replay::ReplayJob::new(
-        fsl_replay_certificate_check::request::decoder::decode(
-            request,
-            ReplayLimits::default(),
-        ),
+        fsl_replay_certificate_check::request::decoder::decode(request, ReplayLimits::default()),
         &packages,
         ReplayLimits::default(),
         &mut output_owner,
@@ -1318,16 +1312,10 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            subject_path: "crate::unused",
             unwind: 8,
         };
         let first = negotiate_kani_obligations(&request).expect("valid bounded request");
         let second = negotiate_kani_obligations(&request).expect("deterministic replay");
-        let changed_subject = negotiate_kani_obligations(&KaniObligationRequest {
-            subject_path: "crate::other_subject",
-            ..request
-        })
-        .expect("a changed subject has a separate identity");
         let (records, harnesses) = match first {
             KaniObligationOutcome::Emitted {
                 records,
@@ -1384,7 +1372,7 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
             "harness filename component: {harness_name}"
         );
         assert!(format!("{module}::{harness_name}").len() < 255);
-        assert_eq!(harness.identity.subject_path, "crate::unused");
+        assert!(harness.identity.subject_path.is_empty());
         assert_eq!(
             harness.identity.solver,
             filament_contract_codegen::KaniSolver::Cadical
@@ -1529,22 +1517,6 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
         assert_eq!(harness.identity, second_harnesses[0].identity);
         assert_eq!(harness.rust.contents, second_harnesses[0].rust.contents);
         assert_eq!(harness.record.contents, second_harnesses[0].record.contents);
-        let changed_subject_harness = match changed_subject {
-            KaniObligationOutcome::Emitted {
-                collection_harnesses,
-                ..
-            } => collection_harnesses,
-            other => panic!("changed subject request was rejected: {other:#?}"),
-        };
-        assert_ne!(harness.identity, changed_subject_harness[0].identity);
-        assert_ne!(
-            harness.identity.module_symbol,
-            changed_subject_harness[0].identity.module_symbol
-        );
-        assert_ne!(
-            harness.identity.harness_symbol,
-            changed_subject_harness[0].identity.harness_symbol
-        );
     }
 }
 
@@ -1677,7 +1649,6 @@ fn boolean_sequence_uses_symbolic_slots_for_both_boolean_values() {
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::boolean_subject",
         unwind: 8,
     })
     .unwrap()
@@ -1966,6 +1937,7 @@ fn precondition_collection_outcome(
         package: &fixture.package,
         clause: &clause,
         claim: &crate::common::v2_claim::claim_for(&fixture.package, &clause),
+        link: None,
         dependencies,
     };
     negotiate_kani_obligations(&KaniObligationRequest {
@@ -1973,7 +1945,6 @@ fn precondition_collection_outcome(
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "subject",
         unwind,
     })
     .expect("valid V2 item request")
@@ -2426,7 +2397,6 @@ fn precondition_collection_source_is_admitted() {
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&standalone),
-        subject_path: "subject",
         unwind: 8,
     })
     .expect("valid request");
@@ -3261,7 +3231,6 @@ fn assert_ordered_set_capacity_refusal(
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::ordered_set_capacity",
         unwind: 8,
     })
     .unwrap()
@@ -3328,7 +3297,6 @@ fn unsupported_collection_predicate_is_refused_without_harness() {
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::unsupported_predicate",
         unwind: 8,
     })
     .unwrap()
@@ -3388,7 +3356,6 @@ fn collection_domain_larger_than_the_request_memory_ceiling_is_refused_without_h
             ..ceilings
         },
         items: std::slice::from_ref(&item),
-        subject_path: "crate::unused",
         unwind: 8,
     };
     let KaniObligationOutcome::Emitted {
@@ -3512,7 +3479,6 @@ fn fsl_admitted_collection_without_an_upper_bound_requires_bound_without_harness
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::unused",
         unwind: 8,
     })
     .expect("a missing maximum settles per item")
@@ -3708,7 +3674,6 @@ fn finite_sequence_of_unbounded_integer_elements_requires_bound_when_fsl_admits_
             Duration::from_secs(600),
         ),
         items: std::slice::from_ref(&item),
-        subject_path: "crate::unbounded_element",
         unwind: 8,
     })
     .unwrap()
@@ -4058,7 +4023,6 @@ fn collection_negotiation_accounts_for_each_supported_or_refused_item() {
             Duration::from_secs(600),
         ),
         items: &items,
-        subject_path: "crate::unused",
         unwind: 8,
     })
     .expect("each item receives an independent disposition");
