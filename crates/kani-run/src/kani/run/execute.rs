@@ -1936,6 +1936,7 @@ mod tests {
     use ix_trace_rs::trace;
     use std::path::PathBuf;
 
+    use super::batch_tests::{StandIn, T, member};
     use super::*;
     use crate::{
         core::test_support::discover_scratch,
