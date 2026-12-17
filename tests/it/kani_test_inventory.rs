@@ -974,6 +974,10 @@ fn every_discovered_real_prover_test_has_one_named_lane_and_explicit_result_kind
             continue;
         };
         assert!(
+            functions_by_path[&(path.clone(), function.clone())].1.ignored,
+            "{target}:{path}::{qualified_function} ({backends:?}) is assigned to lane {lane}, but is not #[ignore] and the lane runs only ignored tests"
+        );
+        assert!(
             !lane.trim().is_empty(),
             "{path}::{function}: named lane is empty"
         );
