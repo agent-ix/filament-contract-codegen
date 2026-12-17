@@ -274,7 +274,7 @@ enum WireReport {
 
 #[derive(Debug, Eq, PartialEq)]
 enum ParsedResult {
-    Completed(ConcreteObservation),
+    Completed(Box<ConcreteObservation>),
     Panicked,
 }
 
@@ -363,7 +363,7 @@ pub fn run_function(
         return Ok(outcome);
     }
     match parse_result(&result_path, &expected) {
-        Ok(ParsedResult::Completed(observation)) => Ok(FunctionRunOutcome::Completed(observation)),
+        Ok(ParsedResult::Completed(observation)) => Ok(FunctionRunOutcome::Completed(*observation)),
         Ok(ParsedResult::Panicked) => Ok(FunctionRunOutcome::Panicked {
             predicted: request.proof_predicted_panic,
         }),
@@ -839,7 +839,7 @@ fn parse_result(path: &Path, expected: &Expected) -> Result<ParsedResult, Result
                 return Err(ResultRecordIssue::Stale);
             }
             if matches_expected(&observation, expected) {
-                Ok(ParsedResult::Completed(observation))
+                Ok(ParsedResult::Completed(Box::new(observation)))
             } else {
                 Err(ResultRecordIssue::Invalid)
             }
@@ -1236,7 +1236,7 @@ mod tests {
         let result = parse_result(&path, &expected("run-mismatch")).unwrap();
         assert_eq!(
             result,
-            ParsedResult::Completed(observation("run-mismatch", false)),
+            ParsedResult::Completed(Box::new(observation("run-mismatch", false))),
             "the Codegen runner returns observed values; the later Driver join compares them"
         );
         let ParsedResult::Completed(observed) = &result else {
