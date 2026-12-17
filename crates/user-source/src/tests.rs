@@ -111,35 +111,48 @@ fn confined_user_proof_writes_only_to_staging_and_cannot_reach_network() {
     let proof = root.path().join("proof");
     let target = proof.join("target");
     fs::create_dir_all(&target).unwrap();
-    let launcher = match create_confined_launcher(&proof, &target, Path::new("/bin/bash")) {
+    fs::create_dir(proof.join("src")).unwrap();
+    fs::write(
+        proof.join("Cargo.toml"),
+        "[package]\nname = 'confined-proof-test'\nversion = '0.0.0'\nedition = '2021'\nbuild = 'build.rs'\n",
+    )
+    .unwrap();
+    fs::write(proof.join("src/lib.rs"), "pub fn proof() {}\n").unwrap();
+    fs::write(
+        proof.join("build.rs"),
+        "fn main() {\n    match std::fs::write(\"../outside-sentinel\", b\"escaped\") {\n        Ok(()) => panic!(\"outside write succeeded\"),\n        Err(error) => println!(\"cargo:warning=outside write denied: {error}\"),\n    }\n}\n",
+    )
+    .unwrap();
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let launcher = match create_confined_launcher(&proof, &target, Path::new(&cargo)) {
         Ok(launcher) => launcher,
         Err(error) if error.code == ConfinedLauncherCode::UnsupportedPlatform => return,
         Err(error) => panic!("could not establish user-proof boundary: {error}"),
     };
 
-    let outside = root.path().join("outside-write");
-    let command = format!(
-        "printf proof > '{}' && printf target > '{}' && printf outside > '{}'",
-        proof.join("proof-write").display(),
-        target.join("target-write").display(),
-        outside.display(),
-    );
     let write = Command::new(&launcher)
-        .args(["-c", &command])
-        .status()
+        .args(["build", "--offline", "--target-dir"])
+        .arg(&target)
+        .current_dir(&proof)
+        .output()
         .unwrap();
     assert!(
-        !write.success(),
-        "write outside staged proof paths must fail"
+        write.status.success(),
+        "isolated Cargo build must succeed: {}",
+        String::from_utf8_lossy(&write.stderr)
     );
-    assert_eq!(fs::read(proof.join("proof-write")).unwrap(), b"proof");
-    assert_eq!(fs::read(target.join("target-write")).unwrap(), b"target");
-    assert!(!outside.exists(), "outside path must remain unchanged");
+    assert!(
+        !root.path().join("outside-sentinel").exists(),
+        "Cargo build script must not write beside the staged crate"
+    );
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let network = Command::new(&launcher)
+    let network_launcher = create_confined_launcher(&proof, &target, Path::new("/bin/bash"))
+        .expect("the already admitted boundary can launch the network control");
+    let network = Command::new(&network_launcher)
         .args(["-c", &format!("echo reachable > /dev/tcp/127.0.0.1/{port}")])
         .status()
         .unwrap();

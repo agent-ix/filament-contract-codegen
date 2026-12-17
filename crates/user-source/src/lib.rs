@@ -186,7 +186,7 @@ pub fn create_confined_launcher(
                 "target directory is outside the proof package",
             ));
         }
-        let launcher = if launcher.is_absolute() {
+        let launcher = if launcher.is_absolute() || launcher.components().count() == 1 {
             launcher.to_owned()
         } else {
             env::current_dir()
