@@ -53,25 +53,20 @@ needs IR-1541.
      `y = 0`. The real oracle cannot produce these; the scalar meter is
      unlimited, so `Incomplete` never occurs.
    - Assert the healthy assertion rejects each constructed outcome.
-   - Assert each mutated mapping (any `Refused` accepted, the other member
-     accepted, `Incomplete` accepted, `Completed` accepted at zero) accepts the
-     constructed outcome it wrongly admits.
+   - Feed the mapping mutants a wrong value, a zero-divisor outcome at a
+     nonzero divisor, another refusal member and an incomplete outcome. Check
+     that each mutant accepts the outcome it wrongly admits.
 3. **Expected-side inspection (AC-3).**
-   - Each `div` expected side must use the relational window check and the
-     division-free admission from `r(L)` and `r(U)`. Every product must keep
-     the order quotient, then divisor.
-   - Each `rem` and `mod` expected side must shift the `i64` `rem_euclid`
-     (with its `b == -1` arm) into the window over `i128`.
-   - No expected side may contain a forbidden token, a kernel or oracle path,
-     or an `i128` division-family operation. An `i64` `rem_euclid` is allowed
-     in `rem` and `mod` only.
+   - Check that the reference calls general Exact with the lowered profile,
+     member and domain using its own fresh meter. For modulo check the
+     profile-free call. Reject machine quotient-window and remainder arithmetic.
 4. **Host differential (AC-4).**
    - Compile the rendered expected-side text as host Rust.
    - Compare it with filament-exact `divide` (both members) and `modulo` over
      `Integer`, per profile, over the FR-057-AC-4 grid and result ranges.
    - Assert that outcome kind, value and member agree, including at the named
      `div`, `rem` and `mod` vectors.
-   - Swap two window rows and assert the differential fails.
+   - Change the reference profile and assert the differential fails.
 5. **Zero divisor and `MIN / -1` (AC-5).**
    - At `y = 0`, assert `Undefined(DivisionByZero)` from the oracle, from
      filament-exact and from the harness assertion. Check every profile of `div`
@@ -119,7 +114,7 @@ needs IR-1541.
      members.
    - The mutants are:
      - the oracle profile swaps for `div` and for `rem`;
-     - the wrong-profile expected window;
+     - the wrong reference profile;
      - `rem` rendered as `modulo`;
      - `rem` rendered with the quotient member;
      - `mod` rendered as the truncating and as the floor remainder;
@@ -131,17 +126,24 @@ needs IR-1541.
      filament-exact over `Integer`.
    - For each oracle mutant, assert the kernel outcome differs from the mutant
      oracle's.
-   - For the two expected-side mutants (wrong window table, removed zero arm),
+   - For the two expected-side mutants (wrong reference profile, removed zero arm),
      the oracle is healthy. Assert instead that the kernel outcome satisfies the
      healthy mapping and violates the mutated one.
 9. **Non-`Verified` controls (AC-10).** Run separate controls against a
    division harness for an unsatisfied cover, a failed unwind, a timeout,
    memory exhaustion and a missing verdict. None may be `Verified`.
-10. **Unchanged siblings (AC-11).**
-    - Generate add, subtract, multiply, negate, the integer comparisons,
-      implication, enum comparison and float comparison claims before and
-      after the change. Assert the output is byte-identical.
-    - Re-run FR-015-AC-115's reference-copy check.
+10. **Sibling independence (AC-11).**
+    - Use one generator version for both requests. In
+      `integer_division_harness::the_integer_siblings_of_a_division_claim_generate_as_they_do_alone`,
+      compare each add, subtract, multiply and negate harness generated alone
+      with the same harness generated beside division.
+    - In `enum_scalar_harness::a_division_claim_leaves_comparison_boolean_enum_and_float_siblings_byte_identical`,
+      compare source-backed subjects, decisions and emitted harness bytes for
+      integer comparisons, implication, enum comparisons and float comparisons
+      with and without the division claim. Require the division harness itself.
+    - Run FR-015-AC-115's reference-renderer checks separately. These compare
+      renderers within the same version. FR-038 permits proved expression changes
+      between versions.
 11. **Run record (AC-12).** Inspect the run record for:
     - node and source association, operation, profile, route and ranges;
     - full argv with unwind options, target and limits;
@@ -166,9 +168,9 @@ PARTIAL (IR-854; native route and the tractable-shape steps are owned by
 IR-1541). Steps 1 to 7 (generation, assertion structure, expected-side
 inspection, host controls and differential, zero-divisor and `MIN / -1`
 dispositions, native refusal), step 9 (non-`Verified` controls) have run in
-`tests/it/integer_division_harness.rs`; step 10 (sibling independence) ran for the
-four integer arithmetic siblings only, and step 11 (run record) ran for the
-generation-time identity only, so FR-057-AC-11 and AC-12 are PARTIAL; the
+`tests/it/integer_division_harness.rs`. Step 10 has the two sibling controls listed
+above. Step 11 (run record) ran for the generation-time identity only,
+so FR-057-AC-12 is PARTIAL. The
 measurement record behind FR-057-AC-9 omits the shapes FR-057's Status lists, so
 AC-9 is PARTIAL. Step 7's measurement and step 8's mutant
 runs ran on the general route and ended `TimedOut` (see the measurement record

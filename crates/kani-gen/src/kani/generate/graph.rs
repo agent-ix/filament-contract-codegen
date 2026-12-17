@@ -675,25 +675,37 @@ impl Shape<'_> {
 impl Claim {
     /// The claim as a Rust Boolean expression over `paths`, `count` and `start`. A quantifier
     /// ranges over the live objects `0..count` of the `maximum`-sized storage.
-    fn rust(&self, maximum: u64) -> String {
+    fn rust(&self, maximum: u64) -> Option<String> {
         let operand = |operand: &Operand| match operand {
             Operand::Start => "(start as usize)".to_owned(),
             Operand::Bound(depth) => format!("q{depth}"),
         };
-        match self {
+        use super::agreement::expression;
+        Some(match self {
             Self::Reaches(from, to) => format!("paths[{}][{}]", operand(from), operand(to)),
-            Self::Not(argument) => format!("!({})", argument.rust(maximum)),
-            Self::And(left, right) => {
-                format!("({}) && ({})", left.rust(maximum), right.rust(maximum))
-            }
-            Self::Or(left, right) => {
-                format!("({}) || ({})", left.rust(maximum), right.rust(maximum))
-            }
-            Self::Implies(left, right) => {
-                format!("!({}) || ({})", left.rust(maximum), right.rust(maximum))
-            }
-            Self::Equal(left, right) => {
-                format!("({}) == ({})", left.rust(maximum), right.rust(maximum))
+            Self::Not(argument) => expression(
+                "boolean.not",
+                &[],
+                &format!("({})", argument.rust(maximum)?),
+                "",
+            )?,
+            Self::And(left, right)
+            | Self::Or(left, right)
+            | Self::Implies(left, right)
+            | Self::Equal(left, right) => {
+                let key = match self {
+                    Self::And(..) => "boolean.and",
+                    Self::Or(..) => "boolean.or",
+                    Self::Implies(..) => "boolean.implies",
+                    Self::Equal(..) => "boolean.eq",
+                    _ => return None,
+                };
+                expression(
+                    key,
+                    &[],
+                    &format!("({})", left.rust(maximum)?),
+                    &format!("({})", right.rust(maximum)?),
+                )?
             }
             Self::Quantified {
                 forall,
@@ -707,10 +719,10 @@ impl Claim {
                 };
                 format!(
                     "{{ let mut {name}{depth} = {start}; for q{depth} in 0..{maximum} {{ if (q{depth} as i64) < count {{ {name}{depth} = {name}{depth} {join} ({}); }} }} {name}{depth} }}",
-                    body.rust(maximum)
+                    body.rust(maximum)?
                 )
             }
-        }
+        })
     }
 }
 
@@ -1016,7 +1028,7 @@ pub(super) fn render_graph(
          for row in 0..{n} {{ for edge in 0..{upper} {{ if (row as i64) < count && (edge as i64) < degrees[row] {{ paths[row][edges[row][edge] as usize] = true; }} }} }}\n\
          for via in 0..{n} {{ for from in 0..{n} {{ for to in 0..{n} {{ paths[from][to] = paths[from][to] || (paths[from][via] && paths[via][to]); }} }} }}\n\
          {}\n}}",
-        lowered.condition.rust(n)
+        lowered.condition.rust(n).ok_or(UnsupportedObligation::RenderFailed)?
     );
     let spec = HarnessSpec::new(
         "admitted graph clause".into(),

@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Domain {
+    Bool,
+    I128,
+    Add,
+    Sub,
+    Negate,
+    I64Product,
+}
+
+// Keys name the checked operation (including the division law); proof names are
+// exact Kani selectors in proofs/agreement. Missing rows always decline lowering.
+pub const PROOFS: &[(&str, Domain, &str)] = &[
+    ("integer.add", Domain::Add, "add"),
+    ("integer.sub", Domain::Sub, "sub"),
+    ("integer.negate", Domain::Negate, "negate"),
+    ("integer.mul", Domain::I64Product, "mul"),
+    ("integer.lt", Domain::I128, "lt"),
+    ("integer.le", Domain::I128, "le"),
+    ("integer.gt", Domain::I128, "gt"),
+    ("integer.ge", Domain::I128, "ge"),
+    ("integer.eq", Domain::I128, "eq"),
+    ("integer.ne", Domain::I128, "ne"),
+    ("boolean.eq", Domain::Bool, "boolean_eq"),
+    ("boolean.ne", Domain::Bool, "boolean_ne"),
+    ("boolean.and", Domain::Bool, "boolean_and"),
+    ("boolean.or", Domain::Bool, "boolean_or"),
+    ("boolean.not", Domain::Bool, "boolean_not"),
+    ("boolean.implies", Domain::Bool, "boolean_implies"),
+];
+
+#[allow(dead_code)]
+pub const CONTROLS: &[(&str, &str)] = &[
+    ("integer.add", "bad_add"),
+    ("integer.lt", "bad_lt"),
+    ("boolean.and", "boolean_bad_and"),
+];

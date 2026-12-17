@@ -127,16 +127,27 @@ impl ScalarOperation {
     ///
     /// Division has no single native expression: its independent expected side is relational and
     /// rendered by [`division`], so it has none here.
-    fn native_expression(self) -> Option<String> {
+    fn native_expression(self, operands: &[(i64, i64)]) -> Option<String> {
+        use super::agreement;
         let native = |index: usize| format!("i128::from({}_native)", self.operand_names()[index]);
-        Some(match self {
-            Self::Add => format!("{} + {}", native(0), native(1)),
-            Self::Subtract => format!("{} - {}", native(0), native(1)),
-            Self::Multiply => format!("{} * {}", native(0), native(1)),
-            Self::Negate => format!("-{}", native(0)),
-            Self::Implies => "!left || right".to_owned(),
+        let op = match self {
+            Self::Add => "integer.add",
+            Self::Subtract => "integer.sub",
+            Self::Multiply => "integer.mul",
+            Self::Negate => "integer.negate",
+            Self::Implies => return agreement::expression("boolean.implies", &[], "left", "right"),
             Self::Divide(_) | Self::Remainder(_) | Self::Modulo => return None,
-        })
+        };
+        let bounds = operands
+            .iter()
+            .map(|&(l, h)| (i128::from(l), i128::from(h)))
+            .collect::<Vec<_>>();
+        let right = if self == Self::Negate {
+            String::new()
+        } else {
+            native(1)
+        };
+        agreement::expression(op, &bounds, &native(0), &right)
     }
 
     /// The operation's operands in call order. Integer ranges come from `range_at`; Boolean
@@ -505,13 +516,38 @@ fn guard_statements(
 
 impl LoweredScalarClaim {
     /// The guard inputs and assumptions of this claim; empty without a path condition.
-    fn rendered_guards(&self) -> guard::RenderedGuards {
+    fn rendered_guards(&self) -> Result<guard::RenderedGuards, UnsupportedObligation> {
         match &self.guards {
-            Some((plan, narrowed)) => plan.render(narrowed, self.operation.operand_names()),
-            None => guard::RenderedGuards {
+            Some((plan, narrowed)) => plan
+                .render(narrowed, self.operation.operand_names())
+                .ok_or(UnsupportedObligation::RenderFailed),
+            None => Ok(guard::RenderedGuards {
                 inputs: Vec::new(),
                 assumptions: Vec::new(),
-            },
+            }),
+        }
+    }
+
+    fn plain_expression(&self) -> Result<String, UnsupportedObligation> {
+        self.operation
+            .native_expression(&self.operands)
+            .ok_or_else(|| self.unproved_operation())
+    }
+
+    fn unproved_operation(&self) -> UnsupportedObligation {
+        UnsupportedObligation::NativeIntegerCapacity {
+            node_id: self.node_id.clone(),
+            operation_identity: self.operation_identity.clone(),
+            operands: self
+                .operands
+                .iter()
+                .map(
+                    |(lo, hi)| crate::core::native_integer::NativeIntegerIntervalDecision {
+                        lower: lo.to_string(),
+                        upper: hi.to_string(),
+                    },
+                )
+                .collect(),
         }
     }
 
@@ -579,11 +615,6 @@ impl LoweredScalarClaim {
 
     /// Select the exact kernel native route from the full original operand intervals.
     pub(super) fn select_native_integer(&mut self) -> Result<(), UnsupportedObligation> {
-        // Division is rendered directly as checked plain-i128 arithmetic by `division::render`;
-        // the Exact native plan is not part of its user proof.
-        if self.operation.is_division() {
-            return Ok(());
-        }
         use crate::oracle::scalar::native::NativeDivision;
         let operator = match self.operation {
             ScalarOperation::Add => Ok(IntegerOperator::Add),
@@ -595,20 +626,7 @@ impl LoweredScalarClaim {
             ScalarOperation::Remainder(profile) => Err(NativeDivision::Remainder(profile)),
             ScalarOperation::Modulo => Err(NativeDivision::Modulo),
         };
-        let refusal = || UnsupportedObligation::NativeIntegerCapacity {
-            node_id: self.node_id.clone(),
-            operation_identity: self.operation_identity.clone(),
-            operands: self
-                .operands
-                .iter()
-                .map(
-                    |(lower, upper)| crate::core::native_integer::NativeIntegerIntervalDecision {
-                        lower: lower.to_string(),
-                        upper: upper.to_string(),
-                    },
-                )
-                .collect(),
-        };
+        let refusal = || self.unproved_operation();
         let (source, selected) = match operator {
             Ok(operator) => crate::oracle::scalar::native::select(
                 &self.node_id,
@@ -884,7 +902,7 @@ pub(super) fn render_scalar(
             ],
         });
     }
-    let rendered_guards = lowered.rendered_guards();
+    let rendered_guards = lowered.rendered_guards()?;
     body.extend(guard_statements(&rendered_guards)?);
     body.push(Statement::Let(LetBinding {
         name: "meter".to_owned(),
@@ -907,9 +925,7 @@ pub(super) fn render_scalar(
     body.push(Statement::Let(binding(
         "exact",
         Some(LetType::I128),
-        Init::Expression(expr(
-            lowered.operation.native_expression().unwrap_or_default(),
-        )?),
+        Init::Expression(expr(lowered.plain_expression()?)?),
     )));
     body.push(Statement::Let(binding(
         "admitted",
@@ -1022,7 +1038,7 @@ fn render_boolean_implies(
             then: Vec::new(),
         },
     ];
-    let rendered_guards = lowered.rendered_guards();
+    let rendered_guards = lowered.rendered_guards()?;
     body.extend(guard_statements(&rendered_guards)?);
     body.extend([
         Statement::Let(LetBinding {
@@ -1048,7 +1064,7 @@ fn render_boolean_implies(
             name: "native".to_owned(),
             ty: None,
             mutable: false,
-            init: Init::Expression(expr(&lowered.operation.native_expression().unwrap_or_default())?),
+            init: Init::Expression(expr(&lowered.plain_expression()?)?),
         }),
         Statement::SubjectImplicationCall,
         Statement::Assert {
@@ -1241,7 +1257,8 @@ mod {module} {{\n\
             unit_edges: u64::MAX,\n\
             value_occurrences: u64::MAX,\n\
             work_units: u64::MAX,\n\
-            result_units: u64::MAX, projection_bytes: u64::MAX,\n\
+            result_units: u64::MAX,\n\
+            projection_bytes: u64::MAX,\n\
         }});\n\
         let outcome = {symbol}({call_args}, &mut meter);\n\
         let exact: i128 = {exact};\n\
@@ -1259,7 +1276,7 @@ mod {module} {{\n\
         module = lowered.module_symbol,
         harness = lowered.harness_symbol,
         symbol = lowered.oracle_symbol,
-        exact = lowered.operation.native_expression().unwrap_or_default(),
+        exact = lowered.plain_expression()?,
         operation = lowered.operation_identity,
     );
     let identity = ScalarObligationIdentity {
@@ -1399,8 +1416,10 @@ mod tests {
             &["left", "right"]
         );
         assert_eq!(
-            ScalarOperation::Subtract.native_expression().as_deref(),
-            Some("i128::from(left_native) - i128::from(right_native)")
+            ScalarOperation::Subtract
+                .native_expression(&[(0, 1), (0, 1)])
+                .as_deref(),
+            Some("(i128::from(left_native) - i128::from(right_native))")
         );
     }
 
@@ -1854,6 +1873,17 @@ mod tests {
                             requirement_occurrence: None,
                             guards: None,
                         };
+                        if operation == ScalarOperation::Multiply
+                            && operands
+                                .iter()
+                                .any(|&(l, h)| l == i64::MIN || h == i64::MAX)
+                        {
+                            assert!(matches!(
+                                render_scalar(&request, &lowered),
+                                Err(UnsupportedObligation::NativeIntegerCapacity { .. })
+                            ));
+                            continue;
+                        }
                         let actual = render_scalar(&request, &lowered).unwrap();
                         let reference = render_scalar_reference(&request, &lowered).unwrap();
                         assert_eq!(actual.rust, reference.rust, "{identity}, {operands:?}, inferred={inferred}, unwind={unwind}, seconds={seconds}");

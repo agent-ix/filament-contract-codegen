@@ -1278,7 +1278,7 @@ fn boolean_guards_lower_to_assumptions_in_path_order() {
         Some(then.requirements[0].occurrence.clone())
     );
     let (_, _, assumptions) = routed("ir304-else", false);
-    assert_eq!(assumptions, ["kani::assume(!guard_0);"]);
+    assert_eq!(assumptions, ["kani::assume((!guard_0));"]);
 
     // A nested path assumes the outer guard first and draws its inputs in the same order.
     let nested_source = guard_fn(
@@ -1296,7 +1296,7 @@ fn boolean_guards_lower_to_assumptions_in_path_order() {
     );
     assert_eq!(
         assumptions,
-        ["kani::assume(guard_0);", "kani::assume(!guard_1);"]
+        ["kani::assume(guard_0);", "kani::assume((!guard_1));"]
     );
     let (p, q) = (
         find_node(&scenario.checked, &param_named("p")),
@@ -1318,7 +1318,7 @@ fn boolean_guards_lower_to_assumptions_in_path_order() {
     );
     assert_eq!(
         assumptions,
-        ["kani::assume(!guard_0);", "kani::assume(guard_1);"]
+        ["kani::assume((!guard_0));", "kani::assume(guard_1);"]
     );
     let inputs = &harness.identity.guard_inputs;
     assert_eq!(
@@ -1450,10 +1450,16 @@ fn integer_guards_narrow_the_operand_domains() {
     };
     let (harness, assumptions) = narrowed("ir304-narrow", true);
     assert_eq!(args(&harness), vec![(6, 9), (100, 100)]);
-    assert_eq!(assumptions, ["kani::assume(left_native > 5_i64);"]);
+    assert_eq!(
+        assumptions,
+        ["kani::assume((i128::from(left_native) > i128::from(5_i64)));"]
+    );
     let (harness, assumptions) = narrowed("ir304-narrow-else", false);
     assert_eq!(args(&harness), vec![(0, 5), (100, 100)]);
-    assert_eq!(assumptions, ["kani::assume(!(left_native > 5_i64));"]);
+    assert_eq!(
+        assumptions,
+        ["kani::assume((!(i128::from(left_native) > i128::from(5_i64))));"]
+    );
 
     let two = guard_scenario(
         "ir304-two",
@@ -1466,7 +1472,10 @@ fn integer_guards_narrow_the_operand_domains() {
     );
     let (harness, assumptions) = guarded_harness(&two);
     assert_eq!(args(&harness), vec![(0, 9), (1, 1)]);
-    assert_eq!(assumptions, ["kani::assume(left_native < guard_0);"]);
+    assert_eq!(
+        assumptions,
+        ["kani::assume((i128::from(left_native) < i128::from(guard_0)));"]
+    );
     assert_eq!(harness.identity.guard_inputs.len(), 1);
     assert_eq!(
         harness.identity.guard_inputs[0].domain,
@@ -1932,7 +1941,8 @@ fn the_guarded_native_harness_is_thin_and_ends_with_its_cover() {
             "{proof}"
         );
         assert!(proof.contains("value.value() == exact"), "{proof}");
-        let assumption = format!("kani::assume(left_native {comparison} guard_0);");
+        let assumption =
+            format!("kani::assume((i128::from(left_native) {comparison} i128::from(guard_0)));");
         assert_eq!(proof.matches(&assumption).count(), 1, "{proof}");
         assert!(
             proof.find(&assumption) < proof.find("let outcome = "),

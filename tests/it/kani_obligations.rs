@@ -414,7 +414,7 @@ fn tc_025_boolean_implication_harness_keeps_subject_oracle_and_native_independen
     );
     assert!(source.contains("let left: bool = kani::any();"));
     assert!(source.contains("let right: bool = kani::any();"));
-    assert!(source.contains("let native = !left || right;"));
+    assert!(source.contains("let native = (!left || right);"));
     assert!(source.contains(
         "let subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);"
     ));
@@ -499,7 +499,7 @@ fn tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left() {
     assert!(mutated
         .rust
         .contents
-        .contains("let native = !left || right;"));
+        .contains("let native = (!left || right);"));
     let evidence = run_scalar_under_real_kani("scalar-implies-mutated", &mutated, &manifest);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("subject-only mutation must falsify: {evidence:?}");
@@ -838,7 +838,7 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         )],
     );
     assert!(
-        source.contains("let exact: i128 = i128::from(left_native) + i128::from(right_native);"),
+        source.contains("let exact: i128 = (i128::from(left_native) + i128::from(right_native));"),
         "the expected result must be the native i128 evaluation of the clause's operation over \
          the raw operands, not a value read back from the oracle: {source}"
     );
@@ -913,19 +913,19 @@ fn tc_025_every_rendered_operation_states_its_own_native_relation() {
     const EXACT: [(&str, &str); 4] = [
         (
             "filament.op.integer.add",
-            "let exact: i128 = i128::from(left_native) + i128::from(right_native);",
+            "let exact: i128 = (i128::from(left_native) + i128::from(right_native));",
         ),
         (
             "filament.op.integer.sub",
-            "let exact: i128 = i128::from(left_native) - i128::from(right_native);",
+            "let exact: i128 = (i128::from(left_native) - i128::from(right_native));",
         ),
         (
             "filament.op.integer.mul",
-            "let exact: i128 = i128::from(left_native) * i128::from(right_native);",
+            "let exact: i128 = i128::from(((i128::from(left_native)) as i64) * ((i128::from(right_native)) as i64));",
         ),
         (
             "filament.op.integer.negate",
-            "let exact: i128 = -i128::from(operand_native);",
+            "let exact: i128 = (-i128::from(operand_native));",
         ),
     ];
     let (scalar, claim_map, _) = scalar_package();
@@ -3158,7 +3158,7 @@ fn tc_033_native_guarded_harness_mutants_are_detected() {
         matches!(a.outcome, KaniRunOutcome::Falsified { .. }),
         "{a:?}"
     );
-    let exact = "i128::from(left_native) + i128::from(right_native);";
+    let exact = "(i128::from(left_native) + i128::from(right_native));";
     let b = run_ac35_native(
         "ac35-mut-b",
         ">",
@@ -3172,7 +3172,7 @@ fn tc_033_native_guarded_harness_mutants_are_detected() {
         matches!(b.outcome, KaniRunOutcome::Falsified { .. }),
         "{b:?}"
     );
-    let assumption = "kani::assume(left_native < guard_0);";
+    let assumption = "kani::assume((i128::from(left_native) < i128::from(guard_0)));";
     let c = run_ac35_native(
         "ac35-mut-c",
         "<",

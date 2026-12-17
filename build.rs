@@ -42,7 +42,21 @@ fn main() {
         .expect("Cargo.toml has [dependencies]");
     let mut generated = String::new();
     for (constant, name) in SOURCES {
-        let source = source_of(dependencies, name);
+        // Generated crates live outside this workspace, so resolve inherited
+        // sources before writing their standalone manifests.
+        let inherited = dependencies
+            .get(name)
+            .and_then(|entry| entry.get("workspace"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        let sources = if inherited {
+            manifest["workspace"]["dependencies"]
+                .as_table()
+                .expect("workspace dependencies")
+        } else {
+            dependencies
+        };
+        let source = source_of(sources, name);
         generated.push_str(&format!(
             "/// The `{name}` source of this crate's `Cargo.toml`, read by `build.rs`.\npub const {constant}: &str = {source:?};\n"
         ));
