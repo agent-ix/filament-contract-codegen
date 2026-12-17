@@ -765,6 +765,333 @@ fn function_call_crate(
     (ScratchCrate::new(label, &lib, None), harness)
 }
 
+fn imported_predicate_package(
+    twin: &Twin,
+    clause_name: &str,
+) -> (CheckedPackageV2, CheckedNodeId) {
+    const LIBRARY_SOURCE: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x < 1 }\n",
+    );
+    imported_package_from_libraries(
+        twin,
+        clause_name,
+        "import \"test/function-library\" as lib;",
+        &[("test/function-library", "function-library.native", LIBRARY_SOURCE)],
+    )
+}
+
+fn imported_package_from_libraries(
+    twin: &Twin,
+    clause_name: &str,
+    imports: &str,
+    libraries: &[(&str, &str, &str)],
+) -> (CheckedPackageV2, CheckedNodeId) {
+    use filament_contract_model::{CheckedPackageEvidence, CheckedPackageReadLimits};
+    use fsl_replay::{
+        acquire_checked_closure, call_site, CallSiteUnit, CompileUnit, DependencyInput,
+        ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
+    };
+    use std::sync::Arc;
+
+    let (_, package_name, original_unit, domain) = twin.link_fixture_inputs();
+    let original_unit = std::str::from_utf8(original_unit).expect("native unit");
+    let unit = original_unit.replacen(
+        "profile v = \"filament.value.complete/v1\";",
+        &format!("profile v = \"filament.value.complete/v1\";\n{imports}"),
+        1,
+    );
+    assert_ne!(unit, original_unit, "the fixture selects the import in source");
+
+    let mut supplied = Vec::new();
+    let mut checked_libraries = Vec::new();
+    for (library, path, source) in libraries {
+        let source_identity = SourceIdentity::new("agent-ix", library.replace('/', "-"));
+        let compiled = acquire_checked_closure(
+            CompileUnit {
+                source: source_identity.clone(),
+                package_name: (*library).to_owned(),
+                path,
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        )
+        .expect("FSL admits each standalone dependency library");
+        supplied.push(SuppliedLibrary {
+            identity: (*library).to_owned(),
+            source: source_identity,
+            path: (*path).to_owned(),
+            bytes: source.as_bytes().to_vec(),
+        });
+        let library_bytes = compiled.package().package().bytes().to_vec();
+        let mut library_evidence = CheckedPackageEvidence::new();
+        library_evidence.support_feature("filament.value.complete/v1");
+        let read = CheckedPackageV2::read(
+            &library_bytes,
+            CheckedPackageReadLimits::bounded(),
+            &library_evidence,
+        );
+        let CheckedPackageV2ReadResult::Admitted(package) = read else {
+            panic!("strict reader rejected dependency {library}: {read:?}");
+        };
+        checked_libraries.push(((*library).to_owned(), Arc::new(*package)));
+    }
+    let dependency = DependencyInput::new(supplied)
+        .expect("the source selects the admitted dependency libraries");
+    let located = call_site(
+        &fsl_cst::ParserContext::new(),
+        SourceIdentity::new("agent-ix", package_name),
+        CallSiteUnit::new(package_name.to_owned(), package_name, unit.as_bytes()),
+        &fsl_model_intake::package_input([domain]).expect("the selected model package is valid"),
+        &dependency,
+        &fsl_replay::RequestClocks::default(),
+        &fsl_replay::ClauseName(fsl_replay::Identifier::new(clause_name).unwrap()),
+    )
+    .expect("FSL emits the source-selected clause with its imported call");
+
+    let mut evidence = CheckedPackageEvidence::new();
+    evidence.support_feature("filament.value.complete/v1");
+    for (identity, package) in checked_libraries {
+        evidence
+            .insert_dependency_package(identity.as_str(), package)
+            .expect("retain each exact selected dependency package");
+    }
+    evidence
+        .insert_domain_package_document("test/bank", domain)
+        .expect("retain the selected model document");
+    let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
+        &located.package,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    ) else {
+        panic!("the strict reader admits the checked importer");
+    };
+    let clause = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            package
+                .structural_key(&node.node_id)
+                .is_some_and(|key| {
+                    super::kani_obligations_state_frame::native_twin::node_matches_site(
+                        key,
+                        located.site.node.view(),
+                    )
+                })
+        })
+        .expect("the located clause is in the admitted graph")
+        .node_id
+        .clone();
+    (*package, clause)
+}
+
+fn imported_predicate_harness(condition: &str) -> KaniV2ClauseObligationHarness {
+    let twin = Twin::with_bounded_other_precondition_condition(condition);
+    let (package, clause) = imported_predicate_package(&twin, "OtherBelowLimit");
+    negotiate_package(&package, &clause).expect("the imported predicate lowers")
+}
+
+fn nested_imported_predicate_package(
+    twin: &Twin,
+    clause_name: &str,
+) -> (CheckedPackageV2, CheckedNodeId) {
+    use filament_contract_model::{CheckedPackageEvidence, CheckedPackageReadLimits};
+    use fsl_replay::{
+        acquire_checked_closure, call_site, CallSiteUnit, CompileUnit, DependencyInput,
+        ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
+    };
+    use std::sync::Arc;
+
+    const LEAF: &str = "test/function-leaf";
+    const ENTRY: &str = "test/function-entry";
+    const LEAF_PATH: &str = "leaf.native";
+    const ENTRY_PATH: &str = "entry.native";
+    const LEAF_SOURCE: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x < 1 }\n",
+    );
+    const ENTRY_SOURCE: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "import \"test/function-leaf\" as leaf;\n",
+        "predicate ViaLeaf using v (x: Int[0, 1000]): Boolean { leaf::UnderOne(x) }\n",
+    );
+
+    let leaf_source = SourceIdentity::new("agent-ix", "function-leaf");
+    let compiled_leaf = acquire_checked_closure(
+        CompileUnit {
+            source: leaf_source.clone(),
+            package_name: LEAF.to_owned(),
+            path: LEAF_PATH,
+            bytes: LEAF_SOURCE.as_bytes(),
+        },
+        &crate::empty_model_packages(),
+        &DependencyInput::default(),
+        StageLimits::default(),
+        ReplayLimits::default(),
+    )
+    .expect("FSL admits the leaf dependency");
+    let mut leaf_evidence = CheckedPackageEvidence::new();
+    leaf_evidence.support_feature("filament.value.complete/v1");
+    let CheckedPackageV2ReadResult::Admitted(leaf_package) = CheckedPackageV2::read(
+        compiled_leaf.package().package().bytes(),
+        CheckedPackageReadLimits::bounded(),
+        &leaf_evidence,
+    ) else {
+        panic!("the strict reader admits the leaf package");
+    };
+    let leaf_package = Arc::new(*leaf_package);
+
+    let leaf_dependency = DependencyInput::new([SuppliedLibrary {
+        identity: LEAF.to_owned(),
+        source: leaf_source,
+        path: LEAF_PATH.to_owned(),
+        bytes: LEAF_SOURCE.as_bytes().to_vec(),
+    }])
+    .expect("the entry selects its leaf");
+    let entry_source = SourceIdentity::new("agent-ix", "function-entry");
+    let compiled_entry = acquire_checked_closure(
+        CompileUnit {
+            source: entry_source.clone(),
+            package_name: ENTRY.to_owned(),
+            path: ENTRY_PATH,
+            bytes: ENTRY_SOURCE.as_bytes(),
+        },
+        &crate::empty_model_packages(),
+        &leaf_dependency,
+        StageLimits::default(),
+        ReplayLimits::default(),
+    )
+    .expect("FSL admits the entry library calling a second library");
+    let mut entry_evidence = CheckedPackageEvidence::new();
+    entry_evidence.support_feature("filament.value.complete/v1");
+    entry_evidence
+        .insert_dependency_package(LEAF, leaf_package.clone())
+        .expect("the entry retains its exact selected leaf package");
+    let CheckedPackageV2ReadResult::Admitted(entry_package) = CheckedPackageV2::read(
+        compiled_entry.package().package().bytes(),
+        CheckedPackageReadLimits::bounded(),
+        &entry_evidence,
+    ) else {
+        panic!("the strict reader admits the entry package");
+    };
+
+    let entry_dependency = DependencyInput::new([
+        SuppliedLibrary {
+            identity: LEAF.to_owned(),
+            source: SourceIdentity::new("agent-ix", "function-leaf"),
+            path: LEAF_PATH.to_owned(),
+            bytes: LEAF_SOURCE.as_bytes().to_vec(),
+        },
+        SuppliedLibrary {
+            identity: ENTRY.to_owned(),
+            source: entry_source,
+            path: ENTRY_PATH.to_owned(),
+            bytes: ENTRY_SOURCE.as_bytes().to_vec(),
+        },
+    ])
+    .expect("the importer selects the entry library");
+    let (_, package_name, original_unit, domain) = twin.link_fixture_inputs();
+    let original_unit = std::str::from_utf8(original_unit).expect("native unit");
+    let unit = original_unit.replacen(
+        "profile v = \"filament.value.complete/v1\";",
+        "profile v = \"filament.value.complete/v1\";\nimport \"test/function-entry\" as lib;",
+        1,
+    );
+    assert_ne!(unit, original_unit);
+    let located = call_site(
+        &fsl_cst::ParserContext::new(),
+        SourceIdentity::new("agent-ix", package_name),
+        CallSiteUnit::new(package_name.to_owned(), package_name, unit.as_bytes()),
+        &fsl_model_intake::package_input([domain]).expect("the selected model package is valid"),
+        &entry_dependency,
+        &fsl_replay::RequestClocks::default(),
+        &fsl_replay::ClauseName(fsl_replay::Identifier::new(clause_name).unwrap()),
+    )
+    .expect("FSL emits the clause with a nested imported predicate call");
+    let mut importer_evidence = CheckedPackageEvidence::new();
+    importer_evidence.support_feature("filament.value.complete/v1");
+    importer_evidence
+        .insert_dependency_package(ENTRY, Arc::new(*entry_package))
+        .expect("the importer retains the exact selected entry package");
+    importer_evidence
+        .insert_domain_package_document("test/bank", domain)
+        .expect("retain the selected model document");
+    let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
+        &located.package,
+        CheckedPackageReadLimits::bounded(),
+        &importer_evidence,
+    ) else {
+        panic!("the strict reader admits the importer");
+    };
+    let clause = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            package
+                .structural_key(&node.node_id)
+                .is_some_and(|key| {
+                    super::kani_obligations_state_frame::native_twin::node_matches_site(
+                        key,
+                        located.site.node.view(),
+                    )
+                })
+        })
+        .expect("the located clause is in the admitted graph")
+        .node_id
+        .clone();
+    (*package, clause)
+}
+
+fn imported_predicate_kani_harness(
+    condition: &str,
+    assertion_input: i64,
+) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
+    let mut harness = imported_predicate_harness(condition);
+    let helper = harness
+        .rust
+        .contents
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("fn __fsl_function_")
+                .and_then(|suffix| suffix.split_once('(').map(|(name, _)| name))
+        })
+        .expect("one emitted imported helper");
+    let marker = harness
+        .rust
+        .contents
+        .find("kani::cover!(")
+        .expect("the precondition has its generated cover");
+    let assertion_end = marker
+        + harness.rust.contents[marker..]
+            .find(");")
+            .expect("the cover call closes")
+        + 2;
+    let mut contents = harness.rust.contents.clone();
+    contents.insert_str(
+        assertion_end,
+        &format!("\nassert!(__fsl_function_{helper}({assertion_input}_i128));"),
+    );
+    let rust = filament_contract_codegen::core::artifact::Artifact::new(
+        harness.rust.path.clone(),
+        contents,
+    );
+    harness = KaniV2ClauseObligationHarness::generated(
+        harness.identity.clone(),
+        harness.obligation.clone(),
+        rust.clone(),
+        harness.record.clone(),
+    );
+    (ScratchCrate::new_native("ir1456-imported-predicate", &rust.contents), harness)
+}
+
 #[test]
 fn tc_1456_precondition_function_call_preserves_declaration_identity_and_argument_order() {
     let twin = Twin::with_bounded_other_precondition_condition("before_pair(other, 1)")
@@ -824,6 +1151,96 @@ fn tc_1456_result_ordered_function_call_emits_its_helper_once() {
             "__fsl_function_before_pair_0 (i128 :: from (parameter_amount_current) , 1_i128)"
         ),
         "the result route retains ordered arguments and calls its emitted helper: {source}"
+    );
+}
+
+#[test]
+fn tc_1456_selected_imported_predicate_lowers_under_its_lock_identity() {
+    let harness = imported_predicate_harness("lib::UnderOne(other)");
+    let source = &harness.rust.contents;
+    assert!(
+        source.contains("fn __fsl_function_"),
+        "{source}"
+    );
+    assert!(
+        source.contains("i128::from(__fsl_arg_0) < 1_i128"),
+        "{source}"
+    );
+    assert!(source.contains("parameter_other"), "{source}");
+}
+
+#[test]
+fn tc_1456_same_named_predicates_in_two_libraries_keep_distinct_helpers() {
+    const LEFT: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x < 1 }\n",
+    );
+    const RIGHT: &str = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x > 999 }\n",
+    );
+    let twin = Twin::with_bounded_other_precondition_condition(
+        "left::UnderOne(other) and right::UnderOne(other)",
+    );
+    let (package, clause) = imported_package_from_libraries(
+        &twin,
+        "OtherBelowLimit",
+        "import \"test/function-left\" as left;\nimport \"test/function-right\" as right;",
+        &[
+            ("test/function-left", "left.native", LEFT),
+            ("test/function-right", "right.native", RIGHT),
+        ],
+    );
+    let harness = negotiate_package(&package, &clause).expect("both selected calls lower");
+    let helpers = harness
+        .rust
+        .contents
+        .lines()
+        .filter(|line| line.starts_with("fn __fsl_function_"))
+        .collect::<Vec<_>>();
+    assert_eq!(helpers.len(), 2, "each package/node pair gets a helper");
+    assert_ne!(helpers[0], helpers[1], "same names do not alias across libraries");
+}
+
+#[test]
+fn tc_1456_imported_library_can_call_its_own_selected_dependency() {
+    let twin = Twin::with_bounded_other_precondition_condition("lib::ViaLeaf(other)");
+    let (package, clause) = nested_imported_predicate_package(&twin, "OtherBelowLimit");
+    let harness = negotiate_package(&package, &clause).expect("nested selected calls lower");
+    let helpers = harness
+        .rust
+        .contents
+        .lines()
+        .filter(|line| line.starts_with("fn __fsl_function_"))
+        .count();
+    assert_eq!(helpers, 2, "both exact package/node identities emit helpers");
+}
+
+#[test]
+#[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
+fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
+    let (scratch, harness) = imported_predicate_kani_harness("lib::UnderOne(other)", 0);
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(
+        run.evidence.outcome,
+        KaniRunOutcome::Verified,
+        "the correct imported predicate has a Kani verdict; diagnostics: {:?}",
+        run.evidence.diagnostics
+    );
+}
+
+#[test]
+#[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
+fn tc_1456_imported_predicate_wrong_case_is_falsified_through_kani() {
+    let (scratch, harness) = imported_predicate_kani_harness("lib::UnderOne(other)", 1);
+    let run = run_installed(&scratch, &harness);
+    assert!(
+        matches!(run.evidence.outcome, KaniRunOutcome::Falsified { .. }),
+        "the wrong imported predicate is a Kani counterexample; outcome: {:?}; diagnostics: {:?}",
+        run.evidence.outcome,
+        run.evidence.diagnostics
     );
 }
 

@@ -38,8 +38,8 @@ use crate::{
         clause::{
             CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
             ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_shape, read_clause,
-            union_members,
+            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_payload_in,
+            option_shape, read_clause, union_members,
         },
     },
     kani::{
@@ -1646,6 +1646,7 @@ fn unsupported_checked_clause_operator(
 /// remain on the generic unsupported-operator path.
 #[implements("FR-054-AC-24")]
 fn option_tuple_projection(
+    package: &CheckedPackageV2,
     view: &ClauseGraphView<'_>,
     operation: &filament_contract_model::CheckedApplicationOperation,
     arguments: &[CheckedTerm],
@@ -1659,7 +1660,7 @@ fn option_tuple_projection(
         return false;
     };
     let read = match tuple_value {
-        CheckedTerm::Reference { target } => view.package().term(target),
+        CheckedTerm::Reference { target } => package.term(target),
         other => Some(other),
     };
     let Some(CheckedTerm::Application {
@@ -1679,16 +1680,16 @@ fn option_tuple_projection(
     let Some(option_id) = reference(option_value) else {
         return false;
     };
-    let Some(option_node) = view.node(option_id) else {
+    let Some(option_node) = view.node_in(package, option_id) else {
         return false;
     };
-    option_payload(view, &option_node.semantic_type) == Some(declaration)
+    option_payload_in(package, view, &option_node.semantic_type) == Some(declaration)
 }
 
 #[implements("FR-015-AC-181", "FR-015-AC-183")]
-fn unsupported_condition_operator(
-    view: &ClauseGraphView<'_>,
-    condition: &CheckedTerm,
+fn unsupported_condition_operator<'a>(
+    view: &ClauseGraphView<'a>,
+    condition: &'a CheckedTerm,
     node: Option<&CheckedNodeId>,
     parameters: &[CheckedNodeId],
     value_clause: bool,
@@ -1811,9 +1812,18 @@ fn unsupported_condition_operator(
                     continue;
                 }
                 if identity == "filament.op.tuple.project"
-                    && option_tuple_projection(view, operation, arguments)
+                    && option_tuple_projection(current.package, view, operation, arguments)
                 {
-                    terms.extend(arguments.iter().rev().map(|term| (term, None)));
+                    for term in arguments.iter().rev() {
+                        push_term(
+                            term,
+                            None,
+                            current.package,
+                            &current.parameters,
+                            current.value_clause,
+                            &current.functions,
+                        );
+                    }
                     continue;
                 }
                 if identity == "filament.op.state.pre" {
@@ -1838,7 +1848,12 @@ fn unsupported_condition_operator(
                 if identity == "filament.op.function.call" {
                     let target = match resolve_function_target(view, current.package, arguments) {
                         Ok(target) => target,
-                        Err(refusal) => return Some(refusal),
+                        Err((function_name, reason)) => {
+                            return Some(ClauseRefusal::Function {
+                                function_name,
+                                reason,
+                            });
+                        }
                     };
                     let function_identity = (target.package_id.clone(), target.node_id.clone());
                     if current.functions.contains(&function_identity) {
@@ -1991,6 +2006,7 @@ fn option_refusal(
     }
 }
 
+#[cfg(test)]
 fn function_call_refusal(
     view: &ClauseGraphView<'_>,
     arguments: &[CheckedTerm],
@@ -2001,6 +2017,16 @@ fn function_call_refusal(
             function_name: refusal.0,
             reason: refusal.1,
         })
+}
+
+fn require_evaluable_function(
+    function_name: String,
+    callable: Option<filament_contract_model::CheckedCallable>,
+) -> Result<filament_contract_model::CheckedCallable, (String, V2ClauseFunctionRefusalReason)> {
+    callable.ok_or((
+        function_name,
+        V2ClauseFunctionRefusalReason::CallNotEvaluable,
+    ))
 }
 
 fn resolve_function_target<'a>(
@@ -2035,12 +2061,6 @@ fn resolve_function_target<'a>(
                     V2ClauseFunctionRefusalReason::DependencyNotSelected,
                 )
             })?;
-            if dependency.name() != node.package.as_ref() {
-                return Err((
-                    target_name(node),
-                    V2ClauseFunctionRefusalReason::TargetNotAdmitted,
-                ));
-            }
             (dependency, package.to_string(), node)
         }
         _ => {
@@ -2050,7 +2070,7 @@ fn resolve_function_target<'a>(
             ));
         }
     };
-    let function_node = view.node_in(package, node_id).ok_or_else(|| {
+    let function_node = view.node_in_exact(package, node_id).ok_or_else(|| {
         (
             target_name(node_id),
             V2ClauseFunctionRefusalReason::TargetNotAdmitted,
@@ -2068,7 +2088,7 @@ fn resolve_function_target<'a>(
                 .join("::")
         })
         .unwrap_or_else(|| target_name(node_id));
-    match view.kind_in(package, node_id) {
+    match view.kind_in_exact(package, node_id) {
         Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
             if function_node.recursion_group.is_some() =>
         {
@@ -2089,13 +2109,8 @@ fn resolve_function_target<'a>(
     let callable = package
         .source_callable(node_id, MAX_CONDITION_TERMS as u64)
         .ok()
-        .and_then(|read| read.callable().cloned())
-        .ok_or_else(|| {
-            (
-                function_name.clone(),
-                V2ClauseFunctionRefusalReason::CallNotEvaluable,
-            )
-        })?;
+        .and_then(|read| read.callable().cloned());
+    let callable = require_evaluable_function(function_name.clone(), callable)?;
     Ok(FunctionTarget {
         package,
         package_id,
@@ -2109,6 +2124,15 @@ fn resolve_function_target<'a>(
 #[cfg(test)]
 mod function_call_refusal_tests {
     use super::*;
+
+    #[test]
+    fn signature_only_callee_is_typed_as_not_evaluable() {
+        assert!(matches!(
+            require_evaluable_function("UnderOne".to_owned(), None),
+            Err((function_name, V2ClauseFunctionRefusalReason::CallNotEvaluable))
+                if function_name == "UnderOne"
+        ));
+    }
 
     #[test]
     fn imported_callee_refusal_retains_its_function_name() {
@@ -2132,7 +2156,7 @@ mod function_call_refusal_tests {
             function_call_refusal(&view, &arguments),
             Some(ClauseRefusal::Function {
                 function_name,
-                reason: V2ClauseFunctionRefusalReason::Imported,
+                reason: V2ClauseFunctionRefusalReason::DependencyNotSelected,
             }) if function_name == "same"
         ));
     }

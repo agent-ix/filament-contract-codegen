@@ -764,7 +764,16 @@ impl<'a> ClauseGraphView<'a> {
         package: &'a CheckedPackageV2,
         id: &CheckedNodeId,
     ) -> Option<&'a CheckedSemanticNodeV2> {
-        self.package_for_node(package, id)?.node(id)
+        checked_node(self.package_for_node(package, id)?, id)
+    }
+
+    /// Resolve a node only in the package whose identity the caller selected.
+    pub fn node_in_exact(
+        &self,
+        package: &'a CheckedPackageV2,
+        id: &CheckedNodeId,
+    ) -> Option<&'a CheckedSemanticNodeV2> {
+        checked_node(package, id)
     }
 
     pub fn kind(&self, id: &CheckedNodeId) -> Option<CheckedNodeKind> {
@@ -780,26 +789,30 @@ impl<'a> ClauseGraphView<'a> {
         self.package_for_node(package, id)?.node_kind(id)
     }
 
+    /// Read a node kind only from the selected package, without traversing its dependencies.
+    pub fn kind_in_exact(
+        &self,
+        package: &'a CheckedPackageV2,
+        id: &CheckedNodeId,
+    ) -> Option<CheckedNodeKind> {
+        self.node_in_exact(package, id)?;
+        package.node_kind(id)
+    }
+
     /// Resolve one dependency by the selected identity in this package's exact lock.
     pub fn dependency(
         &self,
         package: &'a CheckedPackageV2,
         identity: &str,
     ) -> Option<&'a CheckedPackageV2> {
-        let mut selections = package
+        let mut dependencies = package
             .lock()
             .dependency_selections
             .iter()
-            .filter(|selection| selection.identity.as_ref() == identity);
-        selections.next()?;
-        if selections.next().is_some() {
-            return None;
-        }
-        let mut dependencies = package
-            .direct_dependencies()
-            .filter(|dependency| dependency.name() == identity);
+            .zip(package.direct_dependencies())
+            .filter(|(selection, _)| selection.identity.as_ref() == identity);
         let dependency = dependencies.next()?;
-        dependencies.next().is_none().then_some(dependency)
+        dependencies.next().is_none().then_some(dependency.1)
     }
 
     /// Resolve a referenced identity through the current package's admitted dependency closure.
@@ -815,14 +828,17 @@ impl<'a> ClauseGraphView<'a> {
             if !visited.insert(address) {
                 continue;
             }
-            if candidate.name() == id.package.as_ref() && candidate.node(id).is_some() {
+            if checked_node(candidate, id).is_some() {
                 return Some(candidate);
             }
-            for selection in &candidate.lock().dependency_selections {
-                if let Some(dependency) = self.dependency(candidate, &selection.identity) {
-                    pending.push(dependency);
-                }
-            }
+            pending.extend(
+                candidate
+                    .lock()
+                    .dependency_selections
+                    .iter()
+                    .zip(candidate.direct_dependencies())
+                    .map(|(_, dependency)| dependency),
+            );
         }
         None
     }
@@ -1027,6 +1043,17 @@ fn checked_option_member_family(member: &CheckedMemberType) -> String {
     .to_owned()
 }
 
+fn checked_node<'a>(
+    package: &'a CheckedPackageV2,
+    id: &CheckedNodeId,
+) -> Option<&'a filament_contract_model::CheckedSemanticNodeV2> {
+    package
+        .graph()
+        .nodes()
+        .find(|node| node.resolved_node().node_id == *id)
+        .map(|node| node.resolved_node())
+}
+
 struct Reader<'a, 'view> {
     package: &'a CheckedPackageV2,
     nodes: &'view ClauseGraphView<'a>,
@@ -1211,17 +1238,14 @@ impl Reader<'_, '_> {
                             }
                             CheckedTerm::DependencyReference { package, node } => {
                                 let dependency = self.nodes.dependency(self.package, package)?;
-                                if dependency.name() != node.package.as_ref() {
-                                    return None;
-                                }
                                 (dependency, package.to_string(), node)
                             }
                             _ => return None,
                         };
                         let function_node =
-                            self.nodes.node_in(function_package, function_node_id)?;
+                            self.nodes.node_in_exact(function_package, function_node_id)?;
                         if !matches!(
-                            self.nodes.kind_in(function_package, function_node_id),
+                            self.nodes.kind_in_exact(function_package, function_node_id),
                             Some(CheckedNodeKind::Function(
                                 FunctionForm::PureFunction | FunctionForm::Predicate
                             ))
@@ -1262,11 +1286,12 @@ impl Reader<'_, '_> {
                                     .ok()?
                                     .name
                                     .to_string();
-                                let parameter_node =
-                                    self.nodes.node_in(function_package, parameter)?;
+                                let parameter_node = self
+                                    .nodes
+                                    .node_in_exact(function_package, parameter)?;
                                 let boolean = self
                                     .nodes
-                                    .kind_in(function_package, &parameter_node.semantic_type)
+                                    .kind_in_exact(function_package, &parameter_node.semantic_type)
                                     == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
                                 let (lower, upper) = if boolean {
                                     (0, 1)
@@ -1282,7 +1307,7 @@ impl Reader<'_, '_> {
                             .collect::<Option<Vec<_>>>()?;
                         let result_boolean = self
                             .nodes
-                            .kind_in(function_package, &function_node.semantic_type)
+                            .kind_in_exact(function_package, &function_node.semantic_type)
                             == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
                         let arguments = arguments
                             .iter()
@@ -1787,7 +1812,7 @@ fn function_bound(
     id: &CheckedNodeId,
 ) -> Option<(i128, i128)> {
     let owner = nodes.package_for_node(package, id)?;
-    let node = owner.node(id)?;
+    let node = checked_node(owner, id)?;
     if &*node.node_tag != "bounded_domain" || &*node.semantic_form != "integer_range" {
         return None;
     }
