@@ -342,6 +342,9 @@ pub enum OptionNotLoweredReason {
     NullablePresence,
     /// An option operation other than `present` and `value`.
     OptionOperationNotLowered,
+    /// The current bounded harness cannot encode absent payloads without emitting an
+    /// untyped canonicalization assumption.
+    OptionEncodingAssumptionNotLowered,
 }
 
 /// A linked operation slot to which a checked type invariant applies.

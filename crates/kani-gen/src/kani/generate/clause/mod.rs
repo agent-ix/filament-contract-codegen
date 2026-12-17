@@ -17,9 +17,9 @@ mod native_twin;
 
 use filament_contract_model::{
     ApplicationOperator, CheckedMemberType, CheckedModelOperations, CheckedNodeId, CheckedNodeKind,
-    CheckedOperationMember, CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2,
-    CheckedTerm, CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm,
-    LiteralKind, ScalarTypeForm,
+    CheckedOccurrence, CheckedOccurrenceRole, CheckedOperationMember, CheckedOperationParameter,
+    CheckedOperationReadError, CheckedPackageV2, CheckedTerm, CheckedTraversalBudgetError,
+    CompositeTypeForm, ContractSourceV1, FunctionForm, LiteralKind, ScalarTypeForm,
 };
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
@@ -238,6 +238,61 @@ fn payload_path(leaf: &ClauseLeaf) -> &str {
     }
 }
 
+fn refuse_option_encoding(lowered: &LoweredV2Clause) -> UnsupportedObligation {
+    UnsupportedObligation::OptionNotLowered {
+        node_id: lowered.node_id.clone(),
+        option_node_id: lowered.node_id.clone(),
+        reason: OptionNotLoweredReason::OptionEncodingAssumptionNotLowered,
+        detail: "absence canonicalization has no assumption-free typed encoding".to_owned(),
+    }
+}
+
+fn checked_expression_occurrence(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Option<CheckedOccurrence> {
+    let semantic = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|candidate| &candidate.node_id == node)?;
+    let mut occurrences = semantic
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.role == CheckedOccurrenceRole::Expression);
+    let occurrence = occurrences.next()?.clone();
+    occurrences.next().is_none().then_some(occurrence)
+}
+
+fn bound_parameter_input(
+    lowered: &LoweredV2Clause,
+    parameter: &str,
+    identifier: String,
+    ty: KaniPrimitiveType,
+    bounds: (i64, i64),
+    then: Vec<LetBinding>,
+) -> Result<Statement, UnsupportedObligation> {
+    let parameter_ordinal = *lowered.parameter_ordinals.get(parameter).ok_or_else(|| {
+        UnsupportedObligation::V2ClauseConditionNotRendered {
+            node_id: lowered.node_id.clone(),
+        }
+    })?;
+    Ok(Statement::BoundInput {
+        name: identifier,
+        ty,
+        domain: (i128::from(bounds.0), i128::from(bounds.1)),
+        then,
+        assumption: crate::kani::identity::KaniAssumption::EffectiveRange {
+            operation_identity: lowered.operation_identity.clone(),
+            parameter_ordinal: Some(parameter_ordinal),
+            declaring_node_id: None,
+            member_path: Vec::new(),
+            lower: bounds.0,
+            upper: bounds.1,
+        },
+    })
+}
+
 /// A postcondition that reads state: the state fields the subject receives by `&mut`, the operation
 /// parameters it receives by value, and the sibling preconditions assumed as its `requires`.
 struct StatePostcondition {
@@ -268,6 +323,7 @@ struct StateParameter {
 /// A same-anchor precondition assumed through its own native oracle, embedded in a nested module.
 struct StateRequire {
     precondition: CheckedNodeId,
+    occurrence: CheckedOccurrence,
     lowering: StateRequireLowering,
 }
 
@@ -1095,8 +1151,11 @@ fn read_state_postcondition(
                 }
                 inputs.push((input.name.clone(), source.ok_or_else(not_rendered)?));
             }
+            let occurrence = checked_expression_occurrence(view.package(), &precondition)
+                .ok_or_else(not_rendered)?;
             requires.push(StateRequire {
                 precondition,
+                occurrence,
                 lowering: StateRequireLowering::Oracle { oracle, inputs },
             });
             continue;
@@ -1145,8 +1204,11 @@ fn read_state_postcondition(
                 }
             })
         })?;
+        let occurrence = checked_expression_occurrence(view.package(), &precondition)
+            .ok_or_else(not_rendered)?;
         requires.push(StateRequire {
             precondition,
+            occurrence,
             lowering: StateRequireLowering::Native(native_expectation),
         });
     }
@@ -3139,15 +3201,8 @@ fn render_result_postcondition(
             return Err(refusal());
         }
         if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
-            draw_option(
-                lowered.native_integer,
-                &parameter.name,
-                leaves,
-                &mut body,
-                &mut arguments,
-                &mut oracle_bindings,
-            )?;
-            continue;
+            let _ = leaves;
+            return Err(refuse_option_encoding(lowered));
         }
         let (ty, domain, then) = match &parameter.scalar {
             MachineScalar::Option { .. } | MachineScalar::Aggregate { .. } => return Err(refusal()),
@@ -3176,12 +3231,18 @@ fn render_result_postcondition(
                 }],
             ),
         };
-        body.push(Statement::Input {
-            name: symbolic.clone(),
+        let bounds = (
+            i64::try_from(domain.0).map_err(|_| refusal())?,
+            i64::try_from(domain.1).map_err(|_| refusal())?,
+        );
+        body.push(bound_parameter_input(
+            lowered,
+            &parameter.name,
+            symbolic.clone(),
             ty,
-            domain,
+            bounds,
             then,
-        });
+        )?);
         arguments.push(ScalarObligationArgument {
             identifier: symbolic.clone(),
             minimum: i64::try_from(domain.0).map_err(|_| refusal())?,
@@ -3300,6 +3361,7 @@ fn render_result_postcondition(
         body.extend(forget_fat_values(lowered.native_integer));
     }
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
+    let assumption_list = super::spec::assumption_list(&body)?;
     let spec = HarnessSpec::new(
         format!(
             "V2 postcondition {}",
@@ -3360,12 +3422,15 @@ fn render_result_postcondition(
         witness_options: spec.witness_options().to_vec(),
     };
     let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
-    Ok(KaniV2ClauseObligationHarness::generated(
-        identity,
-        lowered.obligation.clone(),
-        rust,
-        record,
-    ))
+    Ok(
+        KaniV2ClauseObligationHarness::generated(
+            identity,
+            lowered.obligation.clone(),
+            rust,
+            record,
+        )
+        .with_assumption_list(assumption_list),
+    )
 }
 
 #[implements("FR-038-AC-4")]
@@ -3390,15 +3455,8 @@ fn render_result_postcondition_machine(
             continue;
         }
         if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
-            draw_option(
-                true,
-                &parameter.name,
-                leaves,
-                &mut body,
-                &mut arguments,
-                &mut native_aliases,
-            )?;
-            continue;
+            let _ = leaves;
+            return Err(refuse_option_encoding(lowered));
         }
         let symbolic = format!("parameter_{}_current", parameter.name);
         let (ty, domain) = match parameter.scalar {
@@ -3409,17 +3467,23 @@ fn render_result_postcondition_machine(
             ),
             MachineScalar::Option { .. } | MachineScalar::Aggregate { .. } => return Err(refusal()),
         };
-        body.push(Statement::Input {
-            name: symbolic.clone(),
+        let bounds = (
+            i64::try_from(domain.0).map_err(|_| refusal())?,
+            i64::try_from(domain.1).map_err(|_| refusal())?,
+        );
+        body.push(bound_parameter_input(
+            lowered,
+            &parameter.name,
+            symbolic.clone(),
             ty,
-            domain,
-            then: vec![LetBinding {
+            bounds,
+            vec![LetBinding {
                 name: format!("parameter_{}", parameter.name),
                 ty: None,
                 mutable: false,
                 init: Init::Expression(expression(&symbolic)?),
             }],
-        });
+        )?);
         native_aliases.insert(format!("parameter_{}", parameter.name));
         arguments.push(ScalarObligationArgument {
             identifier: symbolic,
@@ -3484,6 +3548,7 @@ fn render_result_postcondition_machine(
         message: "the produced V2 result agrees with the machine-integer clause".to_owned(),
     });
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
+    let assumption_list = super::spec::assumption_list(&body)?;
     let spec = HarnessSpec::new_without_oracle(
         format!(
             "V2 postcondition {}",
@@ -3538,12 +3603,15 @@ fn render_result_postcondition_machine(
         witness_options: spec.witness_options().to_vec(),
     };
     let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
-    Ok(KaniV2ClauseObligationHarness::generated(
-        identity,
-        lowered.obligation.clone(),
-        rust,
-        record,
-    ))
+    Ok(
+        KaniV2ClauseObligationHarness::generated(
+            identity,
+            lowered.obligation.clone(),
+            rust,
+            record,
+        )
+        .with_assumption_list(assumption_list),
+    )
 }
 
 /// A postcondition over state: draw the admitted pre-state and parameters, assume sibling
@@ -3571,27 +3639,22 @@ fn render_state_postcondition(
             continue;
         }
         if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
-            draw_option(
-                true,
-                &parameter.name,
-                leaves,
-                &mut body,
-                &mut arguments,
-                &mut BTreeSet::new(),
-            )?;
-            continue;
+            let _ = leaves;
+            return Err(refuse_option_encoding(lowered));
         }
         let parameter = state
             .parameters
             .iter()
             .find(|field| field.name == parameter.name)
             .ok_or_else(refusal)?;
-        body.push(Statement::Input {
-            name: parameter.drawn.clone(),
-            ty: KaniPrimitiveType::I64,
-            domain: (i128::from(parameter.minimum), i128::from(parameter.maximum)),
-            then: Vec::new(),
-        });
+        body.push(bound_parameter_input(
+            lowered,
+            &parameter.name,
+            parameter.drawn.clone(),
+            KaniPrimitiveType::I64,
+            (parameter.minimum, parameter.maximum),
+            Vec::new(),
+        )?);
         arguments.push(ScalarObligationArgument {
             identifier: parameter.drawn.clone(),
             minimum: parameter.minimum,
@@ -3601,8 +3664,12 @@ fn render_state_postcondition(
     let mut sibling_meters = Vec::new();
     for (index, require) in state.requires.iter().enumerate() {
         match &require.lowering {
-            StateRequireLowering::Native(expectation) => body.push(Statement::Assume {
+            StateRequireLowering::Native(expectation) => body.push(Statement::BoundAssume {
                 condition: expression(expectation.clone())?,
+                assumption: crate::kani::identity::KaniAssumption::AuthoredPrecondition {
+                    operation_identity: lowered.operation_identity.clone(),
+                    occurrence: require.occurrence.clone(),
+                },
             }),
             StateRequireLowering::Oracle { oracle, inputs } => {
                 let direct = oracle.descriptor.operation_identities.is_empty();
@@ -3648,7 +3715,7 @@ fn render_state_postcondition(
                         });
                     }
                 }
-                body.push(Statement::Assume {
+                body.push(Statement::BoundAssume {
                     condition: expression(if direct {
                         outcome
                     } else {
@@ -3657,6 +3724,10 @@ fn render_state_postcondition(
                             outcome_pattern(true, OutcomeKind::CompletedTrue)
                         )
                     })?,
+                    assumption: crate::kani::identity::KaniAssumption::AuthoredPrecondition {
+                        operation_identity: lowered.operation_identity.clone(),
+                        occurrence: require.occurrence.clone(),
+                    },
                 });
             }
         }
@@ -3722,6 +3793,7 @@ fn render_state_postcondition(
         message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
     }];
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
+    let assumption_list = super::spec::assumption_list(&body)?;
     let spec = if state
         .requires
         .iter()
@@ -3809,12 +3881,15 @@ fn render_state_postcondition(
         witness_options: spec.witness_options().to_vec(),
     };
     let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
-    Ok(KaniV2ClauseObligationHarness::generated(
-        identity,
-        lowered.obligation.clone(),
-        rust,
-        record,
-    ))
+    Ok(
+        KaniV2ClauseObligationHarness::generated(
+            identity,
+            lowered.obligation.clone(),
+            rust,
+            record,
+        )
+        .with_assumption_list(assumption_list),
+    )
 }
 
 #[implements("FR-038-AC-4")]
@@ -3909,11 +3984,13 @@ fn render_postcondition(
         minimum,
         maximum,
     }];
-    body.push(Statement::Input {
-        name: symbolic.to_owned(),
-        ty: KaniPrimitiveType::I64,
-        domain: (input.lower, input.upper),
-        then: if lowered.native_integer {
+    body.push(bound_parameter_input(
+        lowered,
+        &input.declared_name,
+        symbolic.to_owned(),
+        KaniPrimitiveType::I64,
+        (minimum, maximum),
+        if lowered.native_integer {
             Vec::new()
         } else {
             vec![LetBinding {
@@ -3923,7 +4000,7 @@ fn render_postcondition(
                 init: Init::Expression(expression(format!("rt::Integer::from({symbolic})"))?),
             }]
         },
-    });
+    )?);
     linked.init_receiver(&mut body, &state_fields)?;
     linked.assume_type_invariants(&mut body, &mut arguments)?;
     let call =
@@ -3999,6 +4076,7 @@ fn render_postcondition(
         })?,
         message: "the original V2 condition completes on an admitted parameter".to_owned(),
     }];
+    let assumption_list = super::spec::assumption_list(&body)?;
     let spec = if lowered.native_integer {
         HarnessSpec::new_without_oracle(
             label,
@@ -4057,12 +4135,15 @@ fn render_postcondition(
         witness_options: spec.witness_options().to_vec(),
     };
     let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
-    Ok(KaniV2ClauseObligationHarness::generated(
-        identity,
-        lowered.obligation.clone(),
-        rust,
-        record,
-    ))
+    Ok(
+        KaniV2ClauseObligationHarness::generated(
+            identity,
+            lowered.obligation.clone(),
+            rust,
+            record,
+        )
+        .with_assumption_list(assumption_list),
+    )
 }
 #[derive(Clone)]
 enum NativeTerm {

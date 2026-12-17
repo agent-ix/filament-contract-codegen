@@ -585,6 +585,11 @@ impl LinkedClause {
                     name,
                     ty: KaniPrimitiveType::Boolean,
                     ..
+                }
+                | Statement::BoundInput {
+                    name,
+                    ty: KaniPrimitiveType::Boolean,
+                    ..
                 } => Some(name.clone()),
                 _ => None,
             })
