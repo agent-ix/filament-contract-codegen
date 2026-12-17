@@ -246,6 +246,15 @@ fn proved(count: u32) -> TerminalValue {
     }
 }
 
+fn uncertified_proved(count: u32) -> TerminalValue {
+    TerminalValue::Proved {
+        basis: ProofBasis::Checks {
+            success_checks: count,
+        },
+        certification: Certification::Uncertified,
+    }
+}
+
 /// FR-029-AC-19 and FR-033-AC-8: FSL derives the claim's positions and decides coverage from the
 /// bounds the harness drew. Exhaustive refinement over the declared bounds is `Proved n`; a
 /// sampled one is `Tested`; a refinement ceiling is `Incomplete(ResourceExhausted)`. A zero-check
@@ -259,9 +268,12 @@ fn tc_048_a_verified_shadow_settles_through_fsl_by_refinement_and_coverage() {
     let fx = fixture_default();
     let verified = |checks, refinement| settle(&fx, KaniRunOutcome::Verified, checks, refinement);
     let covered = verified(5, EXHAUSTIVE);
-    crate::assert_terminal_value_eq!(covered.terminal, proved(5));
+    crate::assert_terminal_value_eq!(covered.terminal, uncertified_proved(5));
     assert_eq!(covered.route, ShadowRoute::Parity);
-    assert!(matches!(covered.report, Some(ParityReport::Verified(_))));
+    let Some(ParityReport::Verified(report)) = covered.report.as_ref() else {
+        panic!("the FSL verified-shadow report is retained");
+    };
+    crate::assert_terminal_value_eq!(report.settlement().unwrap().terminal_value(), proved(5));
     crate::assert_terminal_value_eq!(verified(5, SAMPLED).terminal, TerminalValue::Tested);
     crate::assert_terminal_value_eq!(verified(5, None).terminal, TerminalValue::Tested);
     crate::assert_terminal_value_eq!(
@@ -404,6 +416,10 @@ fn tc_048_a_shadow_inconclusive_outcome_maps_through_the_ordinary_rows() {
         ),
         (
             reason(KaniInconclusiveReason::UnwindBoundExhausted),
+            TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
+        ),
+        (
+            reason(KaniInconclusiveReason::MemoryExhausted),
             TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
         ),
         (

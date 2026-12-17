@@ -22,7 +22,7 @@ with a reproduced replay. Composite parity uses a distinct typed input and plann
    zero-count result has no proof fields.
 2. Map `inconclusive` with the vacuous-proof reason, and `cover-unsatisfied`. Inspect each direct
    inconclusive value and its vacuity cause.
-3. Map `inconclusive` with the timed-out and exhausted-unwind-bound reasons.
+3. Map `inconclusive` with the timed-out, exhausted-unwind-bound and direct memory-exhausted reasons.
 4. Map `inconclusive` with the no-verdict reason, and with the witness-disagreed reason once per cause (FR-029-AC-37, IR-1022).
 5. Map `inconclusive` with the missing-cover-summary reason, and with the failure-without-counterexample
    reason once per cause: absent, `properties_failed`, `timeout`, `out_of_memory`, `exit_code`
@@ -72,12 +72,12 @@ with a reproduced replay. Composite parity uses a distinct typed input and plann
 2. Both are direct `Inconclusive(KaniVacuousProof)` values with no proof fields (FR-029-AC-2),
    including a vacuous collection-precondition run whose evidence records
    cover or unrelated SUCCESS checks but no successful check at its bound totality line.
-3. `Incomplete(TimedOut)`, `Incomplete(ResourceExhausted)` and `Incomplete(ResourceExhausted)`
-   (FR-029-AC-3).
+3. `Incomplete(TimedOut)`, `Incomplete(ResourceExhausted)` for unwind exhaustion, and
+   `Incomplete(ResourceExhausted)` for direct `MemoryExhausted` (FR-029-AC-3).
 4. `Failed` (FR-029-AC-4); the witness-disagreed reason is `Failed` whatever the cause (FR-029-AC-37).
 5. Missing-cover-summary is `Failed` (FR-029-AC-5). The failure-without-counterexample reason is
    `Incomplete(ResourceExhausted)` for `out_of_memory` and `Incomplete(TimedOut)` for `timeout`, and
-   `Failed` for the other causes and for none (FR-029-AC-32, FR-029-AC-33). The `out_of_memory` cause is the only memory mapping (FR-029-AC-34). `c::check` and `d::check` are both
+   `Failed` for the other causes and for none (FR-029-AC-32, FR-029-AC-33). The `out_of_memory` cause is a distinct cause-based memory mapping (FR-029-AC-34). `c::check` and `d::check` are both
    `Incomplete(TimedOut)`. `Refuted` appears only for the reproduced falsified run, whatever the cause, and `NoVerdict` and `MissingCoverSummary` are `Failed`
    whatever the cause (FR-029-AC-35).
 6. No ordinary source-predicate value is `Tested` (FR-029-AC-6).

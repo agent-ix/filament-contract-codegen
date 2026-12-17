@@ -32,7 +32,7 @@ use fsl_replay::{
     NativeParityObservation, Refinement, VerifiedShadow,
 };
 use fsl_replay_base::{
-    proof_result::{InconclusiveCause, ProofBasis, TerminalValue},
+    proof_result::{Certification, InconclusiveCause, ProofBasis, TerminalValue},
     witness::WitnessValue,
 };
 use ix_trace_rs::implements;
@@ -521,6 +521,10 @@ fn verified_entry(
             basis: ProofBasis::Checks { success_checks: 0 },
             ..
         } => TerminalValue::Inconclusive(InconclusiveCause::KaniVacuousProof),
+        TerminalValue::Proved { basis, .. } => TerminalValue::Proved {
+            basis,
+            certification: Certification::Uncertified,
+        },
         value => value,
     };
     Ok(CompositeShadowSettlement {

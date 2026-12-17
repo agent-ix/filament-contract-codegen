@@ -315,9 +315,8 @@ pub fn run_terminal_value(
 /// only for `Unavailable` and `Inconclusive`, plus the `Declined` kinds, whose code is carried
 /// as the STD-001 code IR issued: [`DeclineCode::Std001`], never respelled as a FSL catalog
 /// code and never checked for registration (FSL records no issuer and refuses no unregistered
-/// code). It never reads `source_id` or `context`. A vacuous proof has a zero-check `Checks`
-/// basis and `Uncertified` certification; a vacuous outcome has no proof fields, and no outcome
-/// maps to `Tested`.
+/// code). It never reads `source_id` or `context`. A vacuous outcome has no proof fields, and no
+/// outcome maps to `Tested`.
 ///
 /// # Errors
 ///

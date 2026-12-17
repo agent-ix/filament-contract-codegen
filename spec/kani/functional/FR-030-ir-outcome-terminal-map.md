@@ -263,9 +263,9 @@ composite facade. FSL #645 owns these rows. IR-666 tests their public reports th
 
 ## Status
 
-The existing Kani map is implemented (Linear IR-465, IR-358). Its proof payload still has
-the count-only shape; the `ProofBasis`/`Certification` amendment and the separate SMT map
-are planned and require FSL FR-127/FR-314 and FSpec FR-349 to become available in code.
+The existing Kani map is implemented (Linear IR-465, IR-358), including the retained count,
+`ProofBasis` and `Certification` assertions. The separate SMT map requires FSL FR-127/FR-314 and
+FSpec FR-349 to become available in code.
 The source-bearing cancellation map and CG-produced cancellation path are planned under IR-701;
 the current `Cancelled` unit variant and FSL cancellation constructor do not satisfy the amended
 FR-030-AC-3 or [FR-040](./FR-040-cancellation-producer.md).

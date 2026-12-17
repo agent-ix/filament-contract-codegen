@@ -148,9 +148,8 @@ rejected certificates to their distinct terminal results and certification.
 
 Steps 1 to 13 cover the earlier Kani outcome map in `tests/it/terminal_map.rs`; the
 source-bearing cancellation cases in step 3 remain planned for IR-701. The
-`ProofBasis`/`Certification` assertions and SMT steps 17 to 18 are planned after FSL
-FR-127/FR-314 and the registered SMT backend are available. The current Kani tests assert
-the earlier count-only payload and do not yet satisfy the amended criteria. IR-666's public converter tests
+The Kani tests assert the retained count, `ProofBasis` and `Certification` payload. SMT steps 17 to 18
+are planned after FSL FR-127/FR-314 and the registered SMT backend are available. IR-666's public converter tests
 exercise steps 14 to 16 against genuine FSL F-1 to F-7 reports, including native causes, limit
 stages, complete identity binding and the `prepare` refusal. The original-artifact builder,
 same-artifact native execution and production invocation remain planned under IR-806. Step 7's
