@@ -667,6 +667,10 @@ const LET_MUTANT: &str = "amount + 2 <= 1000";
 const IF_HEALTHY: &str = "(if amount < 500 { amount + 1 } else { amount - 1 }) >= 500";
 const IF_MUTANT: &str = "(if amount <= 500 { amount + 1 } else { amount - 1 }) >= 500";
 
+const INTEGER_CONVERT: &str = "result = (convert<Integer>(amount) >= 1)";
+const INTEGER_NARROW: &str =
+    "result = (if amount <= 999 then convert<Int[0,999]>(amount) >= 999 else false)";
+
 fn kani_crate(
     label: &str,
     condition: &str,
@@ -902,6 +906,51 @@ fn assert_falsified_at(label: &str, condition: &str, subject_body: &str, input: 
     let run = run_installed(&scratch, &harness);
     let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
     assert_eq!(values, vec![input]);
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
+    for (source, identity) in [
+        (INTEGER_CONVERT, "filament.op.numeric.convert"),
+        (INTEGER_NARROW, "filament.op.numeric.narrow"),
+    ] {
+        let twin = Twin::with_bounded_amount_implication_condition(source);
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        assert!(package.resolved_graph().nodes.iter().any(|node| matches!(
+            package.term(&node.node_id),
+            Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some(identity)
+        )));
+        negotiate_package(&package, &clause).expect("the linked rule emits a harness");
+    }
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_installed_integer_convert_healthy_subject_verifies() {
+    assert_verified("ir1452-convert-healthy", INTEGER_CONVERT, "amount >= 1");
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_installed_integer_convert_mutant_is_falsified_at_zero() {
+    assert_falsified_at("ir1452-convert-mutant", INTEGER_CONVERT, "amount >= 0", 0);
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_installed_integer_narrow_healthy_subject_verifies() {
+    assert_verified("ir1452-narrow-healthy", INTEGER_NARROW, "amount == 999");
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_installed_integer_narrow_mutant_is_falsified_at_upper_bound() {
+    assert_falsified_at("ir1452-narrow-mutant", INTEGER_NARROW, "false", 999);
 }
 
 #[trace("FR-015-AC-156", "FR-015-AC-152", "FR-017-AC-63", "TC-025")]

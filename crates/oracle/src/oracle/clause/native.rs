@@ -98,6 +98,19 @@ pub(super) fn helpers(
                     .map_err(|_| V2ClauseRefusal::Render)?,
             ),
             StepTerm::Binder { source, .. } => ranges.get(*source).copied().flatten(),
+            StepTerm::IntegerConversion { operand, target } => {
+                let operand = ranges
+                    .get(*operand)
+                    .copied()
+                    .flatten()
+                    .ok_or(V2ClauseRefusal::Render)?;
+                let (lower, upper) =
+                    super::conversion_range((operand.lower(), operand.upper()), *target);
+                Some(
+                    NativeIntegerInterval::new(lower, upper)
+                        .map_err(|_| V2ClauseRefusal::Render)?,
+                )
+            }
             StepTerm::Let { body, .. } => ranges.get(*body).copied().flatten(),
             StepTerm::If { then, other, .. } => hull(&[
                 ranges.get(*then).copied().flatten(),

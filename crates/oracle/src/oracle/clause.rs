@@ -252,6 +252,13 @@ pub fn clause_operation_features(
             StepTerm::OptionValue { payload, .. } if payload.boolean => None,
             StepTerm::OptionValue { payload, .. } => Some((payload.lower, payload.upper)),
             StepTerm::Binder { source, .. } => ranges.get(*source).copied().flatten(),
+            StepTerm::IntegerConversion {
+                operand, target, ..
+            } => ranges
+                .get(*operand)
+                .copied()
+                .flatten()
+                .map(|range| conversion_range(range, *target)),
             StepTerm::Let { body, .. } => ranges.get(*body).copied().flatten(),
             StepTerm::If { then, other, .. } => hull(&[
                 ranges.get(*then).copied().flatten(),
@@ -480,6 +487,14 @@ fn plan_condition(
         .iter()
         .filter_map(|step| match &step.term {
             StepTerm::Operation { identity, .. } => Some(identity.clone()),
+            StepTerm::IntegerConversion { target, .. } => Some(
+                if target.is_some() {
+                    "filament.op.numeric.narrow"
+                } else {
+                    "filament.op.numeric.convert"
+                }
+                .to_owned(),
+            ),
             _ => None,
         })
         .collect();
@@ -829,6 +844,10 @@ enum ValueKind {
 }
 
 enum StepTerm {
+    IntegerConversion {
+        operand: usize,
+        target: Option<Interval>,
+    },
     Boolean(bool),
     Integer(String),
     Input(ClauseInput),
@@ -863,6 +882,20 @@ enum StepTerm {
         scrutinee: ClauseInput,
         arms: Vec<usize>,
     },
+}
+
+/// Integer values that a completed conversion can pass to its continuation.
+pub fn conversion_range((lower, upper): Interval, target: Option<Interval>) -> Interval {
+    let Some((minimum, maximum)) = target else {
+        return (lower, upper);
+    };
+    let intersection = (lower.max(minimum), upper.min(maximum));
+    if intersection.0 <= intersection.1 {
+        intersection
+    } else {
+        // The conversion always stops. The continuation can only receive a target member.
+        (minimum, maximum)
+    }
 }
 
 /// One `let` binder in force at a step: its number, its value kind and the step that computed it.
@@ -909,6 +942,7 @@ fn lower(
     lower_in(term, names, plan, &[])
 }
 
+#[implements("FR-015-AC-182")]
 fn lower_in(
     term: &ClauseTerm,
     names: &BTreeMap<ClauseInput, String>,
@@ -1104,13 +1138,42 @@ fn lower_in(
             arguments,
             result_bound,
         } => {
-            if identity == "filament.op.numeric.narrow" {
-                let literal = admitted_literal_narrow(term).ok_or_else(|| {
-                    V2ClauseRefusal::OperatorNotSupported {
-                        operation_identity: identity.clone(),
-                    }
-                })?;
+            if let Some(literal) = admitted_literal_narrow(term) {
                 return lower_in(literal, names, plan, scope);
+            }
+            if matches!(
+                identity.as_str(),
+                "filament.op.numeric.convert" | "filament.op.numeric.narrow"
+            ) {
+                let refused = || V2ClauseRefusal::OperatorNotSupported {
+                    operation_identity: identity.clone(),
+                };
+                let [argument] = arguments.as_slice() else {
+                    return Err(refused());
+                };
+                if identity == "filament.op.numeric.narrow"
+                    && matches!(argument, ClauseTerm::Integer(_))
+                {
+                    return Err(refused());
+                }
+                let target = if identity == "filament.op.numeric.narrow" {
+                    Some(result_bound.ok_or_else(refused)?)
+                } else {
+                    None
+                };
+                let begin = plan.len();
+                let operand = lower_in(argument, names, plan, scope)?;
+                if kind_of(plan, operand)? != ValueKind::Integer {
+                    plan.truncate(begin);
+                    return Err(refused());
+                }
+                let index = plan.len();
+                plan.push(Step {
+                    kind: ValueKind::Integer,
+                    term: StepTerm::IntegerConversion { operand, target },
+                    scope: scope.to_vec(),
+                });
+                return Ok(index);
             }
             let operation = clause_scalar_operation(identity, *result_bound)
                 .ok_or(V2ClauseRefusal::UnsupportedCondition)?;
@@ -1418,6 +1481,24 @@ fn render_step(
             "    Ok({}.clone())\n",
             names.get(input).ok_or(V2ClauseRefusal::Render)?
         )),
+        StepTerm::IntegerConversion { operand, target } => {
+            let call = child_call(plan, *operand, arguments, None)?;
+            source.push_str(&format!("    let value = {call}?;\n"));
+            if let Some((lower, upper)) = target {
+                let lower = crate::core::rust_literal::i128_literal(*lower);
+                let upper = crate::core::rust_literal::i128_literal(*upper);
+                if policy.is_native() {
+                    source.push_str(&format!(
+                        "    if !({lower}..={upper}).contains(&value.value()) {{\n        return Err(ClauseStop::IntegerOutOfDomain);\n    }}\n"
+                    ));
+                } else {
+                    source.push_str(&format!(
+                        "    let target = rt::IntegerInterval::new(rt::Integer::from({lower}), rt::Integer::from({upper})).map_err(|_| ClauseStop::InvalidConstant)?;\n    if !target.contains(&value) {{\n        return Err(ClauseStop::Runtime(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ target: Box::new(target) }})));\n    }}\n"
+                    ));
+                }
+            }
+            source.push_str("    Ok(value)\n");
+        }
         StepTerm::OptionValue { presence, payload } => {
             let presence = names.get(presence).ok_or(V2ClauseRefusal::Render)?;
             let payload = names.get(payload).ok_or(V2ClauseRefusal::Render)?;
@@ -1657,19 +1738,6 @@ mod tests {
             },
             ClauseTerm::Operation {
                 identity: "filament.op.numeric.narrow".to_owned(),
-                arguments: vec![ClauseTerm::Input(ClauseInput {
-                    leaf: ClauseLeaf::Whole,
-                    name: "amount".to_owned(),
-                    side: ClauseInputSide::Parameter,
-                    declaring_node_id: None,
-                    boolean: false,
-                    lower: 0,
-                    upper: 1000,
-                })],
-                result_bound: Some((0, 1000)),
-            },
-            ClauseTerm::Operation {
-                identity: "filament.op.numeric.narrow".to_owned(),
                 arguments: vec![ClauseTerm::Boolean(true)],
                 result_bound: Some((0, 1000)),
             },
@@ -1694,6 +1762,59 @@ mod tests {
             assert!(matches!(&plan[0].term, StepTerm::Integer(value) if value == "0"));
             assert!(matches!(&plan[1].term, StepTerm::Boolean(true)));
         }
+    }
+
+    #[trace("FR-015-AC-182", "TC-025")]
+    #[test]
+    fn a_nonliteral_narrow_keeps_the_operand_and_inclusive_target() {
+        let input = ClauseInput {
+            leaf: ClauseLeaf::Whole,
+            name: "n".to_owned(),
+            side: ClauseInputSide::Parameter,
+            declaring_node_id: None,
+            boolean: false,
+            lower: -1,
+            upper: 10,
+        };
+        let names = BTreeMap::from([(input.clone(), "n".to_owned())]);
+        let mut plan = Vec::new();
+        let root = lower(
+            &ClauseTerm::Operation {
+                identity: "filament.op.numeric.narrow".to_owned(),
+                arguments: vec![ClauseTerm::Input(input)],
+                result_bound: Some((0, 9)),
+            },
+            &names,
+            &mut plan,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan[root].term,
+            StepTerm::IntegerConversion {
+                operand: 0,
+                target: Some((0, 9))
+            },
+        ));
+        assert_eq!(conversion_range((-1, 10), Some((0, 9))), (0, 9));
+        let mut rust = String::new();
+        render_step(
+            &mut rust,
+            &plan,
+            root,
+            &plan[root],
+            &names,
+            "n: &nx::NativeInteger, ",
+            "n, ",
+            IntegerRenderPolicy::Native,
+        )
+        .unwrap();
+        assert_eq!(rust.matches("value_0(n, meter)?").count(), 1);
+        assert!(
+            rust.contains("(0_i128..=9_i128).contains(&value.value())"),
+            "{rust}"
+        );
+        assert!(rust.contains("return Err(ClauseStop::IntegerOutOfDomain)"));
+        assert!(rust.contains("Ok(value)"));
     }
 
     fn kind_input() -> ClauseInput {

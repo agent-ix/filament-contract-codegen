@@ -382,6 +382,32 @@ impl CheckedTraversalBudget for DirectRead {
 }
 
 impl<'a> ClauseGraphView<'a> {
+    /// Whether the checked conversion has a single integer operand and an integer result.
+    #[implements("FR-015-AC-182", "FR-015-AC-183")]
+    pub fn integer_conversion(&self, arguments: &[CheckedTerm], result: &CheckedNodeId) -> bool {
+        let integer = |ty| {
+            matches!(
+                self.kind(ty),
+                Some(
+                    CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)
+                        | CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)
+                )
+            )
+        };
+        integer(result)
+            && match arguments {
+                [CheckedTerm::Reference { target }] => self
+                    .node(target)
+                    .is_some_and(|operand| integer(&operand.semantic_type)),
+                [CheckedTerm::Application { result_type, .. }] => integer(result_type),
+                [CheckedTerm::Literal {
+                    value_kind: LiteralKind::Integer,
+                    ..
+                }] => true,
+                _ => false,
+            }
+    }
+
     pub fn new(package: &'a CheckedPackageV2) -> Self {
         match Self::try_new(package, || Ok::<(), std::convert::Infallible>(())) {
             Ok(mut view) => {
@@ -656,9 +682,17 @@ impl Reader<'_, '_> {
             CheckedTerm::Application {
                 operation,
                 arguments: args,
+                result_type,
                 ..
             } => {
                 let identity = operation.identity()?;
+                if matches!(
+                    identity,
+                    "filament.op.numeric.convert" | "filament.op.numeric.narrow"
+                ) && !self.nodes.integer_conversion(args, result_type)
+                {
+                    return None;
+                }
                 match identity {
                     "filament.op.state.pre" if args.len() == 1 => {
                         let read = self.term_body(&args[0])?;

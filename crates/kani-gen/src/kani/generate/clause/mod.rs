@@ -1632,9 +1632,35 @@ fn unsupported_condition_operator(
             CheckedTerm::Application {
                 operation,
                 arguments,
+                result_type,
                 ..
             } => {
                 let identity = operation.identity()?;
+                if matches!(
+                    identity,
+                    "filament.op.numeric.convert" | "filament.op.numeric.narrow"
+                ) {
+                    let literal_narrow = identity == "filament.op.numeric.narrow"
+                        && match arguments.as_slice() {
+                            [CheckedTerm::Reference { target }] => matches!(
+                                view.package().term(target),
+                                Some(CheckedTerm::Literal {
+                                    value_kind: LiteralKind::Integer,
+                                    ..
+                                })
+                            ),
+                            [CheckedTerm::Literal {
+                                value_kind: LiteralKind::Integer,
+                                ..
+                            }] => true,
+                            _ => false,
+                        };
+                    if !view.integer_conversion(arguments, result_type)
+                        || (value_clause && !literal_narrow)
+                    {
+                        return Some(ClauseRefusal::Operator(identity.to_owned()));
+                    }
+                }
                 if identity == "filament.op.record.project" {
                     // A projection of an option payload (FR-054-AC-8) walks its option read.
                     if let [argument] = arguments.as_slice() {
@@ -1699,8 +1725,7 @@ fn unsupported_condition_operator(
                     }
                 }
                 if !supported_clause_operator(identity)
-                    && !(value_clause && matches!(identity, "filament.op.integer.div"))
-                    && identity != "filament.op.numeric.narrow"
+                    && !(value_clause && identity == "filament.op.integer.div")
                 {
                     return Some(ClauseRefusal::Operator(identity.to_owned()));
                 }
@@ -1923,11 +1948,6 @@ fn unsupported_clause_operator(term: &ClauseTerm) -> Option<&str> {
             arguments,
             ..
         } => {
-            if identity == "filament.op.numeric.narrow" {
-                return admitted_literal_narrow(term)
-                    .is_none()
-                    .then_some(identity.as_str());
-            }
             if !supported_clause_operator(identity) {
                 return Some(identity);
             }
@@ -1967,6 +1987,8 @@ fn supported_clause_operator(identity: &str) -> bool {
             | "filament.op.integer.sub"
             | "filament.op.integer.mul"
             | "filament.op.integer.negate"
+            | "filament.op.numeric.convert"
+            | "filament.op.numeric.narrow"
             | "filament.op.option.present"
             | "filament.op.option.value"
     )
