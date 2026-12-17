@@ -2397,7 +2397,11 @@ impl Twin {
             packages: &fsl_model_intake::package_input([self.domain.as_slice()])
                 .expect("the twin domain is a valid package input"),
             dependencies: &DependencyInput::default(),
-            execution_points: Some(&selected),
+            execution_points: if select_division {
+                None
+            } else {
+                Some(&selected)
+            },
             temporal_selections: &[],
             integer_division: division.as_ref(),
             limits: StageLimits::default(),
