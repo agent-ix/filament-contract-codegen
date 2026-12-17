@@ -160,9 +160,9 @@ pub use strategy::selected_claim::{
     V2SelectedClaimRequest,
 };
 
-pub use filament_codegen_replay::replay::function::{
-    BoundedCorpusReplay, BoundedCorpusReplayError,
-};
+#[cfg(any(test, feature = "test-support"))]
+pub use filament_codegen_replay::replay::function::BoundedCorpusReplay;
+pub use filament_codegen_replay::replay::function::BoundedCorpusReplayError;
 
 pub use kani::generate::corpus::bounded_kani_corpus::{
     BoundedCorpusArtifacts, BoundedCorpusExpectation, BoundedCorpusFamily, BoundedCorpusRequest,

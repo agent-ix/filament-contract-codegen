@@ -16,6 +16,7 @@ use filament_semantic_value::value_path::InvocationDocumentRef;
 use filament_semantic_value::{
     catalog::Category, supplied_stop::SuppliedLimits, value_path::ObservationIdentity,
 };
+#[cfg(any(test, feature = "test-support"))]
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::node_wire::NodeWireError;
 use fsl_foundation::QualifiedName;
@@ -23,16 +24,20 @@ use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::replay;
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::WitnessArmResult;
 use fsl_replay::{
     decode_replay_request, witness_entry_name, ReplayRefusal, ReplayRequestWire, StateEnvironment,
-    Witness, WitnessArmResult,
+    Witness,
 };
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay_base::result::EvaluatedValue;
 use fsl_replay_base::{
     bounds::ReplayLimits,
     identity::DeclaredDomain,
     outcome::{call_site_refusal::CallSiteRefusal, front_end_refusal::DependencyInputRefusal},
     request::{DependencyEntryWire, ReplayPackage as FslReplayPackage},
-    result::{DisagreementCause, EvaluatedValue, ReplayResult, ReplaySource, WitnessSettlement},
+    result::{DisagreementCause, ReplayResult, ReplaySource, WitnessSettlement},
     shared_wire::request_clocks::{InvalidClock, RequestClocks},
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
     witness::{
@@ -46,15 +51,20 @@ use fsl_replay_spine::spine::{
 };
 use ix_trace_rs::implements;
 
+#[cfg(any(test, feature = "test-support"))]
 use crate::{
-    kani::generate::corpus::bounded_kani_corpus::{BoundedCorpusArtifacts, BoundedCorpusCase},
+    kani::generate::corpus::bounded_kani_corpus::BoundedCorpusArtifacts,
+    replay::witness::decode_playback,
+};
+use crate::{
+    kani::generate::corpus::bounded_kani_corpus::BoundedCorpusCase,
     kani::identity::KaniObligationIdentity,
     kani::output::playback::{Playback, WitnessDecodeLimits},
     kani::terminal::ReplaySettlement,
     replay::{
         e9::FunctionReplayRequest,
         obligation::{contract_arguments, function_contract_identity, ObligationIdentityError},
-        witness::{decode_falsification, decode_playback, first_out_of_domain, DecodeFailure},
+        witness::{decode_falsification, first_out_of_domain, DecodeFailure},
     },
 };
 
@@ -1483,6 +1493,7 @@ pub enum BoundedCorpusReplayError {
 }
 
 /// Replay operations for generated bounded Kani corpus cases.
+#[cfg(any(test, feature = "test-support"))]
 pub trait BoundedCorpusReplay {
     /// Replays one captured counterexample against the case's retained FSL package.
     #[allow(clippy::result_large_err)]
@@ -1512,6 +1523,7 @@ pub trait BoundedCorpusReplay {
     ) -> Result<bool, BoundedCorpusReplayError>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl BoundedCorpusReplay for BoundedCorpusCase {
     /// Replays bounded, parsed Kani counterexample playback against this case's retained FSL package.
     ///
