@@ -1123,8 +1123,6 @@ const UNDER_ONE_PREDICATE: &str =
 const RECURSIVE_PREDICATE: &str = "function countdown using v(x: Int[0, 1000]): Boolean pure decreases(x) { if x = 0 then true else countdown(x - 1) }\n";
 
 fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObligationHarness {
-    use std::num::NonZeroU64;
-
     let twin = Twin::with_bounded_amount_result_postcondition(1000, condition)
         .with_model_profile_declaration(declaration);
     let relation = r#"
@@ -1145,17 +1143,24 @@ abstraction Bindings using links {
         )),
     );
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&clause));
+    function_call_linked_harness(&package, &clause, &link)
+}
+
+fn function_call_linked_harness(
+    package: &CheckedPackageV2,
+    clause: &CheckedNodeId,
+    link: &filament_contract_codegen::OwnedRuleFunctionLink,
+) -> KaniV2ClauseObligationHarness {
+    let claims = crate::common::v2_claim::claims_for(package, std::slice::from_ref(clause));
     let outcome = filament_contract_codegen::negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {
-            ceilings: ProofCeilings {
-                memory_bytes: NonZeroU64::new(16 * 1024 * 1024 * 1024).unwrap(),
-                wall_clock: std::time::Duration::from_secs(30 * 60),
-            },
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                std::time::Duration::from_secs(30 * 60),
+            ),
             items: &[ObligationItem::V2Clause {
-                package: &package,
-                clause: &clause,
+                package,
+                clause,
                 claim: &claims[0],
                 link: Some(link.as_link()),
                 dependencies: None,
@@ -1204,20 +1209,22 @@ fn function_call_crate(
     (ScratchCrate::new(label, &lib, None), harness)
 }
 
-fn imported_predicate_package(
-    twin: &Twin,
-    clause_name: &str,
-) -> (CheckedPackageV2, CheckedNodeId) {
-    const LIBRARY_SOURCE: &str = concat!(
-        "language \"ix:native\" edition \"1-draft\";\n",
-        "profile v = \"filament.value.complete/v1\";\n",
-        "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x < 1 }\n",
-    );
+const IMPORTED_PREDICATE_SOURCE: &str = concat!(
+    "language \"ix:native\" edition \"1-draft\";\n",
+    "profile v = \"filament.value.complete/v1\";\n",
+    "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x < 1 }\n",
+);
+
+fn imported_predicate_package(twin: &Twin, clause_name: &str) -> (CheckedPackageV2, CheckedNodeId) {
     imported_package_from_libraries(
         twin,
         clause_name,
         "import \"test/function-library\" as lib;",
-        &[("test/function-library", "function-library.native", LIBRARY_SOURCE)],
+        &[(
+            "test/function-library",
+            "function-library.native",
+            IMPORTED_PREDICATE_SOURCE,
+        )],
     )
 }
 
@@ -1241,7 +1248,10 @@ fn imported_package_from_libraries(
         &format!("profile v = \"filament.value.complete/v1\";\n{imports}"),
         1,
     );
-    assert_ne!(unit, original_unit, "the fixture selects the import in source");
+    assert_ne!(
+        unit, original_unit,
+        "the fixture selects the import in source"
+    );
 
     let mut supplied = Vec::new();
     let mut checked_libraries = Vec::new();
@@ -1314,14 +1324,12 @@ fn imported_package_from_libraries(
         .nodes
         .iter()
         .find(|node| {
-            package
-                .structural_key(&node.node_id)
-                .is_some_and(|key| {
-                    super::kani_obligations_state_frame::native_twin::node_matches_site(
-                        key,
-                        located.site.node.view(),
-                    )
-                })
+            package.structural_key(&node.node_id).is_some_and(|key| {
+                super::kani_obligations_state_frame::native_twin::node_matches_site(
+                    key,
+                    located.site.node.view(),
+                )
+            })
         })
         .expect("the located clause is in the admitted graph")
         .node_id
@@ -1474,14 +1482,12 @@ fn nested_imported_predicate_package(
         .nodes
         .iter()
         .find(|node| {
-            package
-                .structural_key(&node.node_id)
-                .is_some_and(|key| {
-                    super::kani_obligations_state_frame::native_twin::node_matches_site(
-                        key,
-                        located.site.node.view(),
-                    )
-                })
+            package.structural_key(&node.node_id).is_some_and(|key| {
+                super::kani_obligations_state_frame::native_twin::node_matches_site(
+                    key,
+                    located.site.node.view(),
+                )
+            })
         })
         .expect("the located clause is in the admitted graph")
         .node_id
@@ -1490,45 +1496,73 @@ fn nested_imported_predicate_package(
 }
 
 fn imported_predicate_kani_harness(
-    condition: &str,
-    assertion_argument: &str,
+    label: &str,
+    subject_body: &str,
 ) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
-    let mut harness = imported_predicate_harness(condition);
-    let helper = harness
-        .rust
-        .contents
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("fn __fsl_function_")
-                .and_then(|suffix| suffix.split_once('(').map(|(name, _)| name))
-        })
-        .expect("one emitted imported helper");
-    let marker = harness
-        .rust
-        .contents
-        .find("kani::cover!(")
-        .expect("the precondition has its generated cover");
-    let assertion_end = marker
-        + harness.rust.contents[marker..]
-            .find(");")
-            .expect("the cover call closes")
-        + 2;
-    let mut contents = harness.rust.contents.clone();
-    contents.insert_str(
-        assertion_end,
-        &format!("\nassert!(__fsl_function_{helper}({assertion_argument}));"),
+    use fsl_replay::{CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
+    use fsl_semantics::{check::AdmittedImport, library::LibraryName};
+
+    let twin = Twin::with_bounded_amount_result_postcondition(1000, "lib::UnderOne(amount)");
+    let (package, clause) = imported_predicate_package(&twin, "BalanceNeverDrops");
+    let (identity, name, unit, domain) = twin.link_fixture_inputs();
+    let library_name = "test/function-library";
+    let models = crate::empty_model_packages();
+    let imported = fsl_replay::acquire_checked_closure(
+        CompileUnit {
+            source: SourceIdentity::new("agent-ix", "test-function-library"),
+            package_name: library_name.to_owned(),
+            path: "function-library.native",
+            bytes: IMPORTED_PREDICATE_SOURCE.as_bytes(),
+        },
+        &models,
+        &DependencyInput::default(),
+        StageLimits::default(),
+        ReplayLimits::default(),
+    )
+    .expect("compile the imported predicate library");
+    let checked_library = imported.handle().fixture_package();
+    let library = LibraryName::new(library_name).expect("library name");
+    let view = fsl_package::test_support::read_import_view(
+        imported.package().package(),
+        checked_library.checker_record().source().clone(),
+        library.clone(),
+        &models,
+        &mut Default::default(),
+        fsl_package::V2ReadLimits::bounded(1 << 24),
+        &Default::default(),
+    )
+    .expect("admit the imported predicate interface");
+    let unit = std::str::from_utf8(unit).expect("native unit");
+    let (language, body) = unit.split_once('\n').expect("language header");
+    let source = format!(
+        r#"{language}
+profile links = "filament.model.complete/v1";
+import "test/function-library" as lib;
+{body}
+abstraction Bindings using links {{
+    type Bank::Account to "Account" {{ balance to "balance"; audit to "audit"; }};
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
+}}
+"#
     );
-    let rust = filament_contract_codegen::core::artifact::Artifact::new(
-        harness.rust.path.clone(),
-        contents,
+    let link = super::kani_obligations_state_frame::capture_recipe::bound_link::export_link::export_from_source_with_imports(
+        identity,
+        name,
+        &source,
+        domain,
+        &["BalanceNeverDrops"],
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/state_frame_support")),
+        vec![AdmittedImport { identity: library, view, graph: checked_library.shared_graph() }],
+    ).pop().expect("linked imported predicate");
+    let harness = function_call_linked_harness(&package, &clause, &link);
+    let source = format!(
+        "{}{}{}",
+        harness.rust.contents,
+        super::kani_obligations_v2_clause_controls::linked_account_module(),
+        subject_module(subject_body),
     );
-    harness = KaniV2ClauseObligationHarness::generated(
-        harness.identity.clone(),
-        harness.obligation.clone(),
-        rust.clone(),
-        harness.record.clone(),
-    );
-    (ScratchCrate::new_native("ir1456-imported-predicate", &rust.contents), harness)
+    (ScratchCrate::new_native(label, &source), harness)
 }
 
 #[test]
@@ -1564,21 +1598,28 @@ fn tc_1456_function_call_refuses_unsupported_operator_in_checked_body() {
         &twin,
         "OtherBelowLimit",
         "import \"test/function-library\" as lib;",
-        &[("test/function-library", "function-library.native", MODULO_BODY)],
+        &[(
+            "test/function-library",
+            "function-library.native",
+            MODULO_BODY,
+        )],
     );
     let refusal = match negotiate_package(&package, &clause) {
         Err(refusal) => refusal,
         Ok(_) => panic!("unsupported imported callee operator was emitted"),
     };
-    assert!(matches!(
-        &refusal,
-        UnsupportedObligation::V2ClauseOperatorNotSupported {
-            operation_identity,
-            operator_node_id: Some(operator_node_id),
-            ..
-        } if operation_identity == "filament.op.integer.mod"
-            && operator_node_id.package.as_ref() == "test/function-library"
-    ), "{refusal:?}");
+    assert!(
+        matches!(
+            &refusal,
+            UnsupportedObligation::V2ClauseOperatorNotSupported {
+                operation_identity,
+                operator_node_id: Some(operator_node_id),
+                ..
+            } if operation_identity == "filament.op.integer.mod"
+                && operator_node_id.package.as_ref() == "test/function-library"
+        ),
+        "{refusal:?}"
+    );
 }
 
 #[trace("FR-015-AC-190", "TC-025")]
@@ -1652,10 +1693,7 @@ fn tc_1456_result_ordered_function_call_emits_its_helper_once() {
 fn tc_1456_selected_imported_predicate_lowers_under_its_lock_identity() {
     let harness = imported_predicate_harness("lib::UnderOne(other)");
     let source = &harness.rust.contents;
-    assert!(
-        source.contains("fn __fsl_function_"),
-        "{source}"
-    );
+    assert!(source.contains("fn __fsl_function_"), "{source}");
     assert!(
         source.contains("i128::from(__fsl_arg_0) < 1_i128"),
         "{source}"
@@ -1727,15 +1765,18 @@ fn tc_1456_imported_decimal_formula_refuses_at_its_unsupported_comparison() {
         &[("test/function-library", "function-library.native", LIBRARY)],
     );
     let result = negotiate_package(&package, &clause);
-    assert!(matches!(
-        &result,
-        Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
-            operation_identity,
-            operator_node_id: Some(node),
-            ..
-        }) if operation_identity == "filament.op.decimal.ge"
-            && node.package.as_ref() == "test/function-library"
-    ), "expected the imported Decimal comparison refusal, got {result:?}");
+    assert!(
+        matches!(
+            &result,
+            Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
+                operation_identity,
+                operator_node_id: Some(node),
+                ..
+            }) if operation_identity == "filament.op.decimal.ge"
+                && node.package.as_ref() == "test/function-library"
+        ),
+        "expected the imported Decimal comparison refusal, got {result:?}"
+    );
 }
 
 #[test]
@@ -1771,7 +1812,10 @@ fn tc_1456_same_named_predicates_in_two_libraries_keep_distinct_helpers() {
         .filter(|line| line.starts_with("fn __fsl_function_"))
         .collect::<Vec<_>>();
     assert_eq!(helpers.len(), 2, "each package/node pair gets a helper");
-    assert_ne!(helpers[0], helpers[1], "same names do not alias across libraries");
+    assert_ne!(
+        helpers[0], helpers[1],
+        "same names do not alias across libraries"
+    );
 }
 
 #[test]
@@ -1786,14 +1830,17 @@ fn tc_1456_imported_library_can_call_its_own_selected_dependency() {
         .lines()
         .filter(|line| line.starts_with("fn __fsl_function_"))
         .count();
-    assert_eq!(helpers, 2, "both exact package/node identities emit helpers");
+    assert_eq!(
+        helpers, 2,
+        "both exact package/node identities emit helpers"
+    );
 }
 
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
 #[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
 fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
-    let (scratch, harness) = imported_predicate_kani_harness("lib::UnderOne(other)", "0_i128");
+    let (scratch, harness) = imported_predicate_kani_harness("ir1456-import-healthy", "amount < 1");
     let run = run_installed(&scratch, &harness);
     assert_eq!(
         run.evidence.outcome,
@@ -1807,10 +1854,7 @@ fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
 #[trace("FR-015-AC-190", "TC-025")]
 #[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
 fn tc_1456_imported_predicate_wrong_case_is_falsified_through_kani() {
-    let (scratch, harness) = imported_predicate_kani_harness(
-        "lib::UnderOne(other)",
-        "i128::from(parameter_other)",
-    );
+    let (scratch, harness) = imported_predicate_kani_harness("ir1456-import-mutant", "amount <= 1");
     let run = run_installed(&scratch, &harness);
     assert!(
         matches!(run.evidence.outcome, KaniRunOutcome::Falsified { .. }),

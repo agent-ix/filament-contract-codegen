@@ -13,6 +13,26 @@ pub fn export_from_source(
     clauses: &[&str],
     user_crate: &Path,
 ) -> Vec<OwnedRuleFunctionLink> {
+    export_from_source_with_imports(
+        identity,
+        name,
+        source,
+        domain,
+        clauses,
+        user_crate,
+        Vec::new(),
+    )
+}
+
+pub fn export_from_source_with_imports(
+    identity: fsl_foundation::SourceIdentity,
+    name: &str,
+    source: &str,
+    domain: &[u8],
+    clauses: &[&str],
+    user_crate: &Path,
+    imports: Vec<fsl_semantics::check::AdmittedImport>,
+) -> Vec<OwnedRuleFunctionLink> {
     let parsed = fsl_cst::parse(
         &fsl_cst::ParserContext::new(),
         identity,
@@ -39,7 +59,7 @@ pub fn export_from_source(
         name.to_owned(),
         built,
         models,
-        Vec::new(),
+        imports,
     )
     .expect("linked fixture assembles")
     .check(
