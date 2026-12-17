@@ -4,7 +4,7 @@
 use std::{
     fmt, io,
     io::{Read, Write},
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     os::{fd::AsFd, unix::process::ExitStatusExt},
     path::Path,
     process::{ChildStdin, Command, Stdio},
@@ -75,6 +75,10 @@ pub enum LaunchOutcome {
     /// The budget elapsed before the process exited. The launcher's whole process group has been
     /// killed and the launcher reaped.
     TimedOut,
+    /// The process group exceeded its selected resident-memory ceiling.
+    MemoryLimitExceeded,
+    /// The host could not confirm the memory scope's enforcement result or teardown.
+    MemoryObservationFailed { detail: String },
     /// The caller-owned handle stopped the run with this retained source.
     Cancelled { source: CancelCause },
     /// A stream carried more than `limit` bytes. The run was stopped and the launcher's whole
@@ -201,6 +205,19 @@ pub struct BoundedLaunch {
     pub outcome: LaunchOutcome,
     /// Peak memory supplied by the launch environment.
     pub memory: MemoryObservation,
+    /// Why the process-group memory monitor stopped this launch, when it did.
+    pub memory_stop: Option<MemoryStop>,
+}
+
+/// Result from the launcher's process-group memory enforcement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MemoryStop {
+    /// Process-group resident memory exceeded the selected limit.
+    Exceeded { resident_bytes: u64 },
+    /// The memory limit was exceeded, but terminal scope teardown could not be confirmed.
+    ExceededTeardownUnconfirmed { resident_bytes: u64, detail: String },
+    /// The host could not confirm the memory scope's result or whole-group teardown.
+    ObservationFailed { detail: String },
 }
 
 /// The operation that failed before a complete child outcome was available.
@@ -259,12 +276,10 @@ pub(crate) struct SharedLaunch {
     pub(crate) partial_stderr: Option<Vec<u8>>,
     /// The memory enforcement result, separate from wall-clock outcomes.
     pub(crate) memory_stop: Option<MemoryStop>,
-}
-
-#[derive(Debug)]
-pub(crate) enum MemoryStop {
-    Exceeded,
-    ObservationFailed { detail: String },
+    /// Highest process-group RSS sample collected while enforcing a limit.
+    pub(crate) memory_peak_bytes: Option<u64>,
+    /// Cleanup uncertainty retained while preserving caller cancellation/deadline.
+    pub(crate) memory_enforcement_error: Option<String>,
 }
 
 impl SharedLaunch {
@@ -277,6 +292,8 @@ impl SharedLaunch {
             partial_stdout: None,
             partial_stderr: None,
             memory_stop: None,
+            memory_peak_bytes: None,
+            memory_enforcement_error: None,
         }
     }
 }
@@ -320,6 +337,21 @@ pub fn run_bounded_launcher(
     cancel: &Cancel,
     owners: &LaunchOwners,
 ) -> io::Result<BoundedLaunch> {
+    run_bounded_launcher_with_memory_limit(
+        command, wall_clock, harnesses, deadline, cancel, owners, None,
+    )
+}
+
+/// Run a backend while enforcing an optional resident-memory ceiling on its whole process group.
+pub fn run_bounded_launcher_with_memory_limit(
+    command: Command,
+    wall_clock: Duration,
+    harnesses: NonZeroUsize,
+    deadline: Option<Instant>,
+    cancel: &Cancel,
+    owners: &LaunchOwners,
+    memory_limit_bytes: Option<NonZeroU64>,
+) -> io::Result<BoundedLaunch> {
     let run = run_monitored_with(
         command,
         wall_clock,
@@ -329,16 +361,29 @@ pub fn run_bounded_launcher(
         None,
         CAPTURE_LIMIT.saturating_mul(harnesses.get()),
         harnesses,
-        None,
+        memory_limit_bytes.map(NonZeroU64::get),
     )?;
-    let memory = match run.launcher {
-        Some(launcher) => MemoryObservation::observe(owners.peak.as_ref(), launcher),
-        None => MemoryObservation::default(),
+    let mut memory = if memory_limit_bytes.is_some() {
+        run.memory_peak_bytes
+            .map_or_else(MemoryObservation::default, |peak_resident_bytes| {
+                MemoryObservation {
+                    source: Some("process_group_rss".to_owned()),
+                    peak_resident_bytes: Some(peak_resident_bytes),
+                    enforcement_error: None,
+                }
+            })
+    } else {
+        match run.launcher {
+            Some(launcher) => MemoryObservation::observe(owners.peak.as_ref(), launcher),
+            None => MemoryObservation::default(),
+        }
     };
+    memory.enforcement_error = run.memory_enforcement_error;
     Ok(BoundedLaunch {
         launcher: run.launcher,
         outcome: run.outcome,
         memory,
+        memory_stop: run.memory_stop,
     })
 }
 
@@ -368,7 +413,7 @@ fn run_monitored(
 #[allow(clippy::too_many_arguments)] // Existing launch owners and resource boundaries stay explicit.
 #[implements("FR-045-AC-3")]
 fn run_monitored_with(
-    mut command: Command,
+    command: Command,
     timeout: Duration,
     supplied_deadline: Option<Instant>,
     cancel: &Cancel,
@@ -379,11 +424,6 @@ fn run_monitored_with(
     memory_limit_bytes: Option<u64>,
 ) -> io::Result<SharedLaunch> {
     let shared_process = input.is_some();
-    // The child leads a new process group: one group signal reaches every descendant.
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    if input.is_some() {
-        command.stdin(Stdio::piped());
-    }
     let deadline = supplied_deadline.or_else(|| Instant::now().checked_add(timeout));
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
@@ -393,9 +433,160 @@ fn run_monitored_with(
             source,
         }));
     }
+    let (mut command, memory_unit) = match memory_limit_bytes {
+        Some(limit) => {
+            match owners
+                .memory_scope_control
+                .require_support(cancel, deadline)
+            {
+                Ok(()) => {}
+                Err(crate::memory::PreflightError::Stop(
+                    crate::memory::PreflightStop::Cancelled(source),
+                )) => {
+                    return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
+                        source,
+                    }));
+                }
+                Err(crate::memory::PreflightError::Stop(
+                    crate::memory::PreflightStop::TimedOut,
+                )) => {
+                    return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
+                }
+                Err(crate::memory::PreflightError::StopWithCleanup { stop, cleanup }) => {
+                    let outcome = match stop {
+                        crate::memory::PreflightStop::Cancelled(source) => {
+                            LaunchOutcome::Cancelled { source }
+                        }
+                        crate::memory::PreflightStop::TimedOut => LaunchOutcome::TimedOut,
+                    };
+                    let mut launch = SharedLaunch::not_started(outcome);
+                    launch.memory_enforcement_error = Some(cleanup.to_string());
+                    return Ok(launch);
+                }
+                Err(crate::memory::PreflightError::Host(error)) => return Err(error),
+            }
+            if let Some(source) = observed_cancellation(cancel) {
+                return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
+                    source,
+                }));
+            }
+            if deadline.is_some_and(|until| Instant::now() >= until) {
+                return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
+            }
+            let (command, unit) = owners.memory_scope_control.wrap(command, limit)?;
+            (command, Some(unit))
+        }
+        None => (command, None),
+    };
+    // The child leads a new process group: one group signal reaches every descendant.
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     let mut child = spawn_process_group(command)
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
+    let memory_scope = match (memory_unit.as_deref(), memory_limit_bytes) {
+        (Some(unit), Some(limit)) => {
+            match owners
+                .memory_scope_control
+                .confirm(unit, limit, cancel, deadline)
+            {
+                Ok(scope) => Some(scope),
+                Err(error) => {
+                    let (detail, interrupted) = match error {
+                        crate::memory::PreflightError::Host(error) => (
+                            format!("could not confirm active launch-time memory scope: {error}"),
+                            None,
+                        ),
+                        crate::memory::PreflightError::StopWithCleanup { stop, cleanup } => {
+                            let interrupted = match stop {
+                                crate::memory::PreflightStop::Cancelled(source) => {
+                                    LaunchOutcome::Cancelled { source }
+                                }
+                                crate::memory::PreflightStop::TimedOut => LaunchOutcome::TimedOut,
+                            };
+                            (
+                                format!(
+                                    "memory-scope confirmation was interrupted; manager cleanup failed: {cleanup}"
+                                ),
+                                Some(interrupted),
+                            )
+                        }
+                        crate::memory::PreflightError::Stop(
+                            crate::memory::PreflightStop::Cancelled(source),
+                        ) => (
+                            "memory-scope confirmation was interrupted by caller cancellation"
+                                .to_owned(),
+                            Some(LaunchOutcome::Cancelled { source }),
+                        ),
+                        crate::memory::PreflightError::Stop(
+                            crate::memory::PreflightStop::TimedOut,
+                        ) => (
+                            "memory-scope confirmation reached the caller deadline".to_owned(),
+                            Some(LaunchOutcome::TimedOut),
+                        ),
+                    };
+                    let cleanup = owners.memory_scope_control.cleanup_unconfirmed(unit);
+                    owners.teardown.signal_group(child.as_mut());
+                    let _ = owners.teardown.reap(child.as_mut());
+                    if let Err(cleanup) = cleanup {
+                        let detail =
+                            format!("{detail}; scope teardown could not be confirmed: {cleanup}");
+                        if let Some(outcome) = interrupted {
+                            return Ok(SharedLaunch {
+                                outcome,
+                                started: true,
+                                launcher: Some(launcher),
+                                input_failure: None,
+                                partial_stdout: None,
+                                partial_stderr: None,
+                                memory_stop: None,
+                                memory_peak_bytes: None,
+                                memory_enforcement_error: Some(detail),
+                            });
+                        }
+                        return Ok(SharedLaunch {
+                            outcome: LaunchOutcome::MemoryObservationFailed {
+                                detail: detail.clone(),
+                            },
+                            started: true,
+                            launcher: Some(launcher),
+                            input_failure: None,
+                            partial_stdout: None,
+                            partial_stderr: None,
+                            memory_stop: Some(MemoryStop::ObservationFailed { detail }),
+                            memory_peak_bytes: None,
+                            memory_enforcement_error: None,
+                        });
+                    }
+                    let (outcome, memory_stop) = match interrupted {
+                        Some(outcome) => (outcome, None),
+                        None => (
+                            LaunchOutcome::MemoryObservationFailed {
+                                detail: detail.clone(),
+                            },
+                            Some(MemoryStop::ObservationFailed {
+                                detail: detail.clone(),
+                            }),
+                        ),
+                    };
+                    return Ok(SharedLaunch {
+                        outcome,
+                        started: true,
+                        launcher: Some(launcher),
+                        input_failure: None,
+                        partial_stdout: None,
+                        partial_stderr: None,
+                        memory_stop,
+                        memory_peak_bytes: None,
+                        memory_enforcement_error: None,
+                    });
+                }
+            }
+        }
+        _ => None,
+    };
     let (Some(stdout), Some(stderr)) = (child.stdout().take(), child.stderr().take()) else {
         owners.teardown.signal_group(child.as_mut());
         let _ = owners.teardown.reap(child.as_mut());
@@ -441,10 +632,15 @@ fn run_monitored_with(
         cancel,
         memory_limit_bytes,
         owners.process_group_memory.as_ref(),
+        owners.memory_scope_control.as_ref(),
+        memory_scope.as_ref(),
     );
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
     // reserves the group id (FR-017-AC-68).
+    let scope_teardown_error = memory_scope
+        .as_ref()
+        .and_then(|scope| owners.memory_scope_control.cleanup_scope(scope).err());
     owners.teardown.signal_group(child.as_mut());
     let reaped = owners.teardown.reap(child.as_mut());
     flags.stop.store(true, Ordering::Release);
@@ -470,7 +666,8 @@ fn run_monitored_with(
         match writer.join() {
             Ok(Err(error)) => input_failure = Some(error.to_string()),
             Err(_) => input_failure = Some("the stdin writer panicked".to_owned()),
-            Ok(Ok(false)) if matches!(exited.as_ref(), Ok(WaitConclusion::Completed)) => {
+            Ok(Ok(false)) if matches!(exited.as_ref(), Ok(wait) if matches!(&wait.conclusion, WaitConclusion::Completed)) =>
+            {
                 input_failure = Some("stdin was not written whole before process exit".to_owned());
             }
             Ok(Ok(_)) => {}
@@ -478,8 +675,15 @@ fn run_monitored_with(
     }
     let exited =
         exited.map_err(|error| staged_error(LaunchFailurePhase::Wait, error, shared_process))?;
-    let memory_stop = match &exited {
-        WaitConclusion::MemoryLimitExceeded => Some(MemoryStop::Exceeded),
+    let WaitResult {
+        conclusion: exited,
+        memory_peak_bytes,
+        memory_cleanup_error,
+    } = exited;
+    let mut memory_stop = match &exited {
+        WaitConclusion::MemoryLimitExceeded { resident_bytes } => Some(MemoryStop::Exceeded {
+            resident_bytes: *resident_bytes,
+        }),
         WaitConclusion::MemoryObservationFailed { detail } => Some(MemoryStop::ObservationFailed {
             detail: detail.clone(),
         }),
@@ -487,8 +691,76 @@ fn run_monitored_with(
             None
         }
     };
+    let mut memory_enforcement_error = None;
+    let scope_teardown_error = match (memory_cleanup_error, scope_teardown_error) {
+        (Some(prior), Some(final_error)) => Some(io::Error::other(format!(
+            "final scope cleanup failed: {final_error}; prior settlement cleanup also failed: {prior}"
+        ))),
+        (Some(_), None) => None,
+        (None, final_error) => final_error,
+    };
+    if let Some(error) = scope_teardown_error {
+        memory_stop = match memory_stop {
+            Some(MemoryStop::Exceeded { resident_bytes }) => {
+                Some(MemoryStop::ExceededTeardownUnconfirmed {
+                    resident_bytes,
+                    detail: format!(
+                        "memory limit was exceeded but terminal scope teardown failed: {error}"
+                    ),
+                })
+            }
+            Some(MemoryStop::ExceededTeardownUnconfirmed {
+                resident_bytes,
+                detail,
+            }) => Some(MemoryStop::ExceededTeardownUnconfirmed {
+                resident_bytes,
+                detail: format!("{detail}; teardown confirmation also failed: {error}"),
+            }),
+            Some(MemoryStop::ObservationFailed { detail }) => Some(MemoryStop::ObservationFailed {
+                detail: format!("{detail}; scope teardown confirmation failed: {error}"),
+            }),
+            None if matches!(
+                &exited,
+                WaitConclusion::TimedOut | WaitConclusion::Cancelled { .. }
+            ) =>
+            {
+                memory_enforcement_error = Some(format!(
+                    "scope teardown confirmation failed while preserving caller stop: {error}"
+                ));
+                None
+            }
+            None => Some(MemoryStop::ObservationFailed {
+                detail: format!("could not stop the memory-limited process group: {error}"),
+            }),
+        };
+    }
     let reaped =
         reaped.map_err(|error| staged_error(LaunchFailurePhase::Wait, error, shared_process))?;
+
+    if let Some(memory_stop) = &memory_stop {
+        let outcome = match memory_stop {
+            MemoryStop::Exceeded { .. } => LaunchOutcome::MemoryLimitExceeded,
+            MemoryStop::ExceededTeardownUnconfirmed { detail, .. } => {
+                LaunchOutcome::MemoryObservationFailed {
+                    detail: detail.clone(),
+                }
+            }
+            MemoryStop::ObservationFailed { detail } => LaunchOutcome::MemoryObservationFailed {
+                detail: detail.clone(),
+            },
+        };
+        return Ok(SharedLaunch {
+            outcome,
+            started: true,
+            launcher: Some(launcher),
+            input_failure: None,
+            partial_stdout: None,
+            partial_stderr: None,
+            memory_stop: Some(memory_stop.clone()),
+            memory_peak_bytes,
+            memory_enforcement_error: None,
+        });
+    }
 
     for (stream, failure) in [
         (CaptureStream::Stdout, stdout_failure),
@@ -503,6 +775,8 @@ fn run_monitored_with(
                 partial_stdout,
                 partial_stderr,
                 memory_stop,
+                memory_peak_bytes,
+                memory_enforcement_error: None,
             });
         }
     }
@@ -523,8 +797,9 @@ fn run_monitored_with(
         },
         WaitConclusion::TimedOut => LaunchOutcome::TimedOut,
         WaitConclusion::Cancelled { source } => LaunchOutcome::Cancelled { source },
-        WaitConclusion::MemoryLimitExceeded | WaitConclusion::MemoryObservationFailed { .. } => {
-            LaunchOutcome::TimedOut
+        WaitConclusion::MemoryLimitExceeded { .. } => LaunchOutcome::MemoryLimitExceeded,
+        WaitConclusion::MemoryObservationFailed { detail } => {
+            LaunchOutcome::MemoryObservationFailed { detail }
         }
     };
     Ok(SharedLaunch {
@@ -535,6 +810,8 @@ fn run_monitored_with(
         partial_stdout,
         partial_stderr,
         memory_stop,
+        memory_peak_bytes,
+        memory_enforcement_error,
     })
 }
 
@@ -580,8 +857,15 @@ enum WaitConclusion {
     Completed,
     TimedOut,
     Cancelled { source: CancelCause },
-    MemoryLimitExceeded,
+    MemoryLimitExceeded { resident_bytes: u64 },
     MemoryObservationFailed { detail: String },
+}
+
+#[derive(Debug)]
+struct WaitResult {
+    conclusion: WaitConclusion,
+    memory_peak_bytes: Option<u64>,
+    memory_cleanup_error: Option<String>,
 }
 
 /// Polls the unreaped launcher until it exits, the deadline passes, a capture fails or the
@@ -596,45 +880,139 @@ fn wait_until(
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
     memory_source: &dyn ProcessGroupMemorySource,
-) -> io::Result<WaitConclusion> {
+    memory_control: &dyn crate::memory::MemoryScopeControl,
+    memory_scope: Option<&crate::memory::MemoryScope>,
+) -> io::Result<WaitResult> {
     let pid = i32::try_from(child.id())
         .ok()
         .and_then(Pid::from_raw)
         .ok_or_else(|| io::Error::other("the launcher's process id is not a valid pid"))?;
+    let mut memory_peak_bytes = None;
     loop {
         // An exited launcher cannot turn an already elapsed ceiling into completion.
         if failed.load(Ordering::Acquire)
             || deadline.is_some_and(|deadline| Instant::now() >= deadline)
         {
-            return Ok(WaitConclusion::TimedOut);
+            sample_scope_peak(
+                child.id(),
+                memory_scope,
+                memory_source,
+                &mut memory_peak_bytes,
+            );
+            return Ok(WaitResult {
+                conclusion: WaitConclusion::TimedOut,
+                memory_peak_bytes,
+                memory_cleanup_error: None,
+            });
         }
         if let Some(source) = observed_cancellation(cancel) {
-            return Ok(WaitConclusion::Cancelled { source });
+            sample_scope_peak(
+                child.id(),
+                memory_scope,
+                memory_source,
+                &mut memory_peak_bytes,
+            );
+            return Ok(WaitResult {
+                conclusion: WaitConclusion::Cancelled { source },
+                memory_peak_bytes,
+                memory_cleanup_error: None,
+            });
         }
         match waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
-            Ok(Some(_)) => return Ok(WaitConclusion::Completed),
-            Ok(None) => {
-                if let Some(limit) = memory_limit_bytes {
-                    match memory_source.resident_bytes(child.id()) {
-                        Ok(resident_bytes) if resident_bytes > limit => {
-                            return Ok(WaitConclusion::MemoryLimitExceeded);
+            Ok(Some(status)) => {
+                sample_scope_peak(
+                    child.id(),
+                    memory_scope,
+                    memory_source,
+                    &mut memory_peak_bytes,
+                );
+                let mut memory_cleanup_error = None;
+                if let Some(scope) = memory_scope.filter(|_| !status.exited()) {
+                    scope.observe_oom_kill_count();
+                    let mut sample = || {
+                        scope.observe_oom_kill_count();
+                        sample_scope_peak(
+                            child.id(),
+                            Some(scope),
+                            memory_source,
+                            &mut memory_peak_bytes,
+                        );
+                    };
+                    let settlement = memory_control.settle(scope, &mut sample);
+                    memory_cleanup_error = settlement.cleanup_error.map(|error| error.to_string());
+                    match settlement.memory_exceeded {
+                        Ok(true) => {
+                            return Ok(WaitResult {
+                                conclusion: WaitConclusion::MemoryLimitExceeded {
+                                    resident_bytes: memory_peak_bytes.unwrap_or_default(),
+                                },
+                                memory_peak_bytes,
+                                memory_cleanup_error,
+                            });
                         }
-                        Ok(_) => {}
+                        Ok(false) => {}
                         Err(error) => {
-                            return Ok(WaitConclusion::MemoryObservationFailed {
-                                detail: error.to_string(),
+                            return Ok(WaitResult {
+                                conclusion: WaitConclusion::MemoryObservationFailed {
+                                    detail: error.to_string(),
+                                },
+                                memory_peak_bytes,
+                                memory_cleanup_error,
                             });
                         }
                     }
+                }
+                if status.killed() || status.dumped() {
+                    if memory_scope.is_some() {
+                        return Ok(WaitResult {
+                            conclusion: WaitConclusion::MemoryObservationFailed {
+                                detail: "signal termination lacked authoritative memory exhaustion evidence".to_owned(),
+                            },
+                            memory_peak_bytes,
+                            memory_cleanup_error,
+                        });
+                    }
+                }
+                return Ok(WaitResult {
+                    conclusion: WaitConclusion::Completed,
+                    memory_peak_bytes,
+                    memory_cleanup_error: None,
+                });
+            }
+            Ok(None) => {
+                if memory_limit_bytes.is_some() {
+                    if let Some(scope) = memory_scope {
+                        scope.observe_oom_kill_count();
+                    }
+                    sample_scope_peak(
+                        child.id(),
+                        memory_scope,
+                        memory_source,
+                        &mut memory_peak_bytes,
+                    );
                 }
             }
             Err(Errno::INTR) => {}
             Err(errno) => return Err(errno.into()),
         }
         thread::sleep(LAUNCHER_POLL_INTERVAL);
+    }
+}
+
+fn sample_scope_peak(
+    launcher: u32,
+    scope: Option<&crate::memory::MemoryScope>,
+    source: &dyn ProcessGroupMemorySource,
+    peak: &mut Option<u64>,
+) {
+    let Some(scope) = scope else {
+        return;
+    };
+    if let Ok(resident_bytes) = source.resident_bytes(launcher, &scope.path) {
+        *peak = Some((*peak).map_or(resident_bytes, |current| current.max(resident_bytes)));
     }
 }
 
@@ -779,7 +1157,7 @@ fn capture<R: Read + AsFd>(
             Err(errno) => {
                 return Err(CaptureFailure::Unread {
                     detail: format!("poll failed: {errno}"),
-                })
+                });
             }
         }
         match pipe.read(&mut chunk) {
@@ -795,7 +1173,7 @@ fn capture<R: Read + AsFd>(
             Err(error) => {
                 return Err(CaptureFailure::Unread {
                     detail: format!("read failed: {error}"),
-                })
+                });
             }
         }
     }
@@ -818,6 +1196,10 @@ mod tests {
         io::Write,
         ops::Deref,
         path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicU64, AtomicUsize, Ordering},
+            Mutex,
+        },
     };
 
     use super::super::owners::LaunchTeardown;
@@ -870,12 +1252,14 @@ mod tests {
             &Cancel::new(),
             None,
             owners.process_group_memory.as_ref(),
+            owners.memory_scope_control.as_ref(),
+            None,
         )
         .unwrap();
         SystemTeardown.signal_group(&mut child);
         child.wait().unwrap();
         assert!(
-            matches!(conclusion, WaitConclusion::TimedOut),
+            matches!(conclusion.conclusion, WaitConclusion::TimedOut),
             "an expired zero ceiling must time out, observed {conclusion:?}"
         );
     }
@@ -1790,7 +2174,383 @@ mod tests {
             teardown: Arc::clone(recorder) as Arc<dyn LaunchTeardown>,
             peak: Arc::clone(&real.peak),
             process_group_memory: Arc::clone(&real.process_group_memory),
+            memory_scope_control: Arc::clone(&real.memory_scope_control),
         }
+    }
+
+    #[derive(Debug)]
+    struct SequenceMemory {
+        readings: Vec<u64>,
+        index: AtomicUsize,
+    }
+
+    impl ProcessGroupMemorySource for SequenceMemory {
+        fn resident_bytes(&self, _launcher: u32, _scope: &std::path::Path) -> io::Result<u64> {
+            let index = self.index.fetch_add(1, Ordering::Relaxed);
+            Ok(self.readings[index.min(self.readings.len() - 1)])
+        }
+    }
+
+    fn owners_with_memory_readings(readings: Vec<u64>) -> LaunchOwners {
+        let real = LaunchOwners::real();
+        LaunchOwners {
+            stdout: Arc::clone(&real.stdout),
+            stderr: Arc::clone(&real.stderr),
+            teardown: Arc::clone(&real.teardown),
+            peak: Arc::clone(&real.peak),
+            process_group_memory: Arc::new(SequenceMemory {
+                readings,
+                index: AtomicUsize::new(0),
+            }),
+            memory_scope_control: Arc::clone(&real.memory_scope_control),
+        }
+    }
+
+    #[derive(Debug)]
+    struct DeterministicMemoryScope {
+        result: Result<bool, &'static str>,
+        cleanup_error: Option<&'static str>,
+        final_cleanup_error: Option<&'static str>,
+        applied_limit: std::sync::atomic::AtomicU64,
+        launch_arguments: Mutex<Vec<String>>,
+    }
+
+    impl crate::memory::MemoryScopeControl for DeterministicMemoryScope {
+        fn require_support(
+            &self,
+            _cancel: &Cancel,
+            _deadline: Option<Instant>,
+        ) -> Result<(), crate::memory::PreflightError> {
+            Ok(())
+        }
+
+        fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<(Command, String)> {
+            self.applied_limit
+                .store(memory_limit_bytes, Ordering::Relaxed);
+            let (wrapped, unit) =
+                crate::memory::memory_limited_command(command, memory_limit_bytes)?;
+            let arguments: Vec<_> = wrapped
+                .get_args()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect();
+            *self.launch_arguments.lock().unwrap() = arguments.clone();
+            let marker = arguments
+                .iter()
+                .position(|argument| argument == "--")
+                .expect("generated systemd-run command separates its payload");
+            let mut direct = Command::new(&arguments[marker + 1]);
+            direct.args(&arguments[marker + 2..]);
+            for (key, value) in wrapped.get_envs() {
+                match value {
+                    Some(value) => {
+                        direct.env(key, value);
+                    }
+                    None => {
+                        direct.env_remove(key);
+                    }
+                }
+            }
+            if let Some(directory) = wrapped.get_current_dir() {
+                direct.current_dir(directory);
+            }
+            Ok((direct, unit))
+        }
+
+        fn confirm(
+            &self,
+            unit: &str,
+            _limit: u64,
+            _cancel: &Cancel,
+            _deadline: Option<Instant>,
+        ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
+            Ok(crate::memory::MemoryScope {
+                unit: unit.to_owned(),
+                path: std::env::temp_dir().join("unused-kani-memory-scope"),
+                observed_oom_kills: Arc::new(AtomicU64::new(0)),
+            })
+        }
+
+        fn settle(
+            &self,
+            _scope: &crate::memory::MemoryScope,
+            sample_during_teardown: &mut dyn FnMut(),
+        ) -> crate::memory::MemoryScopeSettlement {
+            sample_during_teardown();
+            crate::memory::MemoryScopeSettlement {
+                memory_exceeded: self.result.map_err(io::Error::other),
+                cleanup_error: self.cleanup_error.map(io::Error::other),
+            }
+        }
+
+        fn cleanup_scope(&self, _scope: &crate::memory::MemoryScope) -> io::Result<()> {
+            match self.final_cleanup_error {
+                Some(error) => Err(io::Error::other(error)),
+                None => Ok(()),
+            }
+        }
+
+        fn cleanup_unconfirmed(&self, _unit: &str) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn owners_with_deterministic_memory_scope(
+        result: Result<bool, &'static str>,
+    ) -> (Arc<LaunchOwners>, Arc<DeterministicMemoryScope>) {
+        owners_with_deterministic_memory_scope_and_cleanup(result, None)
+    }
+
+    fn owners_with_deterministic_memory_scope_and_cleanup(
+        result: Result<bool, &'static str>,
+        cleanup_error: Option<&'static str>,
+    ) -> (Arc<LaunchOwners>, Arc<DeterministicMemoryScope>) {
+        owners_with_deterministic_memory_scope_with_final_cleanup(result, cleanup_error, None)
+    }
+
+    fn owners_with_deterministic_memory_scope_with_final_cleanup(
+        result: Result<bool, &'static str>,
+        cleanup_error: Option<&'static str>,
+        final_cleanup_error: Option<&'static str>,
+    ) -> (Arc<LaunchOwners>, Arc<DeterministicMemoryScope>) {
+        let real = LaunchOwners::real();
+        let control = Arc::new(DeterministicMemoryScope {
+            result,
+            cleanup_error,
+            final_cleanup_error,
+            applied_limit: std::sync::atomic::AtomicU64::new(0),
+            launch_arguments: Mutex::new(Vec::new()),
+        });
+        let owners = real.with_memory_scope_control(
+            Arc::clone(&control) as Arc<dyn crate::memory::MemoryScopeControl>
+        );
+        (owners, control)
+    }
+
+    #[trace("FR-028-AC-3", "FR-028-AC-21", "TC-039")]
+    #[test]
+    fn hard_host_memory_scope_confirms_the_exact_ceiling_and_records_rss_evidence() {
+        let owners = owners_with_memory_readings(vec![2, 7, 3, 5]);
+        let mut command = Command::new("sh");
+        command.arg("-c").arg("sleep 5");
+        let completed = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(10),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(1024 * 1024 * 1024),
+        )
+        .unwrap();
+        assert!(
+            matches!(completed.outcome, LaunchOutcome::Completed { .. }),
+            "real memory-scoped launch did not complete: {:?}",
+            completed.outcome
+        );
+        assert_eq!(
+            completed.memory.source.as_deref(),
+            Some("process_group_rss")
+        );
+        assert_eq!(completed.memory.peak_resident_bytes, Some(7));
+    }
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn exact_product_memory_cap_allows_a_successful_run() {
+        let owners = LaunchOwners::real();
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 5; exit 0"]);
+        let completed = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(30),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(16 * 1024 * 1024 * 1024),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                completed.outcome,
+                LaunchOutcome::Completed {
+                    exited_successfully: true,
+                    exit_code: Some(0),
+                    ..
+                }
+            ),
+            "successful exact-cap launch was refused: {:?}",
+            completed.outcome
+        );
+    }
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn cgroup_oom_kills_child_and_parent_before_parent_success_marker() {
+        const CHILD_FLAG: &str = "PROCESS_RUNNER_OOM_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_some() {
+            let mut allocation = vec![0u8; 512 * 1024 * 1024];
+            for page in allocation.chunks_mut(4096) {
+                page[0] = 1;
+            }
+            std::hint::black_box(allocation);
+            return;
+        }
+
+        let executable = std::env::current_exe().unwrap();
+        let marker = std::env::temp_dir().join(format!(
+            "process-runner-oom-parent-success-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "sleep 5; \"$1\" --exact launch::tests::cgroup_oom_kills_child_and_parent_before_parent_success_marker --nocapture & child=$!; wait \"$child\"; printf success > \"$2\"; exit 0",
+            "oom-parent",
+        ]);
+        command.arg(executable);
+        command.arg(&marker);
+        command.env(CHILD_FLAG, "1");
+        let owners = LaunchOwners::real();
+        let launch = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(30),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(96 * 1024 * 1024),
+        )
+        .unwrap();
+        let marker_written = marker.exists();
+        let _ = std::fs::remove_file(marker);
+        assert!(
+            matches!(launch.outcome, LaunchOutcome::MemoryLimitExceeded),
+            "OOM group did not stop the launcher as exhausted: {:?}",
+            launch.outcome
+        );
+        assert!(matches!(
+            launch.memory_stop,
+            Some(MemoryStop::Exceeded { .. })
+        ));
+        assert!(!marker_written, "the killed parent must not report success");
+    }
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn bounded_public_launch_keeps_the_selected_cap_and_terminal_scope_result() {
+        let product_max = 16 * 1024 * 1024 * 1024u64;
+        let identity_max = 32 * 1024 * 1024 * 1024u64;
+        let applied = identity_max.min(product_max);
+        let limit = NonZeroU64::new(applied).unwrap();
+
+        for (terminal, expected_memory_stop) in [
+            (Ok(true), true),
+            (Err("terminal scope evidence unavailable"), false),
+        ] {
+            let (owners, control) = owners_with_deterministic_memory_scope(terminal);
+            let mut command = Command::new("sh");
+            command.args(["-c", "kill -KILL $$"]);
+            let launch = run_bounded_launcher_with_memory_limit(
+                command,
+                Duration::from_secs(5),
+                NonZeroUsize::MIN,
+                None,
+                &Cancel::new(),
+                &owners,
+                Some(limit),
+            )
+            .unwrap();
+            assert_eq!(control.applied_limit.load(Ordering::Relaxed), applied);
+            assert!(
+                control
+                    .launch_arguments
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|argument| argument == &format!("--property=MemoryMax={applied}")),
+                "the generated systemd-run command carries the selected cap"
+            );
+            if expected_memory_stop {
+                assert!(matches!(launch.outcome, LaunchOutcome::MemoryLimitExceeded));
+                assert!(matches!(
+                    launch.memory_stop,
+                    Some(MemoryStop::Exceeded { .. })
+                ));
+            } else {
+                assert!(matches!(
+                    launch.outcome,
+                    LaunchOutcome::MemoryObservationFailed { ref detail }
+                        if detail.contains("terminal scope evidence unavailable")
+                ));
+                assert!(matches!(
+                    launch.memory_stop,
+                    Some(MemoryStop::ObservationFailed { ref detail })
+                        if detail.contains("terminal scope evidence unavailable")
+                ));
+            }
+        }
+    }
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn public_launch_resolves_transient_settlement_cleanup_after_final_cleanup_succeeds() {
+        let detail = "transient settlement cleanup could not be confirmed";
+        let (owners, _) =
+            owners_with_deterministic_memory_scope_and_cleanup(Ok(true), Some(detail));
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -KILL $$"]);
+        let launch = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(5),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(16 * 1024 * 1024 * 1024),
+        )
+        .unwrap();
+
+        assert!(matches!(launch.outcome, LaunchOutcome::MemoryLimitExceeded));
+        assert!(matches!(
+            launch.memory_stop,
+            Some(MemoryStop::Exceeded { .. })
+        ));
+    }
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn public_launch_retains_unconfirmed_oom_when_final_cleanup_fails() {
+        let (owners, _) = owners_with_deterministic_memory_scope_with_final_cleanup(
+            Ok(true),
+            Some("transient settlement cleanup failed"),
+            Some("final scope cleanup could not be confirmed"),
+        );
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -KILL $$"]);
+        let launch = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(5),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(16 * 1024 * 1024 * 1024),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            launch.outcome,
+            LaunchOutcome::MemoryObservationFailed { ref detail }
+                if detail.contains("memory limit was exceeded")
+                    && detail.contains("final scope cleanup could not be confirmed")
+        ));
+        assert!(matches!(
+            launch.memory_stop,
+            Some(MemoryStop::ExceededTeardownUnconfirmed { ref detail, .. })
+                if detail.contains("final scope cleanup could not be confirmed")
+        ));
     }
 
     /// On a timeout, and on a launcher that exits on its own, the group is signalled before the

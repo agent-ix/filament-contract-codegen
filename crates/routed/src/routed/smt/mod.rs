@@ -191,6 +191,7 @@ pub(super) fn run_query_bytes(
             started: false,
             stdout: None,
             stderr: None,
+            memory_enforcement_error: None,
             outcome: ProcessOutcome::InputOverLimit,
         }
     } else {

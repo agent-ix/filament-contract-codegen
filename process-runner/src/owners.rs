@@ -18,7 +18,8 @@ use rustix::{
 };
 
 use super::memory::{
-    NoPeakMemory, PeakMemorySource, ProcessGroupMemorySource, SystemProcessGroupMemory,
+    MemoryScopeControl, NoPeakMemory, PeakMemorySource, ProcessGroupMemorySource,
+    SystemMemoryScopeControl, SystemProcessGroupMemory,
 };
 use process_wrap::std::ChildWrapper;
 
@@ -93,6 +94,7 @@ pub struct LaunchOwners {
     pub(super) teardown: Arc<dyn LaunchTeardown>,
     pub(super) peak: Arc<dyn PeakMemorySource>,
     pub(super) process_group_memory: Arc<dyn ProcessGroupMemorySource>,
+    pub(super) memory_scope_control: Arc<dyn MemoryScopeControl>,
 }
 
 impl LaunchOwners {
@@ -106,6 +108,7 @@ impl LaunchOwners {
                 teardown: Arc::new(SystemTeardown),
                 peak: Arc::new(NoPeakMemory),
                 process_group_memory: Arc::new(SystemProcessGroupMemory),
+                memory_scope_control: Arc::new(SystemMemoryScopeControl),
             })
         }))
     }
@@ -118,6 +121,7 @@ impl LaunchOwners {
             teardown: Arc::clone(&self.teardown),
             peak,
             process_group_memory: Arc::clone(&self.process_group_memory),
+            memory_scope_control: Arc::clone(&self.memory_scope_control),
         })
     }
 
@@ -130,6 +134,7 @@ impl LaunchOwners {
             teardown: Arc::clone(&self.teardown),
             peak: Arc::clone(&self.peak),
             process_group_memory: Arc::clone(&self.process_group_memory),
+            memory_scope_control: Arc::clone(&self.memory_scope_control),
         })
     }
 
@@ -145,6 +150,23 @@ impl LaunchOwners {
             teardown: Arc::clone(&self.teardown),
             peak: Arc::clone(&self.peak),
             process_group_memory,
+            memory_scope_control: Arc::clone(&self.memory_scope_control),
+        })
+    }
+
+    /// The same launch dependencies with a deterministic host-memory control for focused tests.
+    #[cfg(test)]
+    pub(super) fn with_memory_scope_control(
+        &self,
+        memory_scope_control: Arc<dyn MemoryScopeControl>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            stdout: Arc::clone(&self.stdout),
+            stderr: Arc::clone(&self.stderr),
+            teardown: Arc::clone(&self.teardown),
+            peak: Arc::clone(&self.peak),
+            process_group_memory: Arc::clone(&self.process_group_memory),
+            memory_scope_control,
         })
     }
 }

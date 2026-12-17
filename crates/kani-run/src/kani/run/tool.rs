@@ -76,6 +76,15 @@ pub struct KaniInstallation {
     scalar_native_launcher: PathBuf,
     versions: Arc<Mutex<Option<(LauncherIdentity, KaniToolVersions)>>>,
     observer: Option<Arc<dyn KaniLaunchObserver>>,
+    #[cfg(test)]
+    memory_enforcement_failure: Option<String>,
+    #[cfg(test)]
+    forced_memory_stop: Option<u64>,
+    #[cfg(test)]
+    forced_memory_observation_failure: Option<String>,
+    #[cfg(test)]
+    memory_enforcement_interruption:
+        Option<(filament_process_runner::memory::PreflightStop, String)>,
 }
 
 impl PartialEq for KaniInstallation {
@@ -109,6 +118,14 @@ impl KaniInstallation {
             scalar_native_launcher: PathBuf::from("cargo"),
             versions: Arc::new(Mutex::new(None)),
             observer: None,
+            #[cfg(test)]
+            memory_enforcement_failure: None,
+            #[cfg(test)]
+            forced_memory_stop: None,
+            #[cfg(test)]
+            forced_memory_observation_failure: None,
+            #[cfg(test)]
+            memory_enforcement_interruption: None,
         }
     }
 
@@ -156,6 +173,89 @@ impl KaniInstallation {
     /// The construction-time dependencies shared by every run of this installation.
     pub(super) fn owners(&self) -> &LaunchOwners {
         &self.owners
+    }
+
+    /// Verify before probing versions that this host can enforce a launch-time memory cap and
+    /// terminate the whole process group through its host scope.
+    pub(in crate::kani::run) fn require_memory_enforcement(
+        &self,
+        cancel: &filament_exact::Cancel,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(), MemoryEnforcementError> {
+        #[cfg(test)]
+        if let Some(detail) = &self.memory_enforcement_failure {
+            return Err(MemoryEnforcementError::Host(detail.clone()));
+        }
+        #[cfg(test)]
+        if let Some((stop, cleanup_error)) = &self.memory_enforcement_interruption {
+            return Err(MemoryEnforcementError::Interrupted {
+                stop: stop.clone(),
+                cleanup_error: Some(cleanup_error.clone()),
+            });
+        }
+        match filament_process_runner::memory::require_memory_support_before(cancel, deadline) {
+            Ok(()) => Ok(()),
+            Err(filament_process_runner::memory::PreflightError::Stop(stop)) => {
+                Err(MemoryEnforcementError::Interrupted {
+                    stop,
+                    cleanup_error: None,
+                })
+            }
+            Err(filament_process_runner::memory::PreflightError::StopWithCleanup {
+                stop,
+                cleanup,
+            }) => Err(MemoryEnforcementError::Interrupted {
+                stop,
+                cleanup_error: Some(cleanup.to_string()),
+            }),
+            Err(filament_process_runner::memory::PreflightError::Host(error)) => {
+                Err(MemoryEnforcementError::Host(error.to_string()))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn with_memory_enforcement_failure_for_test(
+        mut self,
+        detail: impl Into<String>,
+    ) -> Self {
+        self.memory_enforcement_failure = Some(detail.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn with_memory_stop_for_test(mut self, sampled_bytes: u64) -> Self {
+        self.forced_memory_stop = Some(sampled_bytes);
+        self
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn forced_memory_stop_for_test(&self) -> Option<u64> {
+        self.forced_memory_stop
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn with_memory_observation_failure_for_test(
+        mut self,
+        detail: impl Into<String>,
+    ) -> Self {
+        self.forced_memory_observation_failure = Some(detail.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn with_memory_preflight_interruption_for_test(
+        mut self,
+        stop: filament_process_runner::memory::PreflightStop,
+        cleanup_error: impl Into<String>,
+    ) -> Self {
+        self.memory_enforcement_interruption = Some((stop, cleanup_error.into()));
+        self
+    }
+
+    #[cfg(test)]
+    pub(in crate::kani::run) fn forced_memory_observation_failure_for_test(&self) -> Option<&str> {
+        self.forced_memory_observation_failure.as_deref()
     }
 
     /// Inspects the launcher's current file kind and Unix execute bits before dispatch.
@@ -222,6 +322,15 @@ impl KaniInstallation {
             })?;
         Ok(Self::new(launcher))
     }
+}
+
+#[derive(Debug)]
+pub(super) enum MemoryEnforcementError {
+    Host(String),
+    Interrupted {
+        stop: filament_process_runner::memory::PreflightStop,
+        cleanup_error: Option<String>,
+    },
 }
 
 #[cfg(test)]

@@ -23,10 +23,12 @@ relationships:
 ## Description
 
 The code generator shall bound every Kani harness so that its run can finish: each harness identity
-records a memory ceiling and a wall-clock ceiling, a run that exceeds its wall-clock ceiling settles
-`inconclusive` with the timed-out reason, a run that the caller's environment ends for memory is
-classified from the backend's report (FR-028-AC-25), and the evidence records the bounds and ceilings
-the run used. Proof coverage
+records its requested memory ceiling and a wall-clock ceiling. Every run enforces the smaller of
+that requested ceiling and the product-wide 16 GiB maximum. A run stopped at the applied memory
+ceiling settles `inconclusive` with `MemoryExhausted`; a run stopped at the wall-clock ceiling settles
+`inconclusive` with the timed-out reason. A run ended by an external memory mechanism is classified
+from the backend's report when available (FR-028-AC-25), and the evidence records the bounds and
+applied ceilings the run used. Proof coverage
 is maximised per family. A family proves the production code where its harness verifies within the
 ceilings, and a bounded shadow together with a refinement obligation where it does not
 ([ADR-003](../../decisions/ADR-003-kani-tractability.md)).
@@ -41,10 +43,11 @@ it names the family's observables and gives composite equality's as the first. [
 them, composite equality over records and tuples (IR-264, FR-015-AC-69 to FR-015-AC-76), and
 [FR-018](../../oracle/functional/FR-018-composite-equality-oracles.md) states what the production
 oracle owes that family (FR-018-AC-21 and FR-018-AC-22). FR-028-AC-1, FR-028-AC-2 and FR-028-AC-4 to
-FR-028-AC-12 stay as they were; FR-028-AC-3 is retired and FR-028-AC-25 replaces it. The current contract, scalar and state-frame execution entries implement the resource-ceiling
-portion of AC-21 as it stood before [ADR-007](../../decisions/ADR-007-minimal-kani-run-ownership.md); ADR-007
-makes AC-21 environmental (the caller's environment owns the memory cap; IR-1510 removed the runner's own
-measurement), and refinement executions remain planned, as
+FR-028-AC-12 stay as they were. IR-1661 restores FR-028-AC-3's runner-owned memory stop; FR-028-AC-25
+continues to classify external OOM reports. The current contract, scalar and state-frame execution
+entries implement the resource-ceiling portion of AC-21 as it stood before
+[ADR-007](../../decisions/ADR-007-minimal-kani-run-ownership.md); IR-1661 supersedes ADR-007's
+environmental memory rule. Refinement executions remain planned, as
 [TC-039 Status](../matrix/TC-039-bounded-proof-ceilings.md#status) records.
 
 A shadow is not a stub. A stub replaces a callee inside a proof of the production code, so the proof
@@ -71,7 +74,8 @@ other.
   domain is sampled and no longer enumerated; a sample size, a positive integer, the number of
   seeded cases a sampled run adds; and a seed, a `u64` the request carries and never taken from the
   clock (FR-028-AC-16). The refinement run is also held to the wall-clock ceiling of the harness
-  identity, and its memory ceiling is the declared cap the environment enforces (FR-028-AC-24).
+  identity, and its applied memory ceiling is `min(identity memory ceiling, 16 GiB)`
+  (FR-028-AC-24).
 
 ## Outputs
 
@@ -89,13 +93,13 @@ other.
 ## Behavior
 
 - The generator shall record the request's memory ceiling and wall-clock ceiling in every harness
-  identity.
+  identity. The runner shall apply `min(requested memory ceiling, 16 GiB)` to the process group.
 - When a harness runs, the generator shall hold the backend process tree to the wall-clock ceiling
   its identity records.
 - Each launch of a two-phase run (FR-017-AC-63) is held to the wall-clock ceiling separately and the
   ceiling is not raised for the witness phase, so a two-phase run may take up to twice the
-  wall-clock ceiling end to end (IR-1022). The identity's memory ceiling is the declared cap the
-  caller's environment is to enforce, applied to each launch alike (FR-028-AC-21).
+  wall-clock ceiling end to end (IR-1022). Each launch enforces the smaller of the identity's memory
+  ceiling and the product-wide 16 GiB maximum on its whole process group (FR-028-AC-21).
 - If a run exceeds its wall-clock ceiling, then the generator shall stop it and classify it
   `inconclusive` with the timed-out reason, naming the ceiling.
 - If the backend's report states the `out_of_memory` exit status, then the generator shall classify
@@ -174,14 +178,15 @@ other.
   bound, `unsupported` with a named capability for a shape with no shadow) and emit no harness,
   and shall never invent a bound or fall back to a production harness it has no ceiling for
   (FR-028-AC-20).
-- The generator shall leave the memory cap of the backend process tree to the caller's environment (a
-  cgroup, `systemd-run` with `MemoryMax`, a container), with no runner-side check of that cap, no
-  refusal of a run for lacking a memory mechanism and no stop of a run for its memory (FR-028-AC-21;
-  ADR-007).
-- Where the environment provides the peak resident memory of the finished run, the generator shall
-  record it in the execution evidence with the name of its source (FR-028-AC-21).
-- Where the environment provides no peak, the generator shall record no peak and no estimate
-  (FR-028-AC-21).
+- The generator shall apply `min(identity memory ceiling, 16 GiB)` as a host-enforced launch-time
+  memory ceiling to each Kani process group. The host mechanism shall stop the whole group when the
+  limit is reached. Codegen shall settle that stop as `Inconclusive(MemoryExhausted)` regardless of
+  any success report already written; no partial report checks or verdict are evidence
+  (FR-028-AC-3, FR-028-AC-21).
+- When the host cannot provide a launch-time process-group memory ceiling and whole-group teardown,
+  the generator shall refuse with a typed reason before starting Kani (FR-028-AC-21).
+- The execution evidence shall record the applied memory ceiling and the maximum process-group RSS
+  sample collected through teardown, with its source (FR-028-AC-21).
 - If the backend's report states the `out_of_memory` exit status, then the generator shall classify
   the run by FR-017's failure-cause rule, which FR-029 maps to `Incomplete(ResourceExhausted)`
   (FR-028-AC-25).
@@ -194,8 +199,9 @@ other.
 
 The typed native refinement entry shall run each refinement through FR-017's launcher, with the same
 minimal run ownership (own process group, wall-clock timeout and group kill, FR-017-AC-65 and
-FR-017-AC-66) and the same environment-owned memory cap (FR-028-AC-21). All existing AC-24 ceilings,
-evidence fields and refinement classes remain intact.
+FR-017-AC-66) and the applied process-group memory cap `min(identity memory ceiling, 16 GiB)`
+(FR-028-AC-21). All existing
+AC-24 evidence fields and refinement classes remain intact.
 
 ### Parity settlement projection (planned IR-806)
 
@@ -212,7 +218,7 @@ sampled/not_run evidence. No terminal settlement promotes the shadow to `product
 |----|----------|--------------|
 | FR-028-AC-1 | Every harness identity records the request's memory ceiling and wall-clock ceiling, and changing either ceiling changes the identity. | Test (TC-039) |
 | FR-028-AC-2 | A backend Kani run that exceeds its wall-clock ceiling is stopped and classified KaniRunOutcome::Inconclusive with the timed-out reason naming the ceiling, never verified or falsified. FR-029 maps this source outcome to final FSL Incomplete(TimedOut); the backend classification is not the terminal category. For a two-phase run (IR-1022) the ceiling bounds each launch separately, so a run may take up to twice it, and a witness phase that exceeds it is `Inconclusive` with the same reason, with no raise and no retry (FR-017-AC-63). | Test (TC-039) |
-| FR-028-AC-3 | RETIRED WITH REPLACEMENT FR-028-AC-25 (ADR-007). It required the generator to stop a run that exceeded its memory ceiling and classify it `Inconclusive` with `MemoryExhausted`; the runner no longer measures or stops memory, so no run can meet it. IR-1510 deleted the tests tagged FR-028-AC-3 that asserted `MemoryExhausted` and added the AC-25 controls. | Not applicable |
+| FR-028-AC-3 | A run stopped by the host-enforced launch-time process-group ceiling (`min(identity memory ceiling, 16 GiB)`) is `Inconclusive` with `MemoryExhausted`, with the applied ceiling and maximum process-group RSS sample through teardown recorded; a report already written at stop contributes no partial checks or verdict. The stop is never timed out or failed. | Test (TC-039) |
 | FR-028-AC-4 | Every execution evidence records the bounds of each symbolic argument and the two ceilings the run was held to. | Test (TC-039) |
 | FR-028-AC-5 | Every harness identity, generation refusal and execution evidence names its family. | Test (TC-039) |
 | FR-028-AC-6 | A harness of a family with no supplied shadow records proof subject `production`. | Test (TC-039) |
@@ -228,11 +234,11 @@ sampled/not_run evidence. No terminal settlement promotes the shadow to `product
 | FR-028-AC-18 | A harness identity of a shadow family lists each abstraction the shadow makes by name with the evidence that discharges it (a Kani check of the harness or a refinement comparison), each behaviour of the production subject the proof does not exercise, and each helper the shadow shares with its expectation, marked `value_bearing` (it returns a bound, a presence, a member set or a count the comparison reads) or `order_only` (it returns only an order the compared observables do not read, as FR-149's conjunction and node count do not read field order), with the reason for each `order_only`; a shadow holding an abstraction no evidence discharges is refused with a typed reason naming it and emits no harness; and a mutation of each `value_bearing` helper that changes what it returns fails the shadow harness, the refinement run or the family's independent check of that helper (FR-018-AC-23 for the composite closure), at least one of them. An `order_only` helper is exempt from that mutation rule. Implemented for the stand-in family (IR-264 PR2): identity fields, refusal of an undischarged abstraction, the helper claims and the `independent_helper_check`; evidence `tc_039_the_identity_lists_what_the_shadow_abstracts_and_an_undischarged_one_is_refused` and `tc_039_a_value_bearing_helper_mutant_fails_a_check_and_an_order_only_permutation_none`. Implemented for the composite closure (IR-264 PR3): the identity lists the closure reader (`value_bearing`, independent check FR-018-AC-23) and the member order (`order_only`); three closure-reader mutants are caught by FR-018-AC-23's independent read and a permutation of the member order verifies under the installed backend (`tc_025_a_closure_reader_mutant_is_caught_by_the_independent_read_not_by_the_shadow`, `tc_025_installed_kani_verifies_a_shadow_with_its_member_order_permuted`). Refusal of an undischarged abstraction is exercised on the stand-in family only; the composite generator holds no abstraction without evidence. | Test (TC-039) |
 | FR-028-AC-19 | A refinement domain that does not contain every case the shadow harness's assumptions admit (a bound narrower on any argument) is refused with a typed reason naming the argument, with no harness; and the domain a shadow harness draws from equals the declared domain, or the narrowed bound FR-028-AC-8 records. Implemented (IR-264 PR2): evidence `tc_039_a_refinement_domain_narrower_than_the_drawn_domain_is_refused`. | Test (TC-039) |
 | FR-028-AC-20 | An item whose shape lies outside its family's shadow support is refused: a missing bound as `requires_bound` naming the unbounded node, a shape no shadow covers as `unsupported` naming the family and the capability, a shape over the family's size budget as `unsupported` naming the size and the budget; none emits a harness, none invents a bound, and none falls back to a `production` harness; siblings of a refused item settle as they do alone. Implemented for the stand-in shapes (IR-264 PR2): evidence `tc_039_unsupported_shapes_are_refused_without_a_harness_or_a_production_fallback`. The composite family's refusal table is FR-015-AC-73 (IR-264 PR3; evidence `tc_025_each_unsupported_shape_settles_with_its_reason_and_no_harness`), whose `reference` row is PARTIAL there. | Test (TC-039) |
-| FR-028-AC-21 | ENVIRONMENTAL (ADR-007). The caller's environment owns the memory cap of the backend process tree; the harness identity's memory ceiling (FR-028-AC-1) is the value that cap is expected to enforce. The generator performs no runner-side cap check, never refuses a run for lack of a memory mechanism and never stops a run for its memory itself. The peak the evidence records is the largest resident set of any one process in the run's backend tree, in bytes, as reported by a named peak-memory source (the `PeakMemorySource` seam that IR-1510 provides; a source that reports another unit, such as KiB, is converted to bytes inside the seam, so the evidence is always bytes). Where the source provides a peak, the evidence records it with the source's name; where it provides none, the evidence records no peak, and no estimate, zero or launcher-only figure stands in for it. A run without a peak is not refused and classifies as it otherwise would. The path needs only process-group and wall-clock facilities, so it runs on macOS as on Linux (FR-017-AC-67). Met by IR-1510, which removed the Linux PID-namespace and procfs sampler and the `MemoryMechanismUnavailable` refusal and deleted the tests that carried FR-028-AC-21 for that mechanism. The refinement run records the environment's peak the same way (FR-028-AC-24; IR-264 PR2). | Test (TC-039) |
+| FR-028-AC-21 | Every Kani execution applies `min(identity memory ceiling, 16 GiB)` as a host-enforced launch-time ceiling over the whole process group, refuses before launch when that enforcement and group teardown are unavailable, settles a limit stop as `Inconclusive(MemoryExhausted)` even if a success report was written, and records the applied ceiling and the maximum process-group RSS sample through teardown. The product-wide value is a maximum and never raises a stricter identity ceiling. | Test (TC-039) |
 | FR-028-AC-22 | A shadow family's machinery catches each seeded mutant: a shadow harness over a mutated shadow is `Falsified` with a concrete playback, a refinement run over a mutated production subject settles `refinement_failed` naming the first disagreeing case, a mutant of a `value_bearing` shared helper that the production subject reads independently settles `refinement_failed`, one that it reads through the same helper is caught by the family's independent check of that helper (FR-018-AC-23 for the composite closure), and the unmutated family verifies with its cover satisfied and a refinement run that agrees; the mutant set of the first family is FR-015-AC-75's. Implemented for the stand-in family (IR-264 PR2): the always-true shadow is `Falsified` and the unmutated shadow `Verified` under the installed backend (`tc_039_installed_kani_verifies_the_shadow_and_falsifies_its_mutant_in_two_phases`, in the Kani lane); the never-comparing subject is `tc_039_a_subject_that_never_compares_one_leaf_settles_refinement_failed`; the production mutants, the independently read helper mutant and the same-helper mutant are in the AC-15 and AC-18 tests. The mutant set of FR-015-AC-75 is implemented for the composite family (IR-264 PR3): six shadow mutants `Falsified` by the check each claims under the installed backend (`tc_025_installed_kani_falsifies_each_shadow_mutant_by_the_check_it_claims`), five production mutants settled `refinement_failed` natively, and three closure-reader mutants caught by the independent read; the unmutated corpus verifies and agrees. | Test (TC-039) |
-| FR-028-AC-23 | Every execution evidence records the Kani version, the Rust compiler version, the solver name and version, the unwind bound and the complete option vector of each phase the run launched (IR-1022: the proof vector, and the witness vector when the witness phase launched), for a `production` harness and a `bounded_shadow` harness alike, and a refinement evidence records the Rust compiler version and the production subject's crate version. A run that classified through both phases retains both phases' evidence bound to the same harness identity, so a `Falsified` or `WitnessDisagreed` verdict names the vector that produced each part of it. The per-phase vectors are covered over launcher stand-ins (IR-1022, #776); PARTIAL (IR-264 PR2). Covered: the per-phase vectors over launcher stand-ins (IR-1022, #776; `two_phase_tests.rs`) and, for a shadow harness, over the installed backend (the `Verified` run carries the proof vector only; the `Falsified` run carries the witness vector with the proof phase nested under one harness path); a refinement evidence records the Rust compiler version and the subject crate version it is given. Covered (IR-264 PR5): `KaniExecutionEvidence.tool_versions` records the Kani release and the CBMC release (the solver named in the evidence is linked into that CBMC build, so the CBMC release is the solver's version) as the launcher the run used reports them through `--version`, for the proof evidence, the witness evidence and a batch member alike; a launcher that does not report them records a typed absence (`ProbeFailed`, `Unparseable`, or `NotProbed` when the run was cancelled before the launcher was asked) and the run is not refused. Not covered: the Rust compiler version in the evidence of a run: the launcher does not report the compiler it drives, so none is recorded, and the PATH compiler is not substituted for it. | Test (TC-039) |
-| FR-028-AC-24 | The refinement run is a native process launched through one typed refinement execution entry that reuses FR-017's launcher and FR-028's wall-clock ceiling: it is held to the wall-clock ceiling its harness identity records and the memory ceiling is the declared cap the caller's environment enforces (FR-028-AC-21); its evidence (class, case count, cases run, seed, both declared ceilings, the peak where the environment provides one, outcome, versions) is recorded beside the shadow run's evidence; and a run that reaches the wall-clock ceiling, or that the environment ends by a signal, is stopped or recorded as ended, records the ceiling, and yields strength `shadow_proved_refinement_inconclusive`, never `exhaustive`, `sampled`, `not_run` or `refinement_failed`. Implemented (IR-264 PR2): `execute_kani_refinement` in `src/kani/run/execute/refinement.rs`; a caller cancellation is neither a ceiling nor a signal and is its own typed refusal, with no strength; evidence `tc_039_a_refinement_at_a_ceiling_or_ended_by_a_signal_is_inconclusive_with_its_evidence`. | Test (TC-039) |
-| FR-028-AC-25 | Met (IR-1510; ADR-007), replacing FR-028-AC-3. The classification is `src/kani/output/report.rs` (parses `out_of_memory`) and `src/kani/terminal.rs` (maps `FailedWithoutCounterexample` with cause `out_of_memory` to `Incomplete(ResourceExhausted)`); IR-1510 removed the runner's own memory stop, so this is the only memory classification. A report whose entry for the harness states the exit status `out_of_memory` (CBMC killed by SIGKILL, by whatever sent it) is classified as FR-017's failure-cause rule classifies it: `FailedWithoutCounterexample` with `failureCause` `out_of_memory`, which FR-029 maps to `Incomplete(ResourceExhausted)`, never to a verdict, never to `TimedOut`. A launcher stand-in that is killed by SIGKILL and exports no report, as when the environment also takes `kani-driver` down, is `NoVerdict`, which FR-029 maps to `Failed`: the generator holds no evidence of the cause, so this run reads `Failed` and not `Incomplete(ResourceExhausted)`, and that is accepted. If the environment kills the caller too, no classification happens. The generator measures nothing itself to tell these cases apart. | Test (TC-039) |
+| FR-028-AC-23 | Every Kani execution evidence records the Kani version, Rust compiler version, solver name and version, unwind bound and complete option vector of each phase. Before each Kani or CBMC launcher run Codegen validates the launcher version, probing it unless a successful result is cached for the same launcher identity (path, size and modification time); it refuses before launch unless both releases match the single executable toolchain policy in `tools/kani-toolchain.mk`, and retains that exact validated pair with the launch for its evidence. Replacing or changing the launcher requires a new probe. The `make tools` installer, run validation and evidence recording use this policy; a version mismatch is a typed refusal and the requested launcher does not start. | Test (TC-039) |
+| FR-028-AC-24 | A native refinement request supplies its own executable and caller-declared version context; it does not use the installed Kani/CBMC launcher pair and does not claim that pair was validated. The refinement runs through one typed execution entry using FR-017's launcher and ceilings: `min(identity memory ceiling, 16 GiB)` and the identity wall-clock ceiling. Its evidence records the executable context, class, case count, cases run, seed, applied ceilings, process-group peak and outcome beside the shadow run's evidence. A run stopped at either ceiling or by an external signal is incomplete and maps to `shadow_proved_refinement_inconclusive`; caller cancellation remains a typed cancellation with no strength. | Test (TC-039) |
+| FR-028-AC-25 | A report whose entry for the harness states exit status `out_of_memory` is classified as `FailedWithoutCounterexample` with cause `out_of_memory`, which FR-029 maps to `Incomplete(ResourceExhausted)`, never to a verdict or `TimedOut`. This remains applicable when an external mechanism kills Kani and leaves a report. If a group is stopped by Codegen's 16 GiB ceiling, the more direct `Inconclusive(MemoryExhausted)` outcome applies. A launcher stand-in killed externally by SIGKILL that exports no report is `NoVerdict`, which FR-029 maps to `Failed`; when the environment kills the caller too, no classification happens. | Test (TC-039) |
 ### Mutations these criteria detect
 
 Each of FR-028-AC-13 to FR-028-AC-25 is recorded with the mutation it exists to catch.
@@ -343,18 +349,16 @@ None of these is decided here, and none is guessed.
   original-node/path/domain binding for FR-015 AC-70, while AC-7 still refuses the composite itself
   as a machine argument. FR-033 reconstruction remains gated on its implementation and the owning
   FSL APIs.
-- **Which memory mechanism (decided, ADR-007).** None in the runner. The caller's environment
-  owns the cap (a cgroup, `systemd-run` with `MemoryMax`, a container), so no platform is excluded by
-  the runner and macOS needs nothing beyond a process group and a timeout. An address-space limit is
-  not a resident-memory limit (the Rationale's probe held a 12 GB cap while CBMC's resident memory was
-  about 4 GB), which is why the cap's meaning is the environment's to state, not the runner's to
-  assume. Which operating-system interface supplies the peak, where one exists (for example the
-  waited-for children's maximum resident size), is the code change's (IR-1510) and is named in the evidence. IR-1510 ships the `PeakMemorySource` seam and no default operating-system source: the crate forbids unsafe code and its safe process interface exposes no resource-usage call, so an installation reports a peak only when its environment supplies a source (`KaniInstallation::with_peak_memory_source`), and records none otherwise.
+- **Memory enforcement (decided, IR-1661).** The host applies `min(identity memory ceiling, 16 GiB)`
+  to the whole launch group at process start and stops the group at the limit. Codegen samples the
+  process-group RSS for evidence; sampling is not enforcement and measures resident memory, not
+  address-space size. A host without launch-time group containment is refused before Kani starts. An
+  externally imposed kill can still produce a Kani `out_of_memory` report, handled by FR-028-AC-25.
 - **A batch's memory ceiling.** FR-017's batches run one launcher for N harnesses and write one
-  report at the end. The environment's cap covers the group's process tree as one; a batch whose
-  backend the environment kills yields whatever report Kani wrote, and the generator classifies each
-  member from it as FR-017 states, with no runner-side group memory refusal. Whether a member-level
-  ceiling is wanted is the owner's, as the batch rule's rationale says for time.
+  report at the end. The group's applied ceiling is the smallest member identity ceiling, capped at
+  16 GiB, and applies to the group's process tree as one;
+  a memory stop makes each held member `Inconclusive(MemoryExhausted)`. A member-level memory ceiling
+  is not part of the policy.
 - **The budget and the case cap (code change).** `SHADOW_PAIR_NODE_BUDGET` and the refinement case
   cap's default are set by the code change's measurement over growing shapes and recorded in
   TC-025's status, not stated here.

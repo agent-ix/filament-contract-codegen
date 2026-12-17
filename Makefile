@@ -120,11 +120,12 @@ test: fspec-preflight fspec-preflight-selftest
 # The test suite drives real tools: the native-coverage tests run `cargo
 # llvm-cov` and read llvm-cov/llvm-profdata from that toolchain's sysroot, and the Kani
 # tests run `cargo kani`. Install them once per machine.
+include tools/kani-toolchain.mk
 .PHONY: tools
 tools:
 	rustup component add llvm-tools-preview
 	$(CARGO) install --locked cargo-llvm-cov
-	$(CARGO) install --locked kani-verifier
+	$(CARGO) install --locked kani-verifier --version $(KANI_VERSION)
 	$(CARGO) kani setup
 
 KANI_LOCK ?= /tmp/agent-e-heavy-build.lock

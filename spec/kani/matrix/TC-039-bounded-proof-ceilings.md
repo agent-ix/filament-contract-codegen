@@ -11,8 +11,8 @@ relationships:
 ## Description
 
 Verify that every harness identity records its ceilings, that a run exceeding its wall-clock ceiling settles
-inconclusive with the timed-out reason and an environment memory kill is classified from the backend's
-report (steps 23 to 26), that evidence records the bounds and ceilings used, that every
+inconclusive with the timed-out reason and a run exceeding Codegen's 16 GiB cap settles as
+`Inconclusive(MemoryExhausted)` (steps 23 to 27), that evidence records the bounds and ceilings used, that every
 identity, refusal and evidence names its family, and that the proof subject and a narrowed bound are
 recorded as FR-028 states. Verify the shadow contract (steps 11 to 22): a shadow's independence from
 the code it stands for, its refinement obligation and the class and strength of its run, the
@@ -23,8 +23,7 @@ must catch.
 
 1. Generate one harness at two memory ceilings and at two wall-clock ceilings.
 2. Run a harness whose run cannot finish inside a small wall-clock ceiling.
-3. Run a harness whose backend the caller's environment ends for exceeding a small memory
-   ceiling (step 23; FR-028-AC-3 is retired and FR-028-AC-25 replaces it).
+3. Run the process-runner child-overrun control under the enforced memory ceiling (step 25).
 4. Read the evidence of a verified run and of each run above.
 5. Read the family named in a harness identity, a generation refusal and an execution evidence.
 6. Generate a family with no supplied shadow.
@@ -85,29 +84,40 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     exceeds its memory ceiling; read the refinement evidence (class, cases, seed, ceilings,
     mechanism, outcome, versions) beside the shadow run's.
 
-### The environment-owned memory cap (IR-1510, ADR-007)
+### The product-wide memory cap (IR-1661)
 
 23. Run a launcher stand-in whose report states the harness entry with exit status `out_of_memory`
-    (the shape Kani writes when CBMC is killed by SIGKILL), and a stand-in that is killed by SIGKILL
-    and writes no report. Read each run's outcome.
-24. Run a launcher stand-in that exits with a verified report, through the `PeakMemorySource` seam
-    (FR-028-AC-21) injected with a source named `test_peak_source` that returns 123456789 bytes, and
-    read the evidence. Inject a source that reports 1048576 KiB and read the evidence. Inject a source
-    that returns nothing and read the evidence and the outcome.
-25. Run a launcher stand-in with an identity memory ceiling of 1 MiB that allocates 64 MiB and exits
-    with a verified report, and read the outcome. Run a run on a stand-in environment that offers no
-    memory interface at all, and read that it is not refused.
-26. Run the structural scan of TC-043 step 17, with its one token list and its one file set (the
-    non-test, non-comment source files of `src/kani/run/`, `#[cfg(test)]` modules, comments and
-    `#[doc]` attributes excluded).
+    and a stand-in killed by SIGKILL that writes no report. Read the existing report-based outcomes.
+24. Historical peak-source conversion control: run a launcher stand-in that exits with a verified
+    report through `PeakMemorySource` injected with a source named `test_peak_source` returning
+    123456789 bytes, then one returning 1048576 KiB; read the normalized source and peak. This
+    checks unit conversion only, not active Codegen memory-scope enforcement.
+25. Exercise an exact-cap successful launch and a real child-overrun control in the process runner.
+    Confirm the launch-time cap and `memory.oom.group=1`; the kernel kills the child and its parent,
+    which would otherwise write a success marker and exit zero. The runner classifies the signal as
+    memory exhaustion only from systemd `Result=oom-kill` or an observed positive scope counter;
+    peak RSS remains optional evidence. Separately start the public proof
+    entry with a launcher that writes a successful report and inject the observed memory stop after
+    launch. Check a request below 16 GiB and one above it: the applied ceilings are respectively
+    the exact identity value and exactly 16 GiB. In each public-path case, require descendant
+    teardown, `Inconclusive(MemoryExhausted)`, and no report-derived checks or verdict.
+26. Make the host memory preflight unavailable and call a proof entry with a launcher that records
+    every invocation. Require a typed refusal and no version or proof invocation. Then run separate
+    launchers with only Kani mismatched and only CBMC mismatched; each is refused with the observed
+    pair and no proof launch marker.
+27. Run the exact Kani/CBMC pair from `tools/kani-toolchain.mk` through the normal proof entry. Require
+    the proof-launch marker and evidence with that exact pair. Check identity ceilings below and
+    above 16 GiB: applied values equal `min(identity ceiling, 16 GiB)`.
 
 ## Expected Results
 
 1. Each ceiling change changes the identity (FR-028-AC-1).
 2. The run is stopped and is `inconclusive` with the timed-out reason naming the ceiling, never
    verified or falsified (FR-028-AC-2).
-3. See step 23: the environment's memory stop is classified from the backend's report, naming the
-   ceiling, and never as `timed_out` or as a verdict (FR-028-AC-25; FR-028-AC-3 is retired).
+3. See step 25: the host launch-time memory group stops the process group and descendants; Codegen
+   classifies an evidenced group OOM as `Inconclusive(MemoryExhausted)`, never as `TimedOut`,
+   `Failed` or a proof verdict. Peak RSS is included when available, and a successful report already
+   present at stop supplies no partial evidence.
 4. Each evidence records every argument's bounds and both ceilings (FR-028-AC-4).
 5. Each names the family (FR-028-AC-5).
 6. The harness records proof subject `production` (FR-028-AC-6).
@@ -157,20 +167,31 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     `out_of_memory`, and its terminal value is `Incomplete(ResourceExhausted)`; it is not `TimedOut`
     and not a verdict. The SIGKILLed run with no report is `NoVerdict` with terminal value `Failed`,
     not `Incomplete(ResourceExhausted)` (FR-028-AC-25, FR-029-AC-34). The classification half passes
-    on main as of this specification; the control that the runner measures nothing is step 25.
-24. With the first source, the evidence records exactly 123456789 bytes and the name
+    on main as of this specification. Step 24 is retained as historical peak-unit conversion only;
+    step 25 verifies current real-scope enforcement and the public injected-stop settlement path.
+24. Historical conversion: with the first source, the evidence records exactly 123456789 bytes and the name
     `test_peak_source`; with the KiB source it records exactly 1073741824 bytes (a mutant that stores
     1048576 fails); with the source returning nothing it records no peak (the member is absent or
     null, not zero), and the run is not refused and classifies as it otherwise would. A peak taken
     from the launcher process's own resident size, an estimate, or a zero fails this step
-    (FR-028-AC-21).
-25. The over-allocating stand-in is `Verified`: the runner measured nothing and killed nothing, so
-    the environment, not the runner, is the only thing that could stop it. The stand-in environment
-    with no memory interface runs and is not refused for lack of a memory mechanism (FR-028-AC-21).
-26. The scan finds none of the tokens. Before IR-1510 it found `procfs` and
-    `pidfd` in `memory.rs`; they are deleted (FR-028-AC-21, FR-017-AC-67). The
-    macOS property is verified when the suite runs on a macOS host and is not claimed by the Linux
-    CI.
+    (historical adapter behavior; this does not verify active AC-21 enforcement).
+25. The process-runner controls confirm exact-cap success and whole-group OOM behavior: a child
+    allocation overrun kills the child and its parent before the parent can write its success
+    marker. The signal is classified as memory exhausted only with systemd `oom-kill` or a positive
+    observed OOM counter; RSS peak evidence remains optional. In the public-path injected-stop
+    control, the applied ceiling and typed incomplete settlement are recorded, descendants are
+    torn down, and the success report contributes no checks or verdict.
+26. If host capability preflight cannot create an enforceable memory scope, the run is refused as
+    `MemoryEnforcementUnavailable` before the proof invocation marker or version-probe marker is
+    written. Separately, if the proof launcher has spawned but the requested scope cannot be
+    confirmed, or a signal has neither systemd `oom-kill` nor a readable positive OOM counter, the
+    process runner tears down the scope and returns `MemoryObservationFailed`; Kani refuses as
+    `MemoryEnforcementFailed`, persists no report checks and publishes no verdict. If that
+    teardown cannot be confirmed, the same typed refusal retains the cleanup uncertainty.
+    Missing optional RSS evidence alone is recorded as absent and does not imply host-capability
+    refusal. Version mismatches yield `ToolVersionMismatch` and leave the proof marker absent.
+27. Successful evidence records the Kani/CBMC pair from `tools/kani-toolchain.mk` and the exact
+    applied ceiling selected by `min(identity ceiling, 16 GiB)`.
 
 ## Status
 
@@ -210,11 +231,11 @@ Step 10 (FR-028-AC-12, the batch wall-clock rule) remains implemented (IR-277), 
 `tc_043_*` batch tests listed in TC-043. Batching now also requires equal identity memory and
 wall-clock ceilings.
 
-The process-tree part of step 19 (the former FR-028-AC-21) once ran with a Linux PID-namespace owner
-and a procfs resident-memory observer. ADR-007 withdrew that design and IR-1510 deleted it and its
-memory-overage, observer, procfs, ancestry and gated-startup fixtures: FR-028-AC-21 is now
-environmental. The identity-ceiling and expired-deadline fixtures above are unaffected. Steps 23 to 26 are implemented under
-IR-1510: `execute.rs` (`identity_ceilings_govern_execution_and_the_runner_enforces_no_memory_cap`, `the_evidence_records_the_named_peak_the_environment_provides_in_bytes`, `an_environment_memory_kill_is_classified_from_the_report_only`), `two_phase_tests.rs` (`a_witness_phase_killed_by_the_environment_is_no_verdict`, `a_witness_report_stating_out_of_memory_is_failed_without_counterexample`) and `tests/it/kani_run_scan.rs`.
+Historical process-tree work for the former FR-028-AC-21 used a Linux PID-namespace owner and a
+procfs RSS observer. ADR-007 withdrew that design and IR-1510 deleted it and its fixtures. The
+current FR-028-AC-21 is Codegen-owned launch-time host memory containment, specified in steps 25 to
+27 above; the historical tests named earlier do not verify the current policy. The identity-ceiling
+and expired-deadline fixtures above remain applicable.
 
 Steps 5 to 9 remain planned: the ceiling slice supplies no family or proof-subject field on the
 other identities.
