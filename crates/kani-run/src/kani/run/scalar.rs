@@ -361,9 +361,6 @@ impl KaniScalarNativeError {
             | Self::DependencyLock { .. }
             | Self::NativeResult(_)
             | Self::SnapshotChanged => EnvironmentFault,
-            Self::Kani(KaniExecutionRefusal::MemoryEnforcementUnavailable { .. })
-            | Self::Kani(KaniExecutionRefusal::MemoryEnforcementFailed { .. })
-            | Self::Kani(KaniExecutionRefusal::ToolVersionMismatch { .. }) => EnvironmentFault,
             Self::Kani(refusal) => match refusal {
                 KaniExecutionRefusal::WrongMethodExecutionRoute
                 | KaniExecutionRefusal::HarnessNotInCrate { .. }
@@ -375,6 +372,9 @@ impl KaniScalarNativeError {
                 | KaniExecutionRefusal::OutputOverLimit { .. }
                 | KaniExecutionRefusal::PlaybackForNonMember { .. } => CompletionRefusal,
                 KaniExecutionRefusal::Tool(_)
+                | KaniExecutionRefusal::MemoryEnforcementUnavailable { .. }
+                | KaniExecutionRefusal::MemoryEnforcementFailed { .. }
+                | KaniExecutionRefusal::ToolVersionMismatch { .. }
                 | KaniExecutionRefusal::Capture { .. }
                 | KaniExecutionRefusal::CaptureRefused { .. }
                 | KaniExecutionRefusal::CaptureStopped { .. }
