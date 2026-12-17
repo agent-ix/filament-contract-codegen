@@ -373,7 +373,7 @@ fn linked_numeric_collection_sums_generate_from_fsl() {
         let package = fixture_with_body(&document, NUMERIC_COLLECTION_TYPES, body);
         let harness = postcondition(negotiate(&package, &clauses(&package)));
         let executable = Executable::compile(&harness);
-        let output = executable.run("healthy", "3,0,1,2,1,2,2,1", "0,1,2");
+        let output = executable.run_at_cover("3,0,1,2,1,2,2,1", "0,1,2");
         assert!(
             output.status.success(),
             "{kind}: {}",
@@ -565,7 +565,7 @@ fn linked_unordered_and_nested_collections_execute_authored_conditions() {
         let package = fixture_with_body(&document, "", body);
         let harness = postcondition(negotiate(&package, &clauses(&package)));
         let executable = Executable::compile(&harness);
-        let healthy = executable.run("healthy", "3,0,1,2,1,2,2,1", "0,1,2");
+        let healthy = executable.run_at_cover("3,0,1,2,1,2,2,1", "0,1,2");
         assert!(
             healthy.status.success(),
             "{name}: {}",
@@ -578,6 +578,45 @@ fn linked_unordered_and_nested_collections_execute_authored_conditions() {
                     .contains("the produced state satisfies the authored collection postcondition"),
             "{name}: {}",
             String::from_utf8_lossy(&wrong.stderr)
+        );
+    }
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-182")]
+fn linked_unordered_state_fields_preserve_kind_and_occurrences() {
+    for (kind, unique, draws, canonical_order) in [
+        (
+            CollectionKindIdentity::Set,
+            true,
+            "3,2,0,1,1,2,2,1",
+            "0,1,2",
+        ),
+        (
+            CollectionKindIdentity::Bag,
+            false,
+            "3,1,0,1,1,2,2,1",
+            "0,1,1",
+        ),
+    ] {
+        let mut document = result_document();
+        let multiplicity = &mut document["types"][1]["fields"][0]["multiplicity"];
+        multiplicity["ordered"] = json!(false);
+        multiplicity["unique"] = json!(unique);
+        let package = fixture_with_body(
+            &document,
+            "",
+            "convert<Integer>(result) = size(filter(i in self.z_items: i >= 1))",
+        );
+        let harness = postcondition(negotiate(&package, &clauses(&package)));
+        let context = harness.identity.collection_operation.as_ref().unwrap();
+        assert_eq!(context.fields[0].collection_kind, Some(kind));
+        let executable = Executable::compile(&harness);
+        let healthy = executable.run_at_cover(draws, canonical_order);
+        assert!(
+            healthy.status.success(),
+            "{kind:?}: {}",
+            String::from_utf8_lossy(&healthy.stderr)
         );
     }
 }
@@ -870,6 +909,15 @@ fn step(&mut self, limit: i64, enabled: bool) {
             .arg("30s")
             .arg(self.scratch.path.join("operation"))
             .args([action, draws, expected_order])
+            .output()
+            .unwrap()
+    }
+
+    fn run_at_cover(&self, draws: &str, expected_order: &str) -> std::process::Output {
+        std::process::Command::new("timeout")
+            .arg("30s")
+            .arg(self.scratch.path.join("operation"))
+            .args(["healthy", draws, expected_order, "cover"])
             .output()
             .unwrap()
     }
@@ -1423,12 +1471,7 @@ fn postcondition_nonvacuity_accepts_intermediate_lengths_selected_by_sibling_pre
         2
     );
     let executable = Executable::compile(&harness);
-    let output = std::process::Command::new("timeout")
-        .arg("30s")
-        .arg(executable.scratch.path.join("operation"))
-        .args(["healthy", "1,1,0,1,2,2,1", "1", "cover"])
-        .output()
-        .unwrap();
+    let output = executable.run_at_cover("1,1,0,1,2,2,1", "1");
     assert!(
         output.status.success(),
         "only length1 satisfies both sibling preconditions; it must witness the real cover: {}",
