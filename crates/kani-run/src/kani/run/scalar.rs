@@ -2099,6 +2099,7 @@ mod tests {
             ),
             memory: MemoryObservation::default(),
             symbolic_arguments: Vec::new(),
+            value_clause: None,
             kind: None,
             harness_path: "table-only".into(),
             launcher_path: "not-invoked".into(),

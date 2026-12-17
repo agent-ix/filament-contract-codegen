@@ -204,6 +204,7 @@ fn render_statements(
     }
     source.push_str(&format!("fn {}() {{\n", path.harness));
     let mut forgotten = Vec::new();
+    let mut covered = false;
     for statement in body {
         match statement {
             Statement::Input {
@@ -260,6 +261,13 @@ fn render_statements(
                 &mut source,
                 &format!("assert!({}, \"{message}\");", condition.as_str()),
             ),
+            Statement::CoverHere => {
+                line(&mut source, &format!(
+                    "kani::cover!({}, \"{}\");",
+                    spec.cover().condition.as_str(), spec.cover().message,
+                ));
+                covered = true;
+            }
             Statement::ProducedResultDomainAssert { condition, message } => line(
                 &mut source,
                 &format!("assert!({}, \"{message}\");", condition.as_str()),
@@ -288,7 +296,11 @@ fn render_statements(
             }
         }
     }
-    if forgotten.is_empty() {
+    if covered {
+        for name in forgotten {
+            line(&mut source, &format!("core::mem::forget({name});"));
+        }
+    } else if forgotten.is_empty() {
         line(
             &mut source,
             &format!(

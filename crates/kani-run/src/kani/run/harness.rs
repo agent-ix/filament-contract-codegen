@@ -112,6 +112,13 @@ impl<'a> KaniExecutableHarness<'a> {
             | Self::Constrained(_) => None,
         }
     }
+
+    pub(super) fn value_clause_scope(self) -> Option<&'a crate::kani::identity::ValueClauseScope> {
+        match self {
+            Self::V2Clause(harness) => harness.identity.value_clause.as_ref(),
+            _ => None,
+        }
+    }
     pub(super) fn has_valid_provenance(self) -> bool {
         match self {
             Self::Collection(harness) => harness.has_valid_provenance(),
@@ -243,7 +250,9 @@ impl<'a> KaniExecutableHarness<'a> {
                 })
                 .collect(),
             Self::V2Clause(harness) => {
-                if let Some(context) = &harness.identity.collection_operation {
+                if let Some(scope) = &harness.identity.value_clause {
+                    scope.parameters.clone()
+                } else if let Some(context) = &harness.identity.collection_operation {
                     let mut arguments = context
                         .fields
                         .iter()

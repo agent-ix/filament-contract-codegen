@@ -99,7 +99,9 @@ fn fixture(twin: Twin, name: &str, kind: ObligationKind) -> Fixture {
         ObligationKind::Precondition => (vec![parameter("other", 0, 1000)], Vec::new()),
         ObligationKind::Postcondition => (vec![parameter("amount", 0, 1000)], Vec::new()),
         ObligationKind::Invariant => (Vec::new(), vec![read(&account, "balance", 0, 1000)]),
-        ObligationKind::Frame => unreachable!("no frame fixture"),
+        ObligationKind::Frame | ObligationKind::ValueClause => {
+            unreachable!("no fixture for this role")
+        }
     };
     let claim = claim_of(&package, &clause, kind, parameters, state_reads);
     Fixture {
