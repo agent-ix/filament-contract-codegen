@@ -37,7 +37,7 @@ fn relation(name: &str, lower: u64, upper: Option<u64>, unique: bool) -> Value {
     // An end with no upper bound is refused by FSL's checker before IR admission, so a real
     // package never reaches this generator with one.
     json!({
-        "identity": format!("ix://ir268.test/domain/relationship/Node-{name}"),
+        "identity": format!("ix://ir268.test/domain/relationship/Node-{name}-Node"),
         "category": "structural", "composite": false, "direction": "source-to-target",
         "origin": {"source": {"sourceIdentity": "ix://ir268.test/spec", "path": "spec.fspec", "startLine": 1, "startColumn": 1}},
         "sourceEnd": {"type": "ix://ir268.test/domain/Node", "role": name,
