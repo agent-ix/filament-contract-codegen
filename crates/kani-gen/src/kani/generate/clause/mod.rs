@@ -39,19 +39,19 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
-            ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_payload_in,
-            option_shape, read_clause, union_members,
+            option_payload, option_payload_in, option_shape, read_clause, union_members,
+            ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
+            OptionLeaf, OptionShape, CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS,
+            OPTION_PRESENT, OPTION_VALUE,
         },
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver},
-        census::{ProofDependencyEdge, ProofExecutionState, dependency_readiness},
+        census::{dependency_readiness, ProofDependencyEdge, ProofExecutionState},
         generate::{
             outcome::{
-                KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
-                V2ClauseControlReason, V2ClauseFunctionRefusalReason, node_label,
+                node_label, KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
+                V2ClauseControlReason, V2ClauseFunctionRefusalReason,
             },
             record::{harness_path, record},
             render,
@@ -62,19 +62,21 @@ use crate::{
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarObligationArgument,
-            V2_INVARIANT_ASSERTION_MESSAGE, V2ClauseObligationClaim, V2ClauseObligationIdentity,
-            V2ClauseParameter, V2ClauseRead, V2ClauseSelection, V2ClauseStateField,
+            V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead,
+            V2ClauseSelection, V2ClauseStateField, V2_INVARIANT_ASSERTION_MESSAGE,
         },
     },
     oracle::clause::{
-        V2ClauseOracle, clause_operation_features,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
+        clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view, V2ClauseOracle,
     },
 };
 
 pub(in crate::kani::generate) struct LoweredV2Clause {
     dependencies: Vec<ProofDependencyEdge>,
     pub(super) typed_values: Vec<super::typed_value::TypedValueIdentity>,
+    /// Canonical full identity used to derive the bounded module symbol.
+    pub(super) module_identity: serde_json::Value,
     pub(super) package: ContractSourceV1,
     pub(super) node_id: CheckedNodeId,
     kind: ObligationKind,
@@ -92,6 +94,65 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     pub(super) link_refusal: Option<UnsupportedObligation>,
     pub(super) module_symbol: String,
     pub(super) harness_symbol: String,
+}
+
+const V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN: usize = 10;
+
+fn v2_clause_module_symbol(kind: ObligationKind, digest: &[u8; 32]) -> String {
+    let stem = if kind == ObligationKind::Postcondition {
+        "kob_v2_clause"
+    } else if kind == ObligationKind::Invariant {
+        "kob_v2_inv"
+    } else {
+        "kob_v2_pre"
+    };
+    let suffix: String = digest
+        .iter()
+        .take(V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN / 2)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{stem}_{suffix}")
+}
+
+/// Whether equal short module symbols conceal distinct complete clause identities.
+pub(super) fn v2_clause_module_symbol_collision(
+    existing_symbol: &str,
+    existing_identity: &serde_json::Value,
+    candidate_symbol: &str,
+    candidate_identity: &serde_json::Value,
+) -> bool {
+    existing_symbol == candidate_symbol && existing_identity != candidate_identity
+}
+
+#[cfg(test)]
+mod bounded_module_symbol_tests {
+    use super::*;
+
+    #[test]
+    fn truncated_clause_symbols_are_stable_and_collisions_check_full_identity() {
+        let digest = [0x5a; 32];
+        let mut distinct_digest = digest;
+        distinct_digest[V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN / 2] ^= 1;
+        let symbol = v2_clause_module_symbol(ObligationKind::Postcondition, &digest);
+        let same_prefix_symbol =
+            v2_clause_module_symbol(ObligationKind::Postcondition, &distinct_digest);
+
+        assert_eq!(symbol, format!("kob_v2_clause_{}", "5a".repeat(5)));
+        assert_eq!(symbol.len(), 14 + V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN);
+        assert_eq!(symbol, same_prefix_symbol);
+        assert!(v2_clause_module_symbol_collision(
+            &symbol,
+            &serde_json::json!({"identity": "A"}),
+            &same_prefix_symbol,
+            &serde_json::json!({"identity": "B"}),
+        ));
+        assert!(!v2_clause_module_symbol_collision(
+            &symbol,
+            &serde_json::json!({"identity": "A"}),
+            &same_prefix_symbol,
+            &serde_json::json!({"identity": "A"}),
+        ));
+    }
 }
 
 #[derive(Clone)]
@@ -747,11 +808,22 @@ fn lower_with_census<'a>(
         name: package.name().into(),
         lock: package.lock().clone(),
     };
-    let module_symbol =
-        clause_module_symbol(&package_identity, clause, &claim.record.occurrence, kind)?;
+    let node_key = node_label(clause).to_string();
+    let occurrence = &claim.record.occurrence;
+    let preimage = crate::core::canonical::preimage_value(&(
+        &package_identity,
+        &node_key,
+        occurrence.role.as_wire(),
+        occurrence.ordinal,
+    ))
+    .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    let digest = crate::core::canonical::content_digest(&preimage)
+        .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    let module_symbol = v2_clause_module_symbol(kind, &digest);
     Ok(LoweredV2Clause {
         dependencies: Vec::new(),
         typed_values: Vec::new(),
+        module_identity: preimage,
         package: package_identity,
         node_id: clause.clone(),
         kind,
@@ -777,38 +849,6 @@ fn lower_with_census<'a>(
         }
         .to_owned(),
     })
-}
-
-fn clause_module_symbol(
-    package_identity: &ContractSourceV1,
-    clause: &CheckedNodeId,
-    occurrence: &crate::core::requirement::RequirementOccurrence,
-    kind: ObligationKind,
-) -> Result<String, UnsupportedObligation> {
-    let node_key = node_label(clause).to_string();
-    let preimage = crate::core::canonical::preimage_value(&(
-        package_identity,
-        &node_key,
-        occurrence.role.as_wire(),
-        occurrence.ordinal,
-    ))
-    .map_err(|_| UnsupportedObligation::RenderFailed)?;
-    let digest = crate::core::canonical::content_digest(&preimage)
-        .map_err(|_| UnsupportedObligation::RenderFailed)?;
-    Ok(format!(
-        "{}_{}",
-        if kind == ObligationKind::Postcondition {
-            "kob_v2_clause"
-        } else if kind == ObligationKind::Invariant {
-            "kob_v2_inv"
-        } else {
-            "kob_v2_pre"
-        },
-        digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ))
 }
 
 /// The FR-056 refusal point. It runs after the operator check, so it sees only operations the
@@ -5343,7 +5383,7 @@ mod postcondition_signature_tests {
 
 #[cfg(test)]
 mod native_probe_tests {
-    use super::{NativeBinding, NativeTerm, escape_message_label, native_term};
+    use super::{escape_message_label, native_term, NativeBinding, NativeTerm};
     use crate::core::ir::clause::ClauseTerm;
     use ix_trace_rs::trace;
 
@@ -5423,8 +5463,8 @@ mod native_probe_tests {
 #[cfg(test)]
 mod state_postcondition_shape_tests {
     use super::{
-        MachineScalar, ResultParameter, ResultPostcondition, StateFieldDomains, StateParameter,
-        record_state_input, state_parameters, state_reads,
+        record_state_input, state_parameters, state_reads, MachineScalar, ResultParameter,
+        ResultPostcondition, StateFieldDomains, StateParameter,
     };
     use crate::core::ir::clause::{ClauseInput, ClauseInputSide, ClauseLeaf};
     use filament_contract_model::CheckedNodeId;

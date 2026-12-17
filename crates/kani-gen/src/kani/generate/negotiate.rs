@@ -568,6 +568,7 @@ fn negotiate_integer_policy(
         }
     }
     reject_duplicates_and_mixtures(&mut states);
+    reject_v2_clause_module_symbol_collisions(&mut states);
     refuse_unrendered_postcondition_siblings(context, request, &mut states)?;
     assign_names(request.items, &mut states);
     let rejected = states.iter().any(|state| state.outcome.is_invalid());
@@ -1027,6 +1028,54 @@ struct ItemState {
     subject: ObligationSubject,
     identity: Option<ItemIdentity>,
     outcome: Outcome,
+}
+
+/// Refuse every item in a request whose shortened clause module symbol aliases a distinct full
+/// identity. This census runs after lowering and before any V2 clause is rendered or returned.
+fn reject_v2_clause_module_symbol_collisions(states: &mut [ItemState]) {
+    let candidates: Vec<_> = states
+        .iter()
+        .enumerate()
+        .flat_map(|(state_index, state)| {
+            let clauses: &[LoweredV2Clause] = match &state.outcome {
+                Outcome::LoweredV2Clause(clause) => std::slice::from_ref(clause.as_ref()),
+                Outcome::LoweredInvariant(clauses) => clauses,
+                _ => &[],
+            };
+            clauses.iter().map(move |clause| {
+                (
+                    state_index,
+                    clause.module_symbol.clone(),
+                    clause.module_identity.clone(),
+                    clause.node_id.clone(),
+                )
+            })
+        })
+        .collect();
+    let mut refused = BTreeMap::<usize, CheckedNodeId>::new();
+    for right in 0..candidates.len() {
+        for left in 0..right {
+            let (left_index, left_symbol, left_identity, left_node) = &candidates[left];
+            let (right_index, right_symbol, right_identity, right_node) = &candidates[right];
+            if super::clause::v2_clause_module_symbol_collision(
+                left_symbol,
+                left_identity,
+                right_symbol,
+                right_identity,
+            ) {
+                refused
+                    .entry(*left_index)
+                    .or_insert_with(|| left_node.clone());
+                refused
+                    .entry(*right_index)
+                    .or_insert_with(|| right_node.clone());
+            }
+        }
+    }
+    for (index, node_id) in refused {
+        states[index].outcome =
+            Outcome::Unsupported(UnsupportedObligation::V2ClauseHarnessSymbolCollision { node_id });
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -3029,11 +3078,30 @@ fn lower_invariant_checked_rule<'a>(
                     .as_ref()
                     .map(|suffix| format!("{}_constraint_{suffix}", base.module_symbol))
                     .unwrap_or_else(|| base.module_symbol.clone());
-                proof.module_symbol = format!("{module_base}_op_{position}");
+                let module_identity = match crate::core::canonical::preimage_value(&(
+                    &base.module_identity,
+                    entry.operation,
+                    &selected_identity,
+                )) {
+                    Ok(identity) => identity,
+                    Err(_) => {
+                        state.outcome = Outcome::Unsupported(UnsupportedObligation::RenderFailed);
+                        return Ok(state);
+                    }
+                };
+                let operation_suffix = match v2_clause_operation_symbol_suffix(&module_identity) {
+                    Ok(suffix) => suffix,
+                    Err(reason) => {
+                        state.outcome = Outcome::Unsupported(reason);
+                        return Ok(state);
+                    }
+                };
+                proof.module_symbol = format!("{module_base}_op_{operation_suffix}");
+                proof.module_identity = module_identity;
                 // The selected constraint digest is already part of the module identity. Keep
                 // the inner harness name short so Kani's generated function-contract filenames
                 // remain within filesystem component limits.
-                proof.harness_symbol = format!("preserve_operation_{position}");
+                proof.harness_symbol = format!("preserve_{operation_suffix}");
                 if position == 0 {
                     if let Some(source) = &constraint_source {
                         let ObligationSubject::CheckedNode { source_map, .. } = &mut state.subject;
@@ -3194,14 +3262,58 @@ fn constraint_identity_suffix(
     .map_err(|_| UnsupportedObligation::RenderFailed)?;
     let digest = crate::core::canonical::content_digest(&preimage)
         .map_err(|_| UnsupportedObligation::RenderFailed)?;
-    // Keep enough digest bits for a stable generated symbol without making Kani's composed
-    // harness/contract function names exceed filesystem filename limits. The full constraint
-    // identity remains in the obligation record.
+    // Keep a bounded digest in the generated symbol. Kani appends the Rust-mangled harness path
+    // to its output filename, so the full constraint identity remains in the obligation record
+    // and collisions are refused against that full identity before rendering.
     Ok(digest
         .iter()
-        .take(16)
+        .take(5)
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+const V2_CLAUSE_OPERATION_SYMBOL_DIGEST_HEX_LEN: usize = 10;
+
+/// Stable, bounded suffix for an invariant operation's module and harness symbols.
+fn v2_clause_operation_symbol_suffix(
+    full_identity: &serde_json::Value,
+) -> Result<String, UnsupportedObligation> {
+    let digest = crate::core::canonical::content_digest(full_identity)
+        .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    Ok(digest
+        .iter()
+        .take(V2_CLAUSE_OPERATION_SYMBOL_DIGEST_HEX_LEN / 2)
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+#[cfg(test)]
+mod v2_clause_operation_symbol_tests {
+    use super::*;
+
+    #[test]
+    fn operation_symbol_suffix_is_bounded_and_stable_for_full_identity() {
+        let identity = serde_json::json!({
+            "package": "orders",
+            "operation": "deposit",
+            "position": 7,
+        });
+        let suffix = v2_clause_operation_symbol_suffix(&identity).unwrap();
+        assert_eq!(suffix.len(), V2_CLAUSE_OPERATION_SYMBOL_DIGEST_HEX_LEN);
+        assert_eq!(
+            suffix,
+            v2_clause_operation_symbol_suffix(&identity).unwrap()
+        );
+        assert_ne!(
+            suffix,
+            v2_clause_operation_symbol_suffix(&serde_json::json!({
+                "package": "orders",
+                "operation": "withdraw",
+                "position": 7,
+            }))
+            .unwrap()
+        );
+    }
 }
 
 fn checked_occurrence_source<'a>(

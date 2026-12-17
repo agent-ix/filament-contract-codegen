@@ -502,6 +502,7 @@ fn lower(
     Ok(LoweredV2Clause {
         dependencies: lowered.dependencies.clone(),
         typed_values: selected.iter().map(|value| value.identity()).collect(),
+        module_identity: lowered.module_identity.clone(),
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
         kind: ObligationKind::Invariant,
