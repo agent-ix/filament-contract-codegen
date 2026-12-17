@@ -7,7 +7,8 @@ same Exact dependency to the generator and this crate. The build script uses
 the generator’s own `machine.rs` to render each expression.
 
 **Maintainer rule.** Run the installed suite during review of every change to
-`machine.rs`, the proof table, this crate or the workspace version of Exact.
+`machine.rs`, admission in `agreement.rs`, the proof table, this crate or the
+workspace version of Exact.
 Record the results in the review. With Kani and CaDiCaL installed, run
 
 ```sh
