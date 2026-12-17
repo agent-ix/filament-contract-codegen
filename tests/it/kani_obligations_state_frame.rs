@@ -51,7 +51,7 @@ use filament_contract_codegen::{
     ObligationDisposition, ObligationItem, ObligationKind, ObligationRecord, PreStateFault,
     ProofDependencyKind, ProofDependencyRequest, ProofDependencyState, ProofExecutionState,
     ProofReadiness, ReplayE9Result, ReplaySettlement, ScopeMember, SelectedTargetMember,
-    StateComparison, StateFieldDomain, StateFrameHarness, StateFrameIdentity,
+    StateClauseReplay, StateComparison, StateFieldDomain, StateFrameHarness, StateFrameIdentity,
     StateFrameLoweringRefusal, StateFrameObligations, StateFrameProperty, StateFrameRefusal,
     StateFrameRequest, StateFrameRole, UnsupportedFrameEffect, UnsupportedObligation,
     MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
@@ -63,9 +63,9 @@ use filament_contract_model::{
 use filament_semantic_value::catalog::Category;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
-    CallSiteRefusal, DisagreementCause, FrameChange, FrameIdentityMismatch, Identifier,
-    InconclusiveCause, OccurrenceKey, OperationSite, Origin, QualifiedName, ReplayRefusal,
-    ReplayResult, ReplayResultVerdict as Verdict, ReplaySource, Role, TerminalValue,
+    CallSiteRefusal, DisagreementCause, FiniteBound, FrameChange, FrameIdentityMismatch,
+    Identifier, InconclusiveCause, Integer, OccurrenceKey, OperationSite, Origin, QualifiedName,
+    ReplayRefusal, ReplayResult, ReplayResultVerdict as Verdict, ReplaySource, Role, TerminalValue,
     WitnessSettlement,
 };
 use ix_trace_rs::{implements, trace};
@@ -4073,6 +4073,8 @@ fn tc_025_shapes_without_a_finite_encoding_are_refused_by_name() {
         ..shape
     })));
     // The frame.
+    // This synthetic object's model accessor refuses it; `Creates` must remain the first
+    // diagnostic instead of an eager model-field lookup pre-empting the frame effect.
     assert!(unsupported_effect(
         with(5, |shape| Shape {
             frame_effect: FrameEffect::Creates,
@@ -5365,15 +5367,7 @@ fn tc_035_inherited_frame_target_retains_declaring_owner() {
 
 /// Inherited state is read from the selected FSL receiver view: `audit` retains its base owner
 /// while the redefined `balance` uses the narrowed effective range on the middle type.
-#[trace(
-    "FR-015-AC-39",
-    "FR-015-AC-77",
-    "FR-015-AC-78",
-    "FR-015-AC-79",
-    "FR-015-AC-80",
-    "FR-015-AC-81",
-    "TC-025"
-)]
+#[trace("FR-015-AC-39", "FR-015-AC-77", "FR-015-AC-79", "TC-025")]
 #[test]
 fn selected_two_level_inherited_frame_uses_effective_fields_and_explicit_rust_names() {
     let twin = Twin::new().with_two_level_inherited_fields();
@@ -5389,6 +5383,25 @@ fn selected_two_level_inherited_frame_uses_effective_fields_and_explicit_rust_na
         .expect("selected account object node")
         .node_id
         .clone();
+    let graph_node = |name: &str| {
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                node.node_tag.as_ref() == "model"
+                    && node.semantic_form.as_ref() == "object_type"
+                    && format!("{:?}", node.node_id)
+                        .contains(&format!("Name(\"ix://test/bank/{name}\")"))
+            })
+            .unwrap_or_else(|| panic!("{name} graph node"))
+            .node_id
+            .clone()
+    };
+    let base_owner = graph_node("BaseAccount");
+    let middle_owner = graph_node("MiddleAccount");
+    assert_ne!(selected_object, base_owner);
+    assert_ne!(selected_object, middle_owner);
     let fields = package
         .model_object_fields(&selected_object)
         .expect("effective selected-object fields");
@@ -5401,7 +5414,8 @@ fn selected_two_level_inherited_frame_uses_effective_fields_and_explicit_rust_na
             upper: 500
         })
     ));
-    assert!(audit.declaring_node_id() != &selected_object);
+    assert_eq!(balance.declaring_node_id(), &middle_owner);
+    assert_eq!(audit.declaring_node_id(), &base_owner);
 
     let relation = r#"
 profile links = "filament.model.complete/v1";
@@ -5452,13 +5466,44 @@ abstraction Bindings using links {
         .iter()
         .find(|domain| domain.field == "audit")
         .expect("inherited audit domain");
-    assert_eq!(audit_domain.maximum, 1000);
-    assert!(generated
+    assert_eq!((audit_domain.minimum, audit_domain.maximum), (0, 1000));
+    let balance_domain = generated
         .frame
         .identity
         .domains
         .iter()
-        .any(|domain| { domain.field == "balance" && domain.maximum == 500 }));
+        .find(|domain| domain.field == "balance")
+        .expect("narrowed balance domain");
+    assert_eq!((balance_domain.minimum, balance_domain.maximum), (0, 500));
+    assert_eq!(generated.frame.identity.state_fields, ["balance", "audit"]);
+    assert_eq!(
+        generated.postcondition.identity.state_fields,
+        ["balance", "audit"]
+    );
+    let site = twin.operation_site("deposit").expect("located operation");
+    let call_site_node = |view| {
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                package
+                    .structural_key(&node.node_id)
+                    .is_some_and(|key| native_twin::node_matches_site(key, view))
+            })
+            .expect("call_site node")
+            .node_id
+            .clone()
+    };
+    let expected_anchor = call_site_node(site.anchor.view());
+    let expected_frame = call_site_node(site.frame.view());
+    for scope in [
+        &generated.frame.identity.scope,
+        &generated.postcondition.identity.scope,
+    ] {
+        assert_eq!(scope.anchor, expected_anchor);
+        assert_eq!(scope.frame, expected_frame);
+    }
     assert!(generated.frame.rust.contents.contains("audit"));
     assert!(generated.frame.rust.contents.contains("balance"));
 
@@ -5513,16 +5558,52 @@ abstraction Bindings using links {
 
 /// FSL's emitted precondition, postcondition and invariant all retain the inherited field owner
 /// and the selected Account view when lowering reads through the model accessor.
-#[trace(
-    "FR-015-AC-39",
-    "FR-015-AC-77",
-    "FR-015-AC-78",
-    "FR-015-AC-79",
-    "TC-025"
-)]
+#[trace("FR-015-AC-39", "FR-015-AC-77", "FR-015-AC-79", "TC-025")]
 #[test]
 fn fsl_emitted_rule_kinds_keep_two_level_inherited_field_provenance() {
     let twin = Twin::new().with_two_level_inherited_fields();
+    let (identity_package, _) = twin.emitted_package("BalanceNeverDrops");
+    let graph_node = |name: &str| {
+        identity_package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                node.node_tag.as_ref() == "model"
+                    && node.semantic_form.as_ref() == "object_type"
+                    && format!("{:?}", node.node_id)
+                        .contains(&format!("Name(\"ix://test/bank/{name}\")"))
+            })
+            .unwrap_or_else(|| panic!("{name} graph node"))
+            .node_id
+            .clone()
+    };
+    let selected_account = graph_node("Account");
+    let base_owner = graph_node("BaseAccount");
+    let middle_owner = graph_node("MiddleAccount");
+    assert_ne!(selected_account, base_owner);
+    assert_ne!(selected_account, middle_owner);
+    let selected_fields = identity_package
+        .model_object_fields(&selected_account)
+        .expect("selected Account fields");
+    let audit_field = selected_fields.field("audit").expect("audit field");
+    let balance_field = selected_fields.field("balance").expect("balance field");
+    assert_eq!(audit_field.declaring_node_id(), &base_owner);
+    assert_eq!(balance_field.declaring_node_id(), &middle_owner);
+    assert!(matches!(
+        audit_field.member_type(),
+        Some(CheckedMemberType::IntRange {
+            lower: 0,
+            upper: 1000
+        })
+    ));
+    assert!(matches!(
+        balance_field.member_type(),
+        Some(CheckedMemberType::IntRange {
+            lower: 0,
+            upper: 500
+        })
+    ));
     for name in [
         "InheritedAuditFloor",
         "AuditNeverDrops",
@@ -5531,19 +5612,6 @@ fn fsl_emitted_rule_kinds_keep_two_level_inherited_field_provenance() {
         let (package, clause) = twin.emitted_package(name);
         let oracle = generate_v2_clause_oracle(&package, &clause)
             .expect("the FSL-emitted rule clause lowers");
-        let object = package
-            .resolved_graph()
-            .nodes
-            .iter()
-            .find(|node| {
-                format!("{:?}", node.node_id).contains("Name(\"ix://test/bank/Account\")")
-                    && package.model_object_fields(&node.node_id).is_ok()
-            })
-            .expect("selected Account object node");
-        let fields = package
-            .model_object_fields(&object.node_id)
-            .expect("selected Account effective fields");
-        let audit = fields.field("audit").expect("inherited audit");
         let audit_inputs = oracle
             .descriptor
             .inputs
@@ -5553,10 +5621,27 @@ fn fsl_emitted_rule_kinds_keep_two_level_inherited_field_provenance() {
         assert!(!audit_inputs.is_empty(), "{name} reads audit");
         for input in audit_inputs {
             let source = input.state_field.as_ref().expect("model field provenance");
-            assert_eq!(source.declaring_node_id, *audit.declaring_node_id());
+            assert_eq!(source.declaring_node_id, base_owner);
+            assert_ne!(source.declaring_node_id, selected_account);
             assert_eq!(source.field_name, "audit");
             assert_eq!((input.lower, input.upper), (0, 1000));
         }
+    }
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let oracle = generate_v2_clause_oracle(&package, &clause).expect("balance oracle");
+    let balance_inputs = oracle
+        .descriptor
+        .inputs
+        .iter()
+        .filter(|input| input.name.ends_with("_balance"))
+        .collect::<Vec<_>>();
+    assert!(!balance_inputs.is_empty(), "balance clause reads balance");
+    for input in balance_inputs {
+        let source = input.state_field.as_ref().expect("model field provenance");
+        assert_eq!(source.declaring_node_id, middle_owner);
+        assert_ne!(source.declaring_node_id, selected_account);
+        assert_eq!(source.field_name, "balance");
+        assert_eq!((input.lower, input.upper), (0, 500));
     }
 }
 
@@ -7222,33 +7307,36 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
     assert_eq!(generated.frame.identity.domains, expected);
     assert_eq!(generated.postcondition.identity.domains, expected);
     assert_eq!(generated.frame.identity.state_fields, STATE_FIELDS);
+    assert_eq!(generated.postcondition.identity.state_fields, STATE_FIELDS);
     assert_eq!(generated.frame.identity.scope.object, object.node_id);
     assert!(generated.frame.identity.unranged.is_empty());
     let site = twin.operation_site("deposit").expect("located");
-    assert_eq!(
-        generated.frame.identity.scope.anchor,
-        package
-            .resolved_graph()
-            .nodes
-            .iter()
-            .find(|node| package
-                .structural_key(&node.node_id)
-                .is_some_and(|key| native_twin::node_matches_site(key, site.anchor.view())))
-            .expect("anchor node")
-            .node_id
-    );
-    assert_eq!(
-        generated.frame.identity.scope.frame,
-        package
-            .resolved_graph()
-            .nodes
-            .iter()
-            .find(|node| package
-                .structural_key(&node.node_id)
-                .is_some_and(|key| native_twin::node_matches_site(key, site.frame.view())))
-            .expect("frame node")
-            .node_id
-    );
+    let assert_scope = |package: &CheckedPackageV2, generated: &StateFrameObligations| {
+        let node_for = |view| {
+            package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .find(|node| {
+                    package
+                        .structural_key(&node.node_id)
+                        .is_some_and(|key| native_twin::node_matches_site(key, view))
+                })
+                .expect("call_site node")
+                .node_id
+                .clone()
+        };
+        let anchor = node_for(site.anchor.view());
+        let frame = node_for(site.frame.view());
+        for scope in [
+            &generated.frame.identity.scope,
+            &generated.postcondition.identity.scope,
+        ] {
+            assert_eq!(scope.anchor, anchor);
+            assert_eq!(scope.frame, frame);
+        }
+    };
+    assert_scope(&package, &generated);
 
     let balance_only = Twin::build(&model::GRANTED, &[CLAUSES[0]], 0);
     let unread = generated_from_twin(
@@ -7259,11 +7347,44 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
     );
     assert_eq!(unread.frame.identity.domains, expected);
     assert_eq!(unread.postcondition.identity.domains, expected);
+    let balance_oracle =
+        generate_v2_clause_oracle(&package, &clause).expect("the balance condition oracle");
+    assert!(
+        balance_oracle
+            .descriptor
+            .inputs
+            .iter()
+            .all(|input| !input.name.ends_with("_audit")),
+        "audit is unread"
+    );
+    let replay = StateClauseReplay::new(twin.state_clause_inputs(
+        &package,
+        &clause,
+        "BalanceNeverDrops",
+        (5, 7),
+        (4, 7),
+    ))
+    .expect("emitted state clause replay resolves model ranges");
+    let replay_domains = replay.packet().declared_domains.as_ref().expect("domains");
+    assert_eq!(replay_domains.len(), expected.len());
+    for (replay_domain, expected_domain) in replay_domains.iter().zip(&expected) {
+        assert_eq!(
+            replay_domain.bound(),
+            &FiniteBound::integer_range(
+                Integer::from(expected_domain.minimum),
+                Integer::from(expected_domain.maximum)
+            )
+            .expect("valid model range")
+        );
+    }
 
+    let (audit_package, _) = twin.emitted_package("AuditNeverDrops");
     let audit = generated_from_twin(&twin, "AuditNeverDrops", &STATE_FIELDS, SUBJECT_PATH);
     assert_eq!(audit.frame.identity.domains, expected);
     assert_eq!(audit.postcondition.identity.domains, expected);
     assert_eq!(audit.frame.identity.state_fields, STATE_FIELDS);
+    assert_eq!(audit.postcondition.identity.state_fields, STATE_FIELDS);
+    assert_scope(&audit_package, &audit);
 }
 
 /// The accessor's model order supplies every draw, while the caller's requested names are still
@@ -7524,9 +7645,6 @@ fn tc_025_real_kani_proves_the_state_postcondition_and_a_mutated_subject_falsifi
     "FR-015-AC-30",
     "FR-015-AC-31",
     "FR-015-AC-39",
-    "FR-015-AC-77",
-    "FR-015-AC-78",
-    "FR-015-AC-79",
     "FR-015-AC-80",
     "TC-025"
 )]

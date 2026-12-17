@@ -33,9 +33,10 @@ use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
     ApplicationOperator, CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView,
     CheckedModelFieldReadError, CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId,
-    CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm, CheckedTraversalFootprint,
-    CompleteLoweringProfileV2, CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm,
-    NativeJoinLocus, NativeJoinLocusSource, StateForm, ValueForm,
+    CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedScopedDeletion, CheckedTerm,
+    CheckedTraversalFootprint, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
+    CompositeTypeForm, LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, StateForm,
+    ValueForm,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -930,10 +931,6 @@ impl ClauseShape {
         let frame = &self.scope.frame;
         let malformed = || StateFrameRefusal::MalformedClause { at: frame.clone() };
         let body = graph.term(frame).ok_or_else(malformed)?;
-        let effective_fields = graph
-            .package()
-            .model_object_fields(&self.scope.object)
-            .map_err(|error| model_fields_refusal(&self.scope.object, error))?;
         let CheckedTerm::Frame {
             modifies,
             creates,
@@ -943,17 +940,7 @@ impl ClauseShape {
         else {
             return Err(malformed());
         };
-        let unsupported = |effect| StateFrameRefusal::FrameEffectUnsupported {
-            frame: frame.clone(),
-            effect,
-        };
-        if !creates.is_empty() {
-            return Err(unsupported(UnsupportedFrameEffect::Creates));
-        }
-        // A scoped delete (the receiver or a reference parameter) is a delete.
-        if !deletes.is_empty() || !deletes_scoped.is_empty() {
-            return Err(unsupported(UnsupportedFrameEffect::Deletes));
-        }
+        frame_effect_preflight(frame, modifies, creates, deletes, deletes_scoped)?;
         let mut granted = BTreeSet::new();
         for entry in modifies {
             // The reader admits only receiver and every-object field scopes (FR-040-AC-18).
@@ -962,18 +949,24 @@ impl ClauseShape {
                 declaration, name, ..
             } = entry
             else {
-                return Err(unsupported(UnsupportedFrameEffect::Relationship));
+                unreachable!("relationship modifications were refused by the frame preflight");
             };
-            let effective_field = effective_fields.field(name).is_some_and(|field| {
-                declaration == &self.scope.object || declaration == field.declaring_node_id()
-            });
-            if !effective_field {
-                return Err(unsupported(UnsupportedFrameEffect::ForeignField));
-            }
             // A name read from the graph, not one the caller supplied.
             if !is_identifier(name) {
                 return Err(malformed());
             }
+            // A declaration on the selected object follows the original path: its name is
+            // checked later by require_state_field, preserving MemberAbsent/UnknownStateField
+            // ordering. Only a distinct declaring owner needs the effective model table.
+            frame_field_owner(&self.scope.object, declaration, name, frame, || {
+                let effective_fields = graph
+                    .package()
+                    .model_object_fields(&self.scope.object)
+                    .map_err(|error| model_fields_refusal(&self.scope.object, error))?;
+                Ok(effective_fields
+                    .field(name)
+                    .map(|field| field.declaring_node_id().clone()))
+            })?;
             granted.insert(name.to_string());
         }
         Ok(granted)
@@ -1233,6 +1226,64 @@ fn model_fields_refusal(
             error,
         },
     }
+}
+
+/// Keep selected-owner frame names on the original `require_state_field` path. Resolve the
+/// effective field owner only when the checked frame names a distinct ancestor declaration.
+fn frame_field_owner(
+    selected: &CheckedNodeId,
+    declaration: &CheckedNodeId,
+    field: &str,
+    frame: &CheckedNodeId,
+    owner: impl FnOnce() -> Result<Option<CheckedNodeId>, StateFrameRefusal>,
+) -> Result<(), StateFrameRefusal> {
+    if declaration == selected {
+        return Ok(());
+    }
+    let effective_owner = owner()?.ok_or_else(|| StateFrameRefusal::BoundNotResolved {
+        field: field.to_owned(),
+        cause: BoundNotResolvedCause::MemberAbsent {
+            object: selected.clone(),
+        },
+    })?;
+    if declaration == &effective_owner {
+        Ok(())
+    } else {
+        Err(StateFrameRefusal::FrameEffectUnsupported {
+            frame: frame.clone(),
+            effect: UnsupportedFrameEffect::ForeignField,
+        })
+    }
+}
+
+/// Preserve the frame's older refusal order before any inherited-owner accessor lookup.
+fn frame_effect_preflight(
+    frame: &CheckedNodeId,
+    modifies: &[CheckedFrameModification],
+    creates: &[CheckedNodeId],
+    deletes: &[CheckedNodeId],
+    deletes_scoped: &[CheckedScopedDeletion],
+) -> Result<(), StateFrameRefusal> {
+    let unsupported = |effect| StateFrameRefusal::FrameEffectUnsupported {
+        frame: frame.clone(),
+        effect,
+    };
+    if !creates.is_empty() {
+        return Err(unsupported(UnsupportedFrameEffect::Creates));
+    }
+    // A scoped delete (the receiver or a reference parameter) is a delete.
+    if !deletes.is_empty() || !deletes_scoped.is_empty() {
+        return Err(unsupported(UnsupportedFrameEffect::Deletes));
+    }
+    // Relationships have historically refused before field-name validation. Keep that
+    // ordering ahead of inherited-owner lookup, which may itself need a model accessor.
+    if modifies
+        .iter()
+        .any(|entry| !matches!(entry, CheckedFrameModification::Field { .. }))
+    {
+        return Err(unsupported(UnsupportedFrameEffect::Relationship));
+    }
+    Ok(())
 }
 
 /// Read the bound model's state once, in its declared field order.
@@ -1583,6 +1634,106 @@ pub fn postcondition_check_text(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    /// Selected-owner names remain subject to the state-field refusal, while model-owner
+    /// resolution stays lazy so an accessor error cannot pre-empt it.
+    #[trace("TC-025")]
+    #[test]
+    fn selected_frame_field_owner_defers_absent_name_to_state_field_check() {
+        let selected = CheckedNodeId {
+            package: "frame-test".into(),
+            path: vec![filament_contract_model::CheckedNodePathSegment::Name(
+                "Account".into(),
+            )],
+            ordinal: 0,
+        };
+        let mut accessor_called = false;
+        assert_eq!(
+            frame_field_owner(&selected, &selected, "ghost", &selected, || {
+                accessor_called = true;
+                Err(StateFrameRefusal::FrameEffectUnsupported {
+                    frame: selected.clone(),
+                    effect: UnsupportedFrameEffect::Creates,
+                })
+            }),
+            Ok(())
+        );
+        assert!(
+            !accessor_called,
+            "selected-owner entries skip ancestor lookup"
+        );
+        assert_eq!(
+            require_state_field(&[], "ghost"),
+            Err(StateFrameRefusal::UnknownStateField {
+                field: "ghost".to_owned(),
+            })
+        );
+    }
+
+    /// Creates, deletes and relationship effects refuse before the inherited-owner accessor.
+    #[trace("TC-025")]
+    #[test]
+    fn frame_effect_preflight_refuses_before_owner_lookup() {
+        let frame = CheckedNodeId {
+            package: "frame-test".into(),
+            path: vec![filament_contract_model::CheckedNodePathSegment::Name(
+                "frame".into(),
+            )],
+            ordinal: 0,
+        };
+        let object = CheckedNodeId {
+            package: "frame-test".into(),
+            path: vec![filament_contract_model::CheckedNodePathSegment::Name(
+                "Account".into(),
+            )],
+            ordinal: 0,
+        };
+        let cases = [
+            (
+                vec![],
+                vec![object.clone()],
+                vec![],
+                vec![],
+                UnsupportedFrameEffect::Creates,
+            ),
+            (
+                vec![],
+                vec![],
+                vec![object.clone()],
+                vec![],
+                UnsupportedFrameEffect::Deletes,
+            ),
+            (
+                vec![CheckedFrameModification::Relationship {
+                    declaration: object.clone(),
+                }],
+                vec![],
+                vec![],
+                vec![],
+                UnsupportedFrameEffect::Relationship,
+            ),
+        ];
+        for (modifies, creates, deletes, deletes_scoped, effect) in cases {
+            let result =
+                frame_effect_preflight(&frame, &modifies, &creates, &deletes, &deletes_scoped);
+            assert_eq!(
+                result,
+                Err(StateFrameRefusal::FrameEffectUnsupported {
+                    frame: frame.clone(),
+                    effect,
+                })
+            );
+            let mut owner_lookup_called = false;
+            if result.is_ok() {
+                frame_field_owner(&object, &object, "ghost", &frame, || {
+                    owner_lookup_called = true;
+                    Ok(Some(object.clone()))
+                })
+                .expect("frame preflight must stop first");
+            }
+            assert!(!owner_lookup_called, "preflight refusals skip owner lookup");
+        }
+    }
 
     /// A quantity conversion is not a state comparison, so the frame reader declines it and the
     /// clause is refused as unsupported.
