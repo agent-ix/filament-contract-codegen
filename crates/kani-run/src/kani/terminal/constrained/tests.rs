@@ -133,7 +133,9 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
         KaniInconclusiveReason::UnwindBoundExhausted,
         KaniInconclusiveReason::MissingCoverSummary,
     ] {
-        backend.backend.outcome = KaniRunOutcome::Inconclusive { reason };
+        backend.backend.outcome = KaniRunOutcome::Inconclusive {
+            reason: reason.clone(),
+        };
         let result = classify_constrained_method(&backend, &observation).unwrap();
         assert_eq!(result.status(), ConstrainedMethodStatus::Inconclusive);
         assert_eq!(result.evidence().nonproof_reason(), Some(reason));

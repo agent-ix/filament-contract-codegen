@@ -2155,7 +2155,7 @@ mod tests {
             KaniRunOutcome::Falsified { .. } => R,
             KaniRunOutcome::CoverUnsatisfied { .. } => R,
             KaniRunOutcome::Cancelled { .. } => F,
-            KaniRunOutcome::Inconclusive { reason } => expected_reason(*reason, cause),
+            KaniRunOutcome::Inconclusive { reason } => expected_reason(reason.clone(), cause),
         }
     }
 
