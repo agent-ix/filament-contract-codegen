@@ -681,12 +681,24 @@ pub struct InvariantPreservationInput {
     pub field: Option<String>,
     /// Whether this draw is a receiver field.
     pub receiver: bool,
+    /// Stable witness role for population-object inputs; operation arguments have no object role.
+    pub object: Option<InvariantPreservationObject>,
     /// Kani primitive draw ABI.
     pub primitive: KaniPrimitiveType,
     /// Whether the linked input is a Boolean, including Boolean slots drawn over 0..=1.
     pub boolean: bool,
     /// Inclusive admitted bounds.
     pub bounds: (i64, i64),
+}
+
+/// A symbolic model object represented in a preservation witness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvariantPreservationObject {
+    /// The object whose operation is called.
+    Receiver,
+    /// One arbitrary other object from a conforming population.
+    Other,
 }
 
 /// One symbolic scalar argument of a rendered harness. Integer claims use checked `i64`

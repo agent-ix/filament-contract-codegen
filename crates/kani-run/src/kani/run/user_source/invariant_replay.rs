@@ -5,8 +5,8 @@ use filament_codegen_kani_gen::kani::{
     abi::KaniPrimitiveType,
     generate::{checked_rule::CheckedRuleHarness, outcome::KaniObligationOutcome},
     identity::{
-        InvariantPreservationConstraint, InvariantPreservationLink, InvariantPreservationOperation,
-        KaniV2ClauseObligationHarness,
+        InvariantPreservationConstraint, InvariantPreservationLink, InvariantPreservationObject,
+        InvariantPreservationOperation, KaniV2ClauseObligationHarness,
     },
 };
 use filament_codegen_user_source::UserSourceSnapshot;
@@ -45,6 +45,8 @@ pub struct KaniPreservationNamedInput {
     pub field: Option<String>,
     /// Whether the value belongs to the receiver.
     pub receiver: bool,
+    /// Which model object the value belongs to, when it is a state-field draw.
+    pub object: Option<InvariantPreservationObject>,
     /// Concrete scalar value.
     pub value: KaniPreservationInputValue,
 }
@@ -224,6 +226,7 @@ pub fn prepare_kani_invariant_playback<'a>(
                 name: slot.name.clone(),
                 field: slot.field.clone(),
                 receiver: slot.receiver,
+                object: slot.object,
                 value: if slot.boolean {
                     KaniPreservationInputValue::Boolean(value != 0)
                 } else {

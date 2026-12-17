@@ -1,7 +1,8 @@
 //! Bound operation preservation of one checked context invariant.
 
 use filament_contract_model::{
-    CheckedModelOperation, CheckedOccurrence, CheckedTraversalFootprint,
+    CheckedModelOperation, CheckedNodeId, CheckedOccurrence, CheckedPackageV2,
+    CheckedTraversalFootprint,
 };
 use ix_trace_rs::implements;
 
@@ -20,11 +21,10 @@ use crate::kani::{
         outcome::KaniObligationError,
     },
     identity::{
-        InvariantPreservationInput, InvariantPreservationLink, InvariantPreservationOperation,
-        ObligationKind, ScalarIntegerRepresentation,
+        InvariantPreservationInput, InvariantPreservationLink, InvariantPreservationObject,
+        InvariantPreservationOperation, ObligationKind, ScalarIntegerRepresentation,
     },
 };
-use filament_contract_model::CheckedNodeId;
 
 pub(in crate::kani::generate) struct PreservationClauses<'a> {
     pub(in crate::kani::generate) invariants: Vec<&'a CheckedNodeId>,
@@ -139,6 +139,20 @@ fn lower(
     let mut arguments = Vec::new();
     let fields = linked.draw_fields(&mut body, &[]);
     let mut playback_inputs = linked.preservation_input_fields();
+    let other_object = if let Some((constraint, occurrence)) = clauses.constraint {
+        another_object_may_exist(package, constraint, occurrence, operation.name(), budget)?
+    } else {
+        false
+    };
+    let other_fields = if other_object {
+        let other_fields =
+            linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field");
+        playback_inputs
+            .extend(linked.preservation_input_fields_for(InvariantPreservationObject::Other));
+        Some(other_fields)
+    } else {
+        None
+    };
     for (position, parameter) in signature.parameters.iter().enumerate() {
         let (minimum, maximum) = match parameter.scalar {
             MachineScalar::Integer { minimum, maximum } => (minimum, maximum),
@@ -162,6 +176,7 @@ fn lower(
             name: parameter.name.clone(),
             field: None,
             receiver: false,
+            object: None,
             primitive: KaniPrimitiveType::I64,
             boolean: matches!(parameter.scalar, MachineScalar::Boolean),
             bounds: (minimum, maximum),
@@ -180,22 +195,20 @@ fn lower(
             MachineScalar::Aggregate { .. } | MachineScalar::Option { .. } => None,
         }
     };
-    let predicate = |node: &CheckedNodeId, allow_parameters: bool| {
+    let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str| {
         let condition = read_clause(node, view).ok_or_else(|| refuse(node))?;
         let mut slots = Vec::new();
         for input in &condition.inputs {
+            // A selected state constraint is pointwise over each object. A field read that is
+            // not one of this operation context's own fields would depend on another object or
+            // on population structure, so the one-other-object argument does not apply.
             if input.leaf != ClauseLeaf::Whole {
                 return Err(refuse(node));
             }
             let value = match input.side {
-                // The one preservation harness is universally quantified over its symbolic
-                // receiver. Binding current-state terms only through that receiver therefore
-                // applies the selected constraint to every possible object of this type. A
-                // term needing a different object cannot be resolved by this link and refuses.
-                ClauseInputSide::Current => input
-                    .declaring_node_id
-                    .as_ref()
-                    .and_then(|owner| linked.receiver_field(owner, &input.name, input.boolean)),
+                ClauseInputSide::Current => input.declaring_node_id.as_ref().and_then(|owner| {
+                    linked.field_access(object, owner, &input.name, input.boolean)
+                }),
                 ClauseInputSide::Parameter if allow_parameters => argument(&input.name),
                 _ => None,
             }
@@ -222,29 +235,50 @@ fn lower(
         let completed = append_arithmetic_probes(&mut Vec::new(), &arithmetic)?;
         Ok::<_, UnsupportedObligation>((completed, expectation))
     };
+    if let Some((constraint, _)) = clauses.constraint {
+        // Admit only self-local constraints before lowering the predicate into the harness. In
+        // particular, allInstances, lookup, navigation, and population quantification are
+        // unsupported here rather than approximated by the receiver and one arbitrary other.
+        let _ = predicate(constraint, false, "linked_state")?;
+    }
     linked.init_receiver(&mut body, &fields)?;
+    if let Some(other_fields) = &other_fields {
+        linked.init_object(&mut body, other_fields, "preservation_other_state")?;
+    }
     linked.assume_type_invariants(&mut body, &mut arguments)?;
+    if other_fields.is_some() {
+        linked.assume_receiver_type_invariants_for(&mut body, "preservation_other_state")?;
+    }
     playback_inputs.extend(linked.preservation_aggregate_inputs());
     let missing_selected =
         (!clauses.invariants.contains(&&lowered.node_id)).then_some(&lowered.node_id);
     for node in clauses.invariants.iter().copied().chain(missing_selected) {
         body.push(Statement::Assume {
             condition: expression({
-                let (completed, expectation) = predicate(node, false)?;
+                let (completed, expectation) = predicate(node, false, "linked_state")?;
                 format!("({completed}) && ({expectation})")
             })?,
         });
+        if other_fields.is_some() {
+            body.push(Statement::Assume {
+                condition: expression({
+                    let (completed, expectation) =
+                        predicate(node, false, "preservation_other_state")?;
+                    format!("({completed}) && ({expectation})")
+                })?,
+            });
+        }
     }
     for node in &clauses.preconditions {
         body.push(Statement::Assume {
             condition: expression({
-                let (completed, expectation) = predicate(node, true)?;
+                let (completed, expectation) = predicate(node, true, "linked_state")?;
                 format!("({completed}) && ({expectation})")
             })?,
         });
     }
     if let Some((node, _occurrence)) = clauses.constraint {
-        let (completed, expectation) = predicate(node, false)?;
+        let (completed, expectation) = predicate(node, false, "linked_state")?;
         let undefined_assertion = format!(
             "selected state constraint {} is undefined before operation {}",
             super::message_safe_node_label(node),
@@ -255,12 +289,34 @@ fn lower(
             condition: completion_guard.clone(),
             message: undefined_assertion.clone(),
         });
+        let other_predicate = other_fields
+            .as_ref()
+            .map(|_| predicate(node, false, "preservation_other_state"))
+            .transpose()?;
+        let other_completion_guard = other_predicate
+            .as_ref()
+            .map(|(completed, _)| expression(completed.clone()))
+            .transpose()?;
+        if let Some(guard) = &other_completion_guard {
+            body.push(Statement::Assert {
+                condition: guard.clone(),
+                message: undefined_assertion.clone(),
+            });
+        }
         body.push(Statement::Assume {
             condition: completion_guard,
         });
+        if let Some(guard) = other_completion_guard {
+            body.push(Statement::Assume { condition: guard });
+        }
         body.push(Statement::Assume {
             condition: expression(expectation)?,
         });
+        if let Some((_, other_expectation)) = other_predicate {
+            body.push(Statement::Assume {
+                condition: expression(other_expectation)?,
+            });
+        }
     }
     // Kani deduplicates playback by its concrete draws. Give the reached cover and the
     // falsifying assertion different draws, including when they choose the same model state.
@@ -281,7 +337,7 @@ fn lower(
     let assertion = format!("{V2_INVARIANT_ASSERTION_MESSAGE} for operation {operation_label}");
     body.push(Statement::Assert {
         condition: expression(format!("!check_preservation || ({})", {
-            let (completed, expectation) = predicate(&lowered.node_id, false)?;
+            let (completed, expectation) = predicate(&lowered.node_id, false, "linked_state")?;
             format!("({completed}) && ({expectation})")
         }))?,
         message: assertion.clone(),
@@ -355,6 +411,82 @@ fn lower(
     })
 }
 
+/// Whether admitted populations can contain a second object whose type is the operation context.
+/// One symbolic representative suffices because the only admitted expressions read their own
+/// object's fields; a population of any larger size adds no distinct pointwise evaluation.
+#[implements("FR-196-AC-8")]
+fn another_object_may_exist(
+    package: &CheckedPackageV2,
+    constraint: &CheckedNodeId,
+    occurrence: &CheckedOccurrence,
+    operation: &str,
+    budget: &mut super::invariant::Budget<'_>,
+) -> Result<bool, UnsupportedObligation> {
+    let unavailable = || UnsupportedObligation::InvariantOperationPredicate {
+        operation: operation.to_owned(),
+        node_id: constraint.clone(),
+    };
+    let data = package.checked_term_data().ok_or_else(unavailable)?;
+    let Some(domains) = data
+        .clause_population_domains
+        .iter()
+        .find(|row| &row.clause == constraint && &row.occurrence == occurrence)
+    else {
+        return Err(unavailable());
+    };
+    let locus = filament_contract_model::NativeJoinLocus {
+        source: filament_contract_model::NativeJoinLocusSource::Package,
+        form: "preservation_population_domain",
+    };
+    for _ in &domains.domains {
+        super::invariant::work(budget, locus, 1).map_err(|reason| {
+            UnsupportedObligation::TypeInvariant {
+                operation: operation.to_owned(),
+                reason,
+            }
+        })?;
+    }
+    population_maxima_allow_other_object(
+        domains
+            .domains
+            .iter()
+            .map(|domain| domain.maximum.as_deref()),
+    )
+    .ok_or_else(unavailable)
+}
+
+fn population_maxima_allow_other_object<'a>(
+    maxima: impl IntoIterator<Item = Option<&'a str>>,
+) -> Option<bool> {
+    let mut one_slot = false;
+    let mut another_slot = false;
+    for maximum in maxima {
+        match maximum {
+            None => another_slot = true,
+            Some(maximum) => {
+                if maximum.is_empty() {
+                    return None;
+                }
+                let canonical = maximum.trim_start_matches('0');
+                if !maximum.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                match canonical {
+                    "" => {}
+                    "0" => {}
+                    "1" if one_slot => another_slot = true,
+                    "1" => one_slot = true,
+                    value if value.len() > 1 || value.as_bytes()[0] >= b'2' => {
+                        another_slot = true;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    Some(another_slot)
+}
+
 pub(super) fn render(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
@@ -417,4 +549,46 @@ pub(super) fn render(
             inputs: preservation.playback_inputs.clone(),
         }),
     )
+}
+
+#[cfg(test)]
+mod population_tests {
+    use super::population_maxima_allow_other_object;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-196-AC-8")]
+    #[test]
+    fn an_other_object_requires_two_finite_slots_or_an_unbounded_population() {
+        assert_eq!(population_maxima_allow_other_object([]), Some(false));
+        assert_eq!(
+            population_maxima_allow_other_object([Some("0"), Some("1")]),
+            Some(false)
+        );
+        assert_eq!(
+            population_maxima_allow_other_object([Some("1")]),
+            Some(false)
+        );
+        assert_eq!(
+            population_maxima_allow_other_object([Some("1"), Some("1")]),
+            Some(true)
+        );
+        assert_eq!(
+            population_maxima_allow_other_object([Some("2")]),
+            Some(true)
+        );
+        assert_eq!(
+            population_maxima_allow_other_object([Some("0002")]),
+            Some(true)
+        );
+        assert_eq!(population_maxima_allow_other_object([None]), Some(true));
+        assert_eq!(
+            population_maxima_allow_other_object([Some("invalid")]),
+            None
+        );
+        assert_eq!(
+            population_maxima_allow_other_object([None, Some("invalid")]),
+            None
+        );
+        assert_eq!(population_maxima_allow_other_object([Some("")]), None);
+    }
 }

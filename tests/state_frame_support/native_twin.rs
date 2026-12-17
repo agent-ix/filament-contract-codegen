@@ -1924,6 +1924,26 @@ impl Twin {
         self
     }
 
+    /// Remove all populations while retaining the selected object type and its operations.
+    pub fn without_populations(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        domain["populations"] = json!([]);
+        self.domain = domain.to_string().into_bytes();
+        self
+    }
+
+    /// Source names of every population declared by this twin's selected model.
+    pub fn population_names(&self) -> Vec<String> {
+        serde_json::from_slice::<Value>(&self.domain).expect("domain document")["populations"]
+            .as_array()
+            .expect("populations")
+            .iter()
+            .filter_map(|population| population["identity"].as_str())
+            .filter_map(|identity| identity.rsplit('/').next())
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// One FSL-authored numeric clause at the requested state-clause kind. Its condition has
     /// valuations on both sides, so the V2 numeric runner can construct a broad population.
     pub fn numeric_clause(kind: &str, name: &str) -> Self {

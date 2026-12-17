@@ -682,8 +682,10 @@ impl LinkedClause {
         result_predicate(condition, self.fallible)
     }
 
-    pub(super) fn receiver_field(
+    #[implements("FR-196-AC-8")]
+    pub(super) fn field_access(
         &self,
+        object: &str,
         declaring: &CheckedNodeId,
         name: &str,
         boolean: bool,
@@ -691,16 +693,41 @@ impl LinkedClause {
         let field = self.fields.iter().find(|field| {
             &field.declaring == declaring && field.model == name && field.width.is_none() == boolean
         })?;
-        Some(format!("linked_state.{}", field.rust))
+        Some(format!("{object}.{}", field.rust))
+    }
+
+    #[implements("FR-015-AC-179", "FR-196-AC-8")]
+    pub(super) fn assume_receiver_type_invariants_for(
+        &self,
+        body: &mut Vec<Statement>,
+        object: &str,
+    ) -> Result<(), UnsupportedObligation> {
+        for invariant in &self.receiver_invariants {
+            body.push(Statement::Assume {
+                condition: expression(invariant.condition.replace("linked_state", object))?,
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn preservation_input_fields(&self) -> Vec<InvariantPreservationInput> {
+        self.preservation_input_fields_for(
+            crate::kani::identity::InvariantPreservationObject::Receiver,
+        )
+    }
+
+    #[implements("FR-196-AC-8")]
+    pub(super) fn preservation_input_fields_for(
+        &self,
+        object: crate::kani::identity::InvariantPreservationObject,
+    ) -> Vec<InvariantPreservationInput> {
         self.fields
             .iter()
             .map(|field| InvariantPreservationInput {
                 name: field.model.clone(),
                 field: None,
-                receiver: true,
+                receiver: object == crate::kani::identity::InvariantPreservationObject::Receiver,
+                object: Some(object),
                 primitive: KaniPrimitiveType::I64,
                 boolean: field.width.is_none(),
                 bounds: (field.range.lower, field.range.upper),
@@ -722,6 +749,7 @@ impl LinkedClause {
                         name: parameter.model.clone(),
                         field: Some(field.model.clone()),
                         receiver: false,
+                        object: None,
                         primitive: if boolean {
                             KaniPrimitiveType::Boolean
                         } else {
@@ -757,6 +785,16 @@ impl LinkedClause {
         body: &mut Vec<Statement>,
         reads: &[StateRead],
     ) -> Vec<V2ClauseStateField> {
+        self.draw_fields_with_prefix(body, reads, "linked_field")
+    }
+
+    #[implements("FR-196-AC-8")]
+    pub(super) fn draw_fields_with_prefix(
+        &self,
+        body: &mut Vec<Statement>,
+        reads: &[StateRead],
+        prefix: &str,
+    ) -> Vec<V2ClauseStateField> {
         self.fields
             .iter()
             .enumerate()
@@ -766,7 +804,7 @@ impl LinkedClause {
                     .find(|read| {
                         read.declaring_node_id == field.declaring && read.field_name == field.model
                     })
-                    .map_or_else(|| format!("linked_field_{index}"), |read| read.pre.clone());
+                    .map_or_else(|| format!("{prefix}_{index}"), |read| read.pre.clone());
                 body.push(Statement::Input {
                     name: name.clone(),
                     ty: KaniPrimitiveType::I64,
@@ -789,6 +827,16 @@ impl LinkedClause {
         body: &mut Vec<Statement>,
         draws: &[V2ClauseStateField],
     ) -> Result<(), UnsupportedObligation> {
+        self.init_object(body, draws, "linked_state")
+    }
+
+    #[implements("FR-196-AC-8")]
+    pub(super) fn init_object(
+        &self,
+        body: &mut Vec<Statement>,
+        draws: &[V2ClauseStateField],
+        object: &str,
+    ) -> Result<(), UnsupportedObligation> {
         let fields = self
             .fields
             .iter()
@@ -805,7 +853,7 @@ impl LinkedClause {
             .collect::<Vec<_>>()
             .join(", ");
         body.push(binding(
-            "linked_state",
+            object,
             Init::Expression(expression(format!("{} {{ {fields} }}", self.receiver))?),
             true,
         ));

@@ -1862,10 +1862,10 @@ fn lower_invariant_checked_rule<'a>(
                     .map(|suffix| format!("{}_constraint_{suffix}", base.module_symbol))
                     .unwrap_or_else(|| base.module_symbol.clone());
                 proof.module_symbol = format!("{module_base}_op_{position}");
-                proof.harness_symbol = selected_suffix
-                    .as_ref()
-                    .map(|suffix| format!("preserve_operation_{suffix}_{position}"))
-                    .unwrap_or_else(|| format!("preserve_operation_{position}"));
+                // The selected constraint digest is already part of the module identity. Keep
+                // the inner harness name short so Kani's generated function-contract filenames
+                // remain within filesystem component limits.
+                proof.harness_symbol = format!("preserve_operation_{position}");
                 if position == 0 {
                     if let Some(source) = &constraint_source {
                         let ObligationSubject::CheckedNode { source_map, .. } = &mut state.subject;
@@ -2007,6 +2007,7 @@ fn refuse_invariant_constraint(
     }
 }
 
+#[implements("FR-196-AC-8")]
 fn constraint_identity_suffix(
     package: &CheckedPackageV2,
     node: &CheckedNodeId,
@@ -2025,7 +2026,14 @@ fn constraint_identity_suffix(
     .map_err(|_| UnsupportedObligation::RenderFailed)?;
     let digest = crate::core::canonical::content_digest(&preimage)
         .map_err(|_| UnsupportedObligation::RenderFailed)?;
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    // Keep enough digest bits for a stable generated symbol without making Kani's composed
+    // harness/contract function names exceed filesystem filename limits. The full constraint
+    // identity remains in the obligation record.
+    Ok(digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn checked_occurrence_source<'a>(
