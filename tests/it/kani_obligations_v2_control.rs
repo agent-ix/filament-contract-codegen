@@ -1632,7 +1632,11 @@ fn assert_falsified_renamed_let_at(
     let harness = renamed_let_harness(condition, replacement);
     let scratch = kani_crate_for_renamed_let_harness(label, &harness, subject_body);
     let run = run_installed(&scratch, &harness);
-    let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
+    let values = assert_two_phase_falsified(
+        &run,
+        &harness,
+        "the produced V2 result agrees with the machine-integer clause",
+    );
     assert_eq!(values, vec![input]);
 }
 
