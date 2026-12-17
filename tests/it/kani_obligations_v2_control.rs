@@ -1630,13 +1630,15 @@ fn tc_1456_bounded_recursive_function_verifies_through_kani() {
 fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
     let harness = recursive_function_harness();
     let mut identity = harness.identity.clone();
-    identity.unwind = filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3);
+    let under_unwind = 2;
+    identity.unwind =
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(under_unwind);
     let set_unwind_option = |options: &mut Vec<String>| {
         let index = options
             .windows(2)
             .position(|pair| pair[0] == "--unwind")
             .expect("the generated harness has an explicit unwind option");
-        options[index + 1] = "3".to_owned();
+        options[index + 1] = under_unwind.to_string();
     };
     set_unwind_option(&mut identity.options);
     set_unwind_option(&mut identity.witness_options);
@@ -1646,7 +1648,10 @@ fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
         harness.rust.clone(),
         harness.record.clone(),
     );
-    let scratch = ScratchCrate::new_native("r1456-u", &under_unwound.rust.contents);
+    let scratch = ScratchCrate::new_native(
+        "ir1456-recursive-under-unwound",
+        &under_unwound.rust.contents,
+    );
     let run = run_installed(&scratch, &under_unwound);
     assert!(
         matches!(run.evidence.outcome, KaniRunOutcome::Falsified { .. })
