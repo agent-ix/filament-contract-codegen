@@ -796,6 +796,12 @@ impl<'ast> Visit<'ast> for SourceAudit {
         self.constant_context_depth -= 1;
     }
 
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        self.constant_context_depth += 1;
+        syn::visit::visit_item_enum(self, item);
+        self.constant_context_depth -= 1;
+    }
+
     fn visit_expr_const(&mut self, expression: &'ast syn::ExprConst) {
         self.constant_context_depth += 1;
         syn::visit::visit_expr_const(self, expression);
@@ -1529,6 +1535,11 @@ abstraction A using v {
             (
                 "const fn compute() -> isize { 1 } enum Values { One = compute() }",
                 "if self.number < 1000 { self.number += 1; true } else { false }",
+                "outside an audited function body",
+            ),
+            (
+                "const fn compute() -> isize { 1 }",
+                "enum Values { One = compute() } if self.number < 1000 { self.number += 1; true } else { false }",
                 "outside an audited function body",
             ),
             (
