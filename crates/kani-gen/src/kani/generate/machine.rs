@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Expressions shared by Codegen and the independent agreement obligations.
+
+pub fn expression(op: &str, a: &str, b: &str) -> Option<String> {
+    let symbol = match op {
+        "integer.add" => "+",
+        "integer.sub" => "-",
+        "integer.mul" => return Some(format!("i128::from((({a}) as i64) * (({b}) as i64))")),
+        "integer.negate" => return Some(format!("(-{a})")),
+        "integer.lt" => "<",
+        "integer.le" => "<=",
+        "integer.gt" => ">",
+        "integer.ge" => ">=",
+        "integer.eq" | "boolean.eq" => "==",
+        "integer.ne" | "boolean.ne" => "!=",
+        "boolean.and" => "&&",
+        "boolean.or" => "||",
+        "boolean.not" => return Some(format!("(!{a})")),
+        "boolean.implies" => return Some(format!("(!{a} || {b})")),
+        _ => return None,
+    };
+    Some(format!("({a} {symbol} {b})"))
+}

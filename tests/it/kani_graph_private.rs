@@ -218,7 +218,7 @@ fn harness_at(
                 occurrence,
                 argument_path: path,
             }],
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("a graph request is valid")

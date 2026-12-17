@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Generate obligations from the same rows and expressions as user proofs.
+#[path = "../../crates/kani-gen/src/kani/generate/machine.rs"]
+mod machine;
+#[path = "../../crates/kani-gen/src/kani/generate/proof_table.rs"]
+mod table;
+use table::{Domain, PROOFS};
+
+fn main() {
+    println!("cargo:rerun-if-changed=../../crates/kani-gen/src/kani/generate/machine.rs");
+    println!("cargo:rerun-if-changed=../../crates/kani-gen/src/kani/generate/proof_table.rs");
+    let mut source = String::new();
+    for &(op, domain, name) in PROOFS {
+        let expr = machine::expression(op, "a", "b").expect("table must name a real operation");
+        let body = obligation(op, domain, &expr);
+        source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
+    }
+    for &(op, name) in table::CONTROLS {
+        let (_, domain, _) = PROOFS.iter().find(|row| row.0 == op).unwrap();
+        let expr = machine::expression(op, "a", "b").unwrap();
+        let wrong = if op == "integer.add" {
+            format!("({expr} ^ 1)")
+        } else {
+            format!("!{expr}")
+        };
+        let body = obligation(op, *domain, &wrong);
+        source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
+    }
+    std::fs::write(
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("proofs.rs"),
+        source,
+    )
+    .unwrap();
+}
+
+fn obligation(op: &str, domain: Domain, expr: &str) -> String {
+    match (op, domain) {
+        ("integer.mul", Domain::I64Product) => format!(
+            r#"
+            let x:i64 = kani::any();
+            let y:i64 = kani::any();
+            kani::assume(x.checked_mul(y).is_some());
+            let (lo,hi,domain) = bounds();
+            let (a,b) = (i128::from(x),i128::from(y));
+            let exact = evaluate_native_integer_multiply_i64(NativeInteger::new(a),NativeInteger::new(b),Some(domain),&mut meter()).unwrap();
+            check(exact,{expr},lo,hi);"#
+        ),
+        ("integer.add", Domain::Add)
+        | ("integer.sub", Domain::Sub)
+        | ("integer.negate", Domain::Negate) => {
+            let (kind, capacity) = match domain {
+                Domain::Add => ("Add", "a.checked_add(b).is_some()"),
+                Domain::Sub => ("Subtract", "a.checked_sub(b).is_some()"),
+                Domain::Negate => ("Negate", "a != i128::MIN"),
+                _ => unreachable!(),
+            };
+            let (intervals, operands) = if domain == Domain::Negate {
+                ("operand:left", "Unary {operand: NativeInteger::new(a)}")
+            } else {
+                (
+                    "left,right",
+                    "Binary {left: NativeInteger::new(a),right: NativeInteger::new(b)}",
+                )
+            };
+            format!(
+                r#"
+                let a:i128 = kani::any();
+                let b:i128 = kani::any();
+                kani::assume({capacity});
+                let (lo,hi,domain) = bounds();
+                let left = NativeIntegerInterval::new(a,a).unwrap();
+                let right = NativeIntegerInterval::new(b,b).unwrap();
+                let plan = NativeIntegerPlan::new(NativeIntegerOperation::{kind} {{{intervals}}},Some(domain)).unwrap();
+                let op = plan.admit(NativeIntegerOperands::{operands}).unwrap();
+                let exact = evaluate_native_integer_non_division(op.into_non_division().unwrap(), &mut meter());
+                check(exact,{expr},lo,hi);"#
+            )
+        }
+        (_, Domain::I128) => {
+            let exact = match op {
+                "integer.eq" | "integer.ne" => {
+                    "evaluate_native_integer_equality(left,right,&mut meter())".to_owned()
+                }
+                _ => {
+                    let kind = match op {
+                        "integer.lt" => "Less",
+                        "integer.le" => "LessOrEqual",
+                        "integer.gt" => "Greater",
+                        "integer.ge" => "GreaterOrEqual",
+                        _ => panic!("no comparison reference for {op}"),
+                    };
+                    format!("evaluate_native_integer_ordering(OrderingOperator::{kind},left,right,&mut meter())")
+                }
+            };
+            let invert = op == "integer.ne";
+            format!(
+                r#"
+                let a:i128 = kani::any();
+                let b:i128 = kani::any();
+                let (left,right) = (NativeInteger::new(a),NativeInteger::new(b));
+                truth({exact},{expr},{invert});"#
+            )
+        }
+        (_, Domain::Bool) => {
+            let exact = match op {
+                "boolean.eq" | "boolean.ne" => {
+                    "evaluate_native_boolean_equality(a,b,&mut meter())".to_owned()
+                }
+                _ => {
+                    let kind = match op {
+                        "boolean.and" => "And(a,b)",
+                        "boolean.or" => "Or(a,b)",
+                        "boolean.implies" => "Implies(a,b)",
+                        "boolean.not" => "Not(a)",
+                        _ => panic!("no Boolean reference for {op}"),
+                    };
+                    format!("evaluate_boolean(BooleanConnective::{kind},&mut meter())")
+                }
+            };
+            let invert = op == "boolean.ne";
+            format!(
+                "let a:bool=kani::any(); let b:bool=kani::any(); truth({exact},{expr},{invert});"
+            )
+        }
+        _ => panic!("invalid proof domain for {op}"),
+    }
+}

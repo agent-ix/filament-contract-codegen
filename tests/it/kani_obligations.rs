@@ -63,7 +63,7 @@ fn request<'a>(items: &'a [ObligationItem<'a>], _subject_path: &str) -> KaniObli
     KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(REAL_KANI_TIMEOUT),
         items,
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     }
 }
 
@@ -332,6 +332,22 @@ pub(super) fn boolean_implies_scalars_from(
     filament_contract_codegen::Artifact,
     String,
 ) {
+    boolean_implies_scalars_with_unwind_from(
+        package,
+        nodes,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    )
+}
+
+fn boolean_implies_scalars_with_unwind_from(
+    package: CheckedPackageV2,
+    nodes: &[CheckedNodeId],
+    unwind: filament_contract_codegen::kani::abi::KaniUnwind,
+) -> (
+    Vec<KaniScalarObligationHarness>,
+    filament_contract_codegen::Artifact,
+    String,
+) {
     let derived = derive_exact_scalar_items(&package, nodes)
         .into_iter()
         .map(|item| item.expect("implies derives"))
@@ -358,7 +374,7 @@ pub(super) fn boolean_implies_scalars_from(
         memory_bytes: std::num::NonZeroU64::new(4 * 1024 * 1024 * 1024).unwrap(),
         wall_clock: Duration::from_secs(120),
     };
-    requested.unwind = 3;
+    requested.unwind = unwind;
     let (_, harnesses) = emitted_scalar(
         negotiate_kani_obligations(crate::generation_context::generation_context!(), &requested)
             .unwrap(),
@@ -376,6 +392,20 @@ pub(super) fn boolean_implies_scalars_from(
         .find(|artifact| artifact.path == "Cargo.toml")
         .expect("Boolean oracle manifest");
     (harnesses, manifest, oracle_crate)
+}
+
+fn boolean_implies_scalar_with_unwind(
+    unwind: filament_contract_codegen::kani::abi::KaniUnwind,
+) -> (
+    KaniScalarObligationHarness,
+    filament_contract_codegen::Artifact,
+) {
+    let package = package::derivation_package().admit();
+    let node = package::fixture_ids_for(&package)
+        .resolve(&code_id(package::DERIVE_BOOLEAN_SHORT_CIRCUIT));
+    let (mut harnesses, manifest, _) =
+        boolean_implies_scalars_with_unwind_from(package, std::slice::from_ref(&node), unwind);
+    (harnesses.remove(0), manifest)
 }
 
 pub(super) fn boolean_implies_scalar() -> (
@@ -414,7 +444,7 @@ fn tc_025_boolean_implication_harness_keeps_subject_oracle_and_native_independen
     );
     assert!(source.contains("let left: bool = kani::any();"));
     assert!(source.contains("let right: bool = kani::any();"));
-    assert!(source.contains("let native = !left || right;"));
+    assert!(source.contains("let native = (!left || right);"));
     assert!(source.contains(
         "let subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);"
     ));
@@ -499,7 +529,7 @@ fn tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left() {
     assert!(mutated
         .rust
         .contents
-        .contains("let native = !left || right;"));
+        .contains("let native = (!left || right);"));
     let evidence = run_scalar_under_real_kani("scalar-implies-mutated", &mutated, &manifest);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("subject-only mutation must falsify: {evidence:?}");
@@ -508,6 +538,56 @@ fn tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left() {
     assert!(counterexample
         .contains("the compiled implication subject must equal the independent expectation"));
     assert_implication_false_left_playback(counterexample);
+}
+
+#[trace("FR-833-AC-29")]
+#[test]
+#[ignore = "real Kani: run one selected harness at a time through ix-build"]
+fn default_unwind_verifies_loop_free_rule() {
+    use filament_contract_codegen::kani::abi::KaniUnwind;
+
+    let (harness, manifest) = boolean_implies_scalar_with_unwind(KaniUnwind::ToolchainDefault);
+    assert_eq!(harness.identity.unwind, KaniUnwind::ToolchainDefault);
+    assert!(!harness.identity.options.iter().any(|argument| {
+        argument == "--unwind" || argument == "--default-unwind"
+    }));
+    assert!(!harness.rust.contents.contains("kani::unwind"));
+    let verified = run_scalar_under_real_kani("toolchain-default-loop-free", &harness, &manifest);
+    assert_eq!(verified.outcome, KaniRunOutcome::Verified, "{verified:?}");
+    assert_eq!(verified.unwind, KaniUnwind::ToolchainDefault);
+}
+
+#[trace("FR-833-AC-29")]
+#[test]
+#[ignore = "real Kani: short wall-clock control, run serially through ix-build"]
+fn default_unwind_user_loop_times_out_inconclusive() {
+    use filament_contract_codegen::kani::abi::KaniUnwind;
+
+    let (base, manifest) = boolean_implies_scalar_with_unwind(KaniUnwind::ToolchainDefault);
+    let mut looping = base;
+    let source_call =
+        "let subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);";
+    assert!(looping.rust.contents.contains(source_call));
+    looping.rust.contents = format!(
+        "pub fn unbounded_user_function() -> bool {{ loop {{}} }}\n{}",
+        looping.rust.contents.replace(source_call, "let subject = crate::unbounded_user_function();")
+    );
+    looping.identity.ceilings.wall_clock = Duration::from_secs(2);
+    let timed_out = run_scalar_under_real_kani("toolchain-default-unbounded-loop", &looping, &manifest);
+    assert_eq!(
+        timed_out.outcome,
+        KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::TimedOut
+        },
+        "the configured wall-clock limit must stop the unbounded user loop: {timed_out:?}"
+    );
+    assert!(timed_out.exit_code.is_none(), "timed process has no exit code");
+    assert_eq!(timed_out.ceilings.wall_clock, Duration::from_secs(2));
+    assert_eq!(timed_out.unwind, KaniUnwind::ToolchainDefault);
+    assert!(!timed_out.arguments.iter().any(|argument| {
+        argument == "--unwind" || argument == "--default-unwind"
+    }));
+    assert_ne!(timed_out.outcome, KaniRunOutcome::Verified);
 }
 
 pub(super) fn assert_implication_false_left_playback(counterexample: &str) {
@@ -662,7 +742,7 @@ fn tc_025_symbolic_bounds_equal_ir_domains_and_every_option_is_identity() {
     let identity = &scalar_harnesses[0].identity;
     assert_eq!(identity.operation_identity, "filament.op.integer.add");
     assert_eq!(identity.solver, KaniSolver::Cadical);
-    assert_eq!(identity.unwind, 4);
+    assert_eq!(identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4));
     assert_eq!(
         identity.ceilings,
         request(&items, "crate::subject").ceilings
@@ -838,7 +918,7 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         )],
     );
     assert!(
-        source.contains("let exact: i128 = i128::from(left_native) + i128::from(right_native);"),
+        source.contains("let exact: i128 = (i128::from(left_native) + i128::from(right_native));"),
         "the expected result must be the native i128 evaluation of the clause's operation over \
          the raw operands, not a value read back from the oracle: {source}"
     );
@@ -913,19 +993,19 @@ fn tc_025_every_rendered_operation_states_its_own_native_relation() {
     const EXACT: [(&str, &str); 4] = [
         (
             "filament.op.integer.add",
-            "let exact: i128 = i128::from(left_native) + i128::from(right_native);",
+            "let exact: i128 = (i128::from(left_native) + i128::from(right_native));",
         ),
         (
             "filament.op.integer.sub",
-            "let exact: i128 = i128::from(left_native) - i128::from(right_native);",
+            "let exact: i128 = (i128::from(left_native) - i128::from(right_native));",
         ),
         (
             "filament.op.integer.mul",
-            "let exact: i128 = i128::from(left_native) * i128::from(right_native);",
+            "let exact: i128 = i128::from(((i128::from(left_native)) as i64) * ((i128::from(right_native)) as i64));",
         ),
         (
             "filament.op.integer.negate",
-            "let exact: i128 = -i128::from(operand_native);",
+            "let exact: i128 = (-i128::from(operand_native));",
         ),
     ];
     let (scalar, claim_map, _) = scalar_package();
@@ -1858,19 +1938,21 @@ fn tc_025_every_item_is_accounted_before_any_harness_is_exposed() {
         (
             &[][..],
             "crate::withdraw",
-            4,
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
             KaniObligationError::EmptyRequest,
         ),
         (
             &items[..],
             "crate::withdraw",
-            0,
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(0),
             KaniObligationError::InvalidUnwind { unwind: 0 },
         ),
         (
             &items[..],
             "crate::withdraw",
-            MAX_OBLIGATION_UNWIND + 1,
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(
+                MAX_OBLIGATION_UNWIND + 1,
+            ),
             KaniObligationError::InvalidUnwind {
                 unwind: MAX_OBLIGATION_UNWIND + 1,
             },
@@ -2443,7 +2525,7 @@ fn native_scalar_false_bound_control_keeps_original_draws() {
     assert_eq!(healthy.identity.arguments[0].maximum, 9);
     assert_eq!(healthy.identity.arguments[1].minimum, 1);
     assert_eq!(healthy.identity.arguments[1].maximum, 1);
-    assert_eq!(healthy.identity.unwind, 3);
+    assert_eq!(healthy.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
     assert_eq!(healthy.identity.solver, KaniSolver::Cadical);
     assert_eq!(
         healthy.identity.ceilings.memory_bytes.get(),
@@ -3158,7 +3240,7 @@ fn tc_033_native_guarded_harness_mutants_are_detected() {
         matches!(a.outcome, KaniRunOutcome::Falsified { .. }),
         "{a:?}"
     );
-    let exact = "i128::from(left_native) + i128::from(right_native);";
+    let exact = "(i128::from(left_native) + i128::from(right_native));";
     let b = run_ac35_native(
         "ac35-mut-b",
         ">",
@@ -3172,7 +3254,7 @@ fn tc_033_native_guarded_harness_mutants_are_detected() {
         matches!(b.outcome, KaniRunOutcome::Falsified { .. }),
         "{b:?}"
     );
-    let assumption = "kani::assume(left_native < guard_0);";
+    let assumption = "kani::assume((i128::from(left_native) < i128::from(guard_0)));";
     let c = run_ac35_native(
         "ac35-mut-c",
         "<",

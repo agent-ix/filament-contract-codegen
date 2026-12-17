@@ -251,6 +251,15 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
         "        {}(&mut post{arguments});\n",
         frame.subject_path
     ));
+    let comparison = |op: &str, left: &str, right: &str, field: &str| {
+        super::agreement::expression(
+            op,
+            &[(i128::MIN, i128::MAX); 2],
+            &format!("i128::from({left}.{field})"),
+            &format!("i128::from({right}.{field})"),
+        )
+        .ok_or(UnsupportedObligation::RenderFailed)
+    };
     match &frame.assertion {
         FrameAssertion::Postcondition {
             field,
@@ -263,21 +272,26 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
             } else {
                 ("post", "pre")
             };
+            let check = comparison(operator, left, right, field)?;
             source.push_str(&format!(
-                "        assert!(\n            {left}.{field} {operator} {right}.{field},\n            \"{{}}\",\n            {message:?}\n        );\n"
+                "        assert!(\n            {check},\n            \"{{}}\",\n            {message:?}\n        );\n"
             ));
         }
         FrameAssertion::Effects(checked) => {
             for (field, message) in checked {
-                let (position, field) = frame
+                let (position, state) = frame
                     .state_fields
                     .iter()
                     .enumerate()
                     .find(|(_, state)| &state.name == field)
                     .ok_or(UnsupportedObligation::RenderFailed)?;
-                let condition = frame_effect_check(position, field)?;
+                let check = if state.enumeration.is_some() {
+                    frame_effect_check(position, state)?
+                } else {
+                    comparison("integer.eq", "post", "pre", field)?
+                };
                 source.push_str(&format!(
-                    "        assert!({condition}, \"{{}}\", {message:?});\n"
+                    "        assert!({check}, \"{{}}\", {message:?});\n"
                 ));
             }
         }
@@ -327,7 +341,9 @@ fn render_statements(
         .iter()
         .any(|statement| matches!(statement, Statement::SubjectImplicationCall))
     {
-        line(&mut source, "#[inline(never)]\nfn subject_boolean_implication(left: bool, right: bool) -> bool {\nlet subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);\nsubject\n}\n#[inline(never)]\nfn expected_boolean_implication(left: bool, right: bool) -> bool {\n!left || right\n}");
+        let expected = super::agreement::expression("boolean.implies", &[], "left", "right")
+            .ok_or(UnsupportedObligation::RenderFailed)?;
+        line(&mut source, &format!("#[inline(never)]\nfn subject_boolean_implication(left: bool, right: bool) -> bool {{\nlet subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);\nsubject\n}}\n#[inline(never)]\nfn expected_boolean_implication(left: bool, right: bool) -> bool {{\n{expected}\n}}"));
     }
     match proof {
         ProofKind::Proof => source.push_str("#[kani::proof]\n"),
@@ -790,6 +806,35 @@ pub(super) mod tests {
                 .len(),
             MAX_GENERATED_SOURCE_BYTES
         );
+    }
+
+    #[trace("FR-833-AC-29")]
+    #[test]
+    fn explicit_and_toolchain_default_render_without_an_unwind_attribute() {
+        for unwind in [
+            crate::kani::abi::KaniUnwind::Explicit(2),
+            crate::kani::abi::KaniUnwind::ToolchainDefault,
+        ] {
+            let spec = HarnessSpec::new(
+                "unwind policy control".into(),
+                HarnessPath {
+                    module: ModuleSymbol::try_from("unwind_control").unwrap(),
+                    harness: HarnessSymbol::try_from("check").unwrap(),
+                },
+                oracle(),
+                ProofKind::Proof,
+                vec![input("x"), call()],
+                vec![Cover {
+                    condition: expression("answer"),
+                    message: "the selected condition is reachable".into(),
+                }],
+                unwind,
+                KaniSolver::Cadical,
+            )
+            .unwrap();
+            let source = render(&spec).unwrap();
+            assert!(!source.contents.contains("kani::unwind"));
+        }
     }
 
     pub fn unsatisfiable_harness() -> crate::kani::identity::KaniScalarObligationHarness {

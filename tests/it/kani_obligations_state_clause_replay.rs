@@ -92,7 +92,7 @@ fn tc_026_state_clause_decode_refuses_poisoned_suffixes_at_both_bounds() {
                 "deposit_debiting_within_range",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities(BALANCE),
     )
@@ -260,7 +260,7 @@ fn state_clause_kani_playback_adapter_refuses_wrong_evidence() {
                 "deposit_debiting_within_range",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities(BALANCE),
     )
@@ -1478,7 +1478,7 @@ fn tc_035_real_kani_state_clause_counterexample_replays_through_qsl() {
                 "deposit_debiting_within_range",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities(BALANCE),
     )
@@ -1596,7 +1596,7 @@ fn tc_040_real_kani_out_of_range_debit_replays_as_refuted() {
                 "deposit_debiting",
             )
             .as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities(BALANCE),
     )

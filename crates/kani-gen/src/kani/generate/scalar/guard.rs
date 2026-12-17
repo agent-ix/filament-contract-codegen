@@ -64,14 +64,14 @@ impl Comparison {
         }
     }
 
-    fn symbol(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
-            Self::Lt => "<",
-            Self::Le => "<=",
-            Self::Gt => ">",
-            Self::Ge => ">=",
-            Self::Eq => "==",
-            Self::Ne => "!=",
+            Self::Lt => "integer.lt",
+            Self::Le => "integer.le",
+            Self::Gt => "integer.gt",
+            Self::Ge => "integer.ge",
+            Self::Eq => "integer.eq",
+            Self::Ne => "integer.ne",
         }
     }
 }
@@ -309,7 +309,11 @@ impl GuardPlan {
 
     /// The guard inputs and assumptions of the harness. `operand_names` are the harness's operand
     /// variables, in call order; an operand-read parameter is read through `<name>_native`.
-    pub fn render(&self, narrowed: &NarrowedGuards, operand_names: &[&str]) -> RenderedGuards {
+    pub fn render(
+        &self,
+        narrowed: &NarrowedGuards,
+        operand_names: &[&str],
+    ) -> Option<RenderedGuards> {
         let mut inputs = Vec::new();
         let mut readers: Vec<Vec<String>> = Vec::with_capacity(self.parameters.len());
         for (parameter, domain) in self.parameters.iter().zip(&narrowed.0) {
@@ -356,52 +360,56 @@ impl GuardPlan {
             .guards
             .iter()
             .map(|guard| assumption(guard, &readers))
-            .collect();
-        RenderedGuards {
+            .collect::<Option<Vec<_>>>()?;
+        Some(RenderedGuards {
             inputs,
             assumptions,
-        }
+        })
     }
 }
 
 /// The one assumption of a guard: its comparison (or its negation), required of every reader.
-fn assumption(guard: &ResolvedGuard, readers: &[Vec<String>]) -> String {
-    let terms: Vec<String> = match guard.form {
-        GuardForm::Boolean(parameter) => readers[parameter]
-            .iter()
-            .map(|reader| {
-                if guard.holds {
-                    reader.clone()
-                } else {
-                    format!("!{reader}")
-                }
-            })
-            .collect(),
+fn assumption(guard: &ResolvedGuard, readers: &[Vec<String>]) -> Option<String> {
+    use crate::kani::generate::agreement::expression;
+    let mut terms = Vec::new();
+    let mut push = |term: String| -> Option<()> {
+        terms.push(if guard.holds {
+            term
+        } else {
+            expression("boolean.not", &[], &term, "")?
+        });
+        Some(())
+    };
+    match guard.form {
+        GuardForm::Boolean(parameter) => {
+            for reader in &readers[parameter] {
+                push(reader.clone())?;
+            }
+        }
         GuardForm::Compare {
             operator,
             left,
             right,
         } => {
-            let sides = |side: GuardSide| match side {
-                GuardSide::Parameter(parameter) => readers[parameter].clone(),
-                GuardSide::Literal(value) => vec![i64_literal(value)],
+            let sides = |side| match side {
+                GuardSide::Parameter(i) => readers[i].clone(),
+                GuardSide::Literal(x) => vec![i64_literal(x)],
             };
-            let (left, right) = (sides(left), sides(right));
-            left.iter()
-                .flat_map(|left| {
-                    right.iter().map(move |right| {
-                        let comparison = format!("{left} {} {right}", operator.symbol());
-                        if guard.holds {
-                            comparison
-                        } else {
-                            format!("!({comparison})")
-                        }
-                    })
-                })
-                .collect()
+            let full = (i128::from(i64::MIN), i128::from(i64::MAX));
+            let (ls, rs) = (sides(left), sides(right));
+            for a in &ls {
+                for b in &rs {
+                    push(expression(
+                        operator.key(),
+                        &[full, full],
+                        &format!("i128::from({a})"),
+                        &format!("i128::from({b})"),
+                    )?)?;
+                }
+            }
         }
-    };
-    terms.join(" && ")
+    }
+    Some(terms.join(" && "))
 }
 
 #[cfg(test)]

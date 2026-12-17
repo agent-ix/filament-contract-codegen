@@ -21,13 +21,11 @@ relationships:
 ## Description
 
 This requirement covers `filament.op.option.present` and `filament.op.option.value` in a V2
-clause over an operand whose checked type is `Option<T>`. Codegen currently lowers Boolean and
-bounded-integer payloads and record payloads whose leaves are Boolean or bounded integers. This
-includes the absent case. Codegen currently refuses a tuple payload as `OptionNotLowered` with
-reason `TuplePayloadNotLowered`, identifying the option read and the tuple form. Tuple payloads
-with Boolean or bounded-integer leaves remain in scope for lowering and playback after Contract
-IR exposes a funded read of the complete tuple layout in declaration order. The refusal rules
-below cover the remaining shapes and operations (FR-054-AC-23).
+clause over an operand whose checked type is `Option<T>`. Codegen lowers Boolean and
+bounded-integer payloads, record payloads, and tuple payloads whose leaves are Boolean or bounded
+integers. The absent case is canonical for each leaf. Tuple positions come from Contract IR's
+funded selected-model accessor and remain in declaration order through lowering, identity and
+playback. The refusal rules below cover unsupported leaves and operations (FR-054-AC-23).
 
 A record field read as an option is not lowered by this requirement. A `field?` slot admits
 three states (present, absent and null, as FR-015-AC-70 draws them), and the checked package types a
@@ -210,7 +208,7 @@ checked condition".
 | FR-054-AC-21 | Executed through CG's two-phase runner (FR-017-AC-63), the healthy runs of FR-054-AC-3, AC-4, AC-6 and AC-8 return `Verified` with the cover satisfied, and the mutant runs of FR-054-AC-3, AC-4, AC-7 and AC-8 return `Falsified` from the witness phase with the playback each criterion names. Run one at a time, with the memory cap supplied by the caller's environment (ADR-007), recording verdict and wall time, and peak memory only where the environment supplies a source. A run that ends `TimedOut` or `Inconclusive` leaves the control unmet. The probe record does not substitute. | Test |
 | FR-054-AC-22 | The controls of FR-054-AC-5 and FR-054-AC-6 are run on the generated oracle compiled in a scratch crate, one run per mutant, and each stated verdict is observed. | Test |
 | FR-054-AC-23 | FR-015-AC-42 states that `filament.op.option.present` and `filament.op.option.value` are lowered by FR-054 and that every other `filament.op.option.*` operator is refused with `OptionNotLowered` and not as `V2ClauseOperatorNotSupported`. | Inspection |
-| FR-054-AC-24 | While the funded Contract IR tuple layout read is pending, a source-backed admitted clause `result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))` over an option of a tuple with `Int[0, 1000]` and `Boolean` leaves is refused as `OptionNotLowered` with reason `TuplePayloadNotLowered`. The refusal identifies the clause and the exact `present(amount)` read, carries detail `tuple_value_type`, and emits no harness. | Test (TC-068) |
+| FR-054-AC-24 | A source-backed admitted clause `result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))` over an option of a tuple with `Int[0, 1000]` and `Boolean` leaves lowers the option as a presence draw followed by integer and Boolean draws in tuple declaration order. The absent payload is canonical (`0`, `false`), each present leaf retains its declared domain, and identity and playback preserve the tuple declaration and position order. | Test (TC-068) |
 
 ## Dependencies
 
@@ -225,7 +223,9 @@ checked condition".
 
 PARTIAL (IR-1448; executed runs in `docs/qualification/ir1448-kani-option-clause-runs.md`).
 Implemented for the covered fixtures: AC-1 to AC-4, AC-7 to AC-9, AC-15, AC-16,
-AC-18 to AC-20, AC-23 and AC-24. Remaining evidence and shapes:
+AC-18 to AC-20, AC-23 and AC-24. AC-24 has focused host/playback controls, exact nominal tuple
+identity checks, qualified primitive ABI linkage and installed healthy/mutant Kani selector runs.
+Remaining evidence and shapes:
 
 - AC-5 and AC-22: the FSL checker refuses an unguarded `value()` (`unproved-presence`), so the
   unguarded claim has no admitted package. The generated oracle's `value` step is run on the host:
@@ -233,9 +233,9 @@ AC-18 to AC-20, AC-23 and AC-24. Remaining evidence and shapes:
   produced-result failure and the assume-presence mutant are not run (unowned, planner to assign).
 - AC-6: a healthy Kani run and a host stop probe; the eager-read mutant has no admitted package.
 - AC-8 and AC-9: a selected nominal record with an integer range and Boolean field is supported.
-  AC-24 covers the current `OptionNotLowered` refusal with reason `TuplePayloadNotLowered`,
-  naming the option read and the tuple form. Tuple lowering and playback remain in scope after
-  Contract IR exposes a funded read of every admitted tuple position in declaration order.
+- AC-24 installed selector receipts `r20870` and `r20873` are attributed to committed snapshot
+  `f12a06649e48b4c70114c41a3939bb6d65a92cc9`; the tuple-position resolver and its caller funding
+  controls are in the current fix round.
 - AC-10: the bounded text and String refusals have fixtures. The other payload families lack
   equivalent end-to-end controls.
 - AC-11: a record-held Option is refused as `NestedOption`. Direct `Option<Option<T>>` still

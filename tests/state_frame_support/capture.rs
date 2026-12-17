@@ -66,7 +66,7 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
             package: &package,
             clause: &clause,
             link: link.as_link(),
-            unwind: 4,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )

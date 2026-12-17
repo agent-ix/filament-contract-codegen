@@ -176,7 +176,7 @@ fn scalar_with_policy(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings_with_wall_clock(wall_clock),
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
                 requirement_records: &records,
             }),
         },

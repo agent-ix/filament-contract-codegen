@@ -266,6 +266,15 @@ pub(super) fn emit_method_with_unwind(
     request: &ConstrainedMethodRequest<'_>,
     unwind: u32,
 ) -> Result<KaniConstrainedMethodHarness, ConstrainedMethodRefusal> {
+    emit_method_with_policy(
+        request,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
+    )
+}
+pub(super) fn emit_method_with_policy(
+    request: &ConstrainedMethodRequest<'_>,
+    unwind: filament_contract_codegen::kani::abi::KaniUnwind,
+) -> Result<KaniConstrainedMethodHarness, ConstrainedMethodRefusal> {
     let item = ObligationItem::ConstrainedMethod { request };
     let outcome = negotiate_kani_obligations(
         crate::generation_context::generation_context!(),

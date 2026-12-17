@@ -47,7 +47,7 @@ fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
             context: Some(context),
             node_id: &node,
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            unwind: 1,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
             requirement_occurrence: None,
             has_path_condition: false,
             ordinal: 0,

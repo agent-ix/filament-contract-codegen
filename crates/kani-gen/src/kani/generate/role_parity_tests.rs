@@ -101,7 +101,7 @@ fn funded_model_frame_fields_stop_after_the_graph_index() {
         package: &package,
         clause: &clause,
         link: link.as_link(),
-        unwind: 4,
+        unwind: crate::kani::abi::KaniUnwind::Explicit(4),
     };
     let identities = role_identities();
     let funded_work = package.resolved_graph().nodes.len() as u64;
@@ -289,7 +289,7 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
         package: &package,
         clause: &clause,
         link: link.as_link(),
-        unwind: 4,
+        unwind: crate::kani::abi::KaniUnwind::Explicit(4),
     };
     let roles = [StateFrameRole::Frame, StateFrameRole::Contract];
     let identities = role_identities();
@@ -305,7 +305,7 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
         &KaniObligationRequest {
             ceilings,
             items: &items,
-            unwind: 4,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(4),
         },
     )
     .expect("well-formed request");
@@ -422,7 +422,7 @@ fn state_frame_one_role_refused_matches_direct_generation() {
         package: &package,
         clause: &clause,
         link: link.as_link(),
-        unwind: 4,
+        unwind: crate::kani::abi::KaniUnwind::Explicit(4),
     };
     let roles = [StateFrameRole::Frame, StateFrameRole::Contract];
     let identities = role_identities();
@@ -438,7 +438,7 @@ fn state_frame_one_role_refused_matches_direct_generation() {
         &KaniObligationRequest {
             ceilings,
             items: &items,
-            unwind: 4,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(4),
         },
     )
     .expect("well-formed request");

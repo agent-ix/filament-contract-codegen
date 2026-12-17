@@ -19,9 +19,9 @@ mod native_twin;
 
 use filament_contract_model::{
     ApplicationOperator, CheckedMemberType, CheckedModelOperations, CheckedNodeId, CheckedNodeKind,
-    CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2, CheckedTerm,
-    CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm, LiteralKind,
-    ScalarTypeForm,
+    CheckedOperationMember, CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2,
+    CheckedTerm, CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm,
+    LiteralKind, ScalarTypeForm,
 };
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,8 +104,9 @@ enum MachineScalar {
     },
     /// An option parameter (FR-054): a presence draw and the payload leaves in ascending path order.
     Option {
-        leaves: Vec<OptionLeaf>,
+        leaves: std::sync::Arc<[OptionLeaf]>,
         record: Option<CheckedNodeId>,
+        tuple: Option<CheckedNodeId>,
     },
     Aggregate {
         declaration: CheckedNodeId,
@@ -1284,7 +1285,7 @@ fn binder_matches_scalar(
         }
         MachineScalar::Option { leaves, .. } => matches!(
             option_shape(view, &node.semantic_type),
-            Some(OptionShape::Leaves(actual)) if actual == *leaves
+            Some(OptionShape::Leaves(actual)) if actual.as_ref() == leaves.as_ref()
         ),
         MachineScalar::Boolean => {
             view.kind(&node.semantic_type)
@@ -1530,7 +1531,19 @@ fn validate_signature_binders(
                         ))
                 })
                 .cloned();
-            MachineScalar::Option { leaves, record }
+            let tuple = option_payload(view, &node.semantic_type)
+                .filter(|payload| {
+                    view.kind(payload)
+                        == Some(CheckedNodeKind::Model(
+                            filament_contract_model::ModelForm::TupleValueType,
+                        ))
+                })
+                .cloned();
+            MachineScalar::Option {
+                leaves,
+                record,
+                tuple,
+            }
         } else {
             machine_scalar(member).ok_or_else(mismatch)?
         };
@@ -1761,6 +1774,50 @@ fn unsupported_checked_clause_operator(
     unsupported_condition_operator(view, condition, None, &parameters, false)
 }
 
+/// True only for an admitted tuple-position projection whose operand is the value of an
+/// Option parameter with this same tuple declaration as its payload. Other tuple projections
+/// remain on the generic unsupported-operator path.
+#[implements("FR-054-AC-24")]
+fn option_tuple_projection(
+    view: &ClauseGraphView<'_>,
+    operation: &filament_contract_model::CheckedApplicationOperation,
+    arguments: &[CheckedTerm],
+) -> bool {
+    let Some(CheckedOperationMember::Position { declaration, .. }) =
+        operation.read().ok().and_then(|read| read.member)
+    else {
+        return false;
+    };
+    let [tuple_value] = arguments else {
+        return false;
+    };
+    let read = match tuple_value {
+        CheckedTerm::Reference { target } => view.package().term(target),
+        other => Some(other),
+    };
+    let Some(CheckedTerm::Application {
+        operation: option_operation,
+        arguments,
+        ..
+    }) = read
+    else {
+        return false;
+    };
+    if option_operation.identity() != Some(OPTION_VALUE) {
+        return false;
+    }
+    let [option_value] = arguments.as_slice() else {
+        return false;
+    };
+    let Some(option_id) = reference(option_value) else {
+        return false;
+    };
+    let Some(option_node) = view.node(option_id) else {
+        return false;
+    };
+    option_payload(view, &option_node.semantic_type) == Some(declaration)
+}
+
 fn unsupported_condition_operator(
     view: &ClauseGraphView<'_>,
     condition: &CheckedTerm,
@@ -1803,6 +1860,12 @@ fn unsupported_condition_operator(
                             terms.push((argument, None));
                         }
                     }
+                    continue;
+                }
+                if identity == "filament.op.tuple.project"
+                    && option_tuple_projection(view, operation, arguments)
+                {
+                    terms.extend(arguments.iter().rev().map(|term| (term, None)));
                     continue;
                 }
                 if matches!(
@@ -1889,7 +1952,6 @@ fn option_symbolics(name: &str, leaves: &[OptionLeaf]) -> Vec<(ClauseLeaf, Strin
 /// The refusal of one `filament.op.option.*` application, from its operation and the shape of the
 /// option it reads (FR-054-AC-10 to FR-054-AC-13). `None` when it is lowered, or when the clause is
 /// refused later by the generic `V2ClauseConditionNotRendered` because of its clause context.
-#[implements("FR-054-AC-24")]
 fn option_refusal(
     view: &ClauseGraphView<'_>,
     identity: &str,
@@ -2023,9 +2085,6 @@ fn shape_refusal(shape: OptionShape) -> Option<(OptionNotLoweredReason, String)>
     match shape {
         OptionShape::Leaves(_) | OptionShape::Unbounded(_) => None,
         OptionShape::NotScalar(family) => Some((OptionNotLoweredReason::PayloadNotScalar, family)),
-        OptionShape::Tuple(family) => {
-            Some((OptionNotLoweredReason::TuplePayloadNotLowered, family))
-        }
         OptionShape::Nested => Some((OptionNotLoweredReason::NestedOption, "option".to_owned())),
     }
 }
@@ -2044,7 +2103,10 @@ mod option_refusal_tests {
             shape_refusal(OptionShape::Nested),
             Some((OptionNotLoweredReason::NestedOption, "option".to_owned()))
         );
-        assert_eq!(shape_refusal(OptionShape::Leaves(Vec::new())), None);
+        assert_eq!(
+            shape_refusal(OptionShape::Leaves(std::sync::Arc::from([]))),
+            None
+        );
         assert_eq!(
             shape_refusal(OptionShape::NotScalar("text_bounds".to_owned())),
             Some((
@@ -2463,11 +2525,7 @@ pub(in crate::kani::generate) fn render_clause(
         )?;
         let expected = native_expected_expression(expected)?;
         if invariant {
-            body.push(binding(
-                "expected",
-                Init::Expression(expression(expected)?),
-                false,
-            ));
+            append_checked_expectation(&mut body, &lowered.arithmetic, &expected)?;
         } else {
             // A precondition is a cover-only harness. Use the operation completion predicate to
             // gate evaluation of the expectation itself. Keeping it in the right-hand side of
@@ -2789,13 +2847,6 @@ fn render_result_postcondition(
         Some(MachineScalar::Integer { minimum, maximum }) => Some((minimum, maximum)),
         Some(MachineScalar::Option { .. } | MachineScalar::Enum(_)) | None => return Err(refusal()),
     };
-    if let (true, Some(expectation)) = (lowered.native_integer, &lowered.native_expectation) {
-        body.push(binding(
-            "expected",
-            Init::Expression(expression(native_expected_expression(expectation)?)?),
-            false,
-        ));
-    }
     linked.init_receiver(&mut body, &state_fields)?;
     linked.assume_type_invariants(&mut body, &mut arguments)?;
     let call = linked.call(|parameter| Some(format!("parameter_{parameter}_current")))?;
@@ -2878,8 +2929,9 @@ fn render_result_postcondition(
         callee: "oracle_clause".to_owned(),
         args: oracle_arguments,
     });
-    if lowered.native_integer && lowered.native_expectation.is_some() {
-        let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    if let (true, Some(expectation)) = (lowered.native_integer, &lowered.native_expectation) {
+        let completed_prefix =
+            append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
         body.push(Statement::Assert {
             condition: expression(format!(
                 "!({completed_prefix}) || subject_result == expected"
@@ -3080,12 +3132,7 @@ fn render_result_postcondition_machine(
     }
     // The checked predicate can read the produced result, so evaluate it after the subject call,
     // result binding and independent produced-result domain assertion.
-    body.push(binding(
-        "expected",
-        Init::Expression(expression(native_expected_expression(expectation)?)?),
-        false,
-    ));
-    let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    let completed_prefix = append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
     body.push(Statement::Assert {
         condition: expression(if is_boolean_result {
             format!("({completed_prefix}) && (subject_result == expected)")
@@ -3290,12 +3337,7 @@ fn render_state_postcondition(
     linked.post_fields(&mut body, &state.reads)?;
     linked.assert_type_invariants(&mut body)?;
     // The expectation reads the produced state, so it follows the call.
-    body.push(binding(
-        "expected",
-        Init::Expression(expression(native_expected_expression(expectation)?)?),
-        false,
-    ));
-    let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    let completed_prefix = append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
     let (condition, message) = if state.compare_boolean_result {
         (
             "subject_result == expected",
@@ -3464,6 +3506,27 @@ fn render_state_postcondition(
 }
 
 #[implements("FR-038-AC-4")]
+fn append_checked_expectation(
+    body: &mut Vec<Statement>,
+    arithmetic: &[ArithmeticProbe],
+    expectation: &str,
+) -> Result<String, UnsupportedObligation> {
+    let completed = append_arithmetic_probes(body, arithmetic)?;
+    let expected = native_expected_expression(expectation)?;
+    let guarded = if completed == "true" {
+        expected
+    } else {
+        format!("({completed}) && ({expected})")
+    };
+    body.push(binding(
+        "expected",
+        Init::Expression(expression(guarded)?),
+        false,
+    ));
+    Ok(completed)
+}
+
+#[implements("FR-038-AC-4")]
 fn append_arithmetic_probes(
     body: &mut Vec<Statement>,
     arithmetic: &[ArithmeticProbe],
@@ -3490,7 +3553,7 @@ fn append_arithmetic_probes(
         );
         if probe.semantic_domain.is_some() {
             body.push(Statement::ConditionalProbe {
-                condition: expression(format!("({}) && ({completed_prefix})", probe.guard))?,
+                condition: expression(format!("({completed_prefix}) && ({})", probe.guard))?,
                 body: vec![Statement::Assert {
                     condition: expression(in_domain.clone())?,
                     message: format!(
@@ -3561,13 +3624,7 @@ fn render_postcondition(
     }));
     linked.post_fields(&mut body, &[])?;
     linked.assert_type_invariants(&mut body)?;
-    if lowered.native_integer {
-        body.push(binding(
-            "expected",
-            Init::Expression(expression(native_expected_expression(expectation)?)?),
-            false,
-        ));
-    } else {
+    if !lowered.native_integer {
         body.push(binding(
             "meter",
             Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
@@ -3582,7 +3639,11 @@ fn render_postcondition(
             ],
         });
     }
-    let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    let completed_prefix = if lowered.native_integer {
+        append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?
+    } else {
+        append_arithmetic_probes(&mut body, &lowered.arithmetic)?
+    };
     if lowered.native_integer {
         body.push(Statement::Assert {
             condition: expression(format!("({completed_prefix}) && expected"))?,
@@ -4182,7 +4243,7 @@ mod machine_integer_exact_agreement_tests {
         let request = KaniObligationRequest {
             ceilings,
             items: &[],
-            unwind: 3,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(3),
         };
         render_clause(&request, &lowered)
             .expect("the clause renders")
@@ -5151,6 +5212,60 @@ mod control_expectation_tests {
     }
 
     /// FR-015-AC-153: a branch probe runs only where its branch is selected.
+    #[test]
+    #[trace("FR-038-AC-4")]
+    fn dead_outer_branch_and_failed_addition_gate_the_inner_product() {
+        let max = (1_i128 << 62) - 1;
+        let amount = || ClauseTerm::Input(input("amount", max));
+        let op = |key: &str, a, b, result_bound| ClauseTerm::Operation {
+            identity: format!("filament.op.integer.{key}"),
+            arguments: vec![a, b],
+            result_bound,
+        };
+        let sum = op("add", amount(), integer("1"), Some((0, max)));
+        let product = op("mul", sum, integer("2"), None);
+        let inner = ClauseTerm::If {
+            condition: Box::new(op("lt", product, integer("9"), None)),
+            then: Box::new(op("add", amount(), integer("2"), Some((0, max)))),
+            other: Box::new(integer("0")),
+        };
+        let term = ClauseTerm::If {
+            condition: Box::new(op("lt", amount(), integer("500"), None)),
+            then: Box::new(inner),
+            other: Box::new(integer("0")),
+        };
+        let mut probes = Vec::new();
+        native_term(
+            &term,
+            &[NativeBinding::parameter("amount", "amount_current")],
+            &[],
+            &mut probes,
+            &mut None,
+        )
+        .unwrap();
+        let [_, _, inner] = probes.as_slice() else {
+            panic!("expected three arithmetic probes")
+        };
+        assert!(inner.guard.find("500_i128").unwrap() < inner.guard.find("as i64").unwrap());
+        let mut body = Vec::new();
+        let complete = append_checked_expectation(&mut body, &probes, "dependent()").unwrap();
+        let Statement::ConditionalProbe { condition, .. } = &body[1] else {
+            panic!()
+        };
+        assert!(
+            condition.as_str().find(&max.to_string()).unwrap()
+                < condition.as_str().find("as i64").unwrap()
+        );
+        let Some(Statement::Let(LetBinding {
+            init: Init::Expression(expr),
+            ..
+        })) = body.last()
+        else {
+            panic!()
+        };
+        assert!(expr.as_str().starts_with(&format!("({complete}) && ")));
+    }
+
     #[trace("FR-015-AC-153", "FR-015-AC-168", "TC-025")]
     #[test]
     fn a_branch_probe_is_guarded_by_its_selection() {
@@ -5177,7 +5292,7 @@ mod control_expectation_tests {
         let [then, other] = arithmetic.as_slice() else {
             panic!("one probe per branch");
         };
-        assert!(then.guard.ends_with("< 500_i128))") && !then.guard.contains("!("));
+        assert!(then.guard.ends_with("< 500_i128)) && (true)") && !then.guard.contains("!("));
         assert!(other.guard.contains("!(") && other.guard.contains("< 500_i128"));
     }
 }
@@ -5252,5 +5367,139 @@ mod control_shape_tests {
             shape(CONTROL_CASE, "pick", false),
             Err(V2ClauseControlReason::CaseScrutineeNotParameter)
         );
+    }
+}
+
+#[cfg(test)]
+mod tuple_option_budget_tests {
+    use super::*;
+    use crate::kani::generate::context::GenerationContext;
+    use filament_contract_model::{
+        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinChargeKind,
+    };
+    use filament_exact::Cancel;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-015-AC-177", "FR-054-AC-24", "TC-068")]
+    #[test]
+    fn repeated_tuple_option_reads_use_the_exact_caller_allowance() {
+        let twin = native_twin::Twin::with_bounded_amount_implication_condition(
+            "result = (present(amount) implies ((value(amount)[0] <= 1000 and value(amount)[0] <= 1000) and value(amount)[1]))",
+        )
+        .with_tuple_option_amount();
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let locus = GenerationContext::locus(1, "read Kani option record");
+        let cancel = Cancel::new();
+
+        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
+        {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut funded, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect("the caller-funded tuple resolver admits the repeated reads");
+        }
+        let exact = funded.consumed();
+        assert!(exact.work > 0 && exact.storage > 0);
+
+        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
+        {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut exact_budget, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect("an exact caller allowance admits tuple alias/type work and copies");
+        }
+        assert_eq!(exact_budget.consumed(), exact);
+
+        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let denied = {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut one_short, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect_err("one fewer work unit refuses the funded repeated tuple read")
+        };
+        assert!(matches!(
+            denied,
+            CheckedTraversalBudgetError::Exhausted {
+                denied,
+                locus: denied_at,
+                ..
+            } if denied_at == locus && denied.kind == NativeJoinChargeKind::Storage
+        ));
+        assert_eq!(one_short.consumed().work, exact.work);
+        assert!(one_short.consumed().storage < exact.storage);
+    }
+
+    #[trace("FR-054-AC-24", "TC-068")]
+    #[test]
+    fn production_lowerer_funds_repeated_late_reads_in_a_wide_tuple() {
+        let width = 32;
+        let position = width - 1;
+        let condition = format!(
+            "result = (present(amount) implies ((value(amount)[{position}] <= 1000 and value(amount)[{position}] <= 1000) and value(amount)[{position}] <= 1000))"
+        );
+        let twin = native_twin::Twin::with_bounded_amount_implication_condition(&condition)
+            .with_wide_tuple_option_amount(width);
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let locus = GenerationContext::locus(1, "read Kani option record");
+        let cancel = Cancel::new();
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: crate::kani::identity::V2ClauseObligationRecord {
+                occurrence: crate::core::requirement::RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Postcondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let read_view = ClauseGraphView::new(&package);
+        let read = read_clause(&clause, &read_view).expect("the late tuple reads are lowered");
+        let late_path = position.to_string();
+        assert!(read.inputs.iter().any(|input| matches!(
+            &input.leaf,
+            ClauseLeaf::Payload(path) if path == &late_path
+        )));
+        let run = |generation: &mut GenerationContext<'_>| {
+            let view = ClauseGraphView::new(&package);
+            lower(
+                &view,
+                &clause,
+                ObligationKind::Postcondition,
+                &claim,
+                &[],
+                IntegerRoute::General,
+                &crate::kani::tractability::TractabilityTable::empty(),
+                generation,
+                1,
+            )
+        };
+
+        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
+        run(&mut GenerationContext::new(&mut funded, &cancel))
+            .expect("the production lowerer consumes the repeated position-31 reads");
+        let exact = funded.consumed();
+        assert!(exact.work > 0 && exact.storage > 0);
+
+        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
+        run(&mut GenerationContext::new(&mut exact_budget, &cancel))
+            .expect("the exact caller allowance admits the full lower");
+        assert_eq!(exact_budget.consumed(), exact);
+
+        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let stopped = match run(&mut GenerationContext::new(&mut one_short, &cancel)) {
+            Err(error) => error,
+            Ok(_) => panic!("one fewer storage unit stops production lowering"),
+        };
+        assert!(matches!(
+            stopped,
+            ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Exhausted {
+                denied,
+                locus: denied_at,
+                ..
+            }) if denied.kind == NativeJoinChargeKind::Storage && denied_at == locus
+        ));
     }
 }

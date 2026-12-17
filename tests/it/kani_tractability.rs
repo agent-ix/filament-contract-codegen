@@ -131,7 +131,7 @@ fn request<'a>(items: &'a [ObligationItem<'a>]) -> KaniObligationRequest<'a> {
     KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings(),
         items,
-        unwind: 3,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
     }
 }
 

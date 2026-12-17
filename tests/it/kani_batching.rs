@@ -107,7 +107,7 @@ fn harness(name: &str, body: &str, unwind: u32) -> StateFrameHarness {
             module_symbol: ModuleSymbol::try_from(name).expect("a module symbol"),
             harness_symbol: HarnessSymbol::try_from("check").expect("a harness symbol"),
             solver: KaniSolver::Cadical,
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             options,
             witness_options,
         },

@@ -90,7 +90,7 @@ fn direct_outcome_guarded(code: u32, guard: Option<u32>) -> KaniObligationOutcom
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            unwind: 1,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
         },
     )
     .expect("FR-015 accepts the request")
@@ -366,7 +366,7 @@ impl Scenario {
             &GenerationContexts {
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    unwind: 1,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
                     requirement_records: &records,
                 }),
             },
@@ -938,7 +938,7 @@ fn not_applicable_items_with_records_are_refused() {
             &GenerationContexts {
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                    unwind: 1,
+                    unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
                     requirement_records: &records,
                 }),
             },
@@ -990,7 +990,7 @@ fn not_applicable_items_with_records_are_refused() {
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                unwind: 1,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
                 requirement_records: &records,
             }),
         },
@@ -1278,7 +1278,7 @@ fn boolean_guards_lower_to_assumptions_in_path_order() {
         Some(then.requirements[0].occurrence.clone())
     );
     let (_, _, assumptions) = routed("ir304-else", false);
-    assert_eq!(assumptions, ["kani::assume(!guard_0);"]);
+    assert_eq!(assumptions, ["kani::assume((!guard_0));"]);
 
     // A nested path assumes the outer guard first and draws its inputs in the same order.
     let nested_source = guard_fn(
@@ -1296,7 +1296,7 @@ fn boolean_guards_lower_to_assumptions_in_path_order() {
     );
     assert_eq!(
         assumptions,
-        ["kani::assume(guard_0);", "kani::assume(!guard_1);"]
+        ["kani::assume(guard_0);", "kani::assume((!guard_1));"]
     );
     let (p, q) = (
         find_node(&scenario.checked, &param_named("p")),
@@ -1318,7 +1318,7 @@ fn boolean_guards_lower_to_assumptions_in_path_order() {
     );
     assert_eq!(
         assumptions,
-        ["kani::assume(!guard_0);", "kani::assume(guard_1);"]
+        ["kani::assume((!guard_0));", "kani::assume(guard_1);"]
     );
     let inputs = &harness.identity.guard_inputs;
     assert_eq!(
@@ -1450,10 +1450,16 @@ fn integer_guards_narrow_the_operand_domains() {
     };
     let (harness, assumptions) = narrowed("ir304-narrow", true);
     assert_eq!(args(&harness), vec![(6, 9), (100, 100)]);
-    assert_eq!(assumptions, ["kani::assume(left_native > 5_i64);"]);
+    assert_eq!(
+        assumptions,
+        ["kani::assume((i128::from(left_native) > i128::from(5_i64)));"]
+    );
     let (harness, assumptions) = narrowed("ir304-narrow-else", false);
     assert_eq!(args(&harness), vec![(0, 5), (100, 100)]);
-    assert_eq!(assumptions, ["kani::assume(!(left_native > 5_i64));"]);
+    assert_eq!(
+        assumptions,
+        ["kani::assume((!(i128::from(left_native) > i128::from(5_i64))));"]
+    );
 
     let two = guard_scenario(
         "ir304-two",
@@ -1466,7 +1472,10 @@ fn integer_guards_narrow_the_operand_domains() {
     );
     let (harness, assumptions) = guarded_harness(&two);
     assert_eq!(args(&harness), vec![(0, 9), (1, 1)]);
-    assert_eq!(assumptions, ["kani::assume(left_native < guard_0);"]);
+    assert_eq!(
+        assumptions,
+        ["kani::assume((i128::from(left_native) < i128::from(guard_0)));"]
+    );
     assert_eq!(harness.identity.guard_inputs.len(), 1);
     assert_eq!(
         harness.identity.guard_inputs[0].domain,
@@ -1793,7 +1802,7 @@ fn a_guard_inside_the_closure_but_not_a_requested_root_is_not_lowered() {
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &items,
-            unwind: 1,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
         },
     )
     .expect("FR-015 accepts the request") else {
@@ -1884,7 +1893,7 @@ pub(crate) fn ac35_native_harness(
         &GenerationContexts {
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                unwind: 3,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
                 requirement_records: &records,
             }),
         },
@@ -1932,7 +1941,8 @@ fn the_guarded_native_harness_is_thin_and_ends_with_its_cover() {
             "{proof}"
         );
         assert!(proof.contains("value.value() == exact"), "{proof}");
-        let assumption = format!("kani::assume(left_native {comparison} guard_0);");
+        let assumption =
+            format!("kani::assume((i128::from(left_native) {comparison} i128::from(guard_0)));");
         assert_eq!(proof.matches(&assumption).count(), 1, "{proof}");
         assert!(
             proof.find(&assumption) < proof.find("let outcome = "),

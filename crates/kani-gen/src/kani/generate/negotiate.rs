@@ -84,9 +84,8 @@ use ix_trace_rs::implements;
 use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, CheckedMemberType, CheckedMemberTypeView,
     CheckedModelFieldReadError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
-    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalBudgetError,
+    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
+    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudget, CheckedTraversalBudgetError,
     CheckedTraversalCharge, CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1,
     StateClauseKind,
 };
@@ -985,9 +984,9 @@ fn validate_request(request: &KaniObligationRequest<'_>) -> Result<(), KaniOblig
             count: request.items.len(),
         });
     }
-    if request.unwind == 0 || request.unwind > MAX_OBLIGATION_UNWIND {
+    if !request.unwind.is_valid(MAX_OBLIGATION_UNWIND) {
         return Err(KaniObligationError::InvalidUnwind {
-            unwind: request.unwind,
+            unwind: request.unwind.explicit_bound().unwrap_or(0),
         });
     }
     Ok(())
@@ -1494,6 +1493,7 @@ fn refuse_typed_value(rule: SelectedCheckedRule<'_>, reason: TypedValueViewRefus
     state
 }
 
+#[implements("FR-025-AC-20", "FR-049-AC-12")]
 fn admit_selected_rule_values(
     rule: SelectedCheckedRule<'_>,
     inputs: CheckedRuleInputs<'_>,
@@ -1532,8 +1532,7 @@ fn admit_selected_rule_values(
         if admitted.iter().any(|value| value.slot() == slot) {
             continue;
         }
-        let Some(member) =
-            selected_rule_member(rule, inputs, request, slot, context, index)?
+        let Some(member) = selected_rule_member(rule, inputs, request, slot, context, index)?
         else {
             return Ok(Err(TypedValueViewRefusal::SlotMismatch));
         };
@@ -1551,6 +1550,7 @@ fn admit_selected_rule_values(
     Ok(Ok(admitted))
 }
 
+#[implements("FR-038-AC-670")]
 fn selected_model_field_member(
     package: &CheckedPackageV2,
     declaration: &CheckedNodeId,
@@ -1598,11 +1598,8 @@ fn selected_model_field_member(
         CheckedModelFieldReadError::Object(_) | CheckedModelFieldReadError::Record(_) => None,
     };
 
-    let object_fields = package.model_object_fields_with_budget(
-        declaration,
-        &mut context.traversal(),
-        locus,
-    );
+    let object_fields =
+        package.model_object_fields_with_budget(declaration, &mut context.traversal(), locus);
     match object_fields {
         Ok(fields) => {
             for field in fields.fields() {
@@ -1672,7 +1669,11 @@ fn selected_model_field_member(
 
 fn item_clause_claim<'p>(
     item: &ObligationItem<'p>,
-) -> Option<(&'p CheckedPackageV2, &'p CheckedNodeId, &'p V2ClauseObligationClaim)> {
+) -> Option<(
+    &'p CheckedPackageV2,
+    &'p CheckedNodeId,
+    &'p V2ClauseObligationClaim,
+)> {
     match item {
         ObligationItem::BoundCheckedRule {
             rule,
@@ -1691,12 +1692,13 @@ fn item_clause_claim<'p>(
     }
 }
 
+#[implements("FR-049-AC-12")]
 fn same_anchor_sibling_reads(
     rule: SelectedCheckedRule<'_>,
     request: &KaniObligationRequest<'_>,
     context: &mut GenerationContext<'_>,
     index: usize,
-    ) -> Result<Vec<V2ClauseRead>, KaniObligationError> {
+) -> Result<Vec<V2ClauseRead>, KaniObligationError> {
     let siblings = same_anchor_preconditions(rule.package, &rule.occurrence.node_id);
     context
         .index_entry(
@@ -1834,7 +1836,8 @@ fn push_required_enum_field(
         &read.field_name,
         context,
         index,
-    )? else {
+    )?
+    else {
         return Ok(());
     };
     if matches!(member, CheckedMemberType::Variant(_)) {
@@ -1849,6 +1852,7 @@ fn push_required_enum_field(
     Ok(())
 }
 
+#[implements("FR-025-AC-20", "FR-049-AC-12")]
 fn required_clause_enum_slots(
     rule: SelectedCheckedRule<'_>,
     inputs: CheckedRuleInputs<'_>,
@@ -1872,8 +1876,7 @@ fn required_clause_enum_slots(
             .work(
                 index,
                 "read selected Kani state fields for typed views",
-                1 + read.field_name.len() as u128
-                    + read.declaring_node_id.path.len() as u128,
+                1 + read.field_name.len() as u128 + read.declaring_node_id.path.len() as u128,
             )
             .map_err(KaniObligationError::Stopped)?;
         push_required_enum_field(rule, read, &mut required, context, index)?;
@@ -1882,7 +1885,8 @@ fn required_clause_enum_slots(
         push_required_enum_field(rule, &read, &mut required, context, index)?;
     }
 
-    if let Some((receiver, operation_name, frame)) = selected_clause_operation(rule, context, index)?
+    if let Some((receiver, operation_name, frame)) =
+        selected_clause_operation(rule, context, index)?
     {
         let census = context
             .model_operations(index, rule.package, &receiver)
@@ -1911,10 +1915,10 @@ fn required_clause_enum_slots(
                             required.push((
                                 TypedValueSlot::Parameter {
                                     operation: frame.clone(),
-                            position: match u32::try_from(position) {
-                                Ok(position) => position,
-                                Err(_) => continue,
-                            },
+                                    position: match u32::try_from(position) {
+                                        Ok(position) => position,
+                                        Err(_) => continue,
+                                    },
                                     name: selected.name().to_owned(),
                                 },
                                 selected.member_type().unwrap().clone(),
@@ -1955,13 +1959,17 @@ fn selected_clause_operation(
     let Some(CheckedTerm::Application { .. }) = rule.package.term(&rule.occurrence.node_id) else {
         return Ok(None);
     };
-    let Some([_, anchor, _]) = rule.package.term(&rule.occurrence.node_id).and_then(|term| {
-        application(
-            term,
-            ApplicationOperator::StateClause,
-            "filament.op.state.clause",
-        )
-    }) else {
+    let Some([_, anchor, _]) = rule
+        .package
+        .term(&rule.occurrence.node_id)
+        .and_then(|term| {
+            application(
+                term,
+                ApplicationOperator::StateClause,
+                "filament.op.state.clause",
+            )
+        })
+    else {
         return Ok(None);
     };
     let Some(CheckedTerm::OperationAnchorBody(body)) =
@@ -3906,7 +3914,7 @@ abstraction Bindings using link {
                 &KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items: &items,
-                    unwind: 4,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(4),
                 },
             )
             .unwrap()
@@ -3993,7 +4001,7 @@ abstraction Bindings using link {
                 &KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items: std::slice::from_ref(&item),
-                    unwind: 4,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(4),
                 },
             )
             .unwrap()
@@ -4096,7 +4104,7 @@ abstraction Bindings using link {
             &KaniObligationRequest {
                 ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                 items: std::slice::from_ref(&probe),
-                unwind: 8,
+                unwind: crate::kani::abi::KaniUnwind::Explicit(8),
             },
         );
         if let Ok(outcome) = outcome {
@@ -4146,7 +4154,7 @@ abstraction Bindings using link {
             &KaniObligationRequest {
                 ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                 items: &items,
-                unwind: 8,
+                unwind: crate::kani::abi::KaniUnwind::Explicit(8),
             },
         )
         .expect("admitted request");
@@ -4207,7 +4215,7 @@ abstraction Bindings using link {
                     &KaniObligationRequest {
                         ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                         items: &ordered,
-                        unwind: 8,
+                        unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                     },
                 )
                 .expect("admitted request");
@@ -4343,7 +4351,7 @@ abstraction Bindings using link {
                 &KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items,
-                    unwind: 8,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                 },
             )
             .unwrap()
@@ -4490,7 +4498,7 @@ abstraction Bindings using link {
                 let request = KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items: &items,
-                    unwind: 8,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                 };
                 request_lookup_work::take();
                 request_lookup_work::take_clause_views();
@@ -4690,7 +4698,7 @@ abstraction Bindings using link {
         let request = KaniObligationRequest {
             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
             items: &items,
-            unwind: 8,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
         let result =
             negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
@@ -4739,7 +4747,7 @@ abstraction Bindings using link {
                     &KaniObligationRequest {
                         ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                         items,
-                        unwind: 8,
+                        unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                     },
                 )
                 .expect("valid request receives supported and typed-refused records")
@@ -4870,7 +4878,7 @@ abstraction Bindings using link {
                 &KaniObligationRequest {
                     ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
                     items,
-                    unwind: 8,
+                    unwind: crate::kani::abi::KaniUnwind::Explicit(8),
                 },
             )
             .unwrap()

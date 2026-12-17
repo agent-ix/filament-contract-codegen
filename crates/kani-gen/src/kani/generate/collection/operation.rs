@@ -729,18 +729,31 @@ fn scalar_condition(
                 .map(|arg| scalar_condition(graph, clause, arg, context, visiting, budget, current))
                 .collect::<Option<Vec<_>>>()?;
             match (identity, args.as_slice()) {
-                ("filament.op.boolean.not", [a]) => Some(format!("!({a})")),
-                ("filament.op.boolean.and", [a, b]) => Some(format!("({a}) && ({b})")),
-                ("filament.op.boolean.or", [a, b]) => Some(format!("({a}) || ({b})")),
-                ("filament.op.boolean.implies", [a, b]) => Some(format!("!({a}) || ({b})")),
+                ("filament.op.boolean.not", [a]) => crate::kani::generate::agreement::expression(
+                    identity,
+                    &[],
+                    &format!("({a})"),
+                    "",
+                ),
                 (
-                    "filament.op.boolean.eq" | "filament.op.integer.eq" | "filament.op.numeric.eq",
+                    "filament.op.boolean.and"
+                    | "filament.op.boolean.or"
+                    | "filament.op.boolean.implies"
+                    | "filament.op.boolean.eq"
+                    | "filament.op.boolean.ne",
                     [a, b],
-                ) => Some(format!("({a}) == ({b})")),
-                (
-                    "filament.op.boolean.ne" | "filament.op.integer.ne" | "filament.op.numeric.ne",
-                    [a, b],
-                ) => Some(format!("({a}) != ({b})")),
+                ) => crate::kani::generate::agreement::expression(
+                    identity,
+                    &[],
+                    &format!("({a})"),
+                    &format!("({b})"),
+                ),
+                ("filament.op.integer.eq" | "filament.op.numeric.eq", [a, b]) => {
+                    Some(format!("({a}) == ({b})"))
+                }
+                ("filament.op.integer.ne" | "filament.op.numeric.ne", [a, b]) => {
+                    Some(format!("({a}) != ({b})"))
+                }
                 ("filament.op.integer.ge" | "filament.op.numeric.ge", [a, b]) => {
                     Some(format!("({a}) >= ({b})"))
                 }
@@ -787,11 +800,15 @@ pub(super) fn validate(
                 let required = maximum.checked_add(1).ok_or_else(|| {
                     failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
                 })?;
-                if required > u64::from(request.unwind) {
+                if request
+                    .unwind
+                    .explicit_bound()
+                    .is_some_and(|bound| required > u64::from(bound))
+                {
                     return Err(failure(
                         CollectionUnsupportedReason::UnwindBelowCollectionBound {
                             required,
-                            supplied: request.unwind,
+                            supplied: request.unwind.explicit_bound().unwrap_or(0),
                         },
                     ));
                 }

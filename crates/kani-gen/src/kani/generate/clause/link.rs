@@ -55,6 +55,7 @@ struct Parameter {
     aggregate: Option<Aggregate>,
     optional_record: Option<Aggregate>,
     enumeration: Option<EnumAdapter>,
+    optional_tuple: bool,
 }
 
 struct Aggregate {
@@ -343,6 +344,10 @@ impl LinkedClause {
                     }
                     _ => None,
                 };
+                let optional_tuple = matches!(
+                    &parameter.scalar,
+                    MachineScalar::Option { tuple: Some(_), .. }
+                );
                 let valid = match &parameter.scalar {
                     MachineScalar::Enum(_) => rust.rust_width.is_none() && rust.aggregate.is_none(),
                     MachineScalar::Aggregate { .. } => aggregate.is_some(),
@@ -359,9 +364,34 @@ impl LinkedClause {
                     } => optional_record.is_some() && rust.rust_type.starts_with("Option<"),
                     MachineScalar::Option {
                         leaves,
+                        tuple: Some(_),
+                        ..
+                    } => option_tuple_types(&rust.rust_type).is_some_and(|types| {
+                        types.len() == leaves.len()
+                            && leaves.iter().zip(types).all(|(leaf, ty)| {
+                                if leaf.boolean {
+                                    ty == "bool"
+                                } else {
+                                    ty.strip_prefix('i')
+                                        .and_then(|width| width.parse::<u32>().ok())
+                                        .is_some_and(|width| {
+                                            i64::try_from(leaf.lower)
+                                                .ok()
+                                                .zip(i64::try_from(leaf.upper).ok())
+                                                .is_some_and(|(lower, upper)| {
+                                                    fits_width(IntegerRange { lower, upper }, width)
+                                                })
+                                        })
+                                }
+                            })
+                    }),
+                    MachineScalar::Option {
+                        leaves,
                         record: None,
+                        tuple: None,
+                        ..
                     } => {
-                        let [leaf] = leaves.as_slice() else {
+                        let [leaf] = leaves.as_ref() else {
                             return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
                         };
                         leaf.path.is_empty()
@@ -397,6 +427,7 @@ impl LinkedClause {
                         }
                         _ => None,
                     },
+                    optional_tuple,
                 })
             })
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
@@ -517,7 +548,12 @@ impl LinkedClause {
                         members: members.clone(),
                     }));
                 }
-                let MachineScalar::Option { leaves, record } = &parameter.scalar else {
+                let MachineScalar::Option {
+                    leaves,
+                    record,
+                    tuple,
+                } = &parameter.scalar
+                else {
                     return Ok(None);
                 };
                 let presence = format!("parameter_{name}_present_current");
@@ -546,9 +582,9 @@ impl LinkedClause {
                         domain,
                     })
                 };
-                let (record, payload) = match (record, &linked.optional_record) {
-                    (None, None) => (None, vec![by_path("")?]),
-                    (Some(record), Some(linked)) => {
+                let (record, tuple, payload) = match (record, tuple, &linked.optional_record) {
+                    (None, None, None) => (None, None, vec![by_path("")?]),
+                    (Some(record), None, Some(linked)) => {
                         let record = package
                             .structural_key(record)
                             .ok_or_else(|| refuse(ResolveCode::InvalidDomain, name))?
@@ -558,7 +594,18 @@ impl LinkedClause {
                             .iter()
                             .map(|field| by_path(&field.model))
                             .collect::<Result<Vec<_>, _>>()?;
-                        (Some(record), payload)
+                        (Some(record), None, payload)
+                    }
+                    (None, Some(tuple), None) => {
+                        let tuple = package
+                            .structural_key(tuple)
+                            .ok_or_else(|| refuse(ResolveCode::InvalidDomain, name))?
+                            .clone();
+                        let payload = leaves
+                            .iter()
+                            .map(|leaf| by_path(&leaf.path))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        (None, Some(tuple), payload)
                     }
                     _ => return Err(refuse(ResolveCode::InvalidDomain, name)),
                 };
@@ -566,6 +613,7 @@ impl LinkedClause {
                     parameter: name.clone(),
                     presence,
                     record,
+                    tuple,
                     payload,
                     canonical_absent: true,
                 }))
@@ -984,6 +1032,7 @@ impl LinkedClause {
                 aggregate,
                 optional_record,
                 enumeration,
+                optional_tuple,
             } = parameter;
             if let Some(aggregate) = aggregate {
                 let borrow = match aggregate.passing {
@@ -1011,6 +1060,33 @@ impl LinkedClause {
                 arguments.push(format!(
                     "parameter_{model}_present_current.then_some({} {{ {members} }})",
                     record.path,
+                ));
+                continue;
+            }
+            if *optional_tuple {
+                let Some(types) = option_tuple_types(rust_type) else {
+                    return Err(refuse(ResolveCode::InvalidDomain, model));
+                };
+                let values = types
+                    .iter()
+                    .enumerate()
+                    .map(|(position, ty)| {
+                        let draw = format!("parameter_{model}_value_{position}_current");
+                        if *ty == "bool" {
+                            draw
+                        } else {
+                            cast_argument(draw, ty)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let tuple = if types.len() == 1 {
+                    format!("({values},)")
+                } else {
+                    format!("({values})")
+                };
+                arguments.push(format!(
+                    "parameter_{model}_present_current.then_some({tuple})"
                 ));
                 continue;
             }
@@ -1175,6 +1251,15 @@ mod linked_state_rebinding_tests {
             "preservation_other_state.linked_state >= 0 && preservation_other_state.balance <= 5"
         );
     }
+}
+
+fn option_tuple_types(rust_type: &str) -> Option<Vec<&str>> {
+    let tuple = rust_type.strip_prefix("Option<(")?.strip_suffix(")>")?;
+    let mut types = tuple.split(',').map(str::trim).collect::<Vec<_>>();
+    if types.last() == Some(&"") {
+        types.pop();
+    }
+    (!types.is_empty()).then_some(types)
 }
 
 impl Aggregate {

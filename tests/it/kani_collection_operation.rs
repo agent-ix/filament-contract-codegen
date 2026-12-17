@@ -265,7 +265,7 @@ fn negotiate_with_request(
                 Duration::from_secs(600),
             ),
             items: &items,
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
         },
     )
     .unwrap()
@@ -642,7 +642,7 @@ fn checked_rule_collection_operation_retains_the_resolved_subject() {
             &KaniObligationRequest {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 items: &[item],
-                unwind: 8,
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
             },
         )
         .expect("the checked collection operation settles")
@@ -1634,7 +1634,7 @@ fn collection_outcome(
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
         },
     )
     .unwrap()
@@ -2020,7 +2020,7 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
             &package, &imported, "deposit",
         )
         .as_link(),
-        unwind: 4,
+        unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
     assert!(matches!(
         filament_contract_codegen::generate_state_frame_obligations(crate::generation_context::generation_context!(),
@@ -2076,7 +2076,7 @@ fn imported_operation_clause_with_foreign_key_keeps_node_key_refusal() {
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("valid request");
@@ -2167,7 +2167,7 @@ fn constrained_method_refuses_imported_operation_preconditions() {
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("valid constrained request");
@@ -2281,7 +2281,7 @@ fn constrained_method_ignores_unrelated_imported_operation_precondition() {
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind: 8,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
         },
     )
     .expect("valid constrained request");
