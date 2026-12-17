@@ -2634,6 +2634,19 @@ fn premise_stop_conditions(outcome: &str, native: bool) -> Vec<(&'static str, St
     .collect()
 }
 
+fn premise_stop_payload_tag(cause: &str, native: bool) -> &'static str {
+    if native {
+        "native_clause_stop"
+    } else {
+        match cause {
+            "meter_or_storage" => "incomplete",
+            "capacity" | "refusal" => "refused",
+            "internal_fault" => "oracle_stop",
+            _ => "oracle_stop",
+        }
+    }
+}
+
 #[implements("FR-038-AC-4")]
 pub(super) fn render_clause_with_context(
     context: &mut super::context::GenerationContext<'_>,
@@ -2817,7 +2830,7 @@ pub(in crate::kani::generate) fn render_clause(
                     )
                 } else {
                     (
-                        "kani-inconclusive-stop:refusal",
+                        "kani-inconclusive-stop:refusal:native_clause_stop",
                         "a V2 precondition range check stopped",
                     )
                 };
@@ -2864,7 +2877,8 @@ pub(in crate::kani::generate) fn render_clause(
                 body.push(Statement::Assert {
                     condition: ExprText::new(format!("!({stopped})"))?,
                     message: format!(
-                        "kani-inconclusive-stop:{cause}: V2 precondition evaluation stopped"
+                        "kani-inconclusive-stop:{cause}:{}: V2 precondition evaluation stopped",
+                        premise_stop_payload_tag(cause, lowered.native_integer)
                     ),
                 });
             }
@@ -3008,7 +3022,9 @@ pub(in crate::kani::generate) fn render_clause(
         }
         _ => harness,
     };
-    Ok(harness.with_assumption_list(assumption_list))
+    Ok(harness
+        .with_premise_stop_locus(lowered.node_id.clone())
+        .with_assumption_list(assumption_list))
 }
 
 fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation> {
@@ -3617,7 +3633,8 @@ fn render_state_postcondition(
                         body.push(Statement::Assert {
                             condition: expression(format!("!({stopped})"))?,
                             message: format!(
-                                "kani-inconclusive-stop:{cause}: precondition premise {index} stopped"
+                                "kani-inconclusive-stop:{cause}:{}: precondition premise {index} stopped",
+                                premise_stop_payload_tag(cause, native)
                             ),
                         });
                     }
@@ -3851,7 +3868,7 @@ fn append_arithmetic_probes(
                 body: vec![Statement::Assert {
                     condition: expression(in_domain.clone())?,
                     message: format!(
-                        "kani-inconclusive-stop:capacity: generated {} intermediate lies in its declared domain",
+                        "kani-inconclusive-stop:capacity:native_clause_stop: generated {} intermediate lies in its declared domain",
                         probe.operation_identity
                     ),
                 }],

@@ -760,6 +760,15 @@ impl KaniV2ClauseObligationHarness {
         &self.stop_assertion_markers
     }
 
+    /// Attach the checked clause locus to each premise stop emitted by this V2 clause harness.
+    pub(crate) fn with_premise_stop_locus(mut self, locus: CheckedNodeId) -> Self {
+        for marker in &mut self.stop_assertion_markers {
+            marker.locus = Some(locus.clone());
+        }
+        self.generated_stop_assertion_markers = self.stop_assertion_markers.clone();
+        self
+    }
+
     /// Checked expression loci for generated own-item undefined-evaluation assertions.
     pub fn undefined_evaluation_markers(&self) -> &[KaniUndefinedEvaluationMarker] {
         &self.undefined_evaluation_markers
@@ -827,12 +836,32 @@ pub enum KaniPremiseStopCause {
 }
 
 /// One sealed source line that maps a failed generated check to its stop cause.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KaniPremiseStopPayloadKind {
+    /// The general clause evaluator returned `Outcome::Incomplete`.
+    Incomplete,
+    /// The general clause evaluator returned `Outcome::Refused`.
+    Refused,
+    /// The native clause evaluator returned a payload-free `ClauseStop`.
+    NativeClauseStop,
+    /// The oracle returned an internal `ClauseStop` or construction error.
+    OracleStop,
+    /// A marker from an older or excluded generated family has no typed payload tag.
+    Unspecified,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct KaniPremiseStopMarker {
     /// One-based source line within the generated artifact.
     pub line: u32,
     /// Typed cause retained by the classifier.
     pub cause: KaniPremiseStopCause,
+    /// Original generated evaluator outcome family, without fabricated runtime detail.
+    pub payload_kind: KaniPremiseStopPayloadKind,
+    /// Checked clause whose premise evaluation emitted this stop assertion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locus: Option<CheckedNodeId>,
 }
 
 /// A generated undefined-evaluation assertion bound to its original checked expression node.
@@ -871,9 +900,23 @@ fn premise_stop_markers(source: &str) -> Vec<KaniPremiseStopMarker> {
             } else {
                 return None;
             };
-            u32::try_from(index + 1)
-                .ok()
-                .map(|line| KaniPremiseStopMarker { line, cause })
+            let payload_kind = if line.contains(":native_clause_stop:") {
+                KaniPremiseStopPayloadKind::NativeClauseStop
+            } else if line.contains(":incomplete:") {
+                KaniPremiseStopPayloadKind::Incomplete
+            } else if line.contains(":refused:") {
+                KaniPremiseStopPayloadKind::Refused
+            } else if line.contains(":oracle_stop:") {
+                KaniPremiseStopPayloadKind::OracleStop
+            } else {
+                KaniPremiseStopPayloadKind::Unspecified
+            };
+            u32::try_from(index + 1).ok().map(|line| KaniPremiseStopMarker {
+                line,
+                cause,
+                payload_kind,
+                locus: None,
+            })
         })
         .collect()
 }

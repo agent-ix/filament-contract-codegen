@@ -842,6 +842,8 @@ fn require_stop_assertions_in_crate(
         mapped.push(crate::kani::identity::KaniPremiseStopMarker {
             line,
             cause: marker.cause,
+            payload_kind: marker.payload_kind,
+            locus: marker.locus.clone(),
         });
     }
     Ok(mapped)

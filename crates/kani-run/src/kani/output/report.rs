@@ -18,7 +18,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use crate::kani::identity::{
-    KaniPremiseStopCause, KaniPremiseStopMarker, KaniUndefinedEvaluationMarker,
+    KaniPremiseStopMarker, KaniUndefinedEvaluationMarker,
 };
 
 #[cfg(test)]
@@ -646,7 +646,7 @@ impl KaniHarnessReport {
     pub fn failed_stop_assertion(
         &self,
         markers: &[KaniPremiseStopMarker],
-    ) -> Option<KaniPremiseStopCause> {
+    ) -> Option<KaniPremiseStopMarker> {
         self.checks.iter().find_map(|check| {
             if matches!(check.class, KaniCheckClass::Other(_))
                 && check.status == KaniCheckStatus::Failure
@@ -656,7 +656,7 @@ impl KaniHarnessReport {
                     markers
                         .iter()
                         .find(|marker| marker.line == line)
-                        .map(|marker| marker.cause)
+                        .cloned()
                 })
             } else {
                 None
