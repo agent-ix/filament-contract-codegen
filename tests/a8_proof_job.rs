@@ -1,8 +1,7 @@
 //! Isolated source-backed tests for A8's FSL ProofJob input boundary.
 
-mod generation_context {
-    include!("common/generation_context.rs");
-}
+#[path = "common/generation_context.rs"]
+mod generation_context;
 
 mod common {
     use filament_contract_codegen::ProofCeilings;
