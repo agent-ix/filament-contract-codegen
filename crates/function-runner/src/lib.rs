@@ -279,6 +279,23 @@ enum ParsedResult {
     Panicked,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndRecord {
+    format: String,
+    run_value: String,
+    end: RunEnd,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+enum RunEnd {
+    Returned,
+    Panicked,
+    ExitCode { code: i32 },
+    Signal { signal: i32 },
+}
+
 /// Build and run one generated target against the exact sealed source snapshot.
 ///
 /// The target uses the resolved Rust type metadata to construct the receiver and arguments.
@@ -325,8 +342,10 @@ pub fn run_function(
         }
     }
     request.user_source.verify()?;
-    let result_path = target.join(format!(".function-run-result-{run_value}.json"));
+    let result_path = proof.path().join(&result_relative);
+    let end_path = proof.path().join(end_record_path(&result_relative));
     remove_previous_record(&result_path)?;
+    remove_previous_record(&end_path)?;
     let executable = target.join("debug/filament-function-runner");
     let run_launcher = create_confined_launcher(proof.path(), &target, &executable)?;
     let run = bounded_process(&run_launcher, Vec::new(), request)?;
@@ -334,14 +353,53 @@ pub fn run_function(
     if let Some(outcome) = classify_process_outcome(&run.outcome) {
         return Ok(outcome);
     }
-    match parse_result(&result_path, &expected) {
-        Ok(ParsedResult::Completed(observation)) => Ok(FunctionRunOutcome::Completed(*observation)),
-        Ok(ParsedResult::Panicked) => Ok(FunctionRunOutcome::Panicked {
-            predicted: request.proof_predicted_panic,
-        }),
-        Err(ResultRecordIssue::Missing) => Ok(FunctionRunOutcome::ExitedWithoutRecord),
-        Err(ResultRecordIssue::Invalid) => Ok(FunctionRunOutcome::InvalidRecord),
-        Err(ResultRecordIssue::Stale) => Ok(FunctionRunOutcome::StaleRecord),
+    Ok(record_outcome(
+        &end_path,
+        &result_path,
+        &expected,
+        request.proof_predicted_panic,
+    ))
+}
+
+fn end_record_path(result_path: &str) -> String {
+    format!("{result_path}.end.json")
+}
+
+fn record_outcome(
+    end_path: &Path,
+    result_path: &Path,
+    expected: &Expected,
+    proof_predicted_panic: bool,
+) -> FunctionRunOutcome {
+    match parse_end(end_path, expected) {
+        Ok(RunEnd::ExitCode { code: 0 }) => FunctionRunOutcome::ExitedWithoutRecord,
+        Ok(RunEnd::ExitCode { code }) => FunctionRunOutcome::DidNotReturn {
+            exit_code: Some(code),
+            signal: None,
+        },
+        Ok(RunEnd::Signal { signal: 6 }) => FunctionRunOutcome::Aborted { signal: Some(6) },
+        Ok(RunEnd::Signal { signal }) => FunctionRunOutcome::DidNotReturn {
+            exit_code: None,
+            signal: Some(signal),
+        },
+        Ok(end @ (RunEnd::Returned | RunEnd::Panicked)) => {
+            match (end, parse_result(result_path, expected)) {
+                (RunEnd::Returned, Ok(ParsedResult::Completed(observation))) => {
+                    FunctionRunOutcome::Completed(*observation)
+                }
+                (RunEnd::Panicked, Ok(ParsedResult::Panicked)) => FunctionRunOutcome::Panicked {
+                    predicted: proof_predicted_panic,
+                },
+                (_, Err(ResultRecordIssue::Stale)) => FunctionRunOutcome::StaleRecord,
+                _ => FunctionRunOutcome::InvalidRecord,
+            }
+        }
+        Err(ResultRecordIssue::Missing) => FunctionRunOutcome::DidNotReturn {
+            exit_code: None,
+            signal: None,
+        },
+        Err(ResultRecordIssue::Invalid) => FunctionRunOutcome::InvalidRecord,
+        Err(ResultRecordIssue::Stale) => FunctionRunOutcome::StaleRecord,
     }
 }
 
@@ -368,19 +426,8 @@ fn classify_process_outcome(outcome: &ProcessOutcome) -> Option<FunctionRunOutco
         return Some(outcome);
     }
     match outcome {
-        ProcessOutcome::Completed { success: true, .. } => None,
-        ProcessOutcome::Completed {
-            signal: Some(signal),
-            ..
-        } if *signal == 6 => Some(FunctionRunOutcome::Aborted {
-            signal: Some(*signal),
-        }),
-        ProcessOutcome::Completed {
-            exit_code, signal, ..
-        } => Some(FunctionRunOutcome::DidNotReturn {
-            exit_code: *exit_code,
-            signal: *signal,
-        }),
+        // The wrapper's status does not preserve the linked child's wait status.
+        ProcessOutcome::Completed { .. } => None,
         ProcessOutcome::MissingTool
         | ProcessOutcome::InputOverLimit
         | ProcessOutcome::MemoryEnforcementUnavailable { .. }
@@ -555,13 +602,67 @@ fn render_target(
         ));
     }
 
-    let mut source = String::from("use std::{fs::OpenOptions, io::Write};\nfn main() {\n");
+    let mut source = String::from(
+        "use std::{env, ffi::OsStr, fs::{File, OpenOptions}, io::{self, Read, Write}, process::{Command, ExitStatus}};\n",
+    );
     writeln!(
         source,
-        "let result_path = {} ;",
-        json_string(result_relative)
+        "const RESULT_PATH: &str = {};\nconst END_PATH: &str = {};\nconst RUN_VALUE: &str = {};",
+        json_string(result_relative),
+        json_string(&end_record_path(result_relative)),
+        json_string(run_value),
     )
     .ok();
+    source.push_str(
+        r##"
+const CHILD_ARGUMENT: &str = "--filament-function-run-child";
+
+fn main() -> io::Result<()> {
+    if env::args_os().nth(1).as_deref() == Some(OsStr::new(CHILD_ARGUMENT)) {
+        run_linked_function();
+    } else {
+        // Spawn inside the existing sandbox and memory scope. This wait status is the child's.
+        let status = Command::new(env::current_exe()?).arg(CHILD_ARGUMENT).status()?;
+        let end = child_end(status)?;
+        let mut record = String::from("{\"format\":\"filament.function-run-end/v1\",\"run_value\":");
+        push_json_string(&mut record, RUN_VALUE);
+        record.push_str(",\"end\":");
+        record.push_str(&end);
+        record.push('}');
+        write_result(END_PATH, &record);
+    }
+    Ok(())
+}
+
+fn child_end(status: ExitStatus) -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return Ok(format!(r#"{{"status":"signal","signal":{signal}}}"#));
+        }
+    }
+    match status.code() {
+        Some(0) => Ok(end_after_success().to_owned()),
+        Some(code) => Ok(format!(r#"{{"status":"exit_code","code":{code}}}"#)),
+        None => Err(io::Error::other("missing linked child exit status")),
+    }
+}
+
+fn end_after_success() -> &'static str {
+    const PANIC_PREFIX: &[u8] = b"{\"status\":\"panicked\"";
+    let mut prefix = [0; PANIC_PREFIX.len()];
+    // This prefix selects the end kind. The outer reader validates the entire result record.
+    match File::open(RESULT_PATH).and_then(|mut file| file.read_exact(&mut prefix)) {
+        Ok(()) if prefix.as_slice() == PANIC_PREFIX => r#"{"status":"panicked"}"#,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => r#"{"status":"exit_code","code":0}"#,
+        _ => r#"{"status":"returned"}"#,
+    }
+}
+
+fn run_linked_function() {
+"##,
+    );
     let mut expected = Expected {
         run_value: run_value.to_owned(),
         receiver_type: receiver.clone(),
@@ -631,9 +732,8 @@ fn render_target(
     let call = format!("::replay_user_crate::{function_path}(&mut receiver{comma}{arguments})");
     writeln!(
         source,
-        "let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {call})) {{ Ok(result) => result, Err(_) => {{ let mut record = String::from({}); push_json_string(&mut record, {}); record.push_str(\",\\\"trust_assumption\\\":\\\"user_code_runs_as_written\\\"}}\"); write_result(result_path, &record); return; }} }};",
+        "let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {call})) {{ Ok(result) => result, Err(_) => {{ let mut record = String::from({}); push_json_string(&mut record, RUN_VALUE); record.push_str(\",\\\"trust_assumption\\\":\\\"user_code_runs_as_written\\\"}}\"); write_result(RESULT_PATH, &record); return; }} }};",
         json_string("{\"status\":\"panicked\",\"format\":\"filament.function-run/v1\",\"run_value\":"),
-        json_string(run_value),
     )
     .ok();
     writeln!(
@@ -642,12 +742,7 @@ fn render_target(
         json_string("{\"status\":\"completed\",\"format\":\"filament.function-run/v1\",\"observation\":{\"run_value\":")
     )
     .ok();
-    writeln!(
-        source,
-        "push_json_string(&mut record, {});",
-        json_string(run_value)
-    )
-    .ok();
+    source.push_str("push_json_string(&mut record, RUN_VALUE);\n");
     source.push_str("record.push_str(\",\\\"trust_assumption\\\":\\\"user_code_runs_as_written\\\",\\\"receiver_type\\\":\");\n");
     writeln!(
         source,
@@ -715,7 +810,7 @@ fn render_target(
         .ok();
     }
     source.push_str("record.push_str(\"]}}\");\n");
-    source.push_str("write_result(result_path, &record);\n}\n");
+    source.push_str("write_result(RESULT_PATH, &record);\n}\n");
     source.push_str(
         r#"
 fn push_json_string(output: &mut String, value: &str) {
@@ -796,8 +891,7 @@ fn json_result_expression(return_type: Option<&str>) -> String {
     }
 }
 
-#[implements("FR-017-AC-76")]
-fn parse_result(path: &Path, expected: &Expected) -> Result<ParsedResult, ResultRecordIssue> {
+fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ResultRecordIssue> {
     let file = fs::File::open(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             ResultRecordIssue::Missing
@@ -812,9 +906,23 @@ fn parse_result(path: &Path, expected: &Expected) -> Result<ParsedResult, Result
     if bytes.len() as u64 > MAX_RESULT_BYTES {
         return Err(ResultRecordIssue::Invalid);
     }
-    let report: WireReport =
-        serde_json::from_slice(&bytes).map_err(|_| ResultRecordIssue::Invalid)?;
-    match report {
+    serde_json::from_slice(&bytes).map_err(|_| ResultRecordIssue::Invalid)
+}
+
+fn parse_end(path: &Path, expected: &Expected) -> Result<RunEnd, ResultRecordIssue> {
+    let record: EndRecord = read_record(path)?;
+    if record.format != "filament.function-run-end/v1" {
+        return Err(ResultRecordIssue::Invalid);
+    }
+    if record.run_value != expected.run_value {
+        return Err(ResultRecordIssue::Stale);
+    }
+    Ok(record.end)
+}
+
+#[implements("FR-017-AC-76")]
+fn parse_result(path: &Path, expected: &Expected) -> Result<ParsedResult, ResultRecordIssue> {
+    match read_record::<WireReport>(path)? {
         WireReport::Completed {
             format,
             observation,
@@ -1121,6 +1229,7 @@ mod tests {
             "target/.function-run-result-run-123.json",
         )
         .expect("valid generated link");
+        syn::parse_file(&source).expect("valid generated program");
         assert!(source
             .contains("::replay_user_crate::sample::Counter::step(&mut receiver, parameter_0)"));
         assert!(source.contains("catch_unwind"));
@@ -1128,8 +1237,9 @@ mod tests {
         assert!(!source.contains("serde_json"));
         assert!(source.contains("user_code_runs_as_written"));
         assert!(source.contains("run-123"));
-        assert!(!source.contains("std::env::args"));
-        assert!(!source.contains("std::env::var"));
+        assert!(source.contains("Command::new(env::current_exe()?).arg(CHILD_ARGUMENT).status()"));
+        assert!(source.contains("status.signal()"));
+        assert!(!source.contains("env::var"));
         assert!(source.contains("OpenOptions::new().write(true).create_new(true)"));
         assert!(source.contains("\\\"status\\\":\\\"panicked\\\""));
         assert!(source.contains("\\\"status\\\":\\\"completed\\\""));
@@ -1406,33 +1516,78 @@ mod tests {
 
     #[trace("FR-017-AC-76")]
     #[test]
-    fn exit_101_is_not_misreported_as_a_panic() {
+    fn only_the_current_parent_end_record_can_authorize_an_observation() {
+        let result_path = result_path("current-observation");
+        let end_path = result_path.with_extension("end.json");
+        let observed = observation("run-expected", true);
+        let expected = expected("run-expected");
+        write_observation(&result_path, &observed);
+        let outcome = || record_outcome(&end_path, &result_path, &expected, false);
         assert_eq!(
-            classify_process_outcome(&ProcessOutcome::Completed {
-                success: false,
-                exit_code: Some(101),
-                signal: None,
-            }),
-            Some(FunctionRunOutcome::DidNotReturn {
-                exit_code: Some(101),
-                signal: None,
-            })
+            outcome(),
+            FunctionRunOutcome::DidNotReturn {
+                exit_code: None,
+                signal: None
+            }
         );
+
+        let write_end = |run_value, end| {
+            let record = serde_json::json!({
+                "format": "filament.function-run-end/v1",
+                "run_value": run_value,
+                "end": end,
+            });
+            fs::write(&end_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        };
+        write_end("earlier-run", serde_json::json!({"status": "returned"}));
+        assert_eq!(outcome(), FunctionRunOutcome::StaleRecord);
+        write_end("run-expected", serde_json::json!({"status": "panicked"}));
+        assert_eq!(outcome(), FunctionRunOutcome::InvalidRecord);
+        for code in [86, 101, 134] {
+            write_end(
+                "run-expected",
+                serde_json::json!({"status": "exit_code", "code": code}),
+            );
+            assert_eq!(
+                outcome(),
+                FunctionRunOutcome::DidNotReturn {
+                    exit_code: Some(code),
+                    signal: None
+                }
+            );
+        }
+        write_end(
+            "run-expected",
+            serde_json::json!({"status": "signal", "signal": 6}),
+        );
+        assert_eq!(outcome(), FunctionRunOutcome::Aborted { signal: Some(6) });
+        write_end(
+            "run-expected",
+            serde_json::json!({"status": "signal", "signal": 11}),
+        );
+        assert_eq!(
+            outcome(),
+            FunctionRunOutcome::DidNotReturn {
+                exit_code: None,
+                signal: Some(11)
+            }
+        );
+        write_end("run-expected", serde_json::json!({"status": "returned"}));
+        assert_eq!(outcome(), FunctionRunOutcome::Completed(observed));
+        fs::remove_file(result_path).unwrap();
+        fs::remove_file(end_path).unwrap();
     }
 
     #[trace("FR-017-AC-76")]
     #[test]
-    fn deadline_memory_and_stream_limits_remain_noncompletion_outcomes() {
+    fn wrapper_exit_status_does_not_classify_the_linked_child() {
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
                 success: false,
-                exit_code: Some(86),
+                exit_code: Some(134),
                 signal: None,
             }),
-            Some(FunctionRunOutcome::DidNotReturn {
-                exit_code: Some(86),
-                signal: None,
-            })
+            None,
         );
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
@@ -1440,7 +1595,7 @@ mod tests {
                 exit_code: None,
                 signal: Some(6),
             }),
-            Some(FunctionRunOutcome::Aborted { signal: Some(6) })
+            None,
         );
         assert_eq!(
             classify_process_outcome(&ProcessOutcome::Completed {
@@ -1493,7 +1648,6 @@ mod tests {
         let cargo = std::env::var_os("CARGO").expect("Cargo supplies its executable path");
         let cargo = Path::new(&cargo);
         assert!(cargo.is_absolute(), "Cargo executable must be absolute");
-        let cancel = Cancel::new();
         let limits = RunLimits {
             wall_clock: Duration::from_secs(90),
             memory_bytes: NonZeroU64::new(1024 * 1024 * 1024).unwrap(),
@@ -1574,7 +1728,7 @@ mod tests {
                 signal: None,
             }
         );
-        assert!(matches!(
+        assert_eq!(
             invoke_fixture(
                 &user_source,
                 &linked_method("abort_without_record"),
@@ -1584,6 +1738,31 @@ mod tests {
             )
             .expect("abort is distinct from normal return"),
             FunctionRunOutcome::Aborted { signal: Some(6) }
-        ));
+        );
+        assert_eq!(
+            invoke_fixture(
+                &user_source,
+                &linked_method("exit_134_without_record"),
+                cargo,
+                limits,
+                false,
+            )
+            .expect("ordinary exit code 134 is distinct from SIGABRT"),
+            FunctionRunOutcome::DidNotReturn {
+                exit_code: Some(134),
+                signal: None,
+            }
+        );
+        assert_eq!(
+            invoke_fixture(
+                &user_source,
+                &linked_method("overflow_stack"),
+                cargo,
+                limits,
+                false,
+            )
+            .expect("Rust's Linux stack overflow handler terminates with SIGABRT"),
+            FunctionRunOutcome::Aborted { signal: Some(6) }
+        );
     }
 }
