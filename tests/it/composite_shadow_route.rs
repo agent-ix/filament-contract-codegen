@@ -11,7 +11,7 @@ use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
     generate_composite_shadow, parse_assertion_playback, proof_strength,
     reconstruct_composite_operands, refinement_state, settle_composite_shadow,
-    shadow_harness_bounds, CompositeDriverObservation, CompositeShadowError,
+    shadow_harness_bounds, CompositeBuildError, CompositeDriverObservation, CompositeShadowError,
     CompositeShadowSettlement, DriverFalsification, KaniInconclusiveReason, KaniRunOutcome,
     KaniShadowHarness, LockedSource, ParityReport, ProofSubject, RefinementClass,
     RefinementSummary, ReplayInputs, ShadowClaim, ShadowOperand, ShadowRoute, WitnessDecodeLimits,
@@ -1113,15 +1113,27 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
         &fx.bounds(&fx.harness),
         100_000,
     );
-    for (name, artifact) in [
-        ("bounds", &by_bounds),
-        ("accounting limits", &by_accounting),
-        ("stage limit", &by_stage),
-        ("replay limits", &by_replay_limits),
+    for (name, artifact, context_mismatch) in [
+        ("bounds", &by_bounds, false),
+        ("accounting limits", &by_accounting, false),
+        ("stage limit", &by_stage, true),
+        ("replay limits", &by_replay_limits, false),
     ] {
         let settlement = settle_artifact(artifact);
+        let expected_refusal = if context_mismatch {
+            matches!(
+                &settlement,
+                Err(CompositeShadowError::Build(error))
+                    if matches!(error.as_ref(), CompositeBuildError::ContextMismatch)
+            )
+        } else {
+            matches!(
+                &settlement,
+                Err(CompositeShadowError::ArtifactMismatch)
+            )
+        };
         assert!(
-            matches!(settlement, Err(CompositeShadowError::ArtifactMismatch)),
+            expected_refusal,
             "{name}: {settlement:?}"
         );
     }
