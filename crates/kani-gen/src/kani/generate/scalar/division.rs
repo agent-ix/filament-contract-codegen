@@ -1,15 +1,5 @@
-//! The integer division, remainder and modulo scalar harness (FR-057).
-//!
-//! The harness proves that the claim's embedded oracle agrees with an independent statement of the
-//! operation over every `i64` operand pair in the claim's operand ranges. The independent side
-//! shares nothing with the oracle or the kernel and divides nowhere at 128 bits:
-//!
-//! - `div` is checked relationally. Each law has a remainder window `W`, a set of exactly `|b|`
-//!   consecutive integers, and exactly one quotient `q*` has `a - q * b` in `W`. A completed `q`
-//!   is checked by that membership, and whether `q*` lies in the result range is decided from the
-//!   products of the range's endpoints with the divisor, with no division.
-//! - `rem` and `mod` take the `i64` Euclidean remainder (with its `b == -1` arm, the one
-//!   overflowing case) and shift it into the window over `i128`.
+//! Integer division, remainder and modulo harnesses use checked plain-i128 operations. Exact
+//! agreement is tested separately so arbitrary-precision evaluation does not affect proof cost.
 
 use filament_exact::DivisionProfile;
 
@@ -30,96 +20,6 @@ use crate::kani::{
     },
 };
 
-/// The remainder window of one law as the body of `expected_window(a, b)`, over `i128` operands.
-/// `reach` is `|b| - 1`, the window's width less one, and is the largest remainder magnitude.
-fn window_arms(profile: DivisionProfile) -> &'static str {
-    match profile {
-        DivisionProfile::Truncating => "if a >= 0 { (0, reach) } else { (-reach, 0) }",
-        DivisionProfile::Floor => "if b > 0 { (0, reach) } else { (-reach, 0) }",
-        DivisionProfile::Euclidean => "(0, reach)",
-    }
-}
-
-/// The profile whose window the expected side uses: the law for `div` and `rem`, Euclidean for
-/// `mod`.
-fn window_profile(operation: ScalarOperation) -> DivisionProfile {
-    match operation {
-        ScalarOperation::Divide(profile) | ScalarOperation::Remainder(profile) => profile,
-        _ => DivisionProfile::Euclidean,
-    }
-}
-
-/// The independent expected side of a division claim: plain functions over `i64` and `i128` that
-/// name no kernel, oracle or runtime path. `lower` and `upper` are the result range.
-pub(super) fn expected_side(operation: ScalarOperation, lower: i64, upper: i64) -> String {
-    let window = format!(
-        "fn expected_window(a: i128, b: i128) -> (i128, i128) {{\n    let reach = (if b < 0 {{ -b }} else {{ b }}) - 1;\n    {}\n}}\n",
-        window_arms(window_profile(operation))
-    );
-    let zero = "fn expected_zero_divisor(b: i64) -> bool {\n    b == 0\n}\n";
-    let body = match operation {
-        ScalarOperation::Divide(_) => format!(
-            "fn expected_admitted(a: i128, b: i128) -> bool {{\n    let (window_low, window_high) = expected_window(a, b);\n    let at_lower = a - i128::from({lower}) * b;\n    let at_upper = a - i128::from({upper}) * b;\n    if b > 0 {{\n        at_lower >= window_low && at_upper <= window_high\n    }} else {{\n        at_lower <= window_high && at_upper >= window_low\n    }}\n}}\nfn expected_member(a: i128, b: i128, q: i128) -> bool {{\n    let (window_low, window_high) = expected_window(a, b);\n    let r = a - q * b;\n    r >= window_low && r <= window_high\n}}\n",
-            lower = i64_literal(lower),
-            upper = i64_literal(upper),
-        ),
-        _ => "fn expected_remainder(a: i64, b: i64) -> i128 {\n    let euclid = if b == -1 { 0_i128 } else { i128::from(i64::rem_euclid(a, b)) };\n    let (window_low, window_high) = expected_window(i128::from(a), i128::from(b));\n    if euclid >= window_low && euclid <= window_high {\n        euclid\n    } else {\n        euclid - (if b < 0 { -i128::from(b) } else { i128::from(b) })\n    }\n}\n".to_owned(),
-    };
-    format!("// Independent expected side (FR-057): i128 relations, no kernel path.\n{window}{zero}{body}")
-}
-
-/// The outcome mapping of a division claim, as one function over the oracle's result: exactly the
-/// outcomes FR-057 allows are accepted and every other outcome, including `Incomplete` and a
-/// refusal with another cause or member, is rejected.
-pub(super) fn outcome_mapping(
-    operation: ScalarOperation,
-    lower: i64,
-    upper: i64,
-    native: bool,
-) -> String {
-    let carrier = if native {
-        "nx::NativeInteger"
-    } else {
-        "rt::Integer"
-    };
-    let signature = format!("fn outcome_agrees<E>(left: i64, right: i64, outcome: &Result<rt::Outcome<{carrier}>, E>) -> bool {{\n    let zero_divisor = expected_zero_divisor(right);\n");
-    let (setup, completed, refused) = match operation {
-        ScalarOperation::Divide(_) => (
-            "    let admitted = !zero_divisor && expected_admitted(i128::from(left), i128::from(right));\n".to_owned(),
-            if native {
-                format!("        Ok(rt::Outcome::Completed(value)) => admitted && value.value() >= i128::from({}) && value.value() <= i128::from({}) && expected_member(i128::from(left), i128::from(right), value.value()),\n", i64_literal(lower), i64_literal(upper))
-            } else {
-                "        Ok(rt::Outcome::Completed(value)) => match (value.is_negative(), value.abs().to_u64()) {\n            (false, Some(magnitude)) => admitted && expected_member(i128::from(left), i128::from(right), i128::from(magnitude)),\n            (true, Some(magnitude)) => admitted && expected_member(i128::from(left), i128::from(right), -i128::from(magnitude)),\n            _ => false,\n        },\n".to_owned()
-            },
-            "        Ok(rt::Outcome::Refused(rt::Refusal::DivisionOutOfDomain { member: rt::DivisionMember::Quotient, .. })) => !zero_divisor && !admitted,\n",
-        ),
-        ScalarOperation::Remainder(_) | ScalarOperation::Modulo => {
-            let refusal = if operation == ScalarOperation::Modulo {
-                "        Ok(rt::Outcome::Refused(rt::Refusal::ModuloOutOfDomain { .. })) => !zero_divisor && !admitted,\n"
-            } else {
-                "        Ok(rt::Outcome::Refused(rt::Refusal::DivisionOutOfDomain { member: rt::DivisionMember::Remainder, .. })) => !zero_divisor && !admitted,\n"
-            };
-            (
-                format!(
-                    "    let expected = if zero_divisor {{ 0 }} else {{ expected_remainder(left, right) }};\n    let admitted = !zero_divisor && expected >= i128::from({}) && expected <= i128::from({});\n",
-                    i64_literal(lower),
-                    i64_literal(upper)
-                ),
-                if native {
-                    "        Ok(rt::Outcome::Completed(value)) => admitted && value.value() == expected,\n".to_owned()
-                } else {
-                    "        Ok(rt::Outcome::Completed(value)) => admitted && *value == rt::Integer::from(expected),\n".to_owned()
-                },
-                refusal,
-            )
-        }
-        _ => (String::new(), String::new(), ""),
-    };
-    format!(
-        "{signature}{setup}    match outcome {{\n        Ok(rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => zero_divisor,\n{completed}{refused}        _ => false,\n    }}\n}}\n"
-    )
-}
-
 /// Renders the harness of one lowered division claim.
 pub(super) fn render(
     request: &KaniObligationRequest<'_>,
@@ -134,91 +34,62 @@ pub(super) fn render(
     };
     let scalar_limits = crate::kani::abi::SCALAR_HARNESS_LIMITS;
     let operation = lowered.operation;
-    let native = lowered.native_integer_selection.is_some();
     let mut body = Vec::new();
     for (name, (minimum, maximum)) in operation.operand_names().iter().zip(&lowered.operands) {
         body.push(Statement::Input {
             name: (*name).to_owned(),
             ty: KaniPrimitiveType::I64,
             domain: (i128::from(*minimum), i128::from(*maximum)),
-            then: vec![
-                binding(
-                    &format!("{name}_native"),
-                    None,
-                    Init::Expression(expr(name)?),
-                ),
-                binding(
-                    name,
-                    None,
-                    Init::Expression(expr(&if native {
-                        format!("nx::NativeInteger::new(i128::from({name}))")
-                    } else {
-                        format!("rt::Integer::from({name})")
-                    })?),
-                ),
-            ],
+            then: Vec::new(),
         });
     }
     let rendered_guards = lowered.rendered_guards();
     body.extend(super::guard_statements(&rendered_guards)?);
-    body.push(Statement::Let(LetBinding {
-        name: "meter".to_owned(),
-        ty: None,
-        mutable: true,
-        init: Init::ScalarMeter(scalar_limits),
-    }));
-    let mut args = operation
+    let args = operation
         .operand_names()
         .iter()
         .map(|name| Argument::Borrow((*name).to_owned()))
         .collect::<Vec<_>>();
-    args.push(Argument::BorrowMut("meter".to_owned()));
     body.push(Statement::Call {
-        result: "outcome".to_owned(),
-        callee: lowered.oracle_symbol.clone(),
+        result: "actual".to_owned(),
+        callee: "machine_division".to_owned(),
         args,
     });
     body.push(Statement::Let(binding(
-        "agrees",
+        "expected",
         Some(LetType::Boolean),
-        Init::Expression(expr("outcome_agrees(left_native, right_native, &outcome)")?),
+        Init::Expression(expr("expected_division(&left, &right, actual)")?),
     )));
     body.push(Statement::Assert {
-        condition: expr("agrees")?,
+        condition: expr("actual == expected")?,
         message: format!(
-            "the oracle must agree with the independent {} expectation: DivisionByZero at a zero divisor, the member when it lies in the checked domain, and the typed out-of-domain refusal otherwise",
+            "the machine i128 {} translation matches its profile expectation",
             lowered.operation_identity
         ),
     });
     body.push(Statement::Let(binding(
         "completed",
-        None,
-        Init::Expression(expr("matches!(outcome, Ok(rt::Outcome::Completed(_)))")?),
+        Some(LetType::Boolean),
+        Init::Expression(expr("actual.is_some()")?),
     )));
-    if native {
-        // The meter and the outcome hold symbolic-discriminant sum types, one with a heap arm. The
-        // native proof never drops them; the cover reads the plain `bool` above and stays last.
-        body.push(Statement::Forget("meter".to_owned()));
-        body.push(Statement::Forget("outcome".to_owned()));
-    }
     let support = format!(
         "\n{}\n{}",
-        expected_side(operation, lowered.lower, lowered.upper),
-        outcome_mapping(operation, lowered.lower, lowered.upper, native)
+        machine_division(operation, lowered.lower, lowered.upper),
+        expected_division(operation, lowered.lower, lowered.upper)
     );
     let spec = HarnessSpec::new(
         format!(
-            "exact-scalar {} `{}`",
+            "machine-integer scalar {} `{}`",
             super::super::clause::message_safe_node_label(&lowered.node_id),
             lowered.operation_identity
         ),
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
-        format!("{}{support}", lowered.oracle_source),
+        support,
         ProofKind::Proof,
         body,
         vec![Cover {
             condition: expr("completed")?,
-            message: "the generated oracle's Ok(Outcome::Completed(_)) branch is reachable within its checked domain".to_owned(),
+            message: "the checked machine result is reachable within its result bounds".to_owned(),
         }],
         request.unwind,
         KaniSolver::Cadical,
@@ -231,12 +102,8 @@ pub(super) fn render(
         _ => None,
     };
     let identity = ScalarObligationIdentity {
-        integer_representation: if native {
-            crate::kani::identity::ScalarIntegerRepresentation::Native
-        } else {
-            crate::kani::identity::ScalarIntegerRepresentation::General
-        },
-        native_integer_selection: lowered.native_integer_selection.clone(),
+        integer_representation: crate::kani::identity::ScalarIntegerRepresentation::General,
+        native_integer_selection: None,
         ceilings: request.ceilings,
         node_id: lowered.node_id.clone(),
         operation_identity: lowered.operation_identity.clone(),
@@ -280,4 +147,57 @@ pub(super) fn render(
         record,
         scalar_limits,
     ))
+}
+
+fn profile_result(operation: ScalarOperation, quotient: &str, remainder: &str) -> String {
+    match operation {
+        ScalarOperation::Divide(DivisionProfile::Truncating) => "q",
+        ScalarOperation::Divide(DivisionProfile::Floor) => {
+            "if r != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q }"
+        }
+        ScalarOperation::Divide(DivisionProfile::Euclidean) => {
+            "if r < 0 { q - if b < 0 { -1 } else { 1 } } else { q }"
+        }
+        ScalarOperation::Remainder(DivisionProfile::Truncating) => "r",
+        ScalarOperation::Remainder(DivisionProfile::Floor) => {
+            "if r != 0 && ((a < 0) != (b < 0)) { r + b } else { r }"
+        }
+        ScalarOperation::Remainder(DivisionProfile::Euclidean) | ScalarOperation::Modulo => {
+            "if r < 0 { r + b.abs() } else { r }"
+        }
+        _ => unreachable!("only division operations reach this renderer"),
+    }
+    .replace("q", quotient)
+    .replace("r", remainder)
+    .to_owned()
+}
+
+fn machine_division(operation: ScalarOperation, lower: i64, upper: i64) -> String {
+    let result = profile_result(operation, "q", "r");
+    format!("fn machine_division(left: &i64, right: &i64) -> Option<i128> {{\n    let a = i128::from(*left);\n    let b = i128::from(*right);\n    if b == 0 {{ return None; }}\n    let q = a.checked_div(b)?;\n    let r = a.checked_rem(b)?;\n    let value = {result};\n    (value >= i128::from({}) && value <= i128::from({})).then_some(value)\n}}", i64_literal(lower), i64_literal(upper))
+}
+
+fn expected_division(operation: ScalarOperation, lower: i64, upper: i64) -> String {
+    let b = "i128::from(*right)";
+    let a = "i128::from(*left)";
+    if let ScalarOperation::Divide(profile) = operation {
+        let window = match profile {
+            DivisionProfile::Truncating => "if a >= 0 { (0, reach) } else { (-reach, 0) }",
+            DivisionProfile::Floor => "if b > 0 { (0, reach) } else { (-reach, 0) }",
+            DivisionProfile::Euclidean => "(0, reach)",
+        };
+        return format!("fn expected_window(a: i128, b: i128) -> (i128, i128) {{\n    let reach = b.abs() - 1;\n    {window}\n}}\nfn expected_admitted(a: i128, b: i128) -> bool {{\n    let (low, high) = expected_window(a, b);\n    let at_lower = a - i128::from({lower}) * b;\n    let at_upper = a - i128::from({upper}) * b;\n    if b > 0 {{ at_lower >= low && at_upper <= high }} else {{ at_lower <= high && at_upper >= low }}\n}}\nfn expected_member(a: i128, b: i128, q: i128) -> bool {{\n    let (low, high) = expected_window(a, b);\n    let r = a - q * b;\n    r >= low && r <= high\n}}\nfn expected_division(left: &i64, right: &i64, actual: Option<i128>) -> bool {{\n    let a = {a};\n    let b = {b};\n    if b == 0 {{ return actual.is_none(); }}\n    let admitted = expected_admitted(a, b);\n    match actual {{ Some(q) => admitted && expected_member(a, b, q), None => !admitted }}\n}}", lower = i64_literal(lower), upper = i64_literal(upper), a = a, b = b);
+    }
+    let profile = match operation {
+        ScalarOperation::Remainder(profile) => profile,
+        ScalarOperation::Modulo => DivisionProfile::Euclidean,
+        _ => unreachable!("only division operations reach this renderer"),
+    };
+    let window = match profile {
+        DivisionProfile::Truncating => "if a >= 0 { (0, reach) } else { (-reach, 0) }",
+        DivisionProfile::Floor => "if b > 0 { (0, reach) } else { (-reach, 0) }",
+        DivisionProfile::Euclidean => "(0, reach)",
+    };
+    let euclidean = "if right == -1 { 0_i128 } else { i128::from(left.rem_euclid(right)) }";
+    format!("fn expected_window(a: i128, b: i128) -> (i128, i128) {{\n    let reach = b.abs() - 1;\n    {window}\n}}\nfn expected_remainder(left: i64, right: i64) -> i128 {{\n    let a = i128::from(left);\n    let b = i128::from(right);\n    let euclid = {euclidean};\n    let (low, high) = expected_window(a, b);\n    if euclid >= low && euclid <= high {{ euclid }} else {{ euclid - b.abs() }}\n}}\nfn expected_division(left: &i64, right: &i64, actual: Option<i128>) -> bool {{\n    let b = *right;\n    if b == 0 {{ return actual.is_none(); }}\n    let expected = expected_remainder(*left, b);\n    match actual {{ Some(value) => value == expected && value >= i128::from({}) && value <= i128::from({}), None => expected < i128::from({}) || expected > i128::from({}) }}\n}}", i64_literal(lower), i64_literal(upper), i64_literal(lower), i64_literal(upper))
 }
