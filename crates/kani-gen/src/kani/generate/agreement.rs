@@ -20,6 +20,8 @@ impl Domain {
         match (self, operands) {
             (Self::Bool, []) => true,
             (Self::I128, [_, _]) => true,
+            (Self::I128Unary, [_]) => true,
+            (Self::Narrow, [_, _]) => true,
             (Self::Negate, [(lo, _)]) => *lo != i128::MIN,
             (Self::Add, [(al, ah), (bl, bh)]) => {
                 al.checked_add(*bl).is_some() && ah.checked_add(*bh).is_some()
@@ -54,6 +56,11 @@ pub(super) fn expression(op: &str, operands: &[Interval], a: &str, b: &str) -> O
         return None;
     }
     renderer::expression(key, a, b)
+}
+
+#[implements("FR-015-AC-182")]
+pub(super) fn inclusive_membership(value: &str, minimum: &str, maximum: &str) -> String {
+    renderer::inclusive_membership(value, minimum, maximum)
 }
 
 #[cfg(test)]
@@ -115,5 +122,9 @@ mod tests {
         ] {
             assert!(expression(key, &[one, one], "x", "y").is_none());
         }
+        assert!(expression("numeric.convert", &[d], "x", "").is_some());
+        assert!(expression("numeric.narrow", &[d, (0, 0)], "x", "").is_some());
+        assert!(expression("numeric.narrow", &[(1, 0), (0, 0)], "x", "").is_none());
+        assert!(expression("numeric.unknown", &[d], "x", "").is_none());
     }
 }

@@ -667,6 +667,10 @@ const LET_MUTANT: &str = "amount + 2 <= 1000";
 const IF_HEALTHY: &str = "(if amount < 500 { amount + 1 } else { amount - 1 }) >= 500";
 const IF_MUTANT: &str = "(if amount <= 500 { amount + 1 } else { amount - 1 }) >= 500";
 
+const INTEGER_CONVERT: &str = "result = (convert<Integer>(amount) >= 1 and self.balance >= 0)";
+const INTEGER_NARROW: &str =
+    "result = ((if amount >= 1 and amount <= 999 then convert<Int[1,999]>(amount) >= 999 else false) and self.balance >= 0)";
+
 fn kani_crate(
     label: &str,
     condition: &str,
@@ -902,6 +906,200 @@ fn assert_falsified_at(label: &str, condition: &str, subject_body: &str, input: 
     let run = run_installed(&scratch, &harness);
     let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
     assert_eq!(values, vec![input]);
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
+    for (source, identity) in [
+        (INTEGER_CONVERT, "filament.op.numeric.convert"),
+        (INTEGER_NARROW, "filament.op.numeric.narrow"),
+    ] {
+        let twin = Twin::with_bounded_amount_implication_condition(source);
+        let (package, _) = twin.emitted_package("BalanceNeverDrops");
+        assert!(package.resolved_graph().nodes.iter().any(|node| matches!(
+            package.term(&node.node_id),
+            Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some(identity)
+        )));
+        let harness = super::kani_obligations_v2_option::linked_harness(&twin, "check_case");
+        assert!(harness
+            .rust
+            .contents
+            .contains("check_case(&mut linked_state"));
+    }
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+fn tc_025_integer_narrow_oracle_checks_the_two_endpoints_and_adjacent_values() {
+    let twin = Twin::with_bounded_amount_implication_condition(INTEGER_NARROW);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let oracle = filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
+        .expect("the native integer narrowing oracle");
+    let stop = oracle
+        .source
+        .find("return Err(ClauseStop::IntegerOutOfDomain);")
+        .expect("the conversion has its own range stop");
+    let signature = oracle.source[..stop]
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("fn value_"))
+        .expect("the checked conversion step");
+    let (step, _) = signature.split_once('(').expect("the step has inputs");
+    // Call the narrowing step directly to test the boundary independently of the
+    // authored guard that proves the source expression is in range.
+    let calls = [0, 1, 999, 1000].map(|amount| {
+        let mut arguments = oracle
+            .descriptor
+            .inputs
+            .iter()
+            .map(|input| {
+                if input.boolean {
+                    "true".to_owned()
+                } else {
+                    let value = if input.declared_name == "amount" {
+                        amount
+                    } else {
+                        0
+                    };
+                    format!("&nx::NativeInteger::new({value}_i128)")
+                }
+            })
+            .collect::<Vec<_>>();
+        arguments.push("&mut meter".to_owned());
+        format!("value_{step}({})", arguments.join(", "))
+    });
+    let call = format!("[{}]", calls.join(", "));
+    assert_eq!(
+        super::kani_obligations_v2_option::direct_oracle_result(
+            "ir1452-narrow-edges", &oracle.source, &call,
+        ),
+        "[Err(IntegerOutOfDomain), Ok(NativeInteger(1)), Ok(NativeInteger(999)), Err(IntegerOutOfDomain)]"
+    );
+}
+
+#[trace("FR-015-AC-183", "TC-025")]
+#[test]
+fn tc_025_decimal_comparison_refusal_preserves_its_nested_conversion_identity() {
+    let condition = "result = (convert<Decimal[-1000, 1000; 0, 3; nearest-even]>(amount) >= convert<Decimal[-1000, 1000; 0, 3; nearest-even]>(amount))";
+    let twin = Twin::with_bounded_amount_implication_condition(condition);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    assert!(package.resolved_graph().nodes.iter().any(|node| matches!(
+        package.term(&node.node_id),
+        Some(CheckedTerm::Application { operation, .. })
+            if operation.identity() == Some("filament.op.numeric.convert")
+    )));
+
+    let refusal = negotiate_packages(&[(&package, &clause)]).remove(0);
+    assert!(matches!(
+        &refusal,
+        Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
+            operation_identity,
+            ..
+        }) if operation_identity == "filament.op.decimal.ge"
+    ), "the outer Decimal comparison refusal is reported and no clause harness is emitted: {refusal:?}");
+}
+
+#[trace("FR-015-AC-183", "TC-025")]
+#[test]
+fn tc_025_decimal_rounding_let_refusal_preserves_its_nested_conversion_identity() {
+    let condition = "result = ((let ignored = convert<Decimal[-1000, 1000; 0, 0; nearest-even]>(convert<Decimal[-1000, 1000; 0, 3; nearest-even]>(amount)) in true) and self.balance >= 0)";
+    let twin = Twin::with_bounded_amount_implication_condition(condition);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    assert!(package.resolved_graph().nodes.iter().any(|node| matches!(
+        package.term(&node.node_id),
+        Some(CheckedTerm::Application { operation, .. })
+            if operation.identity() == Some("filament.op.numeric.convert_rounding")
+    )));
+
+    let refusal = negotiate_packages(&[(&package, &clause)]).remove(0);
+    assert!(matches!(
+        &refusal,
+        Err(UnsupportedObligation::V2ClauseControlNotSupported {
+            operation_identity,
+            reason: V2ClauseControlReason::LetValueNotNativeScalar,
+            ..
+        }) if operation_identity == "filament.op.control.let"
+    ), "the outer let refusal is reported and no clause harness is emitted: {refusal:?}");
+}
+
+fn run_integer_conversion(label: &str, source: &str, subject: &str, counterexample: Option<i64>) {
+    let twin = Twin::with_bounded_amount_implication_condition(source);
+    let harness = super::kani_obligations_v2_option::linked_harness(&twin, "check_case");
+    let source = format!(
+        r#"{}
+extern crate self as filament_user_crate;
+pub struct Account {{ pub balance: i64, pub audit: i64 }}
+impl Account {{
+    pub fn check_case(&mut self, amount: i64) -> bool {{ {subject} }}
+}}
+"#,
+        harness.rust.contents
+    );
+    let scratch = ScratchCrate::new(label, &source, None);
+    let run = run_installed(&scratch, &harness);
+    if let Some(amount) = counterexample {
+        assert_eq!(
+            assert_two_phase_falsified(&run, &harness, RESULT_CHECK),
+            vec![amount]
+        );
+    } else {
+        assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+        assert!(run.evidence.proof_phase.is_none());
+        assert!(run
+            .evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied"));
+    }
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_installed_integer_convert_healthy_subject_verifies() {
+    run_integer_conversion(
+        "ir1452-convert-healthy",
+        INTEGER_CONVERT,
+        "amount >= 1",
+        None,
+    );
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_installed_integer_convert_mutant_is_falsified_at_zero() {
+    run_integer_conversion(
+        "ir1452-convert-mutant",
+        INTEGER_CONVERT,
+        "amount >= 0",
+        Some(0),
+    );
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_installed_integer_narrow_healthy_subject_verifies() {
+    run_integer_conversion(
+        "ir1452-narrow-healthy",
+        INTEGER_NARROW,
+        "amount == 999",
+        None,
+    );
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_installed_integer_narrow_mutant_is_falsified_at_upper_bound() {
+    run_integer_conversion(
+        "ir1452-narrow-mutant",
+        INTEGER_NARROW,
+        "let _ = amount; false",
+        Some(999),
+    );
 }
 
 #[trace("FR-015-AC-156", "FR-015-AC-152", "FR-017-AC-63", "TC-025")]

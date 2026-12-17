@@ -778,12 +778,12 @@ fn fsl_two_parameter_precondition_draws_each_declared_domain() {
 
 /// Adding a second parameter does not turn an unbounded or unrepresentable IR domain into
 /// a caller-supplied bound or an emitted proof claim.
-#[trace("FR-015-AC-39", "TC-025")]
+#[trace("FR-015-AC-39", "FR-015-AC-181", "TC-025")]
 #[test]
 fn fsl_two_parameter_precondition_refuses_unrenderable_domains() {
-    for twin in [
-        Twin::with_unbounded_second_parameter_precondition(),
-        Twin::with_wide_second_parameter_precondition(),
+    for (twin, unbounded) in [
+        (Twin::with_unbounded_second_parameter_precondition(), true),
+        (Twin::with_wide_second_parameter_precondition(), false),
     ] {
         let (package, clause) = twin.emitted_package("TwoParameters");
         let outcome = negotiate(&[ObligationItem::V2Clause {
@@ -793,12 +793,21 @@ fn fsl_two_parameter_precondition_refuses_unrenderable_domains() {
             link: None,
             dependencies: None,
         }]);
-        assert!(matches!(
-            &outcome.records()[0].disposition,
+        match &outcome.records()[0].disposition {
+            ObligationDisposition::RequiresBound { unbounded_type } if unbounded => {
+                assert!(package
+                    .resolved_graph()
+                    .nodes
+                    .iter()
+                    .any(|node| &node.node_id == unbounded_type
+                        && &*node.node_tag == "scalar_type"
+                        && &*node.semantic_form == "integer"));
+            }
             ObligationDisposition::Unsupported {
-                reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id }
-            } if node_id == &clause
-        ));
+                reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id },
+            } if !unbounded => assert_eq!(node_id, &clause),
+            other => panic!("unexpected disposition for unbounded={unbounded}: {other:?}"),
+        }
         let KaniObligationOutcome::Emitted {
             v2_clause_harnesses,
             ..
@@ -8245,7 +8254,7 @@ fn fsl_invariant_draws_each_selected_model_field_it_reads() {
 }
 
 /// A selected field with no finite domain cannot become a symbolic invariant argument.
-#[trace("FR-015-AC-39", "TC-025")]
+#[trace("FR-015-AC-39", "FR-015-AC-181", "TC-025")]
 #[test]
 fn fsl_invariant_unbounded_field_refuses_without_harness() {
     let (package, clause) =
@@ -8263,9 +8272,8 @@ fn fsl_invariant_unbounded_field_refuses_without_harness() {
     assert_eq!(record.kind, Some(ObligationKind::Invariant));
     assert!(matches!(
         &record.disposition,
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id }
-        } if node_id == &clause
+        ObligationDisposition::RequiresBound { unbounded_type } if package.resolved_graph().nodes.iter().any(|node|
+            &node.node_id == unbounded_type && &*node.node_tag == "scalar_type" && &*node.semantic_form == "integer")
     ));
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,

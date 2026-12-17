@@ -40,6 +40,7 @@ const CEILINGS: ProofCeilings = ProofCeilings {
 const PRECONDITION: &str = "amount <= self.balance";
 const POSTCONDITION: &str =
     "self.balance <= pre(self.balance) - amount and self.balance >= pre(self.balance) - amount";
+const EXACT_POSTCONDITION: &str = "self.balance = pre(self.balance) - amount";
 const INVARIANT: &str = "self.balance >= 0";
 
 fn profile(balance: (i64, i64), precondition: &str, invariant: &str) -> Twin {
@@ -48,6 +49,10 @@ fn profile(balance: (i64, i64), precondition: &str, invariant: &str) -> Twin {
 
 fn healthy() -> Twin {
     profile((0, 100), PRECONDITION, INVARIANT)
+}
+
+fn exact_debit_profile() -> Twin {
+    Twin::with_withdraw_profile((0, 100), PRECONDITION, EXACT_POSTCONDITION, INVARIANT)
 }
 
 fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
@@ -557,12 +562,7 @@ fn the_postcondition_renders_and_fsl_admits_the_specified_equality_text() {
         "{dispositions:?}"
     );
 
-    let equality = Twin::with_withdraw_profile(
-        (0, 100),
-        PRECONDITION,
-        "self.balance = pre(self.balance) - amount",
-        INVARIANT,
-    );
+    let equality = exact_debit_profile();
     if let Err(refusal) = equality.clause_site("Debited") {
         panic!("FSL admits the specified equality text: {refusal:?}");
     }
@@ -808,8 +808,12 @@ fn tc_025_real_kani_falsifies_the_widened_invariant_mutant_at_balance_minus_1() 
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied() {
-    let harness = postcondition_harness(&healthy());
-    let evidence = run_with_subject("ir948-post-healthy", &harness, HEALTHY_WITHDRAW);
+    assert_postcondition_verified("ir948-post-healthy", &healthy());
+}
+
+fn assert_postcondition_verified(label: &str, profile: &Twin) {
+    let harness = postcondition_harness(profile);
+    let evidence = run_with_subject(label, &harness, HEALTHY_WITHDRAW);
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
     assert!(evidence.proof_phase.is_none());
     assert!(named_cover_satisfied(
@@ -836,8 +840,12 @@ fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied(
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_falsifies_the_under_debiting_subject_with_in_domain_native_playback() {
-    let harness = postcondition_harness(&healthy());
-    let evidence = run_with_subject("ir948-post-mutant", &harness, UNDER_DEBITING_WITHDRAW);
+    assert_postcondition_falsified("ir948-post-mutant", &healthy());
+}
+
+fn assert_postcondition_falsified(label: &str, profile: &Twin) {
+    let harness = postcondition_harness(profile);
+    let evidence = run_with_subject(label, &harness, UNDER_DEBITING_WITHDRAW);
     assert_ceiling(&evidence);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("expected Falsified, got {:?}", evidence.outcome);
@@ -896,4 +904,36 @@ fn tc_025_real_kani_falsifies_the_under_debiting_subject_with_in_domain_native_p
         ),
         "the healthy subject satisfies it on the same witness"
     );
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+fn tc_025_exact_debit_postcondition_emits_a_linked_harness() {
+    use filament_contract_model::CheckedTerm;
+
+    let twin = exact_debit_profile();
+    let (package, post) = twin.emitted_package("Debited");
+    assert!(package.resolved_graph().nodes.iter().any(|node| matches!(
+        package.term(&node.node_id),
+        Some(CheckedTerm::Application { operation, .. })
+            if operation.identity() == Some("filament.op.numeric.narrow")
+    )));
+    let harness = postcondition_harness(&twin);
+    assert_eq!(harness.identity.clause, post);
+    assert_eq!(harness.identity.requires.len(), 1);
+    assert!(harness.rust.contents.contains("subject::Account::check"));
+}
+
+#[trace("FR-015-AC-182", "FR-015-AC-126", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_real_kani_verifies_the_exact_debit_postcondition() {
+    assert_postcondition_verified("ir948-exact-debit-healthy", &exact_debit_profile());
+}
+
+#[trace("FR-015-AC-182", "FR-015-AC-126", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: one installed proof job at a time"]
+fn tc_025_real_kani_falsifies_the_exact_debit_mutant() {
+    assert_postcondition_falsified("ir948-exact-debit-mutant", &exact_debit_profile());
 }

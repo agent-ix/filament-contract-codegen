@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::kani::generate::agreement;
+use ix_trace_rs::implements;
 
+#[implements("FR-015-AC-182")]
 pub(super) fn native_term(
     term: &ClauseTerm,
     bindings: &[NativeBinding<'_>],
@@ -295,10 +297,14 @@ fn visit(
             result_bound,
         } => {
             if identity == "filament.op.numeric.narrow" {
-                let literal = crate::oracle::clause::admitted_literal_narrow(term)?;
-                return visit(
-                    literal, bindings, scope, arithmetic, overflow, view, clause, helpers,
-                );
+                if let Some(literal) = crate::oracle::clause::admitted_literal_narrow(term) {
+                    return visit(
+                        literal, bindings, scope, arithmetic, overflow, view, clause, helpers,
+                    );
+                }
+                if matches!(arguments.as_slice(), [ClauseTerm::Integer(_)]) {
+                    return None;
+                }
             }
             if let [left, right] = arguments.as_slice() {
                 let gate = match identity.as_str() {
@@ -337,6 +343,45 @@ fn visit(
                 })
                 .collect::<Option<Vec<_>>>()?;
             match (identity.as_str(), values.as_slice()) {
+                ("filament.op.numeric.convert", [value @ NativeTerm::Integer { .. }]) => {
+                    let (expression, lower, upper, small_expression) = value.clone_integer()?;
+                    let expression =
+                        agreement::expression(identity, &[(lower, upper)], &expression, "")?;
+                    Some(NativeTerm::Integer {
+                        expression,
+                        lower,
+                        upper,
+                        small_expression,
+                    })
+                }
+                ("filament.op.numeric.narrow", [value @ NativeTerm::Integer { .. }]) => {
+                    let (expression, lower, upper, small_expression) = value.clone_integer()?;
+                    let target = (*result_bound)?;
+                    let expression = agreement::expression(
+                        identity,
+                        &[(lower, upper), target],
+                        &expression,
+                        "",
+                    )?;
+                    let minimum = crate::core::rust_literal::i128_literal(target.0);
+                    let maximum = crate::core::rust_literal::i128_literal(target.1);
+                    arithmetic.push(ArithmeticProbe {
+                        operation_identity: identity.clone(),
+                        operation: DEFINED_PROBE,
+                        expected: agreement::inclusive_membership(&expression, &minimum, &maximum),
+                        operand_bounds: Vec::new(),
+                        semantic_domain: None,
+                        guard: "true".to_owned(),
+                    });
+                    let (lower, upper) =
+                        crate::oracle::clause::conversion_range((lower, upper), Some(target));
+                    Some(NativeTerm::Integer {
+                        expression,
+                        lower,
+                        upper,
+                        small_expression,
+                    })
+                }
                 ("filament.op.boolean.not", [value]) => Some(NativeTerm::Boolean(
                     agreement::expression(identity, &[], &value.clone_boolean()?, "")?,
                 )),

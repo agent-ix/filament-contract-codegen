@@ -7,6 +7,7 @@ pub fn expression(op: &str, a: &str, b: &str) -> Option<String> {
         "integer.sub" => "-",
         "integer.mul" => return Some(format!("i128::from((({a}) as i64) * (({b}) as i64))")),
         "integer.negate" => return Some(format!("(-{a})")),
+        "numeric.convert" | "numeric.narrow" => return Some(format!("({a})")),
         "integer.lt" => "<",
         "integer.le" => "<=",
         "integer.gt" => ">",
@@ -20,4 +21,9 @@ pub fn expression(op: &str, a: &str, b: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("({a} {symbol} {b})"))
+}
+
+/// Render the inclusive target membership check used by native narrowing and its proof.
+pub fn inclusive_membership(value: &str, minimum: &str, maximum: &str) -> String {
+    format!("(({value}) >= ({minimum}) && ({value}) <= ({maximum}))")
 }

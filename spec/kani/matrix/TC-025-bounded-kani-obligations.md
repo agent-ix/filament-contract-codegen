@@ -546,6 +546,15 @@ referenced operators and an inline Boolean literal. Other V2 controls retain the
     checked-operation catalog does not contain an absolute-value entry, so an admitted absolute
     clause cannot be constructed yet. The nonclause and absent-node request cases in this step
     remain separate FR-015-AC-14 evidence to complete.
+    AC-183's catalog audit is `every_catalogued_conversion_outside_the_integer_slice_names_its_identity`:
+    it compares its table of named refusals with every checked-catalog `convert` operation
+    outside the integer `numeric.convert`/`numeric.narrow` slice, so a new catalog operation
+    cannot silently escape the controls. The source-backed clause controls are
+    `tc_025_decimal_comparison_refusal_preserves_its_nested_conversion_identity` and
+    `tc_025_decimal_rounding_let_refusal_preserves_its_nested_conversion_identity`. Both assert
+    the first outer refusal and no harness while retaining the nested checked conversion identity;
+    an inner Decimal clause control is deferred to IR-259, when those Decimal clauses are
+    reachable by the V2 clause generator.
 13. Declare the four invalid censuses of FR-015-AC-22 and the three valid censuses of
     FR-015-AC-25 on a supported V2 clause claim, with the dependency list reordered. The invalid
     ones yield typed refusal and no harness. Parse every valid harness's persisted identity record:
