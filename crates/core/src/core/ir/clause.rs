@@ -10,8 +10,8 @@ use filament_contract_model::{
     ApplicationOperator, BoundedDomainForm, CheckedMemberType, CheckedMemberTypeView,
     CheckedModelFieldReadError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
     CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm, LiteralKind, ModelForm,
-    NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
+    CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm, FunctionForm,
+    LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
 };
 use ix_trace_rs::implements;
 
@@ -56,6 +56,25 @@ pub enum ClauseTerm {
         identity: String,
         arguments: Vec<ClauseTerm>,
         result_bound: Option<(i128, i128)>,
+    },
+    /// A checked, same-package function or predicate call embedded in a rule clause.
+    FunctionCall {
+        /// The checked call occurrence, when this application has its own graph node.
+        call_node_id: Option<CheckedNodeId>,
+        /// The checked declaration identity, never a spelling-based lookup.
+        function_node_id: CheckedNodeId,
+        /// The declared function name retained for source maps and refusal messages.
+        function_name: String,
+        /// Deterministic helper symbol scoped to this selected checked rule.
+        helper_name: String,
+        /// Ordered formal parameter names and their Boolean/integer source type.
+        parameters: Vec<(String, bool, i128, i128)>,
+        /// Whether the checked declaration returns Boolean.
+        result_boolean: bool,
+        /// The checked function body, parsed through the same clause term reader.
+        body: Box<ClauseTerm>,
+        /// Call-site arguments in the producer's parameter order.
+        arguments: Vec<ClauseTerm>,
     },
     /// Integer quotient with the exact law selected by the checker.
     IntegerDivision {
@@ -540,6 +559,7 @@ struct Reader<'a, 'view> {
     /// The `let` binders in force, innermost last: the declared name and the binder's number.
     scopes: Vec<(String, usize)>,
     next_binder: usize,
+    current_node_id: Option<CheckedNodeId>,
 }
 
 impl Reader<'_, '_> {
@@ -601,7 +621,9 @@ impl Reader<'_, '_> {
                 }
                 let body = self.package.term(&id)?.clone();
                 let result_bound = self.bound(&node.semantic_type);
+                let previous = self.current_node_id.replace(id.clone());
                 let result = self.term_with_bound(&body, side, result_bound);
+                self.current_node_id = previous;
                 self.visiting.remove(&id);
                 result
             }
@@ -688,6 +710,79 @@ impl Reader<'_, '_> {
                         })
                     }
                     CONTROL_CASE => self.case_term(args, side),
+                    "filament.op.function.call" => {
+                        let [CheckedTerm::Reference {
+                            target: function_node_id,
+                        }, arguments @ ..] = args.as_slice()
+                        else {
+                            return None;
+                        };
+                        let function_node = self.node(function_node_id)?;
+                        if !matches!(
+                            self.nodes.kind(function_node_id),
+                            Some(CheckedNodeKind::Function(
+                                FunctionForm::PureFunction | FunctionForm::Predicate
+                            ))
+                        ) || function_node.recursion_group.is_some()
+                        {
+                            return None;
+                        }
+                        let function_name = function_node
+                            .declaration
+                            .as_ref()?
+                            .qualified_name
+                            .iter()
+                            .map(AsRef::as_ref)
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        let helper_name =
+                            function_helper_name(&function_name, function_node_id.ordinal);
+                        let callable = self
+                            .package
+                            .source_callable(function_node_id, MAX_CONDITION_TERMS as u64)
+                            .ok()?
+                            .callable()?
+                            .clone();
+                        let body =
+                            read_value_clause(&callable.body, self.nodes, &callable.parameters)?;
+                        let parameters = callable
+                            .parameters
+                            .iter()
+                            .map(|parameter| {
+                                let name = self
+                                    .package
+                                    .parameter_declaration(parameter)
+                                    .ok()?
+                                    .name
+                                    .to_string();
+                                let parameter_node = self.node(parameter)?;
+                                let boolean = self.nodes.kind(&parameter_node.semantic_type)
+                                    == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
+                                let (lower, upper) = if boolean {
+                                    (0, 1)
+                                } else {
+                                    self.bound(&parameter_node.semantic_type)?
+                                };
+                                Some((name, boolean, lower, upper))
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        let result_boolean = self.nodes.kind(&function_node.semantic_type)
+                            == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
+                        let arguments = arguments
+                            .iter()
+                            .map(|argument| self.term(argument, side))
+                            .collect::<Option<Vec<_>>>()?;
+                        Some(ClauseTerm::FunctionCall {
+                            call_node_id: self.current_node_id.clone(),
+                            function_node_id: function_node_id.clone(),
+                            function_name,
+                            helper_name,
+                            parameters,
+                            result_boolean,
+                            body: Box::new(body.term),
+                            arguments,
+                        })
+                    }
                     "filament.op.integer.div" if self.self_id.is_none() => {
                         let [dividend, divisor] = args.as_slice() else {
                             return None;
@@ -1087,6 +1182,7 @@ fn read_condition(
         visits: 0,
         scopes: Vec::new(),
         next_binder: 0,
+        current_node_id: None,
     };
     let term = reader.term(condition, ClauseInputSide::Current)?;
     Some(ClauseCondition {
@@ -1094,6 +1190,20 @@ fn read_condition(
         inputs: reader.inputs.into_iter().collect(),
         condition_node_id: reference(condition).cloned(),
     })
+}
+
+fn function_helper_name(name: &str, ordinal: u64) -> String {
+    let suffix = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    format!("__fsl_function_{suffix}_{ordinal}")
 }
 
 #[cfg(any(test, feature = "test-support"))]

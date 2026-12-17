@@ -1,8 +1,8 @@
 //! Bounded harnesses for admitted V2 scalar clauses (FR-015).
 
+mod division;
 pub(super) mod invariant;
 mod link;
-mod division;
 pub(super) mod preservation;
 pub(super) mod value;
 
@@ -18,7 +18,8 @@ mod native_twin;
 use filament_contract_model::{
     ApplicationOperator, CheckedMemberType, CheckedModelOperations, CheckedNodeId, CheckedNodeKind,
     CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2, CheckedTerm,
-    CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, LiteralKind, ScalarTypeForm,
+    CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm, LiteralKind,
+    ScalarTypeForm,
 };
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,7 +48,7 @@ use crate::{
         generate::{
             outcome::{
                 node_label, KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
-                V2ClauseControlReason,
+                V2ClauseControlReason, V2ClauseFunctionRefusalReason,
             },
             record::{harness_path, record},
             render,
@@ -63,8 +64,9 @@ use crate::{
         },
     },
     oracle::clause::{
-        clause_operation_features, generate_v2_clause_native_oracle_with_view,
-        generate_v2_clause_oracle_with_view, V2ClauseOracle,
+        admitted_literal_narrow, clause_operation_features,
+        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
+        V2ClauseOracle,
     },
 };
 
@@ -76,6 +78,7 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     oracle: V2ClauseOracle,
     native_integer: bool,
     native_expectation: Option<String>,
+    function_helpers: String,
     arithmetic: Vec<ArithmeticProbe>,
     symbolic_name: Option<String>,
     result_postcondition: Option<ResultPostcondition>,
@@ -385,6 +388,17 @@ fn lower_with_census<'a>(
             }
             .into());
         }
+        Some(ClauseRefusal::Function {
+            function_name,
+            reason,
+        }) => {
+            return Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
+                node_id: clause.clone(),
+                function_name,
+                reason,
+            }
+            .into());
+        }
         Some(ClauseRefusal::RequiresBound(unbounded_type)) => {
             return Err(ClauseLoweringError::RequiresBound(unbounded_type));
         }
@@ -634,6 +648,7 @@ fn lower_with_census<'a>(
         oracle,
         native_integer: false,
         native_expectation,
+        function_helpers: String::new(),
         arithmetic,
         symbolic_name,
         result_postcondition,
@@ -1431,6 +1446,10 @@ enum ClauseRefusal {
         detail: String,
         node: Option<CheckedNodeId>,
     },
+    Function {
+        function_name: String,
+        reason: V2ClauseFunctionRefusalReason,
+    },
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1571,7 +1590,7 @@ fn unsupported_condition_operator(
     parameters: &[CheckedNodeId],
     value_clause: bool,
 ) -> Option<ClauseRefusal> {
-    let mut terms = vec![(condition, node)];
+    let mut terms = vec![(condition, node.cloned())];
     let mut visited = BTreeSet::new();
     let mut visits = 0;
     while let Some((term, node)) = terms.pop() {
@@ -1582,7 +1601,7 @@ fn unsupported_condition_operator(
         match term {
             CheckedTerm::Reference { target } => {
                 if visited.insert(target) {
-                    terms.push((view.package().term(target)?, Some(target)));
+                    terms.push((view.package().term(target)?, Some(target.clone())));
                 }
             }
             CheckedTerm::Application {
@@ -1615,9 +1634,29 @@ fn unsupported_condition_operator(
                     continue;
                 }
                 if identity.starts_with("filament.op.option.") {
-                    if let Some(refusal) = option_refusal(view, identity, arguments, node) {
+                    if let Some(refusal) = option_refusal(view, identity, arguments, node.as_ref())
+                    {
                         return Some(refusal);
                     }
+                }
+                if identity == "filament.op.function.call" {
+                    if let Some(refusal) = function_call_refusal(view, arguments) {
+                        return Some(refusal);
+                    }
+                    let CheckedTerm::Reference { target } = arguments.first()? else {
+                        return Some(ClauseRefusal::Operator(identity.to_owned()));
+                    };
+                    let callable = view
+                        .package()
+                        .source_callable(target, MAX_CONDITION_TERMS as u64)
+                        .ok()?
+                        .callable()?
+                        .clone();
+                    terms.extend(arguments.iter().skip(1).rev().map(|term| (term, None)));
+                    if let Some(body) = view.package().term(&callable.body) {
+                        terms.push((body, Some(callable.body)));
+                    }
+                    continue;
                 }
                 if matches!(identity, CONTROL_LET | CONTROL_IF | CONTROL_CASE) {
                     match control_operands(view, identity, arguments, parameters) {
@@ -1629,17 +1668,14 @@ fn unsupported_condition_operator(
                             return Some(ClauseRefusal::Control {
                                 reason,
                                 operation_identity: identity.to_owned(),
-                                node: node.cloned(),
+                                node: node.clone(),
                             });
                         }
                     }
                 }
                 if !supported_clause_operator(identity)
-                    && !(value_clause
-                        && matches!(
-                            identity,
-                            "filament.op.integer.div" | "filament.op.numeric.narrow"
-                        ))
+                    && !(value_clause && matches!(identity, "filament.op.integer.div"))
+                    && identity != "filament.op.numeric.narrow"
                 {
                     return Some(ClauseRefusal::Operator(identity.to_owned()));
                 }
@@ -1716,6 +1752,84 @@ fn option_refusal(
     }
 }
 
+fn function_call_refusal(
+    view: &ClauseGraphView<'_>,
+    arguments: &[CheckedTerm],
+) -> Option<ClauseRefusal> {
+    let callee = arguments.first()?;
+    match callee {
+        CheckedTerm::DependencyReference { node, .. } => Some(ClauseRefusal::Function {
+            function_name: node
+                .path
+                .iter()
+                .rev()
+                .find_map(|segment| match segment {
+                    filament_contract_model::CheckedNodePathSegment::Name(name) => {
+                        Some(name.to_string())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| format!("{}#{}", node.package, node.ordinal)),
+            reason: V2ClauseFunctionRefusalReason::Imported,
+        }),
+        CheckedTerm::Reference { target } => {
+            let node = view.node(target)?;
+            let function_name = node
+                .declaration
+                .as_ref()
+                .map(|declaration| {
+                    declaration
+                        .qualified_name
+                        .iter()
+                        .map(AsRef::as_ref)
+                        .collect::<Vec<_>>()
+                        .join("::")
+                })
+                .unwrap_or_else(|| format!("{}#{}", target.package, target.ordinal));
+            (node.recursion_group.is_some()
+                || view.kind(target)
+                    == Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction)))
+            .then_some(ClauseRefusal::Function {
+                function_name,
+                reason: V2ClauseFunctionRefusalReason::Recursive,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod function_call_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn imported_callee_refusal_retains_its_function_name() {
+        let (package, _) =
+            native_twin::Twin::with_bounded_amount_implication_condition("result = (amount >= 0)")
+                .emitted_package("BalanceNeverDrops");
+        let view = ClauseGraphView::new(&package);
+        let node = CheckedNodeId {
+            package: "test:function-library".into(),
+            path: vec![filament_contract_model::CheckedNodePathSegment::Name(
+                "same".into(),
+            )],
+            ordinal: 0,
+        };
+        let arguments = [CheckedTerm::DependencyReference {
+            package: "test:function-library".into(),
+            node,
+        }];
+
+        assert!(matches!(
+            function_call_refusal(&view, &arguments),
+            Some(ClauseRefusal::Function {
+                function_name,
+                reason: V2ClauseFunctionRefusalReason::Imported,
+            }) if function_name == "same"
+        ));
+    }
+}
+
 /// The refusal of an option operation other than `present` and `value`.
 fn operation_refusal(identity: &str) -> Option<(OptionNotLoweredReason, String)> {
     (!matches!(identity, OPTION_PRESENT | OPTION_VALUE)).then(|| {
@@ -1784,6 +1898,11 @@ fn unsupported_clause_operator(term: &ClauseTerm) -> Option<&str> {
             arguments,
             ..
         } => {
+            if identity == "filament.op.numeric.narrow" {
+                return admitted_literal_narrow(term)
+                    .is_none()
+                    .then_some(identity.as_str());
+            }
             if !supported_clause_operator(identity) {
                 return Some(identity);
             }
@@ -1961,31 +2080,30 @@ impl LoweredV2Clause {
                 .collect::<Vec<_>>();
             let mut arithmetic = Vec::new();
             let mut overflow = None;
-            self.native_expectation = Some(
-                native_term_with_view(
-                    &condition.term,
-                    &bindings,
-                    &[],
-                    &mut arithmetic,
-                    &mut overflow,
-                    Some(&view),
-                    Some(&self.node_id),
+            let mut helpers = FunctionHelpers::default();
+            let expected = native_term_with_view_and_helpers(
+                &condition.term,
+                &bindings,
+                &[],
+                &mut arithmetic,
+                &mut overflow,
+                Some(view),
+                Some(&self.node_id),
+                &mut helpers,
+            )
+            .and_then(NativeTerm::boolean);
+            self.native_expectation = Some(expected.ok_or_else(|| {
+                overflow.map_or_else(
+                    || UnsupportedObligation::V2ClauseConditionNotRendered {
+                        node_id: self.node_id.clone(),
+                    },
+                    |operation_identity| UnsupportedObligation::NativeIntegerIntermediateOverflow {
+                        node_id: self.node_id.clone(),
+                        operation_identity,
+                    },
                 )
-                .and_then(NativeTerm::boolean)
-                .ok_or_else(|| {
-                    overflow.map_or_else(
-                        || UnsupportedObligation::V2ClauseConditionNotRendered {
-                            node_id: self.node_id.clone(),
-                        },
-                        |operation_identity| {
-                            UnsupportedObligation::NativeIntegerIntermediateOverflow {
-                                node_id: self.node_id.clone(),
-                                operation_identity,
-                            }
-                        },
-                    )
-                })?,
-            );
+            })?);
+            self.function_helpers = helpers.source.into_values().collect::<Vec<_>>().join("\n");
             self.arithmetic = arithmetic;
         }
         let oracle = generate_v2_clause_native_oracle_with_view(&self.node_id, view)
@@ -2274,6 +2392,7 @@ pub(in crate::kani::generate) fn render_clause(
             request.unwind,
             KaniSolver::Cadical,
         )?
+        .with_harness_helpers(lowered.function_helpers.clone())
     } else {
         HarnessSpec::new(
             label,
@@ -2805,7 +2924,8 @@ fn render_result_postcondition_machine(
         }],
         request.unwind,
         KaniSolver::Cadical,
-    )?;
+    )?
+    .with_harness_helpers(lowered.function_helpers.clone());
     let rust = render::render(&spec)?;
     let identity = V2ClauseObligationIdentity {
         dependencies: lowered.dependencies.clone(),
@@ -3055,6 +3175,7 @@ fn render_state_postcondition(
             request.unwind,
             KaniSolver::Cadical,
         )?
+        .with_harness_helpers(lowered.function_helpers.clone())
     };
     let rust = render::render(&spec)?;
     let identity = V2ClauseObligationIdentity {
@@ -3279,6 +3400,7 @@ fn render_postcondition(
             request.unwind,
             KaniSolver::Cadical,
         )?
+        .with_harness_helpers(lowered.function_helpers.clone())
     } else {
         HarnessSpec::new(
             label,
@@ -3341,6 +3463,12 @@ enum NativeTerm {
         small_expression: Option<String>,
     },
     Boolean(String),
+}
+
+#[derive(Default)]
+struct FunctionHelpers {
+    source: BTreeMap<String, String>,
+    integer_bounds: BTreeMap<String, (i128, i128)>,
 }
 
 /// The `operation` of a probe that is not arithmetic: its `expected` text is the condition under
@@ -3523,7 +3651,32 @@ fn native_term_with_view(
     view: Option<&ClauseGraphView<'_>>,
     clause: Option<&CheckedNodeId>,
 ) -> Option<NativeTerm> {
-    division::native_term(term, bindings, scope, arithmetic, overflow, view, clause)
+    let mut helpers = FunctionHelpers::default();
+    native_term_with_view_and_helpers(
+        term,
+        bindings,
+        scope,
+        arithmetic,
+        overflow,
+        view,
+        clause,
+        &mut helpers,
+    )
+}
+
+fn native_term_with_view_and_helpers(
+    term: &ClauseTerm,
+    bindings: &[NativeBinding<'_>],
+    scope: &[(usize, NativeTerm)],
+    arithmetic: &mut Vec<ArithmeticProbe>,
+    overflow: &mut Option<String>,
+    view: Option<&ClauseGraphView<'_>>,
+    clause: Option<&CheckedNodeId>,
+    helpers: &mut FunctionHelpers,
+) -> Option<NativeTerm> {
+    division::native_term(
+        term, bindings, scope, arithmetic, overflow, view, clause, helpers,
+    )
 }
 #[cfg(test)]
 mod machine_integer_exact_agreement_tests {

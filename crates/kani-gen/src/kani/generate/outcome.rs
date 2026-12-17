@@ -309,6 +309,17 @@ pub enum V2ClauseControlReason {
     CaseScrutineeNotParameter,
 }
 
+/// Why a function call inside a checked clause is not lowered in this stage.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum V2ClauseFunctionRefusalReason {
+    /// The target is recursive or belongs to a recursive call cycle.
+    Recursive,
+    /// The target is selected from an imported dependency package.
+    Imported,
+}
+
 /// Why an option read of a V2 clause has no harness (FR-054).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -588,6 +599,15 @@ pub enum UnsupportedObligation {
         node_id: CheckedNodeId,
         /// Exact checked operator identity found in the clause body.
         operation_identity: String,
+    },
+    /// A checked function call is outside the same-package acyclic subset.
+    V2ClauseFunctionNotSupported {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+        /// Function name as retained by the checked declaration/reference.
+        function_name: String,
+        /// Closed refusal class for the staged function-call lowering.
+        reason: V2ClauseFunctionRefusalReason,
     },
     /// An admitted V2 clause reads an option the clause harness does not lower (FR-054-AC-10 to
     /// FR-054-AC-13).

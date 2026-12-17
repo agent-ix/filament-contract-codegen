@@ -1043,6 +1043,26 @@ fn lower_in(
             scope: scope.to_vec(),
         },
         ClauseTerm::Input(_) => return Err(V2ClauseRefusal::UnsupportedCondition),
+        ClauseTerm::FunctionCall {
+            parameters,
+            body,
+            arguments,
+            ..
+        } => {
+            if parameters.len() != arguments.len() {
+                return Err(V2ClauseRefusal::UnsupportedCondition);
+            }
+            // Calls admitted here are pure and acyclic. Inline the checked body into the exact
+            // step plan after substituting actuals in declaration order; this keeps the oracle
+            // evaluator and the native helper on the same checked call route.
+            let substitutions = parameters
+                .iter()
+                .zip(arguments)
+                .map(|((name, _, _, _), argument)| (name.as_str(), argument))
+                .collect::<BTreeMap<_, _>>();
+            let expanded = substitute_function_parameters(body, &substitutions);
+            return lower_in(&expanded, names, plan, scope);
+        }
         ClauseTerm::IntegerDivision {
             profile,
             dividend,
@@ -1153,6 +1173,89 @@ fn lower_in(
     let index = plan.len();
     plan.push(step);
     Ok(index)
+}
+
+fn substitute_function_parameters(
+    term: &ClauseTerm,
+    substitutions: &BTreeMap<&str, &ClauseTerm>,
+) -> ClauseTerm {
+    match term {
+        ClauseTerm::Input(input)
+            if input.side == ClauseInputSide::Parameter
+                && substitutions.contains_key(input.name.as_str()) =>
+        {
+            (*substitutions[input.name.as_str()]).clone()
+        }
+        ClauseTerm::Operation {
+            identity,
+            arguments,
+            result_bound,
+        } => ClauseTerm::Operation {
+            identity: identity.clone(),
+            arguments: arguments
+                .iter()
+                .map(|argument| substitute_function_parameters(argument, substitutions))
+                .collect(),
+            result_bound: *result_bound,
+        },
+        ClauseTerm::IntegerDivision {
+            profile,
+            dividend,
+            divisor,
+            result_bound,
+        } => ClauseTerm::IntegerDivision {
+            profile: *profile,
+            dividend: Box::new(substitute_function_parameters(dividend, substitutions)),
+            divisor: Box::new(substitute_function_parameters(divisor, substitutions)),
+            result_bound: *result_bound,
+        },
+        ClauseTerm::Let {
+            binder,
+            value,
+            body,
+        } => ClauseTerm::Let {
+            binder: *binder,
+            value: Box::new(substitute_function_parameters(value, substitutions)),
+            body: Box::new(substitute_function_parameters(body, substitutions)),
+        },
+        ClauseTerm::If {
+            condition,
+            then,
+            other,
+        } => ClauseTerm::If {
+            condition: Box::new(substitute_function_parameters(condition, substitutions)),
+            then: Box::new(substitute_function_parameters(then, substitutions)),
+            other: Box::new(substitute_function_parameters(other, substitutions)),
+        },
+        ClauseTerm::FunctionCall {
+            call_node_id,
+            function_node_id,
+            function_name,
+            helper_name,
+            parameters,
+            result_boolean,
+            body,
+            arguments,
+        } => ClauseTerm::FunctionCall {
+            call_node_id: call_node_id.clone(),
+            function_node_id: function_node_id.clone(),
+            function_name: function_name.clone(),
+            helper_name: helper_name.clone(),
+            parameters: parameters.clone(),
+            result_boolean: *result_boolean,
+            // Preserve the nested declaration's own parameter scope. Its actuals inherit this
+            // call's scope and are substituted now; its body is substituted at the nested call.
+            body: body.clone(),
+            arguments: arguments
+                .iter()
+                .map(|argument| substitute_function_parameters(argument, substitutions))
+                .collect(),
+        },
+        ClauseTerm::Boolean(_) | ClauseTerm::Integer(_) | ClauseTerm::Input(_) => term.clone(),
+        ClauseTerm::Binder { .. } | ClauseTerm::OptionValue { .. } | ClauseTerm::Case { .. } => {
+            term.clone()
+        }
+    }
 }
 
 const STOP_TYPE: &str = r#"

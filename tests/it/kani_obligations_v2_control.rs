@@ -677,6 +677,150 @@ fn kani_crate(
     (ScratchCrate::new(label, &lib, None), harness)
 }
 
+const ORDERED_FUNCTION: &str = "function before_pair using v(left: Int[0, 1000], right: Int[0, 1000]): Boolean pure { left < right }\n";
+const UNDER_ONE_PREDICATE: &str =
+    "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x < 1 }\n";
+const RECURSIVE_PREDICATE: &str = "function countdown using v(x: Int[0, 1000]): Boolean pure decreases(x) { if x = 0 then true else countdown(x - 1) }\n";
+
+fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObligationHarness {
+    use std::num::NonZeroU64;
+
+    let twin = Twin::with_boolean_result_postcondition(condition)
+        .with_model_profile_declaration(declaration);
+    let (package, clause) = twin.emitted_package("DepositResult");
+    let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&clause));
+    let outcome = filament_contract_codegen::negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ProofCeilings {
+                memory_bytes: NonZeroU64::new(16 * 1024 * 1024 * 1024).unwrap(),
+                wall_clock: std::time::Duration::from_secs(30 * 60),
+            },
+            items: &[ObligationItem::V2Clause {
+                package: &package,
+                clause: &clause,
+                claim: &claims[0],
+                link: None,
+                dependencies: None,
+            }],
+            unwind: 3,
+        },
+    )
+    .expect("the checked call clause negotiates");
+    match outcome {
+        filament_contract_codegen::KaniObligationOutcome::Emitted {
+            v2_clause_harnesses,
+            records,
+            ..
+        } => {
+            assert!(matches!(
+                records[0].disposition,
+                ObligationDisposition::Supported { .. }
+            ));
+            v2_clause_harnesses
+                .into_iter()
+                .next()
+                .expect("one call clause harness")
+        }
+        filament_contract_codegen::KaniObligationOutcome::Rejected { records } => {
+            panic!("the checked call clause is admitted: {records:?}")
+        }
+    }
+}
+
+fn function_call_crate(
+    label: &str,
+    condition: &str,
+    declaration: &str,
+    subject_body: &str,
+) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
+    let harness = function_call_harness(condition, declaration);
+    let lib = format!("{}{}", harness.rust.contents, subject_module(subject_body));
+    (ScratchCrate::new(label, &lib, None), harness)
+}
+
+#[test]
+fn tc_1456_precondition_function_call_preserves_declaration_identity_and_argument_order() {
+    let twin = Twin::with_bounded_other_precondition_condition("before_pair(other, 1)")
+        .with_model_profile_declaration(ORDERED_FUNCTION);
+    let (package, clause) = twin.emitted_package("OtherBelowLimit");
+    let harness = negotiate_package(&package, &clause).expect("the precondition call lowers");
+    let source = &harness.rust.contents;
+    assert_eq!(source.matches("fn __fsl_function_before_pair_").count(), 1);
+    assert!(
+        source.contains("i128 :: from (other) , 1_i128"),
+        "the checked call retains its ordered actuals: {source}"
+    );
+    assert!(
+        source.contains("i128::from(__fsl_arg_0) < i128::from(__fsl_arg_1)"),
+        "{source}"
+    );
+}
+
+#[test]
+fn tc_1456_precondition_predicate_call_emits_its_own_checked_helper() {
+    let twin = Twin::with_bounded_other_precondition_condition("UnderOne(other)")
+        .with_model_profile_declaration(UNDER_ONE_PREDICATE);
+    let (package, clause) = twin.emitted_package("OtherBelowLimit");
+    let harness = negotiate_package(&package, &clause).expect("the precondition predicate lowers");
+    let source = &harness.rust.contents;
+    assert_eq!(source.matches("fn __fsl_function_UnderOne_").count(), 1);
+    assert!(source.contains("__fsl_arg_0) < 1_i128"), "{source}");
+}
+
+#[test]
+fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
+    let twin = Twin::with_bounded_other_precondition_condition("countdown(other)")
+        .with_model_profile_declaration(RECURSIVE_PREDICATE);
+    let (package, clause) = twin.emitted_package("OtherBelowLimit");
+    assert!(matches!(
+        negotiate_package(&package, &clause),
+        Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
+            function_name,
+            reason: filament_contract_codegen::V2ClauseFunctionRefusalReason::Recursive,
+            ..
+        }) if function_name == "countdown"
+    ));
+}
+
+#[test]
+#[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
+fn tc_1456_function_call_correct_subject_verifies() {
+    let (scratch, harness) = function_call_crate(
+        "ir1456-function-call-correct",
+        "result = (before_pair(amount, 1))",
+        ORDERED_FUNCTION,
+        "amount < 1",
+    );
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(
+        run.evidence.outcome,
+        KaniRunOutcome::Verified,
+        "Kani must produce a verdict; diagnostics: {:?}",
+        run.evidence.diagnostics
+    );
+}
+
+#[test]
+#[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
+fn tc_1456_predicate_call_wrong_subject_is_falsified_at_one() {
+    let (scratch, harness) = function_call_crate(
+        "ir1456-predicate-call-wrong",
+        "result = (UnderOne(amount))",
+        UNDER_ONE_PREDICATE,
+        "amount <= 1",
+    );
+    let run = run_installed(&scratch, &harness);
+    assert!(
+        matches!(run.evidence.outcome, KaniRunOutcome::Falsified { .. }),
+        "Kani must produce the expected falsified verdict; outcome: {:?}; diagnostics: {:?}",
+        run.evidence.outcome,
+        run.evidence.diagnostics
+    );
+    let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
+    assert_eq!(values, vec![1]);
+}
+
 fn assert_verified(label: &str, condition: &str, subject_body: &str) {
     let (scratch, harness) = kani_crate(label, condition, subject_body);
     let run = run_installed(&scratch, &harness);

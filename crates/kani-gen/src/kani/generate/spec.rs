@@ -528,6 +528,15 @@ impl HarnessSpec {
         )
     }
 
+    /// Attach generated source helpers to a direct-expression proof. This preserves the
+    /// no-Exact-oracle route while allowing checked clause terms to call generated pure helpers.
+    pub(super) fn with_harness_helpers(mut self, helpers: String) -> Self {
+        if let HarnessShape::Statements { oracle_source, .. } = &mut self.shape {
+            *oracle_source = helpers;
+        }
+        self
+    }
+
     fn new_with_call_count(
         label: String,
         path: HarnessPath,
