@@ -13,10 +13,11 @@
 use std::cell::RefCell;
 
 use filament_contract_codegen::{
-    parse_state_clause_falsification, run_terminal_value, DocumentLabel, KaniRunOutcome,
-    OperationDeclaration, StateClauseHarnessMember, StateClauseModelFieldsCause,
-    StateClausePlaybackError, StateClauseReplay, StateClauseReplayError, StateClauseReplayInputs,
-    StateComparison, StateFrameIdentity, StateFrameProperty, StateObjectAddress,
+    parse_state_clause_falsification, replay_settlement, run_terminal_value, DocumentLabel,
+    KaniRunOutcome, OperationDeclaration, ReplayE9Result, ReplaySettlement,
+    StateClauseHarnessMember, StateClauseModelFieldsCause, StateClausePlaybackError,
+    StateClauseReplay, StateClauseReplayError, StateClauseReplayInputs, StateComparison,
+    StateFrameIdentity, StateFrameProperty, StateObjectAddress,
 };
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
@@ -457,14 +458,14 @@ fn state_clause_kani_playback_adapter_refuses_wrong_evidence() {
 
 /// FSL's emitted checked package has an empty model body, yet replay takes the caller's field
 /// order and both inclusive ranges from the admitted model declaration's accessor.
-#[trace("FR-024-AC-31", "FR-024-AC-33")]
+#[trace("FR-024-AC-11", "FR-024-AC-31", "FR-024-AC-33")]
 #[test]
-fn tc_035_emitted_model_fields_bind_replay_before_playback() {
+fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package(BALANCE);
     let input = twin.state_clause_inputs(&package, &clause, BALANCE, (5, 7), (4, 7));
     let replay = StateClauseReplay::new(input.clone()).expect("model fields resolve");
-    let domains = replay.packet.declared_domains.as_ref().expect("domains");
+    let domains = replay.packet().declared_domains.as_ref().expect("domains");
     assert_eq!(domains.len(), model::FIELDS.len());
     for (position, (domain, (_, (lower, upper)))) in domains.iter().zip(model::FIELDS).enumerate() {
         assert_eq!(domain.proof_bound().kind(), Some(DomainKind::Integer));
@@ -477,11 +478,29 @@ fn tc_035_emitted_model_fields_bind_replay_before_playback() {
             &FiniteBound::integer_range(Integer::from(lower), Integer::from(upper)).expect("range")
         );
     }
-    let result = replay.replay().expect("the debit replays");
+    let original_documents = replay.wire().documents.clone();
+    let mut detached_copy = replay.wire().clone();
+    detached_copy.documents[0].clear();
+    assert_ne!(detached_copy.documents, original_documents);
+    let preparation = replay
+        .prepare_e9()
+        .expect("Codegen prepares the public postcondition request");
+    let (wire, packages, envelope, limits) = preparation.derivation_parts();
     assert_eq!(
-        witness_arm(&result).settlement(),
-        WitnessSettlement::ReproducedWithEvaluatedWitness
+        wire.documents, original_documents,
+        "a caller-edited wire clone cannot detach bytes from the retained package pair"
     );
+    let derived = fsl_replay::derive_state_clause_witness(wire.clone(), packages, envelope, limits);
+    let request = preparation
+        .with_derived_witness(derived)
+        .expect("the checked state-clause pair finalizes");
+    let (wire, packages, envelope, limits) = request.into_parts();
+    let result = fsl_replay::replay_state_clause(wire, &packages, &envelope, limits)
+        .expect("Driver's FSL call reproduces the postcondition");
+    assert!(matches!(
+        replay_settlement(&Ok(ReplayE9Result::StateClause(Box::new(result)))),
+        ReplaySettlement::Reproduced
+    ));
     let respecting = StateClauseReplay::new(twin.state_clause_inputs(
         &package,
         &clause,
@@ -556,12 +575,12 @@ fn inputs<'a>(
 fn direct(replay: StateClauseReplay) -> StateClauseReplayResult {
     let replay_limits = replay.replay_limits();
     let packages = fsl_model_intake::package_input_from_documents(
-        replay.wire.documents.iter().map(Vec::as_slice),
+        replay.wire().documents.iter().map(Vec::as_slice),
     )
     .expect("the replay retains its selected model document");
-    let envelope = WitnessEnvelope::reconstruct(replay.packet, replay_limits)
+    let envelope = WitnessEnvelope::reconstruct(replay.packet().clone(), replay_limits)
         .expect("a complete packet reconstructs");
-    replay_state_clause(replay.wire, &packages, &envelope, replay_limits)
+    replay_state_clause(replay.wire().clone(), &packages, &envelope, replay_limits)
         .expect("FSL settles the replay")
 }
 
@@ -613,10 +632,10 @@ fn tc_035_replay_returns_the_direct_result_and_replay_through_returns_the_execut
     // The executor sees the request and envelope the replay built, and its value comes back.
     let seen = RefCell::new(None);
     let replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
-    let expected_package = replay.wire.package.clone();
+    let expected_package = replay.wire().package.clone();
     let sentinel = direct(built(&twin, &fixture, BALANCE, RESPECTING.0, RESPECTING.1));
     let returned = replay
-        .replay_through(|wire: ReplayRequestWire, envelope| {
+        .replay_through(|wire: ReplayRequestWire, _packages, envelope, _limits| {
             *seen.borrow_mut() = Some((
                 wire.package.clone(),
                 envelope
@@ -662,39 +681,29 @@ fn tc_035_missing_packet_members_stop_before_replay() {
     let (twin, fixture) = (Twin::new(), healthy());
     macro_rules! missing_member {
         ($member:ident) => {{
-            let mut replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
-            replay.packet.$member = None;
-            let mut calls = 0;
-            let result = replay.replay_through(|_, _| {
-                calls += 1;
-                panic!("a missing packet member reached the executor")
-            });
+            let replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
+            let mut packet = replay.packet().clone();
+            packet.$member = None;
+            let result = WitnessEnvelope::reconstruct(packet, replay.replay_limits());
             assert!(matches!(
                 result,
-                Err(StateClauseReplayError::Envelope(WitnessRefusal::MissingMember(name)))
+                Err(WitnessRefusal::MissingMember(name))
                     if name == stringify!($member)
             ));
-            assert_eq!(calls, 0, "{} reached replay", stringify!($member));
         }};
     }
     missing_member!(obligation_identity);
     missing_member!(occurrence_key);
     missing_member!(clause_node);
     {
-        let mut replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
-        replay.packet.replay_target = ReplayTargetMembers::default();
-        let mut calls = 0;
-        let result = replay.replay_through(|_, _| {
-            calls += 1;
-            panic!("a missing replay target reached the executor")
-        });
+        let replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
+        let mut packet = replay.packet().clone();
+        packet.replay_target = ReplayTargetMembers::default();
+        let result = WitnessEnvelope::reconstruct(packet, replay.replay_limits());
         assert!(matches!(
             result,
-            Err(StateClauseReplayError::Envelope(
-                WitnessRefusal::MissingMember("replay_target")
-            ))
+            Err(WitnessRefusal::MissingMember("replay_target"))
         ));
-        assert_eq!(calls, 0);
     }
     missing_member!(profile_selections);
     missing_member!(run_limits);
@@ -717,18 +726,13 @@ fn tc_035_missing_packet_members_stop_before_replay() {
         trace_position: _,
         source: _,
         family_payload: _,
-    } = &replay.packet;
-    assert!(matches!(replay.packet.trace_position, Some(None)));
-    let limits = replay.replay_limits();
+    } = replay.packet();
+    assert!(matches!(replay.packet().trace_position, Some(None)));
     let mut calls = 0;
     replay
-        .replay_through(|wire, envelope| {
+        .replay_through(|wire, packages, envelope, limits| {
             calls += 1;
-            let packages = fsl_model_intake::package_input_from_documents(
-                wire.documents.iter().map(Vec::as_slice),
-            )
-            .expect("the replay retains its selected model document");
-            replay_state_clause(wire, &packages, envelope, limits)
+            replay_state_clause(wire, packages, envelope, limits)
         })
         .expect("present trace position with no value is admitted");
     assert_eq!(calls, 1);
@@ -739,20 +743,14 @@ fn tc_035_missing_packet_members_stop_before_replay() {
 #[test]
 fn tc_035_conflicting_replay_targets_stop_before_replay() {
     let (twin, fixture) = (Twin::new(), healthy());
-    let mut replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
-    replay.packet.replay_target.function = replay.packet.replay_target.state_clause.clone();
-    let mut calls = 0;
-    let result = replay.replay_through(|_, _| {
-        calls += 1;
-        panic!("a conflicting target reached the executor")
-    });
+    let replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
+    let mut packet = replay.packet().clone();
+    packet.replay_target.function = packet.replay_target.state_clause.clone();
+    let result = WitnessEnvelope::reconstruct(packet, replay.replay_limits());
     assert!(matches!(
         result,
-        Err(StateClauseReplayError::Envelope(
-            WitnessRefusal::ConflictingTarget { .. }
-        ))
+        Err(WitnessRefusal::ConflictingTarget { .. })
     ));
-    assert_eq!(calls, 0);
 }
 
 /// The replay target names its clause and the payload holds the `Invocation` arm; the envelope's identities are the
@@ -767,10 +765,10 @@ fn tc_035_the_envelope_carries_the_call_sites_clause_identities() {
         let fixture = emitted_fixture(&twin, clause);
         let replay = built(&twin, &fixture, clause, RESPECTING.0, RESPECTING.1);
         let site = twin.clause_site(clause).expect("the clause is declared");
-        let payload = replay.packet.family_payload.as_ref().expect("a payload");
+        let payload = replay.packet().family_payload.as_ref().expect("a payload");
         assert_eq!(
             replay
-                .packet
+                .packet()
                 .replay_target
                 .state_clause
                 .as_ref()
@@ -779,22 +777,22 @@ fn tc_035_the_envelope_carries_the_call_sites_clause_identities() {
             clause
         );
         assert_eq!(site.name.as_str(), clause);
-        assert!(replay.packet.replay_target.function.is_none());
-        assert!(replay.packet.replay_target.frame_operation.is_none());
+        assert!(replay.packet().replay_target.function.is_none());
+        assert!(replay.packet().replay_target.frame_operation.is_none());
         assert_eq!(
-            replay.wire.replay_target.members,
-            replay.packet.replay_target
+            replay.wire().replay_target.members,
+            replay.packet().replay_target
         );
-        assert!(!replay.wire.replay_target.arguments);
-        assert!(replay.wire.replay_target.occurrence_key.is_none());
+        assert!(!replay.wire().replay_target.arguments);
+        assert!(replay.wire().replay_target.occurrence_key.is_none());
         assert!(matches!(
             payload.observation,
             ClauseSelectionInput::Invocation { .. }
         ));
         assert!(payload.witness.is_none());
-        assert_eq!(replay.packet.clause_node, Some(site.node.clone()));
+        assert_eq!(replay.packet().clause_node, Some(site.node.clone()));
         assert_eq!(
-            replay.packet.occurrence_key.as_ref(),
+            replay.packet().occurrence_key.as_ref(),
             Some(&site.occurrence)
         );
         nodes.push(site.node);
@@ -939,7 +937,8 @@ fn tc_035_the_documents_hold_the_playback_and_post_state() {
     );
     let wire = StateClauseReplay::new(default)
         .expect("the replay is built")
-        .wire;
+        .wire()
+        .clone();
     let Documents {
         invocation,
         pre,
@@ -975,7 +974,8 @@ fn tc_035_the_documents_hold_the_playback_and_post_state() {
     varied.post_label = other_labels[2].clone();
     let varied = StateClauseReplay::new(varied)
         .expect("the replay is built")
-        .wire;
+        .wire()
+        .clone();
     assert_documents(
         &documents(&varied),
         &other_address,
@@ -984,11 +984,11 @@ fn tc_035_the_documents_hold_the_playback_and_post_state() {
     );
 
     // One changed playback value changes the pre snapshot and nothing of the post snapshot.
-    let changed_pre = documents(&built(&twin, &fixture, BALANCE, (6, 7), (4, 8)).wire);
+    let changed_pre = documents(built(&twin, &fixture, BALANCE, (6, 7), (4, 8)).wire());
     assert_ne!(changed_pre.pre, pre);
     assert_eq!(changed_pre.post, post);
     // One changed post-state value changes the post snapshot and nothing of the pre snapshot.
-    let changed_post = documents(&built(&twin, &fixture, BALANCE, (5, 7), (4, 9)).wire);
+    let changed_post = documents(built(&twin, &fixture, BALANCE, (5, 7), (4, 9)).wire());
     assert_ne!(changed_post.post, post);
     assert_eq!(changed_post.pre, pre);
 }
@@ -1012,7 +1012,7 @@ fn tc_035_changed_document_values_change_the_replay_verdict() {
     let mut identities = Vec::new();
     for (pre, post, expected) in cases {
         let replay = built(&twin, &fixture, BALANCE, pre, post);
-        let docs = documents(&replay.wire);
+        let docs = documents(replay.wire());
         identities.push((
             docs.invocation["identity"].clone(),
             docs.pre["identity"].clone(),
@@ -1034,9 +1034,17 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
     let fixture = healthy();
     let original = built(&twin, &fixture, BALANCE, (10, 0), (9, 0));
     let expected = direct(original);
-    let mut reformatted = built(&twin, &fixture, BALANCE, (10, 0), (9, 0));
+    let reformatted = built(&twin, &fixture, BALANCE, (10, 0), (9, 0));
+    let replay_limits = reformatted.replay_limits();
+    let packages = fsl_model_intake::package_input_from_documents(
+        reformatted.wire().documents.iter().map(Vec::as_slice),
+    )
+    .expect("the replay retains its selected model document");
+    let envelope = WitnessEnvelope::reconstruct(reformatted.packet().clone(), replay_limits)
+        .expect("the packet is valid");
+    let mut reformatted_wire = reformatted.wire().clone();
     let mut changed = 0;
-    for bytes in &mut reformatted.wire.documents {
+    for bytes in &mut reformatted_wire.documents {
         let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
             continue;
         };
@@ -1051,7 +1059,9 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
         changed, 3,
         "the invocation and both snapshots were reformatted"
     );
-    let reformatted_result = direct(reformatted);
+    let reformatted_result =
+        replay_state_clause(reformatted_wire, &packages, &envelope, replay_limits)
+            .expect("FSL accepts reformatted raw documents by identity");
     let ReplayResult::Witness(reformatted_arm) = reformatted_result.result() else {
         panic!("reformatted request settles on its witness arm");
     };
@@ -1067,9 +1077,16 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
         expected.occurrence_key()
     );
 
-    let mut edited = built(&twin, &fixture, BALANCE, (10, 0), (9, 0));
-    let pre = edited
-        .wire
+    let edited = built(&twin, &fixture, BALANCE, (10, 0), (9, 0));
+    let edited_packages = fsl_model_intake::package_input_from_documents(
+        edited.wire().documents.iter().map(Vec::as_slice),
+    )
+    .expect("the replay retains its selected model document");
+    let edited_limits = edited.replay_limits();
+    let edited_envelope = WitnessEnvelope::reconstruct(edited.packet().clone(), edited_limits)
+        .expect("the packet is valid");
+    let mut edited_wire = edited.wire().clone();
+    let pre = edited_wire
         .documents
         .iter_mut()
         .find(|bytes| {
@@ -1080,7 +1097,13 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
     let mut value: Value = serde_json::from_slice(pre).expect("the pre snapshot is JSON");
     value["populations"][0]["objects"][0]["fields"]["balance"]["integer"] = json!("9");
     *pre = serde_json::to_vec(&value).expect("edited JSON encodes");
-    let changed_result = direct(edited);
+    let changed_result = replay_state_clause(
+        edited_wire,
+        &edited_packages,
+        &edited_envelope,
+        edited_limits,
+    )
+    .expect("FSL accepts changed raw snapshot bytes by identity");
     assert_eq!(
         witness_arm(&changed_result).settlement(),
         WitnessSettlement::Inconclusive
@@ -1095,7 +1118,7 @@ fn tc_040_out_of_range_debit_post_state_is_exact_and_refuted() {
     let twin = Twin::new();
     let fixture = emitted_fixture(&twin, BALANCE);
     let replay = built(&twin, &fixture, BALANCE, (0, 0), (-1, 0));
-    let docs = documents(&replay.wire);
+    let docs = documents(replay.wire());
     assert_eq!(integers(&docs.pre)["balance"]["integer"], "0");
     assert_eq!(integers(&docs.post)["balance"]["integer"], "-1");
     let result = replay
@@ -1193,7 +1216,7 @@ fn tc_035_the_envelope_declares_each_ranged_field_and_the_transcript_names_the_p
     let operation = candidate.operation.to_string();
     let replay = StateClauseReplay::new(candidate).expect("the replay is built");
 
-    let Some(fsl_replay::EnvelopeSource::Witness(witness)) = &replay.packet.source else {
+    let Some(fsl_replay::EnvelopeSource::Witness(witness)) = &replay.packet().source else {
         panic!("the envelope is on the witness arm");
     };
     assert_eq!(
@@ -1211,7 +1234,7 @@ fn tc_035_the_envelope_declares_each_ranged_field_and_the_transcript_names_the_p
     let [declared_parameter] = parameters.as_slice() else {
         panic!("the emitted clause has one self parameter");
     };
-    let domains = replay.packet.declared_domains.as_ref().expect("domains");
+    let domains = replay.packet().declared_domains.as_ref().expect("domains");
     let DomainKey::Node {
         node: parameter, ..
     } = domains[0].domain()
@@ -1252,7 +1275,7 @@ fn tc_035_the_envelope_declares_each_ranged_field_and_the_transcript_names_the_p
     let mut candidate = inputs(&unbounded_twin, &unbounded, (5, 7), (4, 8));
     candidate.playback[0].1 = 1_000_000;
     let replay = StateClauseReplay::new(candidate).expect("an unranged field is not checked");
-    let domains = replay.packet.declared_domains.as_ref().expect("domains");
+    let domains = replay.packet().declared_domains.as_ref().expect("domains");
     assert_eq!(domains.len(), 1);
     assert!(matches!(
         domains[0].domain(),
@@ -1271,10 +1294,10 @@ fn tc_035_a_violating_run_reproduces_and_a_respecting_run_is_inconclusive() {
     for (pre, post) in [VIOLATING, RESPECTING] {
         let replay = built(&twin, &fixture, BALANCE, pre, post);
         assert!(matches!(
-            replay.packet.source,
+            replay.packet().source,
             Some(fsl_replay::EnvelopeSource::Witness(_))
         ));
-        let payload = replay.packet.family_payload.as_ref().expect("a payload");
+        let payload = replay.packet().family_payload.as_ref().expect("a payload");
         assert!(payload.witness.is_none());
     }
 
@@ -1482,9 +1505,9 @@ fn tc_035_real_kani_state_clause_counterexample_replays_through_qsl() {
     ];
     let expected_identity = inputs.obligation_identity.clone();
     let replay = StateClauseReplay::new(inputs.clone()).expect("emitted package replays");
-    assert_eq!(replay.packet.obligation_identity, Some(expected_identity));
+    assert_eq!(replay.packet().obligation_identity, Some(expected_identity));
     assert!(matches!(
-        replay.packet.source,
+        replay.packet().source,
         Some(fsl_replay::EnvelopeSource::Witness(_))
     ));
     let result = replay.replay().expect("the replay settles");
@@ -1592,7 +1615,7 @@ fn tc_040_real_kani_out_of_range_debit_replays_as_refuted() {
         ("audit".to_owned(), account.audit),
     ];
     let replay = StateClauseReplay::new(inputs).expect("exact post state builds");
-    let docs = documents(&replay.wire);
+    let docs = documents(replay.wire());
     assert_eq!(integers(&docs.pre)["balance"]["integer"], "0");
     assert_eq!(integers(&docs.post)["balance"]["integer"], "-1");
     let result = replay.replay().expect("FSL replays the exact post state");

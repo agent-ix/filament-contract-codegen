@@ -22,11 +22,10 @@ use fsl_replay::{
     std001_code, AdmissionFailure, CallSiteRefusal, Certification, ClauseName, Code, DeclineCode,
     DependencyInput, DependencyInputRefusal, DisagreementCause, FieldName, FrameCounterexample,
     Identifier, ImportedFunctionName, IncompleteCause, InconclusiveCause, LibraryName,
-    MalformedTranscript, OperationName, ProofBasis, ProofRefusalCause,
-    QualifiedName, ReplayLimits, ReplayRefusal, ReplayResultVerdict as Verdict,
-    ReplayTargetMembers, ReportedInconclusiveCause, ScalarLimits, SourceIdentity,
-    StateClauseCounterexample, Std001Code, SuppliedLibrary, TerminalValue, UnavailabilityCause,
-    Witness, WitnessEnvelope, WitnessFailure, WitnessPacket,
+    MalformedTranscript, OperationName, ProofBasis, ProofRefusalCause, QualifiedName, ReplayLimits,
+    ReplayRefusal, ReplayResultVerdict as Verdict, ReplayTargetMembers, ReportedInconclusiveCause,
+    ScalarLimits, SourceIdentity, StateClauseCounterexample, Std001Code, SuppliedLibrary,
+    TerminalValue, UnavailabilityCause, Witness, WitnessEnvelope, WitnessFailure, WitnessPacket,
 };
 use ix_trace_rs::trace;
 
@@ -76,7 +75,7 @@ const REASONS: [KaniInconclusiveReason; 7] = [
     KaniInconclusiveReason::WitnessDisagreed,
 ];
 
-fn falsified() -> KaniRunOutcome {
+pub(crate) fn falsified() -> KaniRunOutcome {
     KaniRunOutcome::Falsified {
         counterexample: "#[test] fn kani_concrete_playback() {}".to_owned(),
     }

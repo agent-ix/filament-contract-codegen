@@ -506,8 +506,8 @@ fn tc_035_postcondition_decode_cross_checks_the_identity() {
     assert_eq!(accepted.playback.len(), 2);
     let replay = filament_contract_codegen::StateClauseReplay::new(accepted)
         .expect("the accepted inputs build a replay");
-    assert_eq!(replay.packet.obligation_identity, Some(ids::accepted()));
-    assert_eq!(replay.wire.obligation_identity, ids::accepted());
+    assert_eq!(replay.packet().obligation_identity, Some(ids::accepted()));
+    assert_eq!(replay.wire().obligation_identity, ids::accepted());
     // The refusals below also accept the plain contract identity against its own harness.
     let mut plain = inputs(ids::contract());
     decode(&mut plain, harness).expect("the matching identity is accepted");

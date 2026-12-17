@@ -162,9 +162,9 @@ pub use strategy::selected_claim::{
     V2SelectedClaimRequest,
 };
 
-pub use filament_codegen_replay::replay::function::{
-    BoundedCorpusReplay, BoundedCorpusReplayError,
-};
+#[cfg(any(test, feature = "test-support"))]
+pub use filament_codegen_replay::replay::function::BoundedCorpusReplay;
+pub use filament_codegen_replay::replay::function::BoundedCorpusReplayError;
 
 pub use kani::generate::corpus::bounded_kani_corpus::{
     BoundedCorpusArtifacts, BoundedCorpusExpectation, BoundedCorpusFamily, BoundedCorpusRequest,
@@ -204,6 +204,7 @@ impl BoundedCorpusCase {
     /// Replays one captured counterexample against this case's retained FSL package.
     #[allow(clippy::result_large_err)]
     #[implements("FR-024-AC-79")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn replay_counterexample(
         &self,
         invocation: filament_semantic_value::value_path::InvocationDocumentRef,
@@ -648,21 +649,32 @@ pub use replay::composite_shadow_route::{
     CompositeShadowSettlement, DriverFalsification, ParityReport, ShadowClaim, ShadowRoute,
     ShadowRun,
 };
+pub use replay::e9::{
+    replay_settlement, FrameReplayRequest, FunctionReplayRequest, ReplayE9Result,
+    StateClauseReplayRequest,
+};
 pub use replay::frame::{
     FrameClaimMember, FrameReplay, FrameReplayError, FrameReplayInputs, PreStateFault, ScopeMember,
     SelectedFrameItem, SelectedFrameTarget, SelectedTargetMember,
 };
+#[cfg(any(test, feature = "test-support"))]
 pub use replay::function::{
     replay_counterexample, replay_counterexample_through, replay_enum_witness,
-    replay_falsification, replay_float_witness, DependencyLock, DependencyLockError,
-    EvidenceFailureCause, FunctionPacketError, FunctionSourceObservation, LockedSource,
-    PacketClaimMember, ProvidedDocument, ReplayClocks, ReplayInputs, ReplayPackage,
-    ReplayPackageError, ReplayParameter, ReplayVerdict, SpineReplayError,
+    replay_falsification, replay_float_witness,
+};
+pub use replay::function::{
+    DependencyLock, DependencyLockError, EvidenceFailureCause, FunctionPacketError,
+    FunctionSourceObservation, LockedSource, PacketClaimMember, ProvidedDocument, ReplayClocks,
+    ReplayInputs, ReplayPackage, ReplayPackageError, ReplayParameter, ReplayVerdict,
+    SpineReplayError,
 };
 pub use replay::obligation::ObligationIdentityError;
 pub use replay::retained_frame::{
-    replay_retained_frame, RetainedFrameMember, RetainedFrameReplayError,
+    prepare_retained_frame, RetainedFrameMember, RetainedFrameReplayError,
+    RetainedFrameReplayRequest,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use replay::retained_frame::replay_retained_frame;
 pub use replay::scalar::{
     decode_enum_falsification, decode_float_falsification, decode_scalar_falsification,
     EnumWitness, FloatWitness, SCALAR_PLAYBACK_BYTES,
@@ -672,7 +684,7 @@ pub use replay::state_clause::invariant::{InvariantReplayInputs, StateClauseHarn
 pub use replay::state_clause::{
     DocumentError, DocumentLabel, ModelError, OperationDeclaration, StateClauseHarnessMember,
     StateClauseModelFieldsCause, StateClauseReplay, StateClauseReplayError,
-    StateClauseReplayInputs, StateObjectAddress,
+    StateClauseReplayInputs, StateClauseReplayPreparation, StateObjectAddress,
 };
 pub use replay::witness::{
     decode_falsification, decode_v2_clause_falsification,

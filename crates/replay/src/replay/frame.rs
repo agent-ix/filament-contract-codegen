@@ -23,21 +23,22 @@ use filament_exact::NodeKey;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::InvalidQualifiedName;
 use fsl_package::ObligationIdentity;
-use fsl_replay::{
-    decode_replay_request, replay_frame, FrameReplayResult, ReplayRefusal, ReplayRequestWire,
-};
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::FrameReplayResult;
+use fsl_replay::{decode_replay_request, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     bounds::ReplayLimits,
     outcome::call_site_refusal::{CallSiteRefusal, OperationName},
     result::ReplaySource,
     target::{FrameOperation, ReplayTargetMembers, RequestTargetWire},
     witness::{
-        ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript,
-        WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessValue,
+        ClaimedChange, EnvelopeSource, FrameCounterexample, MalformedTranscript, WitnessEnvelope,
+        WitnessPacket, WitnessRefusal, WitnessValue,
     },
 };
 use fsl_replay_spine::spine::call_site::OperationSite;
 use fsl_semantics::model::observation::DocumentRef;
+use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use crate::{
@@ -48,6 +49,7 @@ use crate::{
         terminal::ReplaySettlement,
     },
     replay::{
+        e9::FrameReplayRequest,
         function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
         obligation::{frame_identity, frame_kind, ObligationIdentityError},
         state_clause::{IntegerValue, ObjectRef, SnapshotLink, SnapshotPopulation},
@@ -896,14 +898,15 @@ impl FrameReplay {
         })
     }
 
-    /// Replays the counterexample through [`fsl_replay::replay_frame`].
+    /// Prepares the validated request for Driver's `fsl_replay::replay_frame` call.
     ///
     /// # Errors
     ///
     /// [`FrameReplayError::ClaimMismatch`] when a changed request or packet no longer carries
     /// FSL's selected frame claim, [`FrameReplayError::Envelope`] when the packet is no admitted
     /// envelope, and [`FrameReplayError::Refused`] when FSL refuses the request or envelope.
-    pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
+    #[implements("FR-015-AC-33")]
+    pub fn prepare_e9(self) -> Result<FrameReplayRequest, FrameReplayError> {
         let Self {
             wire,
             packet,
@@ -960,12 +963,26 @@ impl FrameReplay {
         let model_packages =
             crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
                 .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
-        replay_frame(wire, &model_packages, &envelope, replay_limits).map_err(|refusal| {
-            FrameReplayError::Refused {
+        Ok(FrameReplayRequest {
+            wire,
+            model_packages,
+            envelope,
+            replay_limits,
+            unranged,
+        })
+    }
+
+    /// Test-only executor retained for integration fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
+        let (wire, model_packages, envelope, replay_limits, unranged) =
+            self.prepare_e9()?.into_parts();
+        fsl_replay::replay_frame(wire, &model_packages, &envelope, replay_limits).map_err(
+            |refusal| FrameReplayError::Refused {
                 refusal: Box::new(refusal),
                 unranged,
-            }
-        })
+            },
+        )
     }
 }
 

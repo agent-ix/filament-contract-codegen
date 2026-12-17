@@ -329,8 +329,6 @@ pub(crate) fn function_source_observation(
         "identity": {
             "authority": invocation.authority,
             "identity": invocation.identity,
-            "revision_namespace": invocation.revision_namespace,
-            "revision": invocation.revision,
         },
         "context": "test:context",
         "operation": "test:function",

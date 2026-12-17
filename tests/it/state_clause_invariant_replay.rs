@@ -14,9 +14,9 @@ use std::cell::Cell;
 
 use filament_contract_codegen::{
     negotiate_kani_native_obligations, negotiate_kani_obligations, parse_assertion_playback,
-    KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness, ObligationItem,
-    ReplaySettlement, StateClauseHarness, StateClauseHarnessMember, StateClauseReplay,
-    StateClauseReplayError, StateFrameObligations, StateFrameRequest,
+    replay_settlement, KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness,
+    ObligationItem, ReplayE9Result, ReplaySettlement, StateClauseHarness, StateClauseHarnessMember,
+    StateClauseReplay, StateClauseReplayError, StateFrameObligations, StateFrameRequest,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_semantic_value::catalog::Category;
@@ -204,7 +204,7 @@ fn assert_verdicts(result: &StateClauseReplayResult) {
 
 fn snapshot_document(replay: &StateClauseReplay) -> Value {
     let snapshots = replay
-        .wire
+        .wire()
         .documents
         .iter()
         .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -238,10 +238,10 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
     let twin = strengthened();
     let fixture = generate(&twin, CLAUSE);
     let replay = fixture.built(&twin, CLAUSE, &[0]);
-    assert!(replay.wire.invocation.is_none());
-    assert!(replay.wire.source_invocation.is_none());
+    assert!(replay.wire().invocation.is_none());
+    assert!(replay.wire().source_invocation.is_none());
     fsl_replay_certificate_check::request::decoder::decode(
-        replay.wire.clone(),
+        replay.wire().clone(),
         ReplayLimits::default(),
     )
     .expect("FSL admits the state-clause request without function invocation references");
@@ -249,7 +249,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
         (false, "/replay/invocation"),
         (true, "/replay/source/invocation"),
     ] {
-        let mut wire = replay.wire.clone();
+        let mut wire = replay.wire().clone();
         if source {
             wire.source_invocation = Some(crate::test_invocation_ref());
         } else {
@@ -273,7 +273,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
             "{refusal:?}"
         );
     }
-    let payload = replay.packet.family_payload.as_ref().expect("a payload");
+    let payload = replay.packet().family_payload.as_ref().expect("a payload");
     let ClauseSelectionInput::Current {
         snapshot,
         anchor,
@@ -292,7 +292,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
 
     // One state document: the current snapshot. No invocation and no post snapshot.
     let formats = replay
-        .wire
+        .wire()
         .documents
         .iter()
         .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -324,9 +324,9 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
 
     // The identities are the call site's.
     let site = twin.clause_site(CLAUSE).expect("the clause is declared");
-    assert_eq!(replay.packet.clause_node, Some(site.node));
+    assert_eq!(replay.packet().clause_node, Some(site.node));
     assert_eq!(
-        replay.packet.occurrence_key.as_ref(),
+        replay.packet().occurrence_key.as_ref(),
         Some(&site.occurrence)
     );
 }
@@ -467,10 +467,9 @@ fn tc_035_unread_declared_field_is_completed_from_the_supplied_value() {
 /// the request the executor receives, and returns the snapshot's field object, the transcript and
 /// FSL's result for that request.
 fn through(replay: StateClauseReplay) -> (Value, String, StateClauseReplayResult) {
-    let limits = replay.replay_limits();
     let captured = std::cell::RefCell::new(None);
     let result = replay
-        .replay_through(|wire, envelope| {
+        .replay_through(|wire, packages, envelope, limits| {
             let snapshots = wire
                 .documents
                 .iter()
@@ -485,7 +484,7 @@ fn through(replay: StateClauseReplay) -> (Value, String, StateClauseReplayResult
                 snapshots[0]["populations"][0]["objects"][0]["fields"].clone(),
                 witness.transcript().to_owned(),
             ));
-            replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits)
+            replay_state_clause(wire, packages, envelope, limits)
         })
         .expect("FSL settles the replay");
     let (fields, transcript) = captured.into_inner().expect("the executor ran");
@@ -497,7 +496,7 @@ fn refuse(inputs: filament_contract_codegen::InvariantReplayInputs<'_>) -> State
     let called = Cell::new(false);
     let error = match StateClauseReplay::new_invariant(inputs) {
         Ok(replay) => replay
-            .replay_through(|_, _| {
+            .replay_through(|_, _, _, _| {
                 called.set(true);
                 Err(ReplayRefusal::WrongModelGraphEntry)
             })
@@ -695,16 +694,16 @@ fn tc_035_invariant_is_selected_by_its_declared_name() {
             let site = twin.clause_site(clause).expect("the clause is declared");
             assert_eq!(
                 replay
-                    .packet
+                    .packet()
                     .replay_target
                     .state_clause
                     .as_ref()
                     .map(fsl_foundation::QualifiedName::render_double_colon),
                 Some(clause.to_owned())
             );
-            assert_eq!(replay.packet.clause_node, Some(site.node.clone()));
+            assert_eq!(replay.packet().clause_node, Some(site.node.clone()));
             assert_eq!(
-                replay.packet.occurrence_key.as_ref(),
+                replay.packet().occurrence_key.as_ref(),
                 Some(&site.occurrence)
             );
             let result = replay.replay().expect("replays");
@@ -725,24 +724,33 @@ fn tc_035_invariant_is_selected_by_its_declared_name() {
 /// reproduces, a satisfying one is `Ok` and `inconclusive`/`Verdicts`.
 #[trace("TC-035", "FR-024-AC-60")]
 #[test]
-fn tc_035_invariant_replay_returns_the_executor_result_unchanged() {
+fn ir492_tc_035_public_invariant_request_settles_success_and_disagreement() {
     let twin = strengthened();
     let fixture = generate(&twin, CLAUSE);
     for (value, violating) in [(0, true), (5, false)] {
         let replay = fixture.built(&twin, CLAUSE, &[value]);
-        let limits = replay.replay_limits();
         let direct = Cell::new(None);
         let through = fixture
             .built(&twin, CLAUSE, &[value])
-            .replay_through(|wire, envelope| {
-                let result =
-                    replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits);
+            .replay_through(|wire, packages, envelope, limits| {
+                let result = replay_state_clause(wire, packages, envelope, limits);
                 direct.set(Some(()));
                 result
             })
             .expect("the replay returns Ok");
         assert!(direct.get().is_some());
-        let result = replay.replay().expect("a satisfying playback is Ok too");
+        let preparation = replay
+            .prepare_e9()
+            .expect("Codegen prepares the public invariant request");
+        let (wire, packages, envelope, limits) = preparation.derivation_parts();
+        let derived =
+            fsl_replay::derive_state_clause_witness(wire.clone(), packages, envelope, limits);
+        let request = preparation
+            .with_derived_witness(derived)
+            .expect("the checked invariant pair finalizes");
+        let (wire, packages, envelope, limits) = request.into_parts();
+        let result = replay_state_clause(wire, &packages, &envelope, limits)
+            .expect("Driver's FSL call settles the invariant");
         if violating {
             assert_violation(&result);
             assert_violation(&through);
@@ -750,13 +758,20 @@ fn tc_035_invariant_replay_returns_the_executor_result_unchanged() {
             assert_verdicts(&result);
             assert_verdicts(&through);
         }
+        let outcome = Ok(ReplayE9Result::StateClause(Box::new(result)));
+        let settlement = replay_settlement(&outcome);
+        if violating {
+            assert!(matches!(settlement, ReplaySettlement::Reproduced));
+        } else {
+            assert!(matches!(settlement, ReplaySettlement::Disagreement(_)));
+        }
     }
 
     // The executor seam: a sentinel changes the result.
     let sentinel_refusal = ReplayRefusal::WrongModelGraphEntry;
     let sentinel = fixture
         .built(&twin, CLAUSE, &[0])
-        .replay_through(|_, _| Err(sentinel_refusal))
+        .replay_through(|_, _, _, _| Err(sentinel_refusal))
         .err()
         .expect("the executor's refusal is returned");
     assert!(matches!(
@@ -789,7 +804,7 @@ fn tc_035_each_playback_refusal_is_a_distinct_variant_before_any_document() {
         let called = Cell::new(false);
         let error = match StateClauseReplay::new_invariant(inputs) {
             Ok(replay) => replay
-                .replay_through(|_, _| {
+                .replay_through(|_, _, _, _| {
                     called.set(true);
                     Err(ReplayRefusal::WrongModelGraphEntry)
                 })
@@ -1084,9 +1099,8 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
     // A snapshot anchored elsewhere than the selection is FSL's refusal, not CG's: replace the
     // snapshot in the built request and call FSL.
     let replay = fixture.built(&twin, CLAUSE, &[0]);
-    let limits = replay.replay_limits();
     let error = replay
-        .replay_through(|mut wire, envelope| {
+        .replay_through(|mut wire, packages, envelope, limits| {
             for bytes in &mut wire.documents {
                 let Ok(mut document) = serde_json::from_slice::<Value>(bytes) else {
                     continue;
@@ -1096,7 +1110,7 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
                     *bytes = document.to_string().into_bytes();
                 }
             }
-            replay_state_clause(wire, &crate::empty_model_packages(), envelope, limits)
+            replay_state_clause(wire, packages, envelope, limits)
         })
         .err()
         .expect("FSL refuses the wrong anchor");
@@ -1116,9 +1130,9 @@ fn tc_035_bank_invariant_mutants_settle_a_violation() {
     let twin = strengthened();
     let fixture = generate(&twin, CLAUSE);
     let replay = fixture.built(&twin, CLAUSE, &[0]);
-    let payload = replay.packet.family_payload.as_ref().expect("a payload");
+    let payload = replay.packet().family_payload.as_ref().expect("a payload");
     assert!(payload.witness.is_none());
-    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire.source else {
+    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire().source else {
         panic!("the invariant envelope rides the witness arm");
     };
     assert_eq!(
@@ -1433,11 +1447,11 @@ fn tc_035_an_equal_obligation_identity_is_accepted_and_carried_unchanged() {
 
     let replay = StateClauseReplay::new_invariant(inputs).expect("the replay is built");
     let packet = replay
-        .packet
+        .packet()
         .obligation_identity
         .as_ref()
         .expect("the packet carries an identity");
-    for carried in [packet, &replay.wire.obligation_identity] {
+    for carried in [packet, &replay.wire().obligation_identity] {
         assert_eq!(carried.node(), identity.node());
         assert_eq!(carried.model(), identity.model());
         assert_eq!(carried.ordinal(), identity.ordinal());

@@ -2,11 +2,15 @@
 
 use filament_exact::{Cancel, CancelCause, ScalarLimits};
 use fsl_foundation::{SettingLimits, SettingName};
+use fsl_model_intake::ModelPackageInput;
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::FrameReplayResult;
 use fsl_replay::{
-    prepare_frame_replay_selection, replay_frame, CallerLimits, FrameReplayPreparationRefusal,
-    FrameReplayResult, ReplayRefusal, ReplayRequestWire,
+    prepare_frame_replay_selection, CallerLimits, FrameReplayPreparationRefusal, ReplayRefusal,
+    ReplayRequestWire,
 };
 use fsl_replay_base::{
+    bounds::ReplayLimits,
     identity::{DeclaredDomain, ProfileSelection},
     limits::{spine_limits::is_replay_wire_stage_setting, AccountingLimits},
     result::ReplaySource,
@@ -69,6 +73,28 @@ impl std::fmt::Display for RetainedFrameReplayError {
 
 impl std::error::Error for RetainedFrameReplayError {}
 
+/// Validated retained-frame inputs ready for Driver-owned E9 dispatch.
+pub struct RetainedFrameReplayRequest {
+    request: ReplayRequestWire,
+    models: ModelPackageInput,
+    envelope: WitnessEnvelope<FrameCounterexample>,
+    limits: ReplayLimits,
+}
+
+impl RetainedFrameReplayRequest {
+    /// Transfer the wire request, validated witness, models and replay limits to the dispatcher.
+    pub fn into_parts(
+        self,
+    ) -> (
+        ReplayRequestWire,
+        ModelPackageInput,
+        WitnessEnvelope<FrameCounterexample>,
+        ReplayLimits,
+    ) {
+        (self.request, self.models, self.envelope, self.limits)
+    }
+}
+
 impl RetainedFrameReplayError {
     /// Original native refusal, including one retained by request-only preparation.
     #[implements("FR-024-AC-82")]
@@ -93,7 +119,7 @@ impl RetainedFrameReplayError {
     }
 }
 
-/// Replay an original retained request/envelope pair with independently prepared R authority.
+/// Prepare an original retained request/envelope pair with independently prepared R authority.
 ///
 /// Native preparation borrows R unchanged under the caller's ceilings and token. Literal
 /// association and metadata comparison precedes requested-budget admission. The owner transfers
@@ -109,12 +135,12 @@ impl RetainedFrameReplayError {
     "FR-024-AC-83",
     "FR-024-AC-84"
 )]
-pub fn replay_retained_frame(
+pub fn prepare_retained_frame(
     request: ReplayRequestWire,
     packet: WitnessPacket<FrameCounterexample>,
     caller: &CallerLimits,
     cancel: &Cancel,
-) -> Result<FrameReplayResult, RetainedFrameReplayError> {
+) -> Result<RetainedFrameReplayRequest, RetainedFrameReplayError> {
     poll(cancel)?;
     let prepared = prepare_frame_replay_selection(&request, caller, cancel)
         .map_err(|refusal| RetainedFrameReplayError::Preparation(Box::new(refusal)))?;
@@ -123,12 +149,31 @@ pub fn replay_retained_frame(
     compare_pair(prepared.request(), &envelope, prepared.site(), cancel)?;
     admit_budgets(prepared.request(), caller, cancel)?;
     let models = prepared.into_model_inputs();
+    poll(cancel)?;
+    Ok(RetainedFrameReplayRequest {
+        request,
+        models,
+        envelope,
+        limits: caller.replay,
+    })
+}
+
+/// Test-only E9 shim retained for the existing retained-frame behavior tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn replay_retained_frame(
+    request: ReplayRequestWire,
+    packet: WitnessPacket<FrameCounterexample>,
+    caller: &CallerLimits,
+    cancel: &Cancel,
+) -> Result<FrameReplayResult, RetainedFrameReplayError> {
+    let (request, models, envelope, limits) =
+        prepare_retained_frame(request, packet, caller, cancel)?.into_parts();
     #[cfg(test)]
     tests::before_final_poll(cancel);
     poll(cancel)?;
     #[cfg(test)]
     tests::record_dispatch();
-    replay_frame(request, &models, &envelope, caller.replay)
+    fsl_replay::replay_frame(request, &models, &envelope, limits)
         .map_err(|refusal| RetainedFrameReplayError::Native(Box::new(refusal)))
 }
 
