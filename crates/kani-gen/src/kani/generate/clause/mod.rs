@@ -1626,6 +1626,7 @@ impl LoweredV2Clause {
         self.dependencies = dependencies;
     }
 
+    #[implements("FR-038-AC-4")]
     pub(in crate::kani::generate) fn select_native_integer(
         &mut self,
         package: &CheckedPackageV2,
