@@ -1441,23 +1441,31 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
     "FR-015-AC-119",
     "FR-015-AC-126",
     "FR-015-AC-174",
+    "FR-015-AC-175",
     "FR-025-AC-13",
     "TC-025"
 )]
 #[test]
-fn native_v2_linked_wrong_result_fails_the_independent_assertion() {
+fn checked_rule_condition_calls_the_resolved_method() {
     let twin = Twin::with_bounded_amount_implication_condition(
         "result = ((amount < 1000 implies amount + 1 <= 1000) and self.balance >= 0)",
     );
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let link = amount_link(&twin, "deposit_by_amount_result");
-    let item = ObligationItem::V2Clause {
+    let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let rule = filament_contract_codegen::SelectedCheckedRule {
         package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
+        occurrence: &claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: filament_contract_codegen::CheckedRuleKind::Condition,
     };
+    let item = rule.with_inputs(filament_contract_codegen::CheckedRuleInputs::Condition(
+        filament_contract_codegen::CheckedClauseInputs {
+            claim: &claim,
+            link: Some(link.as_link()),
+            dependencies: None,
+        },
+    ));
     let outcome = negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {
@@ -1467,17 +1475,23 @@ fn native_v2_linked_wrong_result_fails_the_independent_assertion() {
         },
     )
     .expect("admitted linked state clause request");
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        records,
-        ..
-    } = outcome
+    let Some(filament_contract_codegen::CheckedRuleHarness::Condition(harness)) =
+        outcome.checked_rule_harness(0)
     else {
-        panic!("linked state clause emits a harness");
+        panic!(
+            "linked condition emits its own harness: {:?}",
+            outcome.records()
+        );
     };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one generated linked state harness: {records:?}");
-    };
+    assert_eq!(harness.identity.obligation, claim.obligation);
+    assert_eq!(
+        outcome.records()[0]
+            .checked_rule
+            .as_ref()
+            .unwrap()
+            .occurrence,
+        claim.record.occurrence
+    );
     let directory = super::scratch_crate::TemporaryDirectory::new("ir948-result-subject-control");
     for (result, should_pass) in [(true, true), (false, false)] {
         let stub = format!(
@@ -1523,6 +1537,181 @@ fn native_v2_linked_wrong_result_fails_the_independent_assertion() {
             );
         }
     }
+}
+
+#[trace(
+    "FR-015-AC-174",
+    "FR-015-AC-175",
+    "FR-015-AC-176",
+    "FR-015-AC-177",
+    "TC-025"
+)]
+#[test]
+fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
+        GenerationContext, SelectedCheckedRule,
+    };
+    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
+    use filament_exact::{Cancel, CancelCause};
+
+    let twin = Twin::new();
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = capture_recipe::bound_link::link_for(
+        &twin,
+        "BalanceNeverDrops",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
+}
+"#,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    );
+    let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let selection = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: CheckedRuleKind::Record,
+    };
+    let record = CheckedRuleInputs::Record(CheckedClauseInputs {
+        claim: &claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    });
+    let frame = SelectedCheckedRule {
+        kind: CheckedRuleKind::Frame,
+        ..selection
+    };
+    let frame_obligation = ObligationIdentity::new(
+        crate::common::v2_claim::resolved_key(&package, &clause),
+        None,
+        1,
+    );
+    let unsupported = SelectedCheckedRule {
+        kind: CheckedRuleKind::Unsupported,
+        name: "UnloweredRule",
+        ..selection
+    };
+    let invariant = SelectedCheckedRule {
+        kind: CheckedRuleKind::Invariant,
+        name: "TransitionInvariant",
+        ..selection
+    };
+    let items = [
+        frame.with_inputs(CheckedRuleInputs::Frame {
+            obligation: &frame_obligation,
+            link: link.as_link(),
+        }),
+        ObligationItem::CheckedRule(unsupported),
+        selection.with_inputs(record),
+        ObligationItem::CheckedRule(invariant),
+        frame.with_inputs(record),
+    ];
+    let request = KaniObligationRequest {
+        ceilings: crate::common::proof_ceilings::proof_ceilings(),
+        items: &items,
+        unwind: 4,
+    };
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &request,
+    )
+    .expect("checked rule request");
+    let Some(CheckedRuleHarness::Frame(frame)) = outcome.checked_rule_harness(0) else {
+        panic!(
+            "frame needs its selected role and link: {:?}",
+            outcome.records()[0]
+        );
+    };
+    let Some(CheckedRuleHarness::Record(record)) = outcome.checked_rule_harness(2) else {
+        panic!(
+            "record needs its admitted field reads: {:?}",
+            outcome.records()[2]
+        );
+    };
+    assert_eq!(frame.identity.obligation, frame_obligation);
+    assert_eq!(record.identity.obligation, claim.obligation);
+    for source in [&frame.rust.contents, &record.rust.contents] {
+        assert!(source.contains("::filament_user_crate::Account::deposit"));
+    }
+    assert!(matches!(
+        &outcome.records()[1].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::CheckedRule { name, occurrence, .. }
+        } if name == "UnloweredRule" && occurrence.as_ref() == selection.occurrence
+    ));
+    assert!(matches!(
+        &outcome.records()[3].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::InvariantTransition { name, occurrence }
+        } if name == "TransitionInvariant" && occurrence.as_ref() == selection.occurrence
+    ));
+    assert!(matches!(
+        &outcome.records()[4].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::CheckedRule {
+                kind: CheckedRuleKind::Frame,
+                ..
+            }
+        }
+    ));
+    for index in [1, 3, 4] {
+        assert!(outcome.checked_rule_harness(index).is_none());
+    }
+
+    let no_link = [
+        selection.with_inputs(CheckedRuleInputs::Record(CheckedClauseInputs {
+            claim: &claim,
+            link: None,
+            dependencies: None,
+        })),
+    ];
+    let refused = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            items: &no_link,
+            ..request
+        },
+    )
+    .expect("a missing link is a per-rule refusal");
+    assert!(matches!(
+        &refused.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::RuleFunction { .. }
+        }
+    ));
+    assert!(refused.checked_rule_harness(0).is_none());
+
+    let mut budget = NativeJoinBudget::new(0, 0);
+    let cancel = Cancel::new();
+    let result =
+        negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
+    assert!(matches!(
+        result,
+        Err(KaniObligationError::Stopped(
+            CheckedTraversalBudgetError::Exhausted { .. }
+        ))
+    ));
+    let mut budget = NativeJoinBudget::new(4096, 4096);
+    cancel.cancel(CancelCause::Requested);
+    let result =
+        negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
+    assert!(matches!(
+        result,
+        Err(KaniObligationError::Stopped(
+            CheckedTraversalBudgetError::Cancelled {
+                cause: CancelCause::Requested,
+                ..
+            }
+        ))
+    ));
 }
 
 /// Decode only the actual helper-mutant playback against its healthy sealed source and record.

@@ -1533,6 +1533,79 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
     }
 }
 
+#[trace("TC-025", "FR-015-AC-175")]
+#[test]
+fn checked_rule_collection_retains_the_selected_quantifier() {
+    use filament_contract_codegen::{
+        CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, RequirementOccurrence,
+        SelectedCheckedRule,
+    };
+
+    let fixture = emitted();
+    let function = fixture
+        .package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            fixture
+                .package
+                .structural_key(&node.node_id)
+                .is_some_and(|key| node_key_matches(key, fixture.function_key.view()))
+        })
+        .expect("the selected function exists");
+    let occurrence = function
+        .occurrences
+        .first()
+        .expect("checked function occurrence");
+    let selection = RequirementOccurrence {
+        node_id: function.node_id.clone(),
+        role: occurrence.role.clone(),
+        ordinal: occurrence.ordinal,
+    };
+    let quantifier = fixture
+        .package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| application_identity(node) == Some("filament.op.collection.forall"))
+        .expect("the selected quantifier exists");
+    let rule = SelectedCheckedRule {
+        package: &fixture.package,
+        occurrence: &selection,
+        name: "forall",
+        kind: CheckedRuleKind::Collection,
+    };
+    let item = rule.with_inputs(CheckedRuleInputs::Collection {
+        quantifier: &quantifier.node_id,
+    });
+    let result = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: 8,
+        },
+    )
+    .expect("funded checked collection rule");
+    let Some(CheckedRuleHarness::Collection(harness)) = result.checked_rule_harness(0) else {
+        panic!(
+            "checked collection needs its symbolic harness: {:?}",
+            result.records()[0]
+        );
+    };
+    assert_eq!(harness.identity.quantifier_id, quantifier.node_id);
+    assert_eq!(
+        result.records()[0]
+            .checked_rule
+            .as_ref()
+            .unwrap()
+            .occurrence,
+        selection
+    );
+    assert!(harness.rust.contents.contains("item >= 0"));
+}
+
 #[trace("FR-015-AC-96", "FR-015-AC-101", "TC-025")]
 #[test]
 fn collection_claims_nested_under_not_or_disjunction_are_refused() {

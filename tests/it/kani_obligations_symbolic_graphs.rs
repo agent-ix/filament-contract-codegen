@@ -587,6 +587,59 @@ fn one_reachability_written_twice_is_two_items_with_distinct_identities() {
     );
 }
 
+#[trace("TC-025", "FR-015-AC-175")]
+#[test]
+fn checked_rule_graph_retains_the_selected_argument_path() {
+    use filament_contract_codegen::{
+        CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, RequirementOccurrence,
+        SelectedCheckedRule,
+    };
+
+    let authored = fixture("reaches(self, self, kids) or not reaches(self, self, kids)");
+    let node_id = clause(&authored.package);
+    let occurrence = first_occurrence(&authored.package, &node_id);
+    let selection = RequirementOccurrence {
+        node_id,
+        role: occurrence.role,
+        ordinal: occurrence.ordinal,
+    };
+    let rule = SelectedCheckedRule {
+        package: &authored.package,
+        occurrence: &selection,
+        name: "Graph",
+        kind: CheckedRuleKind::Graph,
+    };
+    let items = [
+        rule.with_inputs(CheckedRuleInputs::Graph {
+            argument_path: &[1, 0],
+        }),
+        rule.with_inputs(CheckedRuleInputs::Graph {
+            argument_path: &[0],
+        }),
+    ];
+    let result = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &items,
+            unwind: 8,
+        },
+    )
+    .expect("funded checked graph rules");
+    for (index, path) in [(0, &[1, 0][..]), (1, &[0][..])] {
+        let Some(CheckedRuleHarness::Graph(harness)) = result.checked_rule_harness(index) else {
+            panic!(
+                "checked graph claim needs its own harness: {:?}",
+                result.records()[index]
+            );
+        };
+        assert_eq!(harness.identity.argument_path, path);
+        let retained = result.records()[index].checked_rule.as_ref().unwrap();
+        assert_eq!(retained.occurrence, selection);
+        assert_eq!(retained.package.lock, *authored.package.lock());
+    }
+}
+
 #[trace("TC-025", "FR-015-AC-107")]
 #[test]
 fn a_refused_sibling_leaves_a_supported_harness_unchanged() {
