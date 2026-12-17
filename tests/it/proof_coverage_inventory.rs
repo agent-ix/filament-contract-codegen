@@ -7,7 +7,7 @@ use filament_contract_codegen::proof_coverage::{
 };
 use filament_verification_contracts::operation_catalog::CHECKED_OPERATION_CATALOG_V1;
 use serde_json::Value;
-use syn::{Item, ItemFn};
+use syn::{parse::Parser, punctuated::Punctuated, Attribute, Item, ItemFn, Meta, Token};
 
 #[test]
 fn proof_coverage_inventory_matches_the_pinned_operation_catalog() {
@@ -41,6 +41,16 @@ fn proof_coverage_inventory_matches_the_pinned_operation_catalog() {
         inventory_operations, catalog_operations,
         "the proof inventory must enumerate every operation in the pinned catalog exactly once"
     );
+    let mut inventory_items = BTreeSet::new();
+    for row in FSL_PROOF_COVERAGE {
+        for item in row.items {
+            assert!(
+                inventory_items.insert((row.kind, *item)),
+                "{:?} item {item} appears more than once in the proof inventory",
+                row.kind
+            );
+        }
+    }
     assert!(FSL_PROOF_COVERAGE
         .iter()
         .any(|row| row.kind == CoverageKind::ClauseKind));
@@ -109,17 +119,17 @@ fn roadmap_tool_conditions_are_structured_on_affected_rows() {
     }
 }
 
-fn has_test_and_ignore(module_source: &str, test_name: &str) -> bool {
-    let Ok(file) = syn::parse_file(module_source) else {
-        return false;
-    };
+fn has_test_and_ignore(module_source: &str, test_name: &str) -> Result<bool, String> {
+    let file = syn::parse_file(module_source).map_err(|error| error.to_string())?;
     let Some(function) = file.items.iter().find_map(|item| match item {
         Item::Fn(function) if function.sig.ident == test_name => Some(function),
         _ => None,
     }) else {
-        return false;
+        return Ok(false);
     };
-    has_attribute(function, "test") && has_attribute(function, "ignore")
+    Ok(has_attribute(function, "test")
+        && has_attribute(function, "ignore")
+        && cfg_attributes_are_active(&function.attrs)?)
 }
 
 fn has_attribute(function: &ItemFn, attribute: &str) -> bool {
@@ -129,13 +139,122 @@ fn has_attribute(function: &ItemFn, attribute: &str) -> bool {
         .any(|attr| attr.path().is_ident(attribute))
 }
 
-fn module_is_registered(integration_main: &str, module_name: &str) -> bool {
-    let Ok(file) = syn::parse_file(integration_main) else {
-        return false;
+fn module_is_registered(integration_main: &str, module_name: &str) -> Result<bool, String> {
+    let file = syn::parse_file(integration_main).map_err(|error| error.to_string())?;
+    let Some(module) = file.items.iter().find_map(|item| match item {
+        Item::Mod(module) if module.ident == module_name => Some(module),
+        _ => None,
+    }) else {
+        return Ok(false);
     };
-    file.items.iter().any(|item| {
-        matches!(item, Item::Mod(module) if module.ident == module_name && module.content.is_none())
-    })
+    Ok(module.content.is_none() && cfg_attributes_are_active(&module.attrs)?)
+}
+
+fn cfg_attributes_are_active(attributes: &[Attribute]) -> Result<bool, String> {
+    for attribute in attributes {
+        if attribute.path().is_ident("cfg_attr") {
+            return Err("cfg_attr is unsupported for harness registration".to_owned());
+        }
+        if attribute.path().is_ident("cfg") {
+            let condition = attribute
+                .parse_args::<Meta>()
+                .map_err(|error| format!("cannot parse cfg condition: {error}"))?;
+            if !cfg_condition_is_active(&condition)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn cfg_condition_is_active(condition: &Meta) -> Result<bool, String> {
+    match condition {
+        Meta::Path(path) if path.is_ident("test") => Ok(true),
+        Meta::Path(path) if path.is_ident("unix") => Ok(cfg!(unix)),
+        Meta::Path(path) if path.is_ident("windows") => Ok(cfg!(windows)),
+        Meta::Path(path) if path.is_ident("debug_assertions") => Ok(cfg!(debug_assertions)),
+        Meta::NameValue(value) if value.path.is_ident("target_os") => {
+            let expected = value_string(&value.value)?;
+            Ok(expected == std::env::consts::OS)
+        }
+        Meta::NameValue(value) if value.path.is_ident("target_arch") => {
+            let expected = value_string(&value.value)?;
+            Ok(expected == std::env::consts::ARCH)
+        }
+        Meta::NameValue(value) if value.path.is_ident("target_endian") => {
+            let expected = value_string(&value.value)?;
+            Ok(expected
+                == if cfg!(target_endian = "little") {
+                    "little"
+                } else {
+                    "big"
+                })
+        }
+        Meta::NameValue(value) if value.path.is_ident("target_pointer_width") => {
+            let expected = value_string(&value.value)?;
+            Ok(expected
+                == if cfg!(target_pointer_width = "64") {
+                    "64"
+                } else if cfg!(target_pointer_width = "32") {
+                    "32"
+                } else {
+                    "16"
+                })
+        }
+        Meta::NameValue(value) if value.path.is_ident("target_family") => {
+            let expected = value_string(&value.value)?;
+            Ok(match expected.as_str() {
+                "unix" => cfg!(target_family = "unix"),
+                "windows" => cfg!(target_family = "windows"),
+                _ => return Err(format!("unsupported target_family cfg value: {expected}")),
+            })
+        }
+        Meta::List(list) if list.path.is_ident("all") => {
+            let conditions = parse_cfg_list(list)?;
+            conditions.iter().try_fold(true, |active, condition| {
+                if active {
+                    cfg_condition_is_active(condition)
+                } else {
+                    Ok(false)
+                }
+            })
+        }
+        Meta::List(list) if list.path.is_ident("any") => {
+            let conditions = parse_cfg_list(list)?;
+            let mut active = false;
+            for condition in &conditions {
+                if cfg_condition_is_active(condition)? {
+                    active = true;
+                    break;
+                }
+            }
+            Ok(active)
+        }
+        Meta::List(list) if list.path.is_ident("not") => {
+            let conditions = parse_cfg_list(list)?;
+            if conditions.len() != 1 {
+                return Err("not cfg must contain exactly one condition".to_owned());
+            }
+            Ok(!cfg_condition_is_active(&conditions[0])?)
+        }
+        _ => Err("unsupported cfg condition".to_owned()),
+    }
+}
+
+fn parse_cfg_list(list: &syn::MetaList) -> Result<Punctuated<Meta, Token![,]>, String> {
+    Punctuated::<Meta, Token![,]>::parse_terminated
+        .parse2(list.tokens.clone())
+        .map_err(|error| format!("cannot parse nested cfg condition: {error}"))
+}
+
+fn value_string(expression: &syn::Expr) -> Result<String, String> {
+    match expression {
+        syn::Expr::Lit(value) => match &value.lit {
+            syn::Lit::Str(value) => Ok(value.value()),
+            _ => Err("cfg value must be a string literal".to_owned()),
+        },
+        _ => Err("cfg value must be a string literal".to_owned()),
+    }
 }
 
 fn selected_by_kani_lane(module_name: &str, test_name: &str, filters: &[&str]) -> bool {
@@ -154,6 +273,18 @@ fn every_claimed_real_kani_harness_is_registered_ignored_and_lane_selected() {
         .find_map(|line| line.strip_prefix("KANI_FILTERS := "))
         .expect("the Makefile declares the Kani lane");
     let filters: Vec<&str> = kani_filters.split_whitespace().collect();
+    let kani_test = makefile
+        .lines()
+        .find_map(|line| line.strip_prefix("KANI_TEST := "))
+        .expect("the Makefile declares the installed-Kani command");
+    assert!(kani_test.contains("--test it"));
+    assert!(kani_test.contains("--ignored"));
+    assert!(kani_test.contains("$(KANI_FILTERS)"));
+    let kani_recipe = makefile
+        .split_once("\nkani:\n")
+        .map(|(_, recipe)| recipe.lines().next().unwrap_or_default())
+        .expect("the Makefile declares the kani target");
+    assert!(kani_recipe.contains("$(KANI_TEST)"));
 
     for row in FSL_PROOF_COVERAGE {
         if row.harness.is_some() {
@@ -175,7 +306,10 @@ fn every_claimed_real_kani_harness_is_registered_ignored_and_lane_selected() {
             continue;
         };
         assert!(
-            module_is_registered(&integration_main, harness.module),
+            module_is_registered(&integration_main, harness.module).unwrap_or_else(|error| panic!(
+                "unsupported cfg on module {}: {error}",
+                harness.module
+            )),
             "{} is named as a harness module but is not registered by tests/it/main.rs",
             harness.module
         );
@@ -183,7 +317,12 @@ fn every_claimed_real_kani_harness_is_registered_ignored_and_lane_selected() {
         let module_source = fs::read_to_string(&module_path)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", module_path.display()));
         assert!(
-            has_test_and_ignore(&module_source, harness.test),
+            has_test_and_ignore(&module_source, harness.test).unwrap_or_else(|error| {
+                panic!(
+                    "unsupported cfg on test {}::{}: {error}",
+                    harness.module, harness.test
+                )
+            }),
             "{}::{} must be an actual #[test] #[ignore] function",
             harness.module,
             harness.test
@@ -201,13 +340,27 @@ fn every_claimed_real_kani_harness_is_registered_ignored_and_lane_selected() {
 fn right_name_without_ignored_lane_registration_is_not_kani_evidence() {
     let module_name = "unselected_test_module";
     let test_name = "tc_025_installed_if_healthy_subject_verifies";
-    let source = format!("#[test] #[ignore] fn {test_name}() {{}}\n");
+    let source = format!("#[cfg(test)] #[test] #[ignore] fn {test_name}() {{}}\n");
     let filters = ["kani_obligations"];
 
-    assert!(has_test_and_ignore(&source, test_name));
+    assert!(has_test_and_ignore(&source, test_name).unwrap());
     assert!(!selected_by_kani_lane(module_name, test_name, &filters));
     assert!(
-        !(has_test_and_ignore(&source, test_name)
+        !(has_test_and_ignore(&source, test_name).unwrap()
             && selected_by_kani_lane(module_name, test_name, &filters))
     );
+
+    let disabled_function = format!("#[cfg(any())] #[test] #[ignore] fn {test_name}() {{}}\n");
+    assert!(!has_test_and_ignore(&disabled_function, test_name).unwrap());
+    let unsupported_function =
+        format!("#[cfg(feature = \"kani\")] #[test] #[ignore] fn {test_name}() {{}}\n");
+    assert!(has_test_and_ignore(&unsupported_function, test_name).is_err());
+
+    let disabled_module = format!("#[cfg(any())] mod {module_name};\n");
+    assert!(!module_is_registered(&disabled_module, module_name).unwrap());
+    let unsupported_module = format!("#[cfg(feature = \"kani\")] mod {module_name};\n");
+    assert!(module_is_registered(&unsupported_module, module_name).is_err());
+
+    let active_test_module = format!("#[cfg(test)] mod {module_name};\n");
+    assert!(module_is_registered(&active_test_module, module_name).unwrap());
 }

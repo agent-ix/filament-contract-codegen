@@ -5,7 +5,7 @@
 //! present where a named Kani integration test currently exercises that area.
 
 /// The kind of FSL item described by a coverage row.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum CoverageKind {
     /// An identity in the checked operation catalog.
     Operation,
@@ -324,8 +324,6 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied"),
         "crates/kani-gen/src/kani/generate/clause/mod.rs"; "postcondition"),
-    row!(ClauseKind, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs";
-        "postcondition-with-result"),
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_state_frame", "tc_025_real_kani_proves_the_state_postcondition_and_a_mutated_subject_falsifies_it"),
         "crates/kani-gen/src/kani/generate/clause/mod.rs"; "state-postcondition"),
