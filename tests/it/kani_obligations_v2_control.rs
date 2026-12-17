@@ -1370,7 +1370,7 @@ fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
 fn tc_1456_imported_predicate_wrong_case_is_falsified_through_kani() {
     let (scratch, harness) = imported_predicate_kani_harness(
         "lib::UnderOne(other)",
-        "i128::from(parameter_other_current)",
+        "i128::from(parameter_other)",
     );
     let run = run_installed(&scratch, &harness);
     assert!(
