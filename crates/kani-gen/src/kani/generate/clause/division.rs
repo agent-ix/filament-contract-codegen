@@ -52,6 +52,7 @@ fn visit(
     profiles: &mut std::collections::VecDeque<(String, Option<&'static str>)>,
 ) -> Option<NativeTerm> {
     match term {
+        ClauseTerm::IntegerDivision { .. } => None,
         ClauseTerm::Binder { binder } => scope
             .iter()
             .rev()
