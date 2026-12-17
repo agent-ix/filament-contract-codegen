@@ -4434,6 +4434,74 @@ mod unsupported_operator_tests {
     use super::unsupported_clause_operator;
     use crate::core::ir::clause::ClauseTerm;
     use ix_trace_rs::trace;
+    use std::collections::BTreeSet;
+
+    #[trace("FR-015-AC-183", "TC-025")]
+    #[test]
+    fn every_catalogued_conversion_outside_the_integer_slice_names_its_identity() {
+        // `numeric.convert` and `numeric.narrow` are exercised by the integer-slice
+        // controls. Every other catalogued conversion is outside that supported slice and
+        // must be selected by the clause operator audit with its own catalog identity.
+        let cases = [
+            "filament.op.quantity.convert",
+            "filament.op.ieee.to_float32",
+            "filament.op.ieee.to_float64",
+            "filament.op.ieee.to_rational",
+            "filament.op.ieee.from_exact",
+            "filament.op.text.to_integer",
+            "filament.op.text.to_decimal",
+            "filament.op.text.to_rational",
+            "filament.op.text.to_float32",
+            "filament.op.text.to_float64",
+            "filament.op.text.to_quantity",
+            "filament.op.string.to_integer",
+            "filament.op.string.to_decimal",
+            "filament.op.string.to_rational",
+            "filament.op.string.to_float32",
+            "filament.op.string.to_float64",
+            "filament.op.string.to_quantity",
+            "filament.op.reference.upcast",
+            "filament.op.numeric.convert_rounding",
+            "filament.op.rational.narrow",
+            "filament.op.collection.convert",
+        ];
+        let catalog: serde_json::Value = serde_json::from_str(
+            filament_verification_contracts::operation_catalog::CHECKED_OPERATION_CATALOG_V1,
+        )
+        .expect("the pinned checked-operation catalog is JSON");
+        let catalogued: BTreeSet<_> = catalog["operations"]
+            .as_array()
+            .expect("the catalog has an operations array")
+            .iter()
+            .filter(|entry| entry["operator"] == "convert")
+            .map(|entry| {
+                entry["identity"]
+                    .as_str()
+                    .expect("each conversion has an identity")
+            })
+            .filter(|identity| {
+                !matches!(
+                    *identity,
+                    "filament.op.numeric.convert" | "filament.op.numeric.narrow"
+                )
+            })
+            .collect();
+        let table: BTreeSet<_> = cases.into_iter().collect();
+        assert_eq!(table, catalogued, "conversion refusal table drifted from catalog");
+
+        for identity in cases {
+            let term = ClauseTerm::Operation {
+                identity: identity.to_owned(),
+                arguments: Vec::new(),
+                result_bound: None,
+            };
+            assert_eq!(
+                unsupported_clause_operator(&term),
+                Some(identity),
+                "the named refusal must retain the checked identity"
+            );
+        }
+    }
 
     #[trace("FR-015-AC-42", "TC-025")]
     #[test]

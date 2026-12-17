@@ -978,6 +978,51 @@ fn tc_025_integer_narrow_oracle_checks_the_two_endpoints_and_adjacent_values() {
     );
 }
 
+#[trace("FR-015-AC-183", "TC-025")]
+#[test]
+fn tc_025_decimal_comparison_refusal_preserves_its_nested_conversion_identity() {
+    let condition = "result = (convert<Decimal[-1000, 1000; 0, 3; nearest-even]>(amount) >= convert<Decimal[-1000, 1000; 0, 3; nearest-even]>(amount))";
+    let twin = Twin::with_bounded_amount_implication_condition(condition);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    assert!(package.resolved_graph().nodes.iter().any(|node| matches!(
+        package.term(&node.node_id),
+        Some(CheckedTerm::Application { operation, .. })
+            if operation.identity() == Some("filament.op.numeric.convert")
+    )));
+
+    let refusal = negotiate_packages(&[(&package, &clause)]).remove(0);
+    assert!(matches!(
+        &refusal,
+        Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
+            operation_identity,
+            ..
+        }) if operation_identity == "filament.op.decimal.ge"
+    ), "the outer Decimal comparison refusal is reported and no clause harness is emitted: {refusal:?}");
+}
+
+#[trace("FR-015-AC-183", "TC-025")]
+#[test]
+fn tc_025_decimal_rounding_let_refusal_preserves_its_nested_conversion_identity() {
+    let condition = "result = ((let ignored = convert<Decimal[-1000, 1000; 0, 0; nearest-even]>(convert<Decimal[-1000, 1000; 0, 3; nearest-even]>(amount)) in true) and self.balance >= 0)";
+    let twin = Twin::with_bounded_amount_implication_condition(condition);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    assert!(package.resolved_graph().nodes.iter().any(|node| matches!(
+        package.term(&node.node_id),
+        Some(CheckedTerm::Application { operation, .. })
+            if operation.identity() == Some("filament.op.numeric.convert_rounding")
+    )));
+
+    let refusal = negotiate_packages(&[(&package, &clause)]).remove(0);
+    assert!(matches!(
+        &refusal,
+        Err(UnsupportedObligation::V2ClauseControlNotSupported {
+            operation_identity,
+            reason: V2ClauseControlReason::LetValueNotNativeScalar,
+            ..
+        }) if operation_identity == "filament.op.control.let"
+    ), "the outer let refusal is reported and no clause harness is emitted: {refusal:?}");
+}
+
 fn run_integer_conversion(label: &str, source: &str, subject: &str, counterexample: Option<i64>) {
     let twin = Twin::with_bounded_amount_implication_condition(source);
     let harness = super::kani_obligations_v2_option::linked_harness(&twin, "check_case");

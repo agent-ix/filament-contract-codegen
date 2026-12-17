@@ -34,6 +34,7 @@ filament-codegen-rule-function.workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
+filament-verification-contracts.workspace = true
 filament-codegen-replay = { workspace = true, features = ["fixture-api"] }
 filament-exact.workspace = true
 fsl-foundation.workspace = true
