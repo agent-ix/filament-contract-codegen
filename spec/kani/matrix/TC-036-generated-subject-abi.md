@@ -176,7 +176,22 @@ yield no harness.
 
 ## Status
 
-Planned. The former step 1 order equality was asserted only for the precondition, postcondition and invariant
+Steps 20–21 have executed evidence for the sealed Codegen decoder and linked Rust subject (IR-1682).
+
+- Step 20 covers the authenticated draw order, payload domain checks, canonical inactive values,
+  positional decode and nullary compatibility. Same-type, same-domain swaps are interpreted by
+  slot. Producer source-binding preflight passed in `r21435`, and the unbounded-payload case-node
+  refusal passed in `r21437`.
+- Step 21 covers the actual tagged return from one linked call and its separate checked
+  expectation. `r21431` passed 6/6 focused controls at `765a4f04`. Installed Kani verified the
+  healthy subject with its cover satisfied and falsified the source mutant in the witness phase.
+  The sealed Codegen decoder reconstructed input `A(7)`, and the same linked Rust mutant returned
+  `A(8)` on replay. The imported-predicate regression `r21443` passed 3/3, including installed
+  Verified and Falsified outcomes. The `StateClauseReplay` adapter still refuses operations with
+  parameters or a declared result.
+
+The other steps retain their separate planned or partial status. The former step 1 order equality
+was asserted only for the precondition, postcondition and invariant
 harnesses of the retired V1 `BoundClause` arm (`tests/it/kani_argument_order.rs`, removed under IR-348);
 the ascending check and the scalar-claim harness remain unbacked. Steps 2 and 6 are planned,
 because `ObligationBinding` carries no parameter node id at this revision. Steps 3 to 5, 7 and 8 are
