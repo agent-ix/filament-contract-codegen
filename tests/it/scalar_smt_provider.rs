@@ -327,10 +327,10 @@ fn scalar_request(
             bounds: Vec::new(),
         }),
         named_backend: None,
-        candidates: cg::Candidates::Set(vec![cg::Candidate::new(
-            fsl_foundation::BackendId::new(SCALAR_BACKEND),
-        )]),
-        kani_form: None,
+        candidates: cg::Candidates::Set(vec![cg::Candidate::new(fsl_foundation::BackendId::new(
+            SCALAR_BACKEND,
+        ))]),
+        kani_input: None,
         requirements: cg::ItemRequirements::default(),
     }
 }
@@ -457,7 +457,7 @@ fn div14_without_a_registered_scalar_provider_stays_unsupported() {
             }),
             named_backend: None,
             candidates: cg::Candidates::Set(Vec::new()),
-            kani_form: None,
+            kani_input: None,
             requirements: cg::ItemRequirements::default(),
         },
     )

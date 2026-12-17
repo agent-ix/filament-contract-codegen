@@ -6,9 +6,9 @@ use filament_contract_codegen::{
     negotiate_backend_provider, routed_contract_lowering_profile, BackendKind,
     BackendProviderEnvelope, Candidate, Candidates, CapabilityKind, Cause,
     ContractDriverResultSelection, ContractRequestPosition, EnvelopeRefusal, ExtentClassification,
-    ExtentDomain, InvalidObligationItem, ItemSettlement, KaniForm, Mode, NegotiationDescriptor,
-    ProviderOrigin, RequestItem, RequestedKind, SettlementDisposition, UnsupportedObligation,
-    BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
+    ExtentDomain, InvalidObligationItem, ItemSettlement, KaniForm, KaniRequestInput, Mode,
+    NegotiationDescriptor, ProviderOrigin, RequestItem, RequestedKind, SettlementDisposition,
+    UnsupportedObligation, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -308,15 +308,17 @@ fn admitted_function_read_keeps_supported_settlement() {
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate("kani")]),
     );
-    request.kani_form = Some(KaniForm::V2FunctionApplication {
-        package: std::sync::Arc::new(package),
-        function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
-        call_node_id: ids.resolve(&code_id(SOURCE_CALL)),
-        argument_node_ids: vec![
-            ids.resolve(&code_id(SOURCE_PARAM_A)),
-            ids.resolve(&code_id(SOURCE_PARAM_B)),
-        ],
-    });
+    request.kani_input = Some(KaniRequestInput::Projected(
+        KaniForm::V2FunctionApplication {
+            package: std::sync::Arc::new(package),
+            function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
+            call_node_id: ids.resolve(&code_id(SOURCE_CALL)),
+            argument_node_ids: vec![
+                ids.resolve(&code_id(SOURCE_PARAM_A)),
+                ids.resolve(&code_id(SOURCE_PARAM_B)),
+            ],
+        },
+    ));
     assert_eq!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
@@ -364,15 +366,17 @@ fn oversized_admitted_function_read_stops_the_envelope() {
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate("kani")]),
     );
-    request.kani_form = Some(KaniForm::V2FunctionApplication {
-        package: std::sync::Arc::new(package),
-        function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
-        call_node_id: call_id,
-        argument_node_ids: vec![
-            ids.resolve(&code_id(SOURCE_PARAM_A)),
-            ids.resolve(&code_id(SOURCE_PARAM_B)),
-        ],
-    });
+    request.kani_input = Some(KaniRequestInput::Projected(
+        KaniForm::V2FunctionApplication {
+            package: std::sync::Arc::new(package),
+            function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
+            call_node_id: call_id,
+            argument_node_ids: vec![
+                ids.resolve(&code_id(SOURCE_PARAM_A)),
+                ids.resolve(&code_id(SOURCE_PARAM_B)),
+            ],
+        },
+    ));
     let outcome = negotiate_backend_provider(&envelope(
         vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
         vec![request],
@@ -402,15 +406,17 @@ fn genuine_function_backend_refusals_stay_item_level() {
             RequestedKind::Known(CapabilityKind::ValueValidity),
             Candidates::Set(vec![candidate("kani")]),
         );
-        request.kani_form = Some(KaniForm::V2FunctionApplication {
-            package: std::sync::Arc::new(package),
-            function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
-            call_node_id: ids.resolve(&code_id(SOURCE_CALL)),
-            argument_node_ids: vec![
-                ids.resolve(&code_id(SOURCE_PARAM_A)),
-                ids.resolve(&code_id(SOURCE_PARAM_B)),
-            ],
-        });
+        request.kani_input = Some(KaniRequestInput::Projected(
+            KaniForm::V2FunctionApplication {
+                package: std::sync::Arc::new(package),
+                function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
+                call_node_id: ids.resolve(&code_id(SOURCE_CALL)),
+                argument_node_ids: vec![
+                    ids.resolve(&code_id(SOURCE_PARAM_A)),
+                    ids.resolve(&code_id(SOURCE_PARAM_B)),
+                ],
+            },
+        ));
         request
     };
     let structural = source_bound_call_package_with_name_segments(vec![
@@ -536,7 +542,9 @@ fn item(kind: RequestedKind, candidates: Candidates) -> RequestItem {
         extent: bounded(),
         named_backend: None,
         candidates,
-        kani_form: Some(integer_scalar("filament.op.integer.add")),
+        kani_input: Some(KaniRequestInput::Projected(integer_scalar(
+            "filament.op.integer.add",
+        ))),
         requirements: Default::default(),
     }
 }
@@ -789,7 +797,9 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
         }],
         bounds: vec![source_bound.clone()],
     });
-    request.kani_form = Some(integer_scalar("filament.op.integer.add"));
+    request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
+        "filament.op.integer.add",
+    )));
     let envelope = envelope(
         vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
         vec![request],
@@ -845,7 +855,9 @@ fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
                 RequestedKind::Known(CapabilityKind::ValueValidity),
                 Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
             );
-            request.kani_form = Some(integer_scalar("filament.op.integer.add"));
+            request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
+                "filament.op.integer.add",
+            )));
             request.extent.as_mut().unwrap().bounds = vec![bound.clone()];
             request
         })
@@ -1917,7 +1929,9 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
         RequestedKind::Known(CapabilityKind::ValueValidity),
         candidates,
     );
-    request.kani_form = Some(integer_scalar("filament.op.integer.add"));
+    request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
+        "filament.op.integer.add",
+    )));
     assert_eq!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
@@ -1943,7 +1957,9 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
         "an admitted unbounded form follows the finite-bound path"
     );
 
-    request.kani_form = Some(integer_scalar("filament.op.integer.div"));
+    request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
+        "filament.op.integer.div",
+    )));
     let refused = settle_one(
         vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Unbounded)])],
         request,
@@ -1978,7 +1994,10 @@ fn a_selected_quantity_conversion_settles_as_operation_not_rendered() {
     let node_id = ids.resolve(&crate::kani_obligations::package::code_id(
         crate::kani_obligations::package::QUANTITY_CONVERSIONS[0],
     ));
-    request.kani_form = Some(selected_scalar_form(package, node_id.clone()));
+    request.kani_input = Some(KaniRequestInput::Projected(selected_scalar_form(
+        package,
+        node_id.clone(),
+    )));
     let settled = settle_one(
         vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
         request,
@@ -2019,7 +2038,7 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate("kani")]),
     );
-    request.kani_form = Some(form);
+    request.kani_input = Some(KaniRequestInput::Projected(form));
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
@@ -2085,10 +2104,10 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
     );
-    request.kani_form = Some(form(
+    request.kani_input = Some(KaniRequestInput::Projected(form(
         function.clone(),
         vec![argument_a.clone(), argument_b.clone()],
-    ));
+    )));
     assert_eq!(
         settle_one(kani_manifest.clone(), request.clone()).disposition,
         SettlementDisposition::Supported {
@@ -2111,10 +2130,10 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
         "a supported bounded function application still requires the advertised bounded mode"
     );
 
-    request.kani_form = Some(form(
+    request.kani_input = Some(KaniRequestInput::Projected(form(
         other_function,
         vec![argument_a.clone(), argument_b.clone()],
-    ));
+    )));
     let wrong_callee = settle_one(kani_manifest.clone(), request.clone());
     match wrong_callee.disposition {
         SettlementDisposition::InvalidRequest {
@@ -2141,7 +2160,10 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
         other => panic!("wrong callee should be a source-bound V2 refusal: {other:?}"),
     }
 
-    request.kani_form = Some(form(function, vec![argument_b, argument_a]));
+    request.kani_input = Some(KaniRequestInput::Projected(form(
+        function,
+        vec![argument_b, argument_a],
+    )));
     assert!(matches!(
         settle_one(kani_manifest, request).disposition,
         SettlementDisposition::InvalidRequest {
@@ -2310,7 +2332,7 @@ fn kani_selected_division_settles_and_renders() {
         extent: unbounded(false),
         named_backend: None,
         candidates: Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
-        kani_form: Some(form.clone()),
+        kani_input: Some(KaniRequestInput::Projected(form.clone())),
         requirements: Default::default(),
     };
     request.candidates = Candidates::Set(Vec::new());
@@ -2484,7 +2506,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
                 extent: bounded(),
                 named_backend: None,
                 candidates: Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
-                kani_form: Some(healthy),
+                kani_input: Some(KaniRequestInput::Projected(healthy)),
                 requirements: Default::default(),
             },
         );
@@ -2500,10 +2522,10 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
         RequestedKind::Known(CapabilityKind::OperationContract),
         candidates.clone(),
     );
-    mismatch.kani_form = Some(v2_state_frame_form(
+    mismatch.kani_input = Some(KaniRequestInput::Projected(v2_state_frame_form(
         mismatch_fixture,
         KaniObligationRole::Precondition,
-    ));
+    )));
     assert!(matches!(
         settle_one(
             vec![kani(vec![(
@@ -2522,10 +2544,10 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
         RequestedKind::Known(CapabilityKind::OperationContract),
         candidates.clone(),
     );
-    contract.kani_form = Some(v2_state_frame_form(
+    contract.kani_input = Some(KaniRequestInput::Projected(v2_state_frame_form(
         crate::kani_obligations_state_frame::ir295_selector_fixture(true, false),
         KaniObligationRole::Postcondition,
-    ));
+    )));
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::OperationContract, Mode::Bounded)])],
@@ -2545,10 +2567,10 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
         RequestedKind::Known(CapabilityKind::OperationContract),
         candidates,
     );
-    frame.kani_form = Some(v2_state_frame_form(
+    frame.kani_input = Some(KaniRequestInput::Projected(v2_state_frame_form(
         crate::kani_obligations_state_frame::ir295_selector_fixture(false, true),
         KaniObligationRole::Frame,
-    ));
+    )));
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::OperationContract, Mode::Bounded)])],
@@ -2601,12 +2623,12 @@ fn routed_state_frame_refuses_imported_operation_clause() {
         &package, &clause, "deposit",
     )
     .clone();
-    request.kani_form = Some(KaniForm::V2StateFrame {
+    request.kani_input = Some(KaniRequestInput::Projected(KaniForm::V2StateFrame {
         package,
         clause: clause.clone(),
         role: KaniObligationRole::Precondition,
         link,
-    });
+    }));
 
     let settlement = settle_one(
         vec![kani(vec![(
@@ -2666,7 +2688,10 @@ fn kani_state_frame_refusal_identity_keeps_operation_and_contract_frame_role() {
                 extent: bounded(),
                 named_backend: None,
                 candidates: candidates.clone(),
-                kani_form: Some(v2_state_frame_form(fixture, obligation_role)),
+                kani_input: Some(KaniRequestInput::Projected(v2_state_frame_form(
+                    fixture,
+                    obligation_role,
+                ))),
                 requirements: Default::default(),
             },
         );
@@ -2770,7 +2795,10 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
             RequestedKind::Known(CapabilityKind::ValueValidity),
             Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
         );
-        request.kani_form = Some(selected_scalar_form(package.clone(), claim.node_id.clone()));
+        request.kani_input = Some(KaniRequestInput::Projected(selected_scalar_form(
+            package.clone(),
+            claim.node_id.clone(),
+        )));
         let settlement = settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
             request,
@@ -2825,7 +2853,7 @@ fn kani_scalar_family_selectors_require_selected_result() {
                 extent: bounded(),
                 named_backend: None,
                 candidates: Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
-                kani_form: Some(form),
+                kani_input: Some(KaniRequestInput::Projected(form)),
                 requirements: Default::default(),
             },
         );
@@ -2854,7 +2882,9 @@ fn kani_boolean_operator_selector_requires_selected_result() {
             extent: bounded(),
             named_backend: None,
             candidates: Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
-            kani_form: Some(selected_scalar_form(package, node_id)),
+            kani_input: Some(KaniRequestInput::Projected(selected_scalar_form(
+                package, node_id,
+            ))),
             requirements: Default::default(),
         },
     );
@@ -2891,7 +2921,10 @@ fn kani_scalar_path_requires_selected_result_for_nonderivable_nodes() {
             extent: bounded(),
             named_backend: None,
             candidates: Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
-            kani_form: Some(selected_scalar_form(package.clone(), value.node_id.clone())),
+            kani_input: Some(KaniRequestInput::Projected(selected_scalar_form(
+                package.clone(),
+                value.node_id.clone(),
+            ))),
             requirements: Default::default(),
         },
     );
@@ -2925,7 +2958,10 @@ fn kani_scalar_path_requires_selected_result_for_nonderivable_nodes() {
             extent: bounded(),
             named_backend: None,
             candidates: Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
-            kani_form: Some(selected_scalar_form(state.package, state.clause)),
+            kani_input: Some(KaniRequestInput::Projected(selected_scalar_form(
+                state.package,
+                state.clause,
+            ))),
             requirements: Default::default(),
         },
     );
@@ -2955,7 +2991,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
     );
-    one.kani_form = Some(outside.clone());
+    one.kani_input = Some(KaniRequestInput::Projected(outside.clone()));
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
@@ -2989,7 +3025,10 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
     else {
         unreachable!("integer scalar helper returns a V2 scalar form")
     };
-    one.kani_form = Some(KaniForm::OutsideSet { package, node_id });
+    one.kani_input = Some(KaniRequestInput::Projected(KaniForm::OutsideSet {
+        package,
+        node_id,
+    }));
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
@@ -3000,7 +3039,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
             cause: Cause::KaniFormInvalid { .. }
         }
     ));
-    one.kani_form = Some(outside.clone());
+    one.kani_input = Some(KaniRequestInput::Projected(outside.clone()));
 
     one.candidates = Candidates::Set(Vec::new());
     assert!(matches!(
@@ -3070,7 +3109,7 @@ fn kani_form_identity_does_not_depend_on_display_or_debug_text() {
                 RequestedKind::Known(CapabilityKind::ValueValidity),
                 Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
             );
-            request.kani_form = Some(form.clone());
+            request.kani_input = Some(KaniRequestInput::Projected(form.clone()));
             settle_one(
                 vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
                 request,

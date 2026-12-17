@@ -416,7 +416,7 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
         }),
         named_backend: None,
         candidates: cg::Candidates::Set(vec![cg::Candidate::new(candidate.id().clone())]),
-        kani_form: None,
+        kani_input: None,
         requirements: cg::ItemRequirements::default(),
     };
     let disposition = cg::negotiate_item(&[codegen_descriptor(&descriptor)], &request)
@@ -526,7 +526,7 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
             }),
             named_backend: None,
             candidates: cg::Candidates::Set(vec![cg::Candidate::new(candidate.id().clone())]),
-            kani_form: None,
+            kani_input: None,
             requirements: cg::ItemRequirements::default(),
         },
     )
@@ -657,7 +657,7 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
                 .as_ref()
                 .map(|backend| backend.as_str().to_owned()),
             candidates,
-            kani_form: None,
+            kani_input: None,
             requirements: cg::ItemRequirements::default(),
         };
         let disposition = cg::negotiate_item(std::slice::from_ref(&self.descriptor), &request)
