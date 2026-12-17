@@ -79,9 +79,10 @@ const STATE_FRAME_LOWERING_TAGS: [CheckedNodeTag; 8] = [
 
 /// What a caller supplies to generate the obligations of one postcondition clause.
 ///
-/// Subject ABI: `state_path` names a `Clone` struct whose fields are exactly `state_fields`, all
-/// public and all `i64`, and `subject_path` names `fn(&mut State)`, the operation the clause's
-/// anchor names. Every state field is symbolic in the frame obligation; only the clause's own
+/// Subject ABI: `state_path` names a `Clone` struct with one public `i64` field for every
+/// effective field of the bound model object, in model order, and `subject_path` names
+/// `fn(&mut State)`, the operation the clause's anchor names. `state_fields` supplies additional
+/// caller-known names to validate; it cannot narrow the symbolic fields. Only the clause's own
 /// field is bounded, by the integer range the IR carries for it.
 #[derive(Clone, Copy, Debug)]
 pub struct StateFrameRequest<'a> {
@@ -93,7 +94,8 @@ pub struct StateFrameRequest<'a> {
     pub clause: &'a CheckedNodeId,
     /// Rust path of the state struct.
     pub state_path: &'a str,
-    /// Every field of the state struct, in declaration order.
+    /// Caller-known fields of the subject state type. The frame proof derives its complete field set
+    /// from the admitted model object and does not let this list narrow coverage.
     pub state_fields: &'a [&'a str],
     /// Rust path of the operation subject.
     pub subject_path: &'a str,
@@ -256,7 +258,7 @@ fn first_refusal(
         .map(String::as_str)
         .chain([condition.field.as_str()])
     {
-        require_state_field(request, field)?;
+        require_state_field(request, &prepared.shape.scope.object, field)?;
     }
     checked_fields(request, prepared, granted)?;
     require_bound(prepared, condition)
@@ -268,11 +270,11 @@ fn checked_fields(
     prepared: &Prepared<'_>,
     granted: &BTreeSet<String>,
 ) -> Result<Vec<String>, StateFrameRefusal> {
-    let checked = request
-        .state_fields
+    let fields = model_state_fields(request, &prepared.shape.scope.object)?;
+    let checked = fields
         .iter()
-        .filter(|field| !granted.contains(**field))
-        .map(|field| (*field).to_owned())
+        .filter(|field| !granted.contains(field.as_str()))
+        .cloned()
         .collect::<Vec<_>>();
     if checked.is_empty() {
         return Err(StateFrameRefusal::NothingForbidden {
@@ -348,7 +350,7 @@ fn plan_state_frame_role(
     match role {
         StateFrameRole::Contract => {
             let condition = prepared.condition.as_ref().map_err(Clone::clone)?;
-            require_state_field(request, &condition.field)?;
+            require_state_field(request, &prepared.shape.scope.object, &condition.field)?;
             require_bound(&prepared, condition)?;
             let (domains, unranged) =
                 state_domains(&prepared.graph, &prepared.shape.scope.object, request)?;
@@ -367,7 +369,7 @@ fn plan_state_frame_role(
         StateFrameRole::Frame => {
             let granted = prepared.grants.as_ref().map_err(Clone::clone)?;
             for field in granted {
-                require_state_field(request, field)?;
+                require_state_field(request, &prepared.shape.scope.object, field)?;
             }
             let checked = checked_fields(request, &prepared, granted)?;
             let (domains, unranged) =
@@ -432,12 +434,16 @@ fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFra
     })
 }
 
-/// `field` must be one of the caller's state fields.
+/// `field` must be a field of the bound model object.
 fn require_state_field(
     request: &StateFrameRequest<'_>,
+    object: &CheckedNodeId,
     field: &str,
 ) -> Result<(), StateFrameRefusal> {
-    if request.state_fields.contains(&field) {
+    if model_state_fields(request, object)?
+        .iter()
+        .any(|name| name == field)
+    {
         Ok(())
     } else {
         Err(StateFrameRefusal::UnknownStateField {
@@ -461,7 +467,7 @@ fn contract_harness(
         ..
     } = prepared;
     let condition = condition.as_ref().map_err(Clone::clone)?;
-    require_state_field(request, &condition.field)?;
+    require_state_field(request, &shape.scope.object, &condition.field)?;
     require_bound(prepared, condition)?;
     let (domains, unranged) = state_domains(graph, &shape.scope.object, request)?;
     render(
@@ -491,7 +497,7 @@ fn frame_harness(
     } = prepared;
     let granted = grants.as_ref().map_err(Clone::clone)?;
     for field in granted {
-        require_state_field(request, field)?;
+        require_state_field(request, &shape.scope.object, field)?;
     }
     let checked = checked_fields(request, prepared, granted)?;
     let (domains, unranged) = state_domains(graph, &shape.scope.object, request)?;
@@ -1004,12 +1010,13 @@ fn state_domains(
     object: &CheckedNodeId,
     request: &StateFrameRequest<'_>,
 ) -> Result<(Vec<StateFieldDomain>, Vec<StateUnrangedField>), StateFrameRefusal> {
+    let fields = model_state_fields(request, object)?;
     let mut domains = Vec::new();
     let mut unranged = Vec::new();
-    for field in request.state_fields {
+    for field in &fields {
         match field_range(graph, object, field) {
             Ok((minimum, maximum)) => domains.push(StateFieldDomain {
-                field: (*field).to_owned(),
+                field: field.clone(),
                 minimum,
                 maximum,
             }),
@@ -1018,19 +1025,62 @@ fn state_domains(
                 | BoundNotResolvedCause::ModelFieldsUnavailable { .. }),
             ) => {
                 return Err(StateFrameRefusal::BoundNotResolved {
-                    field: (*field).to_owned(),
+                    field: field.clone(),
                     cause,
                 });
             }
             Err(BoundNotResolvedCause::ModelMemberNotI64Range { .. }) => {
                 unranged.push(StateUnrangedField {
-                    field: (*field).to_owned(),
+                    field: field.clone(),
                     reason: StateUnrangedReason::TypeNotRange,
                 })
             }
         }
     }
     Ok((domains, unranged))
+}
+
+/// The bound model object is the authority for which fields the frame obligation must cover.
+/// The request's Rust field list is retained for callers that construct the subject ABI, but it
+/// cannot narrow the proof's field set.
+fn model_state_fields(
+    request: &StateFrameRequest<'_>,
+    object: &CheckedNodeId,
+) -> Result<Vec<String>, StateFrameRefusal> {
+    let fields = request
+        .package
+        .model_object_fields(object)
+        .map_err(|error| StateFrameRefusal::BoundNotResolved {
+            field: request
+                .state_fields
+                .first()
+                .map_or_else(|| "<bound-state>".to_owned(), |field| (*field).to_owned()),
+            cause: BoundNotResolvedCause::ModelFieldsUnavailable {
+                object: object.clone(),
+                error,
+            },
+        })?;
+    let names = fields
+        .fields()
+        .iter()
+        .map(|field| field.name().to_owned())
+        .collect::<Vec<_>>();
+    for requested in request.state_fields {
+        if !names.iter().any(|field| field == requested) {
+            return Err(StateFrameRefusal::BoundNotResolved {
+                field: (*requested).to_owned(),
+                cause: BoundNotResolvedCause::MemberAbsent {
+                    object: object.clone(),
+                },
+            });
+        }
+    }
+    for name in &names {
+        if !is_identifier(name) {
+            return Err(StateFrameRefusal::InvalidField { name: name.clone() });
+        }
+    }
+    Ok(names)
 }
 
 // ---------------------------------------------------------------------------
@@ -1103,11 +1153,7 @@ fn render(
             prefix,
             state_path: request.state_path.to_owned(),
             subject_path: request.subject_path.to_owned(),
-            state_fields: request
-                .state_fields
-                .iter()
-                .map(|field| (*field).to_owned())
-                .collect(),
+            state_fields: model_state_fields(request, &scope.object)?,
             domains: domains.to_vec(),
             assertion,
         },
@@ -1144,11 +1190,7 @@ fn render(
         scope: scope.clone(),
         property,
         obligation: obligation.clone(),
-        state_fields: request
-            .state_fields
-            .iter()
-            .map(|field| (*field).to_owned())
-            .collect(),
+        state_fields: model_state_fields(request, &scope.object)?,
         domains: domains.to_vec(),
         unranged: unranged.to_vec(),
         state_path: request.state_path.to_owned(),

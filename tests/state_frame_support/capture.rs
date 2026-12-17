@@ -45,6 +45,15 @@ pub type NativeFramePair = (FrameReplay, (i64, i64), (i64, i64));
 /// Generate the original forbidden frame harness, retaining caller ceilings and unwind four.
 #[implements("FR-017-AC-70")]
 pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, StateFrameRefusal> {
+    forbidden_harness_with_state_fields(ceilings, &[model::FIELDS[0].0, model::FIELDS[1].0])
+}
+
+/// Generate the forbidden frame harness for the supplied caller-known fields.
+#[implements("FR-017-AC-70")]
+pub fn forbidden_harness_with_state_fields(
+    ceilings: ProofCeilings,
+    state_fields: &[&str],
+) -> Result<StateFrameHarness, StateFrameRefusal> {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     generate_state_frame_obligations(
@@ -53,7 +62,7 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
             package: &package,
             clause: &clause,
             state_path: "crate::subject::Account",
-            state_fields: &[model::FIELDS[0].0, model::FIELDS[1].0],
+            state_fields,
             subject_path: "crate::subject::deposit_touching_audit",
             unwind: 4,
         },

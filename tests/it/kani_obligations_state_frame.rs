@@ -3760,18 +3760,6 @@ fn tc_025_shapes_without_a_finite_encoding_are_refused_by_name() {
         }),
         UnsupportedFrameEffect::ForeignField
     ));
-    // A field the frame grants or the clause reads that the caller's state lacks.
-    assert_eq!(
-        refusal(&Shape::HEALTHY, &["audit"]),
-        StateFrameRefusal::UnknownStateField {
-            field: "balance".to_owned()
-        }
-    );
-    // A frame granting every state field forbids nothing.
-    assert!(matches!(
-        refusal(&Shape::HEALTHY, &["balance"]),
-        StateFrameRefusal::NothingForbidden { .. }
-    ));
 }
 
 /// Each field is assumed in the range its own member declares, so two fields with different
@@ -4665,7 +4653,7 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
         }
         .item(),
         Spec {
-            state_fields: &["audit"],
+            state_fields: &["balance"],
             ..selected_spec(&fixture.package, &spare_c, Contract, &STATE_FIELDS)
         }
         .item(),
@@ -4692,7 +4680,7 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
     };
     // Each engine-invalid item alone, beside a supported one, rejects the request: the engine's
     // invalid grounds are not only the arm's duplicate and mixed-package grounds.
-    for engine_invalid in &items[1..=5] {
+    for engine_invalid in &items[1..=3] {
         let outcome = negotiate(&[items[0], *engine_invalid]);
         assert!(
             matches!(outcome, KaniObligationOutcome::Rejected { .. }),
@@ -4719,12 +4707,19 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
             name: "bad-name".to_owned()
         }
     );
-    assert_eq!(
-        invalid(&records[4]),
-        InvalidObligationItem::InvalidStateField {
-            name: "balance".to_owned()
-        }
+    assert!(
+        is_supported(&records[4]),
+        "omitting audit cannot narrow coverage"
     );
+    let omitted_field = negotiate(&[items[0], items[4]]);
+    let KaniObligationOutcome::Emitted {
+        state_frame_harnesses,
+        ..
+    } = omitted_field
+    else {
+        panic!("caller omission leaves the model-complete frame supported");
+    };
+    assert_eq!(state_frame_harnesses[1].identity.state_fields, STATE_FIELDS);
     assert_eq!(invalid(&records[5]), InvalidObligationItem::UnknownNode);
     assert_eq!(
         invalid(&records[6]),
@@ -4781,9 +4776,8 @@ fn tc_025_a_state_frame_request_is_refused_whole_for_the_requests_own_faults() {
 }
 
 /// The single-clause entry names the refusal it always named first for a clause both roles
-/// refuse: the condition's shape before a frame granting every field. The first assertion fails
-/// if the roles are simply run frame-first; the second pins the refusal for a missing granted
-/// field and does not tell the orders apart.
+/// refuse: the condition's shape before a frame granting every model field. The first assertion
+/// fails if the roles are simply run frame-first; the second pins the no-forbidden-field refusal.
 #[trace("FR-015-AC-29", "TC-025")]
 #[test]
 fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse() {
@@ -4810,12 +4804,22 @@ fn tc_025_the_single_clause_entry_keeps_its_first_refusal_when_both_roles_refuse
         refuse(NEGATION_GRANTS_ALL, &STATE_FIELDS),
         StateFrameRefusal::ConditionNotSupported { .. }
     ));
-    // A granted field the state lacks (frame) precedes the check that nothing is forbidden.
-    assert_eq!(
-        refuse(GRANTS_ALL, &["audit"]),
-        StateFrameRefusal::UnknownStateField {
-            field: "balance".to_owned()
-        }
+    // A frame that grants every model field has no forbidden field regardless of the caller list.
+    let all_fields = emitted_fixture(
+        &Twin::build(&["audit", "balance"], &[CLAUSES[0]], 0),
+        "BalanceNeverDrops",
+    );
+    let all_fields_refusal = generate_state_frame_obligations(
+        &request(&all_fields, &[]),
+        crate::common::state_frame_identities::roles(),
+    )
+    .expect_err("a frame granting every model field has no forbidden field");
+    assert!(
+        matches!(
+            all_fields_refusal,
+            StateFrameRefusal::NothingForbidden { .. }
+        ),
+        "{all_fields_refusal:?}"
     );
 }
 
@@ -5664,13 +5668,11 @@ fn tc_035_a_non_frame_and_a_mismatched_field_set_are_refused_before_the_call_sit
     );
 }
 
-/// The harness record carries `state_fields` in the order the harness draws them, and the
-/// identity read back from the record equals the generated one. A harness regenerated from equal
-/// inputs has a byte-identical record, and a record without `state_fields` is not read as a
-/// frame identity.
+/// The harness derives its complete state field set and order from the bound model object, not
+/// from the caller's optional list. A missing caller entry therefore remains checked.
 #[trace("FR-024-AC-23", "TC-035")]
 #[test]
-fn tc_035_the_record_carries_the_draw_order_and_a_record_without_it_is_not_read() {
+fn tc_035_the_record_carries_every_bound_model_field() {
     let fixture = emitted_fixture(&Twin::new(), "BalanceNeverDrops");
     let generated = generate(&fixture);
     let record: Value = serde_json::from_str(&generated.frame.record.contents).expect("record");
@@ -5684,22 +5686,34 @@ fn tc_035_the_record_carries_the_draw_order_and_a_record_without_it_is_not_read(
         generated.frame.identity
     );
 
-    let reversed = generate_state_frame_obligations(
+    let caller_omits_a_field = generate_state_frame_obligations(
         &StateFrameRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            state_fields: &["audit", "balance"],
+            state_fields: &["balance"],
             ..request(&fixture, &STATE_FIELDS)
         },
         crate::common::state_frame_identities::roles(),
     )
-    .expect("the fields generate in either order");
+    .expect("the model fields define the generated state");
     let reversed_record: Value =
-        serde_json::from_str(&reversed.frame.record.contents).expect("record");
+        serde_json::from_str(&caller_omits_a_field.frame.record.contents).expect("record");
     assert_eq!(
         reversed_record["identity"]["state_fields"],
-        json!(["audit", "balance"])
+        json!(["balance", "audit"])
     );
-    assert_ne!(reversed.frame.record, generated.frame.record);
+    assert_eq!(caller_omits_a_field.frame.record, generated.frame.record);
+    assert_eq!(
+        caller_omits_a_field.frame.identity.property,
+        StateFrameProperty::Frame {
+            granted: vec!["balance".to_owned()],
+            checked: vec!["audit".to_owned()],
+        }
+    );
+    assert!(caller_omits_a_field
+        .frame
+        .rust
+        .contents
+        .contains("assert!(post.audit == pre.audit"));
 
     let mut without = record.clone();
     without["identity"]
@@ -6750,10 +6764,11 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
     assert_eq!(audit.frame.identity.state_fields, STATE_FIELDS);
 }
 
-/// The accessor's sorted table validates names but never changes the caller's draw order.
+/// The accessor's model order supplies every draw, while the caller's requested names are still
+/// validated against the model and an absent name is refused explicitly.
 #[trace("FR-015-AC-77", "FR-015-AC-79")]
 #[test]
-fn tc_025_model_field_table_preserves_the_requested_draw_order() {
+fn tc_025_model_field_table_supplies_all_fields_in_model_order() {
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let fields = ["audit", "balance"];
@@ -6770,7 +6785,7 @@ fn tc_025_model_field_table_preserves_the_requested_draw_order() {
         crate::common::state_frame_identities::roles(),
     )
     .expect("both named fields resolve");
-    assert_eq!(generated.frame.identity.state_fields, fields);
+    assert_eq!(generated.frame.identity.state_fields, STATE_FIELDS);
     assert_eq!(
         generated
             .frame
@@ -6779,7 +6794,7 @@ fn tc_025_model_field_table_preserves_the_requested_draw_order() {
             .iter()
             .map(|domain| domain.field.as_str())
             .collect::<Vec<_>>(),
-        fields
+        STATE_FIELDS
     );
 
     let absent = generate_state_frame_obligations(
@@ -7160,7 +7175,8 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
     ));
 }
 
-/// The forbidden frame counterexample Kani finds is executed natively, then replayed through
+/// The forbidden frame counterexample Kani finds despite omitting `audit` from the caller list is
+/// executed natively, then replayed through
 /// `FrameReplay::new` and `replay` from its harness's identity and the bounded parse of its
 /// complete retained playback text:
 /// no obligation identity and no transcript are supplied, the decoded pre state is tied to the
@@ -7177,8 +7193,9 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_035_real_kani_frame_counterexample_replays_through_qsl() {
-    let forbidden = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS)
-        .expect("the original native frame generates");
+    let forbidden =
+        capture_recipe::forbidden_harness_with_state_fields(SMALL_FRAME_CEILINGS, &["balance"])
+            .expect("omitting audit cannot narrow the model-complete frame");
     let counterexample = falsified(
         prove(&forbidden),
         "changed `audit`, which its frame does not modify",
