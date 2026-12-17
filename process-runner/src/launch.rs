@@ -201,6 +201,8 @@ pub(super) fn run_launcher(
 
 /// A bounded launch together with the peak memory the environment provided for it.
 pub struct BoundedLaunch {
+    /// Whether the operating system started a launcher process for this request.
+    pub started: bool,
     /// The actual launcher PID, or none when deadline/cancellation stopped before spawn.
     pub launcher: Option<u32>,
     /// The bounded process outcome.
@@ -313,9 +315,13 @@ pub(super) fn run_bounded_process_internal(
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
     owners: &LaunchOwners,
+    env_remove: &[&std::ffi::OsStr],
 ) -> io::Result<SharedLaunch> {
     let mut command = Command::new(executable);
     command.args(arguments);
+    for variable in env_remove {
+        command.env_remove(variable);
+    }
     run_monitored_with(
         command,
         wall_clock,
@@ -382,6 +388,7 @@ pub fn run_bounded_launcher_with_memory_limit(
     };
     memory.enforcement_error = run.memory_enforcement_error;
     Ok(BoundedLaunch {
+        started: run.started,
         launcher: run.launcher,
         outcome: run.outcome,
         memory,

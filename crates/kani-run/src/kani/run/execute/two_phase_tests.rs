@@ -2,16 +2,18 @@
 //! answer a launch whose vector holds `concrete-playback` (the witness phase) differently from
 //! every other launch (the proof phase).
 
-use crate::kani::run::versions::KaniToolVersionsAbsence;
+use crate::kani::run::versions::{
+    KaniVersionCheckFailure, PINNED_CBMC_VERSION, PINNED_KANI_VERSION, select_version,
+};
 use ix_trace_rs::trace;
 
 use super::{
-    batch_tests::{block, entry, member, memory_member, StandIn, FAILED, T},
+    batch_tests::{FAILED, StandIn, T, block, entry, member, memory_member},
     *,
 };
 use crate::kani::{
     identity::StateFrameHarness,
-    test_support::{batch_report, COVER_OK, PASSED},
+    test_support::{COVER_OK, PASSED, batch_report, write_launcher},
 };
 
 const UNWIND: (&str, &str, &str) = ("Failure", "unwind", "10");
@@ -489,16 +491,19 @@ fn a_witness_phase_cancelled_by_its_source_is_cancelled() {
     assert_eq!(stand_in.calls().len(), 2);
 }
 
-/// (c) A witness report that is refused, and a witness launch that is refused, refuse the run with
-/// `WitnessPhaseRefused` retaining the proof evidence, never classifying from the proof phase.
+/// A refused witness report refuses the run with `WitnessPhaseRefused` retaining proof evidence.
 #[trace("TC-027", "FR-017-AC-63", "FR-017-AC-42")]
 #[test]
-fn a_refused_witness_report_or_launch_refuses_the_run_with_the_proof_evidence() {
-    let stand_in = failing_then(
-        "two-phase-report-refused",
-        &[FAIL_10],
-        (Some(b"not json"), "", 1),
-    );
+fn a_refused_witness_report_refuses_the_run_with_the_proof_evidence() {
+    let proof_report = report_at("a::check", "Failure", &[FAIL_10]);
+    let stand_in = StandIn::scaffold("two-phase-report-refused");
+    let proof = answer(&stand_in, "proof", Some(&proof_report), "", 1)
+        .replace("exit 1\n", "sleep 1\nexit 1\n");
+    let witness = answer(&stand_in, "witness", Some(b"not json"), "", 1)
+        .replace("exit 1\n", "sleep 1\nexit 1\n");
+    stand_in.install(&format!(
+        "if [ \"$witness\" = yes ]; then\n{witness}\nelse\n{proof}\nfi\n"
+    ));
     let refusal = execute_kani_obligation(&stand_in.request(&member("a", "check", 4), T))
         .expect_err("a refused witness report refuses the run");
     let KaniExecutionRefusal::WitnessPhaseRefused {
@@ -514,14 +519,19 @@ fn a_refused_witness_report_or_launch_refuses_the_run_with_the_proof_evidence() 
         proof_evidence[0].outcome,
         inconclusive(KaniInconclusiveReason::FailedWithoutCounterexample)
     );
+}
 
-    // The proof launch removes the launcher, so the witness launch cannot start.
+/// (c) A proof launcher that disappears before witness admission refuses with the proof evidence.
+#[trace("TC-027", "FR-017-AC-63", "FR-017-AC-42")]
+#[test]
+fn a_launcher_disappearing_before_witness_admission_refuses_with_proof_evidence() {
     let proof = report_at("a::check", "Failure", &[FAIL_10]);
     let stand_in = StandIn::scaffold("two-phase-launch-refused");
     let exported = stand_in.directory.join("proof-report.json");
     fs::write(&exported, &proof).unwrap();
     stand_in.install(&format!(
-        "cp '{}' \"$last\"\nrm -f \"$0\"\nexit 1\n",
+        // Keep the proof process alive long enough for the host memory scope to confirm it.
+        "cp '{}' \"$last\"\nrm -f \"$0\"\nsleep 1\nexit 1\n",
         exported.display()
     ));
     let refusal = execute_kani_obligation(&stand_in.request(&member("a", "check", 4), T))
@@ -533,11 +543,21 @@ fn a_refused_witness_report_or_launch_refuses_the_run_with_the_proof_evidence() 
     else {
         panic!("expected WitnessPhaseRefused: {refusal:?}");
     };
-    assert!(
-        matches!(*refusal, KaniExecutionRefusal::Tool(_)),
-        "{refusal:?}"
-    );
+    let KaniExecutionRefusal::ToolUnavailableBeforeAdmission(KaniToolError::Io {
+        tool: KaniTool::Launcher,
+        path,
+        error,
+    }) = *refusal
+    else {
+        panic!("expected pre-admission launcher refusal: {refusal:?}");
+    };
+    assert_eq!(path, stand_in.installation.launcher);
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert_eq!(proof_evidence.len(), 1);
+    assert_eq!(
+        proof_evidence[0].outcome,
+        inconclusive(KaniInconclusiveReason::FailedWithoutCounterexample)
+    );
 }
 
 /// (d, f) Only a failed non-unwinding check launches the witness phase: every other proof report
@@ -657,9 +677,11 @@ fn a_batch_relaunches_only_the_failed_member_as_a_single_witness_run() {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].members, [0, 2]);
     let outer = runs[0].evidence.as_ref().unwrap();
-    assert!(outer
-        .iter()
-        .all(|evidence| evidence.outcome == KaniRunOutcome::Verified));
+    assert!(
+        outer
+            .iter()
+            .all(|evidence| evidence.outcome == KaniRunOutcome::Verified)
+    );
     assert!(outer.iter().all(|evidence| evidence.proof_phase.is_none()));
     assert_eq!(runs[1].members, [1]);
     let middle = runs[1].evidence.as_ref().unwrap();
@@ -793,9 +815,10 @@ fn held_members_with_different_ceilings_form_separate_witness_runs() {
     assert!(has_playback(&calls[2]) && has_playback(&calls[3]));
     for run in &runs {
         let held = run.evidence.as_ref().unwrap();
-        assert!(held
-            .iter()
-            .all(|evidence| matches!(evidence.outcome, KaniRunOutcome::Falsified { .. })));
+        assert!(
+            held.iter()
+                .all(|evidence| matches!(evidence.outcome, KaniRunOutcome::Falsified { .. }))
+        );
     }
 }
 
@@ -851,24 +874,49 @@ fn a_two_phase_verdict_names_the_vector_of_each_phase() {
 /// What a launcher stand-in does when asked for its version (no `--harness`), then `verify`.
 fn versioned(name: &str, version: &str, verify: &str) -> StandIn {
     let stand_in = StandIn::scaffold(name);
-    stand_in.install(&format!(
-        "if [ -z \"$ids\" ]; then\n{version}\nfi\n{verify}"
-    ));
+    install_versioned(&stand_in, version, verify);
     stand_in
 }
 
+fn install_versioned(stand_in: &StandIn, version: &str, verify: &str) {
+    if version == VERSION_OUTPUT {
+        stand_in.install(&format!(
+            "if [ -z \"$ids\" ]; then\n{version}\nfi\n{verify}"
+        ));
+    } else {
+        write_launcher(
+            &stand_in.installation.launcher,
+            &format!(
+                "CALLS='{}'\nVERSION_CALLS='{}'\nPOLICY_KANI='{}'\nPOLICY_CBMC='{}'\nif [ \"$1\" = --version ]; then\n  printf 'VERSION\\n' >> \"$VERSION_CALLS\"\n{version}\nfi\n{}\n{verify}",
+                stand_in.directory.join("calls").display(),
+                stand_in.directory.join("version-calls").display(),
+                PINNED_KANI_VERSION,
+                PINNED_CBMC_VERSION,
+                super::batch_tests::PROLOGUE,
+            ),
+        );
+    }
+}
+
 const VERSION_OUTPUT: &str =
-    "printf 'Kani Rust Verifier 9.8.7 (cargo plugin)\\nCBMC 6.5.4\\n'\nexit 0";
+    "printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0 (cbmc-6.11.0)\\n'\nexit 0";
 
 fn reported() -> KaniToolVersions {
     KaniToolVersions::Reported {
-        kani: "9.8.7".to_owned(),
-        cbmc: "6.5.4".to_owned(),
+        kani: "0.68.0".to_owned(),
+        cbmc: "6.11.0".to_owned(),
     }
 }
 
 fn verifying_body() -> &'static str {
     "results=; sep=\nfor id in $ids; do\n  results=\"$results$sep{\\\"harness_id\\\":\\\"$id\\\",\\\"status\\\":\\\"Success\\\",\\\"checks\\\":[{\\\"id\\\":1,\\\"status\\\":\\\"Success\\\",\\\"category\\\":\\\"assertion\\\",\\\"location\\\":{\\\"file\\\":\\\"src/lib.rs\\\",\\\"line\\\":\\\"1\\\"}},{\\\"id\\\":2,\\\"status\\\":\\\"Satisfied\\\",\\\"category\\\":\\\"cover\\\",\\\"location\\\":{\\\"file\\\":\\\"src/lib.rs\\\",\\\"line\\\":\\\"2\\\"}}]}\"\n  sep=,\ndone\nprintf '{\"metadata\":{\"version\":\"1.0\"},\"verification_results\":{\"results\":[%s]}}' \"$results\" > \"$last\"\nexit 0\n"
+}
+
+fn version_probe_count(stand_in: &StandIn) -> usize {
+    fs::read_to_string(stand_in.directory.join("version-calls"))
+        .unwrap_or_default()
+        .lines()
+        .count()
 }
 
 fn verified_run(stand_in: &StandIn) -> KaniExecutionEvidence {
@@ -920,49 +968,77 @@ fn tc_039_a_batch_members_evidence_records_the_versions() {
     assert!(evidence.iter().all(|e| e.tool_versions == reported()));
 }
 
-/// FR-028-AC-23: output naming no release, or a launcher that fails its version request, is
-/// recorded as a typed absence and does not refuse the run; no PATH tool is substituted.
+/// FR-028-AC-23: malformed or unsuccessful selection probes refuse before proof launch with their
+/// probe phase and cause; no PATH tool is substituted.
 #[trace("TC-039", "FR-028-AC-23")]
 #[test]
-fn tc_039_an_unreadable_or_failed_version_probe_is_a_typed_absence() {
+fn tc_039_malformed_or_failed_version_probe_is_typed_unavailable_before_proof() {
     let unparseable = versioned(
         "tool-versions-unparseable",
         "printf 'cargo-kani, no releases here\\n'\nexit 0",
         verifying_body(),
     );
-    assert_eq!(
-        verified_run(&unparseable).tool_versions,
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::Unparseable
-        }
-    );
+    let harness = member("a", "check", 4);
+    assert!(matches!(
+        execute_kani_obligation(&unparseable.request(&harness, harness.identity.ceilings.wall_clock)),
+        Err(KaniExecutionRefusal::ToolVersionMismatch {
+            point: Some(filament_process_runner::version::VersionProbePoint::Selection),
+            cause: Some(_),
+            observed,
+            ..
+        }) if matches!(observed.as_slice(), [KaniToolVersionObservation::Unrecognized { .. }])
+    ));
+    assert!(unparseable.calls().is_empty());
     let failing = versioned(
         "tool-versions-failed",
         &VERSION_OUTPUT.replace("exit 0", "exit 3"),
         verifying_body(),
     );
-    assert_eq!(
-        verified_run(&failing).tool_versions,
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::ProbeFailed
-        }
+    assert!(matches!(
+        execute_kani_obligation(&failing.request(&harness, harness.identity.ceilings.wall_clock)),
+        Err(KaniExecutionRefusal::ToolVersionMismatch {
+            point: Some(filament_process_runner::version::VersionProbePoint::Selection),
+            cause: Some(_),
+            observed,
+            ..
+        }) if matches!(observed.as_slice(), [KaniToolVersionObservation::Unrecognized { .. }])
+    ));
+    assert!(failing.calls().is_empty());
+}
+
+/// FR-028-AC-23: each run independently probes at selection and immediately before launch.
+#[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+#[test]
+fn tc_039_each_run_probes_at_selection_and_before_launch() {
+    let stand_in = versioned("tool-versions-once", VERSION_OUTPUT, verifying_body());
+    let mut launch_count = 0;
+    for _ in 0..2 {
+        let selection = select_version(&stand_in.installation, &stand_in.cancel, None)
+            .unwrap_or_else(|_| panic!("each invocation selects its own version"));
+        let (_, versions) = admit_version_then(
+            selection,
+            &stand_in.installation,
+            &stand_in.cancel,
+            None,
+            |versions| {
+                launch_count += 1;
+                Ok(versions.clone())
+            },
+        )
+        .unwrap_or_else(|_| panic!("version admission does not refuse"))
+        .unwrap_or_else(|_| panic!("version probes do not stop"));
+        assert_eq!(versions, reported());
+    }
+    assert_eq!(launch_count, 2);
+    assert_eq!(version_probe_count(&stand_in), 4);
+    assert!(
+        stand_in.calls().is_empty(),
+        "the seam launches no real proof"
     );
 }
 
-/// FR-028-AC-23: the launcher is asked once per installation, however many runs follow.
-#[trace("TC-039", "FR-028-AC-23")]
-#[test]
-fn tc_039_the_launcher_is_probed_once_per_installation() {
-    let stand_in = versioned("tool-versions-once", VERSION_OUTPUT, verifying_body());
-    verified_run(&stand_in);
-    verified_run(&stand_in);
-    assert_eq!(stand_in.probes(), 1);
-    assert_eq!(stand_in.calls().len(), 2);
-}
-
-/// FR-028-AC-23: a failed probe is not remembered, so a later run on the same installation
-/// records the releases once the launcher reports them.
-#[trace("TC-039", "FR-028-AC-23")]
+/// FR-028-AC-23: a failed selection probe refuses that run and is not remembered by a later run.
+#[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
 #[test]
 fn tc_039_a_failed_probe_is_not_remembered() {
     let stand_in = StandIn::scaffold("tool-versions-retry");
@@ -971,17 +1047,35 @@ fn tc_039_a_failed_probe_is_not_remembered() {
         "if [ ! -e '{m}' ]; then : > '{m}'; exit 3; fi\n{VERSION_OUTPUT}",
         m = marker.display()
     );
-    stand_in.install(&format!(
-        "if [ -z \"$ids\" ]; then\n{version}\nfi\n{}",
-        verifying_body()
+    install_versioned(&stand_in, &version, verifying_body());
+    let first = select_version(&stand_in.installation, &stand_in.cancel, None);
+    assert!(matches!(
+        first,
+        Err(KaniVersionCheckFailure::Unavailable { .. })
     ));
-    assert_eq!(
-        verified_run(&stand_in).tool_versions,
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::ProbeFailed
-        }
+    assert!(stand_in.calls().is_empty());
+    let second = select_version(&stand_in.installation, &stand_in.cancel, None)
+        .unwrap_or_else(|_| panic!("the next selection retries the launcher"));
+    let mut launch_count = 0;
+    let (_, versions) = admit_version_then(
+        second,
+        &stand_in.installation,
+        &stand_in.cancel,
+        None,
+        |versions| {
+            launch_count += 1;
+            Ok(versions.clone())
+        },
+    )
+    .unwrap_or_else(|_| panic!("the retry's observations admit"))
+    .unwrap_or_else(|_| panic!("the retry probes do not stop"));
+    assert_eq!(versions, reported());
+    assert_eq!(launch_count, 1);
+    assert_eq!(version_probe_count(&stand_in), 3);
+    assert!(
+        stand_in.calls().is_empty(),
+        "the seam launches no real proof"
     );
-    assert_eq!(verified_run(&stand_in).tool_versions, reported());
 }
 
 /// FR-028-AC-23: a clone given another launcher reports that launcher's versions, not the
@@ -990,22 +1084,27 @@ fn tc_039_a_failed_probe_is_not_remembered() {
 #[test]
 fn tc_039_a_clone_with_another_launcher_reports_that_launchers_versions() {
     let first = versioned("tool-versions-first", VERSION_OUTPUT, verifying_body());
-    assert_eq!(verified_run(&first).tool_versions, reported());
+    assert!(select_version(&first.installation, &first.cancel, None).is_ok());
     let second = versioned(
         "tool-versions-second",
-        &VERSION_OUTPUT.replace("9.8.7", "1.1.1"),
+        &VERSION_OUTPUT.replace("0.68.0", "1.1.1"),
         verifying_body(),
     );
     let mut moved = first;
     moved.installation.launcher = second.installation.launcher.clone();
-    let evidence = verified_run(&moved);
-    assert_eq!(
-        evidence.tool_versions,
-        KaniToolVersions::Reported {
-            kani: "1.1.1".to_owned(),
-            cbmc: "6.5.4".to_owned()
-        }
+    let selection = select_version(&moved.installation, &moved.cancel, None)
+        .unwrap_or_else(|_| panic!("the launcher has a parseable reported version"));
+    let result = admit_version_then(
+        selection,
+        &moved.installation,
+        &moved.cancel,
+        None,
+        |_| Ok(()),
     );
+    assert!(matches!(result, Err(KaniExecutionRefusal::ToolVersionMismatch { observed, .. })
+        if observed.iter().any(|version| matches!(version,
+            KaniToolVersionObservation::Reported { kani, .. } if kani == "1.1.1"))));
+    assert!(moved.calls().is_empty(), "unsupported launchers never reach proof");
 }
 
 /// FR-028-AC-23: the probe never writes into the caller's working directory.
@@ -1038,14 +1137,12 @@ fn tc_039_a_cancelled_run_does_not_probe_and_a_later_run_still_records_the_versi
     let cancelled = Cancel::new();
     cancelled.cancel(filament_exact::CancelCause::Requested);
     let started = Instant::now();
-    assert_eq!(
-        KaniToolVersions::of(&stand_in.installation, &cancelled),
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::NotProbed
-        }
-    );
+    assert!(matches!(
+        select_version(&stand_in.installation, &cancelled, None),
+        Err(KaniVersionCheckFailure::Stopped { .. })
+    ));
     assert!(started.elapsed() < Duration::from_secs(10));
-    assert_eq!(stand_in.probes(), 0);
+    assert_eq!(version_probe_count(&stand_in), 0);
 
     let healthy = versioned(
         "tool-versions-after-cancel",
@@ -1053,11 +1150,9 @@ fn tc_039_a_cancelled_run_does_not_probe_and_a_later_run_still_records_the_versi
         verifying_body(),
     );
     let cancelled_installation = healthy.installation.clone();
-    assert_eq!(
-        KaniToolVersions::of(&cancelled_installation, &cancelled),
-        KaniToolVersions::Unreported {
-            reason: KaniToolVersionsAbsence::NotProbed
-        }
-    );
+    assert!(matches!(
+        select_version(&cancelled_installation, &cancelled, None),
+        Err(KaniVersionCheckFailure::Stopped { .. })
+    ));
     assert_eq!(verified_run(&healthy).tool_versions, reported());
 }

@@ -366,6 +366,7 @@ impl KaniScalarNativeError {
                 | KaniExecutionRefusal::OutputOverLimit { .. }
                 | KaniExecutionRefusal::PlaybackForNonMember { .. } => CompletionRefusal,
                 KaniExecutionRefusal::Tool(_)
+                | KaniExecutionRefusal::ToolUnavailableBeforeAdmission(_)
                 | KaniExecutionRefusal::MemoryEnforcementUnavailable { .. }
                 | KaniExecutionRefusal::MemoryEnforcementFailed { .. }
                 | KaniExecutionRefusal::ToolVersionMismatch { .. }
@@ -2192,6 +2193,7 @@ mod tests {
             KaniExecutionRefusal::WrongMethodExecutionRoute => (R, None),
             KaniExecutionRefusal::BatchCancelled { .. } => (F, None),
             KaniExecutionRefusal::Tool(_) => (F, None),
+            KaniExecutionRefusal::ToolUnavailableBeforeAdmission(_) => (F, None),
             KaniExecutionRefusal::MemoryEnforcementUnavailable { .. }
             | KaniExecutionRefusal::MemoryEnforcementFailed { .. }
             | KaniExecutionRefusal::ToolVersionMismatch { .. } => (F, None),

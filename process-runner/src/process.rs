@@ -1,7 +1,7 @@
 //! Shared bounded child execution. Backend-specific interpretation stays with the caller.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt, io,
     num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
@@ -167,12 +167,37 @@ impl std::error::Error for ProcessError {
 /// Execute one bounded child with exact stdin and separate output streams.
 #[implements("FR-045-AC-3")]
 pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, ProcessError> {
-    run_bounded_process_with_owners(request, crate::owners::LaunchOwners::real())
+    run_bounded_process_with_env_removed(request, &[])
 }
 
+/// Execute a bounded process after removing selected inherited environment variables.
+///
+/// This is for tool-owned environment controls such as Rustup's compiler selection. It avoids
+/// changing the parent process environment and applies to the complete child process tree.
+#[implements("FR-045-AC-3")]
+pub fn run_bounded_process_with_env_removed(
+    request: ProcessRequest,
+    variables: &[&OsStr],
+) -> Result<ProcessRun, ProcessError> {
+    run_bounded_process_with_owners_and_env_removed(
+        request,
+        crate::owners::LaunchOwners::real(),
+        variables,
+    )
+}
+
+#[cfg(test)]
 fn run_bounded_process_with_owners(
     request: ProcessRequest,
     owners: std::sync::Arc<crate::owners::LaunchOwners>,
+) -> Result<ProcessRun, ProcessError> {
+    run_bounded_process_with_owners_and_env_removed(request, owners, &[])
+}
+
+fn run_bounded_process_with_owners_and_env_removed(
+    request: ProcessRequest,
+    owners: std::sync::Arc<crate::owners::LaunchOwners>,
+    env_remove: &[&OsStr],
 ) -> Result<ProcessRun, ProcessError> {
     let ProcessRequest {
         executable,
@@ -240,6 +265,7 @@ fn run_bounded_process_with_owners(
         &cancel,
         limits.memory_bytes.map(NonZeroU64::get),
         &owners,
+        env_remove,
     )
     .map_err(|error| ProcessError::Io {
         phase: match failure_phase(&error) {
@@ -710,5 +736,33 @@ mod tests {
         assert!(matches!(run.outcome, ProcessOutcome::TimedOut));
         assert_eq!(run.stdout.as_deref(), Some(b"partial".as_slice()));
         assert_eq!(run.stderr.as_deref(), Some(b"".as_slice()));
+    }
+
+    #[cfg(unix)]
+    #[trace("FR-045-AC-3")]
+    #[test]
+    fn selected_environment_variables_are_removed_from_the_child() {
+        let request = ProcessRequest {
+            executable: "/usr/bin/printenv".into(),
+            arguments: vec!["PATH".into()],
+            stdin: vec![],
+            limits: limits(1, 64),
+            cancel: Cancel::new(),
+        };
+        let run = run_bounded_process_with_env_removed(request, &[OsStr::new("PATH")])
+            .expect("run child after removing PATH");
+        assert!(
+            matches!(
+                &run.outcome,
+                ProcessOutcome::Completed {
+                    success: false,
+                    exit_code: Some(1),
+                    ..
+                }
+            ),
+            "{:?}",
+            run.outcome
+        );
+        assert_eq!(run.stdout, Some(Vec::new()));
     }
 }

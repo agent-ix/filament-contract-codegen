@@ -50,7 +50,10 @@ use crate::kani::{
         memory::MemoryObservation,
         report_file::{fresh_report_path, read_report, remove_stale_report},
         tool::{KaniInstallation, KaniTool, KaniToolError},
-        versions::{KaniToolVersions, PINNED_CBMC_VERSION, PINNED_KANI_VERSION},
+        versions::{
+            confirm_version, select_version, KaniToolVersionObservation, KaniToolVersions,
+            KaniVersionCheckFailure,
+        },
     },
 };
 
@@ -144,12 +147,19 @@ pub enum KaniExecutionRefusal {
     },
     /// The installed backend could not be located or started.
     Tool(KaniToolError),
+    /// The launcher was absent before version admission began.
+    ToolUnavailableBeforeAdmission(KaniToolError),
     /// The host cannot enforce Codegen's product-wide Kani memory ceiling.
     MemoryEnforcementUnavailable { detail: String },
     /// The host could not confirm the memory scope's enforcement result or teardown.
     MemoryEnforcementFailed { detail: String },
-    /// The installed Kani or CBMC release differs from the supported pins.
-    ToolVersionMismatch { observed: KaniToolVersions },
+    /// The selected Kani or CBMC versions were malformed, unsupported or changed before launch.
+    ToolVersionMismatch {
+        expected: Vec<filament_process_runner::version::ToolVersionSet>,
+        observed: Vec<KaniToolVersionObservation>,
+        point: Option<filament_process_runner::version::VersionProbePoint>,
+        cause: Option<String>,
+    },
     /// Optional original-launch persistence failed before classification.
     Capture {
         /// The synchronous persistence failure.
@@ -271,6 +281,7 @@ impl KaniExecutionRefusal {
             Self::WrongMethodExecutionRoute
             | Self::BatchCancelled { .. }
             | Self::Tool(_)
+            | Self::ToolUnavailableBeforeAdmission(_)
             | Self::MemoryEnforcementUnavailable { .. }
             | Self::MemoryEnforcementFailed { .. }
             | Self::ToolVersionMismatch { .. }
@@ -301,6 +312,9 @@ impl fmt::Display for KaniExecutionRefusal {
                 "the {members}-harness group was cancelled by {source:?}"
             ),
             Self::Tool(error) => write!(formatter, "{error}"),
+            Self::ToolUnavailableBeforeAdmission(error) => {
+                write!(formatter, "Kani is unavailable before version admission: {error}")
+            }
             Self::MemoryEnforcementUnavailable { detail } => write!(
                 formatter,
                 "cannot enforce the Kani memory ceiling of 16 GiB before launch: {detail}"
@@ -309,9 +323,14 @@ impl fmt::Display for KaniExecutionRefusal {
                 formatter,
                 "Kani stopped because process-group memory enforcement failed: {detail}"
             ),
-            Self::ToolVersionMismatch { observed } => write!(
+            Self::ToolVersionMismatch {
+                expected,
+                observed,
+                point,
+                cause,
+            } => write!(
                 formatter,
-                "Kani tool version mismatch: Codegen requires Kani {PINNED_KANI_VERSION} and CBMC {PINNED_CBMC_VERSION}, observed {observed:?}"
+                "Kani tool version check failed at {point:?}: expected {expected:?}, observed {observed:?}, cause {cause:?}"
             ),
             Self::Capture { error } => write!(formatter, "original launch capture failed: {error}"),
             Self::CaptureRefused { refusal, error } => write!(
@@ -787,6 +806,7 @@ fn bound_totality_line(library: &str, source: &str, artifact_line: u32) -> Optio
 /// ceilings the launcher was given: the smaller of the identity memory ceiling and Codegen's
 /// product-wide limit, and `timeout` divided among `harnesses`
 /// (the identity's wall clock when that division does not fit).
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
 fn start(
     request: &KaniExecutionRequest<'_>,
     command: Command,
@@ -821,7 +841,10 @@ fn start(
     }
     let deadline = Instant::now().checked_add(timeout);
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        request.installation.require_executable()?;
+        request
+            .installation
+            .require_executable()
+            .map_err(KaniExecutionRefusal::ToolUnavailableBeforeAdmission)?;
     }
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         if let Err(error) = request
@@ -859,38 +882,24 @@ fn start(
         if deadline.is_some_and(|until| Instant::now() >= until) {
             return Ok((timed_out_before_launch(), applied, not_probed_versions()));
         }
-        let versions = KaniToolVersions::of(request.installation, request.cancel);
-        if let Some(source) = request.cancel.cause() {
-            return Ok((
-                cancelled_before_launch(source),
+        let selection = select_version(request.installation, request.cancel, deadline);
+        return match launch_after_selection(selection, |selection| {
+            launch_with_policy(
+                request, command, timeout, harnesses, deadline, applied, selection,
+            )
+        })? {
+            Ok(result) => Ok(result),
+            Err(stop) => Ok((
+                stop.launch,
                 applied,
-                not_probed_versions(),
-            ));
-        }
-        match &versions {
-            KaniToolVersions::Reported { kani, cbmc }
-                if kani == PINNED_KANI_VERSION && cbmc == PINNED_CBMC_VERSION => {}
-            observed => {
-                return Err(KaniExecutionRefusal::ToolVersionMismatch {
-                    observed: observed.clone(),
-                });
-            }
-        }
-        return launch_with_policy(
-            request, command, timeout, harnesses, deadline, applied, versions,
-        );
+                if stop.started { probe_failed_versions() } else { not_probed_versions() },
+            )),
+        };
     }
-    launch_with_policy(
-        request,
-        command,
-        timeout,
-        harnesses,
-        deadline,
-        applied,
-        not_probed_versions(),
-    )
+    Ok((timed_out_before_launch(), applied, not_probed_versions()))
 }
 
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
 fn launch_with_policy(
     request: &KaniExecutionRequest<'_>,
     command: Command,
@@ -898,7 +907,7 @@ fn launch_with_policy(
     harnesses: NonZeroUsize,
     deadline: Option<Instant>,
     applied: crate::kani::identity::ProofCeilings,
-    versions: KaniToolVersions,
+    selection: filament_process_runner::version::VersionSelection,
 ) -> Result<
     (
         BoundedLaunch,
@@ -907,41 +916,113 @@ fn launch_with_policy(
     ),
     KaniExecutionRefusal,
 > {
-    let launch = crate::kani::run::launch::run_bounded_launcher_with_memory_limit(
-        command,
-        timeout,
-        harnesses,
-        deadline,
+    let (launch, versions) = match admit_version_then(
+        selection,
+        request.installation,
         request.cancel,
-        request.installation.owners(),
-        Some(applied.memory_bytes),
-    )
-    .map_err(|error| {
-        KaniExecutionRefusal::Tool(KaniToolError::Io {
-            tool: KaniTool::Launcher,
-            path: request.installation.launcher.clone(),
-            error,
-        })
-    })?;
-    #[cfg(test)]
-    let launch = {
-        let mut launch = launch;
-        if let Some(sampled_bytes) = request.installation.forced_memory_stop_for_test() {
-            launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::Exceeded {
-                resident_bytes: sampled_bytes,
-            });
-        }
-        if let Some(detail) = request
-            .installation
-            .forced_memory_observation_failure_for_test()
-        {
-            launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::ObservationFailed {
-                detail: detail.to_owned(),
-            });
-        }
-        launch
+        deadline,
+        |_versions| {
+            let launch = crate::kani::run::launch::run_bounded_launcher_with_memory_limit(
+                command,
+                timeout,
+                harnesses,
+                deadline,
+                request.cancel,
+                request.installation.owners(),
+                Some(applied.memory_bytes),
+            )
+            .map_err(|error| {
+                KaniExecutionRefusal::Tool(KaniToolError::Io {
+                    tool: KaniTool::Launcher,
+                    path: request.installation.launcher.clone(),
+                    error,
+                })
+            })?;
+            #[cfg(test)]
+            let launch = {
+                let mut launch = launch;
+                if let Some(sampled_bytes) = request.installation.forced_memory_stop_for_test() {
+                    launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::Exceeded {
+                        resident_bytes: sampled_bytes,
+                    });
+                }
+                if let Some(detail) = request
+                    .installation
+                    .forced_memory_observation_failure_for_test()
+                {
+                    launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::ObservationFailed {
+                        detail: detail.to_owned(),
+                    });
+                }
+                launch
+            };
+            Ok(launch)
+        },
+    )? {
+        Ok((launch, versions)) => (launch, versions),
+        Err(stop) => return Ok((
+            stop.launch,
+            applied,
+            if stop.started { probe_failed_versions() } else { not_probed_versions() },
+        )),
     };
     Ok((launch, applied, versions))
+}
+
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+fn admit_version_then<T>(
+    selection: filament_process_runner::version::VersionSelection,
+    installation: &KaniInstallation,
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+    launch: impl FnOnce(&KaniToolVersions) -> Result<T, KaniExecutionRefusal>,
+) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal> {
+    match confirm_version(selection, installation, cancel, deadline) {
+        Ok(versions) => launch(&versions).map(|launched| Ok((launched, versions))),
+        Err(KaniVersionCheckFailure::Stopped { stop, .. }) => {
+            Ok(Err(probe_stop_without_proof_identity(stop)))
+        }
+        Err(failure) => Err(version_check_refusal(failure)),
+    }
+}
+
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+fn version_check_refusal(failure: KaniVersionCheckFailure) -> KaniExecutionRefusal {
+    match failure {
+        KaniVersionCheckFailure::Stopped { .. } => {
+            unreachable!("stopped probes are retained as bounded launch outcomes")
+        }
+        KaniVersionCheckFailure::Unavailable {
+            expected,
+            observed,
+            point,
+            cause,
+        } => KaniExecutionRefusal::ToolVersionMismatch {
+            expected,
+            observed,
+            point,
+            cause,
+        },
+        KaniVersionCheckFailure::MemoryEnforcementUnavailable { detail } => {
+            KaniExecutionRefusal::MemoryEnforcementUnavailable { detail }
+        }
+    }
+}
+
+#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+fn launch_after_selection<T>(
+    selection: Result<filament_process_runner::version::VersionSelection, KaniVersionCheckFailure>,
+    launch: impl FnOnce(
+        filament_process_runner::version::VersionSelection,
+    ) -> Result<T, KaniExecutionRefusal>,
+) -> Result<Result<T, super::versions::VersionProbeStop>, KaniExecutionRefusal> {
+    match selection {
+        Ok(selection) => launch(selection).map(Ok),
+        Err(KaniVersionCheckFailure::Stopped { stop, .. }) => {
+            Ok(Err(probe_stop_without_proof_identity(stop)))
+        }
+        Err(failure) => Err(version_check_refusal(failure)),
+    }
 }
 
 fn not_probed_versions() -> KaniToolVersions {
@@ -950,8 +1031,22 @@ fn not_probed_versions() -> KaniToolVersions {
     }
 }
 
+fn probe_failed_versions() -> KaniToolVersions {
+    KaniToolVersions::Unreported {
+        reason: super::versions::KaniToolVersionsAbsence::ProbeFailed,
+    }
+}
+
+fn probe_stop_without_proof_identity(
+    mut stop: super::versions::VersionProbeStop,
+) -> super::versions::VersionProbeStop {
+    stop.launch.launcher = None;
+    stop
+}
+
 fn cancelled_before_launch(source: filament_exact::CancelCause) -> BoundedLaunch {
     BoundedLaunch {
+        started: false,
         launcher: None,
         outcome: LaunchOutcome::Cancelled { source },
         memory: MemoryObservation::default(),
@@ -961,6 +1056,7 @@ fn cancelled_before_launch(source: filament_exact::CancelCause) -> BoundedLaunch
 
 fn timed_out_before_launch() -> BoundedLaunch {
     BoundedLaunch {
+        started: false,
         launcher: None,
         outcome: LaunchOutcome::TimedOut,
         memory: MemoryObservation::default(),
@@ -2153,9 +2249,15 @@ fn assert_cancelled_terminal(
 mod tests {
     use ix_trace_rs::trace;
     use std::path::PathBuf;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
 
-    use super::batch_tests::{member, StandIn, T};
+    use super::super::versions::{PINNED_CBMC_VERSION, PINNED_KANI_VERSION};
+    use super::batch_tests::{member, StandIn, T, VERIFY_EVERY_HARNESS};
     use super::*;
+    use crate::kani::run::capture::{KaniLaunchCapture, KaniLaunchObserver};
     use crate::{
         core::test_support::discover_scratch,
         kani::{
@@ -2165,6 +2267,19 @@ mod tests {
             },
         },
     };
+
+    const TEST_VERSION_OUTPUT: &str =
+        "printf 'Kani Rust Verifier 9.8.7 (cargo plugin)\\nCBMC 6.5.4 (cbmc-6.5.4)\\n'\nexit 0";
+
+    #[derive(Debug, Default)]
+    struct CountingLaunchObserver(AtomicUsize);
+
+    impl KaniLaunchObserver for CountingLaunchObserver {
+        fn observe(&self, _launch: KaniLaunchCapture<'_>) -> std::io::Result<()> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
 
     /// FR-017-AC-61 (TC-027): only the unique bound assertion's successful check can turn a
     /// collection precondition's satisfied cover into proof evidence.
@@ -2483,7 +2598,7 @@ mod tests {
 
     /// A mismatched backend is refused after the version probe and before the requested proof
     /// launcher call.
-    #[trace("FR-017-AC-71", "FR-028-AC-23", "TC-039")]
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
     #[test]
     fn a_kani_only_version_mismatch_is_refused_before_proof_launch() {
         let stand_in = StandIn::scaffold("kani-only-version-mismatch");
@@ -2496,9 +2611,14 @@ mod tests {
         let result = execute_kani_obligation(&stand_in.request(&harness, T));
         assert!(matches!(
             result,
-            Err(KaniExecutionRefusal::ToolVersionMismatch {
-                observed: KaniToolVersions::Reported { kani, cbmc }
-            }) if kani == "0.67.0" && cbmc == PINNED_CBMC_VERSION
+            Err(KaniExecutionRefusal::ToolVersionMismatch { expected, observed, .. })
+                if expected == super::super::versions::supported_versions()
+                    && observed == vec![
+                        KaniToolVersionObservation::Reported {
+                            kani: "0.67.0".into(), cbmc: PINNED_CBMC_VERSION.into()
+                        };
+                        2
+                    ]
         ));
         assert!(
             !stand_in.directory.join("calls").exists(),
@@ -2507,7 +2627,7 @@ mod tests {
     }
 
     /// A CBMC-only mismatch is independently refused; the accepted Kani pin cannot hide it.
-    #[trace("FR-017-AC-71", "FR-028-AC-23", "TC-039")]
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
     #[test]
     fn a_cbmc_only_version_mismatch_is_refused_before_proof_launch() {
         let stand_in = StandIn::scaffold("cbmc-only-version-mismatch");
@@ -2521,9 +2641,14 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(KaniExecutionRefusal::ToolVersionMismatch {
-                    observed: KaniToolVersions::Reported { kani, cbmc }
-                }) if kani == PINNED_KANI_VERSION && cbmc == "6.10.0"
+                Err(KaniExecutionRefusal::ToolVersionMismatch { expected, observed, .. })
+                    if expected == &super::super::versions::supported_versions()
+                        && observed == &vec![
+                            KaniToolVersionObservation::Reported {
+                                kani: PINNED_KANI_VERSION.into(), cbmc: "6.10.0".into()
+                            };
+                            2
+                        ]
             ),
             "unexpected version result: {result:?}"
         );
@@ -2531,17 +2656,30 @@ mod tests {
     }
 
     /// The exact pair accepted by the policy reaches the proof launch and its evidence.
-    #[trace("FR-017-AC-71", "FR-028-AC-23", "TC-039")]
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
     #[test]
     fn the_pinned_tool_pair_reaches_the_proof_launch_and_evidence() {
-        let stand_in = StandIn::verifying("kani-cbmc-pinned-pair");
-        let harness = member("version", "check", 3);
-        stand_in.containing(&[&harness]);
-        let result = execute_kani_obligation(&stand_in.request(&harness, T)).unwrap();
-        assert!(stand_in.directory.join("calls").exists());
-        assert_eq!(result.outcome, KaniRunOutcome::Verified);
+        let stand_in = StandIn::scaffold("kani-cbmc-pinned-pair");
+        stand_in.install("");
+        let selection = select_version(&stand_in.installation, &Cancel::new(), None)
+            .unwrap_or_else(|_| panic!("the tested version pair is selected"));
+        let proof_launches = std::cell::Cell::new(0);
+        let (launch_evidence, versions) = admit_version_then(
+            selection,
+            &stand_in.installation,
+            &Cancel::new(),
+            None,
+            |versions| {
+                proof_launches.set(proof_launches.get() + 1);
+                Ok(versions.clone())
+            },
+        )
+        .unwrap_or_else(|_| panic!("the final version observation is admitted"))
+        .unwrap_or_else(|_| panic!("version checks do not stop"));
+        assert_eq!(proof_launches.get(), 1);
+        assert_eq!(launch_evidence, versions);
         assert_eq!(
-            result.tool_versions,
+            versions,
             KaniToolVersions::Reported {
                 kani: PINNED_KANI_VERSION.to_owned(),
                 cbmc: PINNED_CBMC_VERSION.to_owned(),
@@ -2552,9 +2690,354 @@ mod tests {
                 .unwrap()
                 .lines()
                 .count(),
-            1,
-            "the launch reuses the pair validated before it"
+            2,
+            "selection and final probes must both authorize the proof launch"
         );
+    }
+
+    /// Two individually plausible probes cannot disagree and still launch proof.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn disagreement_between_kani_version_probes_is_refused_before_proof() {
+        let stand_in = StandIn::scaffold("kani-version-probe-disagreement");
+        stand_in.install_with_second_versions("exit 0", Some("0.67.0"), Some(PINNED_CBMC_VERSION));
+        let harness = member("version", "check", 3);
+        stand_in.containing(&[&harness]);
+        let result = execute_kani_obligation(&stand_in.request(&harness, T));
+        assert!(matches!(
+            result,
+            Err(KaniExecutionRefusal::ToolVersionMismatch { expected, observed, .. })
+                if expected == super::super::versions::supported_versions()
+                    && observed == vec![
+                        KaniToolVersionObservation::Reported {
+                            kani: PINNED_KANI_VERSION.into(), cbmc: PINNED_CBMC_VERSION.into()
+                        },
+                        KaniToolVersionObservation::Reported {
+                            kani: "0.67.0".into(), cbmc: PINNED_CBMC_VERSION.into()
+                        },
+                    ]
+        ));
+        assert_eq!(
+            fs::read_to_string(stand_in.directory.join("version-calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        assert!(!stand_in.directory.join("calls").exists());
+    }
+
+    /// FR-331-AC-93: selection consumes the caller deadline, so the final probe and proof stay
+    /// unstarted and the original deadline stop is retained.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn caller_deadline_expiring_during_selection_skips_final_probe_and_proof() {
+        let stand_in = StandIn::scaffold("kani-version-selection-deadline");
+        let version_calls = stand_in.directory.join("version-calls");
+        let proof_calls = stand_in.directory.join("proof-calls");
+        write_launcher(
+            &stand_in.installation.launcher,
+            &format!(
+                "if [ \"$1\" = --version ]; then printf 'VERSION\\n' >> '{}'; sleep 5; printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {} (cbmc-{})\\n'; exit 0; fi\nprintf PROOF >> '{}'\n",
+                version_calls.display(),
+                PINNED_KANI_VERSION,
+                PINNED_CBMC_VERSION,
+                PINNED_CBMC_VERSION,
+                proof_calls.display()
+            ),
+        );
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let selection = select_version(&stand_in.installation, &Cancel::new(), Some(deadline));
+        let mut later_launch_started = false;
+        let result = launch_after_selection(selection, |_| {
+            later_launch_started = true;
+            Ok(())
+        })
+        .expect("a caller deadline stop is not a tool-version refusal");
+        let Err(stopped) = result else {
+            panic!("selection deadline must prevent the final check and proof launch");
+        };
+        assert!(stopped.started);
+        assert!(matches!(stopped.launch.outcome, LaunchOutcome::TimedOut));
+        assert!(!later_launch_started);
+        assert_eq!(
+            fs::read_to_string(version_calls).unwrap().lines().count(),
+            1,
+            "the final version probe must not start"
+        );
+        assert!(!proof_calls.exists(), "the proof launch must not start");
+    }
+
+    /// FR-017-AC-69 and FR-331-AC-93: a started version probe has no authority to publish a proof
+    /// or witness capture, on either the single or batch route.
+    #[trace(
+        "FR-017-AC-69",
+        "FR-017-AC-71",
+        "FR-028-AC-23",
+        "FR-331-AC-93",
+        "TC-039"
+    )]
+    #[test]
+    fn stopped_version_probes_do_not_trigger_single_or_batch_proof_observers() {
+        let mut single = StandIn::scaffold("version-stop-single-observer");
+        let single_proof_marker = single.directory.join("proof-calls");
+        write_launcher(&single.installation.launcher, &format!(
+            "if [ \"$1\" = --version ]; then printf VERSION >> '{version_calls}'; sleep 5; {TEST_VERSION_OUTPUT}; fi\nprintf PROOF >> '{proof_marker}'\n{VERIFY_EVERY_HARNESS}",
+            version_calls = single.directory.join("version-calls").display(),
+            proof_marker = single_proof_marker.display(),
+        ));
+        let single_observer = Arc::new(CountingLaunchObserver::default());
+        single.installation = single
+            .installation
+            .clone()
+            .with_launch_observer(single_observer.clone());
+        let mut single_harness = member("a", "check", 4);
+        single_harness.identity.ceilings.wall_clock = Duration::from_secs(3);
+        let single_result =
+            execute_kani_obligation(&single.request(&single_harness, Duration::from_secs(3)))
+                .expect("caller deadline is retained as bounded run evidence");
+        assert!(matches!(
+            single_result.outcome,
+            KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::TimedOut
+            }
+        ));
+        assert_eq!(single_result.tool_versions, probe_failed_versions());
+        assert_eq!(single_observer.0.load(Ordering::Relaxed), 0);
+        assert!(!single_proof_marker.exists());
+        assert_eq!(
+            fs::read_to_string(single.directory.join("version-calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+
+        let mut batch = StandIn::scaffold("version-stop-batch-observer");
+        let batch_proof_marker = batch.directory.join("proof-calls");
+        write_launcher(&batch.installation.launcher, &format!(
+            "if [ \"$1\" = --version ]; then printf VERSION >> '{version_calls}'; sleep 5; {TEST_VERSION_OUTPUT}; fi\nprintf PROOF >> '{proof_marker}'\n{VERIFY_EVERY_HARNESS}",
+            version_calls = batch.directory.join("version-calls").display(),
+            proof_marker = batch_proof_marker.display(),
+        ));
+        let batch_observer = Arc::new(CountingLaunchObserver::default());
+        batch.installation = batch
+            .installation
+            .clone()
+            .with_launch_observer(batch_observer.clone());
+        let mut batch_harnesses = [member("a", "one", 4), member("a", "two", 4)];
+        for harness in &mut batch_harnesses {
+            harness.identity.ceilings.wall_clock = Duration::from_secs(2);
+        }
+        let groups = batch
+            .batch(&batch_harnesses, Duration::from_secs(2))
+            .expect("caller deadline is retained as a bounded group outcome");
+        assert!(groups.iter().all(|group| matches!(
+            group.evidence,
+            Err(KaniExecutionRefusal::BatchTimedOut { .. })
+        )));
+        assert_eq!(batch_observer.0.load(Ordering::Relaxed), 0);
+        assert!(!batch_proof_marker.exists());
+        assert_eq!(
+            fs::read_to_string(batch.directory.join("version-calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+
+    /// FR-331-AC-93: an internal probe limit is unavailable-tool evidence, not a caller timeout.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn probe_owned_timeout_before_admission_is_typed_unavailable() {
+        let stand_in = StandIn::scaffold("kani-version-probe-owned-timeout");
+        let version_calls = stand_in.directory.join("version-calls");
+        let proof_calls = stand_in.directory.join("proof-calls");
+        write_launcher(
+            &stand_in.installation.launcher,
+            &format!(
+                "if [ \"$1\" = --version ]; then printf VERSION >> '{}'; sleep 5; exit 0; fi\nprintf PROOF >> '{}'\n",
+                version_calls.display(),
+                proof_calls.display()
+            ),
+        );
+        assert!(matches!(
+            super::super::versions::select_version_with_budget(
+                &stand_in.installation,
+                &Cancel::new(),
+                Some(Instant::now() + Duration::from_secs(10)),
+                Duration::from_millis(250)
+            ),
+            Err(KaniVersionCheckFailure::Unavailable {
+                point: Some(filament_process_runner::version::VersionProbePoint::Selection),
+                cause: Some(cause),
+                observed,
+                ..
+            }) if cause.contains("probe limit")
+                && matches!(observed.as_slice(), [KaniToolVersionObservation::Unrecognized { .. }])
+        ));
+        assert_eq!(
+            fs::read_to_string(version_calls).unwrap().lines().count(),
+            1
+        );
+        assert!(!proof_calls.exists());
+    }
+
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn earlier_caller_deadline_stops_probe_as_caller_owned() {
+        let stand_in = StandIn::scaffold("kani-version-caller-deadline-before-probe-budget");
+        write_launcher(
+            &stand_in.installation.launcher,
+            "if [ \"$1\" = --version ]; then sleep 5; printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0 (cbmc-6.11.0)\\n'; exit 0; fi\n",
+        );
+        assert!(matches!(
+            super::super::versions::select_version_with_budget(
+                &stand_in.installation,
+                &Cancel::new(),
+                Some(Instant::now() + Duration::from_millis(250)),
+                Duration::from_secs(5)
+            ),
+            Err(KaniVersionCheckFailure::Stopped {
+                point: filament_process_runner::version::VersionProbePoint::Selection,
+                ..
+            })
+        ));
+        assert!(stand_in.calls().is_empty());
+    }
+
+    /// FR-331-AC-93: loss after both accepted probes is a proof-launch failure, not preflight
+    /// unsupported evidence.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn launcher_loss_after_admission_is_a_failed_proof_launch() {
+        let stand_in = StandIn::scaffold("kani-version-launch-loss-after-admission");
+        stand_in.install("");
+        let selection = select_version(&stand_in.installation, &Cancel::new(), None)
+            .unwrap_or_else(|_| panic!("the tested pair is selected"));
+        let result: Result<_, KaniExecutionRefusal> = admit_version_then(
+            selection,
+            &stand_in.installation,
+            &Cancel::new(),
+            None,
+            |_| -> Result<(), KaniExecutionRefusal> {
+                Err(KaniExecutionRefusal::Tool(KaniToolError::Io {
+                    tool: KaniTool::Launcher,
+                    path: stand_in.installation.launcher.clone(),
+                    error: std::io::Error::from(std::io::ErrorKind::NotFound),
+                }))
+            },
+        );
+        assert!(matches!(result, Err(KaniExecutionRefusal::Tool(_))));
+        assert_eq!(
+            fs::read_to_string(stand_in.directory.join("version-calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            2,
+            "proof launch loss occurs after both version observations were admitted"
+        );
+    }
+
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn absent_launcher_before_admission_has_unavailable_phase() {
+        let mut stand_in = StandIn::scaffold("kani-version-launch-absent-before-admission");
+        stand_in.installation.launcher = stand_in.directory.join("missing-launcher");
+        let harness = member("a", "one", 4);
+        let request = stand_in.request(&harness, T);
+        let command = Command::new(&request.installation.launcher);
+        let result = start(&request, command, T, NonZeroUsize::MIN);
+        assert!(matches!(
+            result,
+            Err(KaniExecutionRefusal::ToolUnavailableBeforeAdmission(
+                KaniToolError::Io { .. }
+            ))
+        ));
+        assert!(!stand_in.directory.join("version-calls").exists());
+        assert!(stand_in.calls().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn non_executable_launcher_before_admission_preserves_permission_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut stand_in = StandIn::scaffold("kani-version-launch-non-executable-before-admission");
+        fs::write(&stand_in.installation.launcher, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(
+            &stand_in.installation.launcher,
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let observer = Arc::new(CountingLaunchObserver::default());
+        stand_in.installation = stand_in
+            .installation
+            .clone()
+            .with_launch_observer(observer.clone());
+        let harness = member("a", "one", 4);
+        let request = stand_in.request(&harness, T);
+        let command = Command::new(&request.installation.launcher);
+
+        let refusal = match start(&request, command, T, NonZeroUsize::MIN) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("a non-executable launcher must be refused before admission"),
+        };
+        let KaniExecutionRefusal::ToolUnavailableBeforeAdmission(KaniToolError::Io {
+            tool: KaniTool::Launcher,
+            path,
+            error,
+        }) = refusal
+        else {
+            panic!("expected pre-admission launcher refusal: {refusal:?}");
+        };
+        assert_eq!(path, stand_in.installation.launcher);
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(stand_in.calls().is_empty());
+        assert!(!stand_in.directory.join("version-calls").exists());
+        assert_eq!(observer.0.load(Ordering::Relaxed), 0);
+    }
+
+    /// FR-331-AC-93: a reused installation is probed again, including its CBMC release.
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn a_reused_installation_does_not_cache_a_previous_cbmc_observation() {
+        let stand_in = StandIn::scaffold("kani-version-no-cache");
+        write_launcher(
+            &stand_in.installation.launcher,
+            &format!(
+                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {} (cbmc-{})\\n'; exit 0; fi\n",
+                PINNED_KANI_VERSION, PINNED_CBMC_VERSION, PINNED_CBMC_VERSION
+            ),
+        );
+        let first = match select_version(&stand_in.installation, &Cancel::new(), None) {
+            Ok(selection) => selection,
+            Err(_) => panic!("the initially tested pair is selected"),
+        };
+        assert!(confirm_version(first, &stand_in.installation, &Cancel::new(), None).is_ok());
+
+        write_launcher(
+            &stand_in.installation.launcher,
+            &format!(
+                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC 6.10.0 (cbmc-6.10.0)\\n'; exit 0; fi\n",
+                PINNED_KANI_VERSION
+            ),
+        );
+        let changed = select_version(&stand_in.installation, &Cancel::new(), None)
+            .unwrap_or_else(|_| panic!("the new observation is syntactically valid"));
+        assert!(matches!(
+            confirm_version(changed, &stand_in.installation, &Cancel::new(), None),
+            Err(KaniVersionCheckFailure::Unavailable { expected, observed, .. })
+                if expected == super::super::versions::supported_versions()
+                    && observed == vec![
+                        KaniToolVersionObservation::Reported {
+                            kani: PINNED_KANI_VERSION.into(), cbmc: "6.10.0".into()
+                        };
+                        2
+                    ]
+        ));
     }
 
     /// An unsupported host is refused before version probing or proof launch.
@@ -2593,6 +3076,21 @@ mod tests {
             refusal,
             KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail }
                 if detail == "no hard process-group memory scope"
+        ));
+    }
+
+    #[trace("FR-017-AC-71", "FR-028-AC-21", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[test]
+    fn version_probe_enforcement_refusal_maps_to_typed_kani_refusal() {
+        let refusal = version_check_refusal(
+            KaniVersionCheckFailure::MemoryEnforcementUnavailable {
+                detail: "version probe memory scope unavailable".to_owned(),
+            },
+        );
+        assert!(matches!(
+            refusal,
+            KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail }
+                if detail == "version probe memory scope unavailable"
         ));
     }
 
@@ -2717,6 +3215,7 @@ mod two_phase_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod batch_tests {
+    use super::super::versions::{PINNED_CBMC_VERSION, PINNED_KANI_VERSION};
     use filament_contract_ir::kani::KaniOutcomeKind;
     use ix_trace_rs::trace;
     use std::path::PathBuf;
@@ -3275,9 +3774,16 @@ pub mod batch_tests {
 
     /// What a launcher stand-in does before anything else: it records that it ran and what it was
     /// given, and finds the report path (its last argument) and the harnesses it was asked for.
-    const PROLOGUE: &str = r#"if [ "$1" = --version ]; then
+    pub(super) const PROLOGUE: &str = r#"if [ "$1" = --version ]; then
+  if [ -e "$VERSION_CALLS" ]; then
+    observed_kani="${POLICY_KANI_SECOND:-$POLICY_KANI}"
+    observed_cbmc="${POLICY_CBMC_SECOND:-$POLICY_CBMC}"
+  else
+    observed_kani="$POLICY_KANI"
+    observed_cbmc="$POLICY_CBMC"
+  fi
   printf 'VERSION\n' >> "$VERSION_CALLS"
-  printf 'Kani Rust Verifier %s (cargo plugin)\nCBMC %s (cbmc-%s)\n' "$POLICY_KANI" "$POLICY_CBMC" "$POLICY_CBMC"
+  printf 'Kani Rust Verifier %s (cargo plugin)\nCBMC %s (cbmc-%s)\n' "$observed_kani" "$observed_cbmc" "$observed_cbmc"
   exit 0
 fi
 printf 'RUN\n' >> "$CALLS"
@@ -3359,14 +3865,26 @@ exit 0
 
         /// Installs the launcher: the prologue, then `body`.
         pub(super) fn install(&self, body: &str) {
+            self.install_with_second_versions(body, None, None);
+        }
+
+        /// Installs a launcher whose second version response may differ from its first.
+        pub(super) fn install_with_second_versions(
+            &self,
+            body: &str,
+            kani: Option<&str>,
+            cbmc: Option<&str>,
+        ) {
             write_launcher(
                 &self.installation.launcher,
                 &format!(
-                    "CALLS='{}'\nVERSION_CALLS='{}'\nPOLICY_KANI='{}'\nPOLICY_CBMC='{}'\n{PROLOGUE}{body}\n",
+                    "CALLS='{}'\nVERSION_CALLS='{}'\nPOLICY_KANI='{}'\nPOLICY_CBMC='{}'\nPOLICY_KANI_SECOND='{}'\nPOLICY_CBMC_SECOND='{}'\n{PROLOGUE}{body}\n",
                     self.directory.join("calls").display(),
                     self.directory.join("version-calls").display(),
                     PINNED_KANI_VERSION,
                     PINNED_CBMC_VERSION,
+                    kani.unwrap_or(PINNED_KANI_VERSION),
+                    cbmc.unwrap_or(PINNED_CBMC_VERSION),
                 ),
             );
         }
@@ -3530,13 +4048,6 @@ exit 0
             calls
         }
 
-        /// How many times the stand-in was asked for its version.
-        pub(super) fn probes(&self) -> usize {
-            self.all_calls()
-                .iter()
-                .filter(|call| Self::is_probe(call))
-                .count()
-        }
     }
 
     impl Drop for StandIn {
@@ -4105,7 +4616,7 @@ exec sleep 45
     }
 
     /// The public pre-spawn path retains the caller's source and starts no backend.
-    #[trace("FR-040-AC-1", "FR-040-AC-6", "FR-040-AC-7")]
+    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-040-AC-1", "FR-040-AC-6", "FR-040-AC-7", "FR-331-AC-93", "TC-039")]
     #[test]
     fn cancellation_before_spawn_has_no_backend_or_report() {
         for (cause, source) in [
@@ -4128,6 +4639,12 @@ exec sleep 45
                 assert!(evidence.checks.is_empty());
                 assert_eq!(evidence.success_checks, 0);
                 assert_eq!(evidence.exit_code, None);
+                assert_eq!(
+                    evidence.tool_versions,
+                    KaniToolVersions::Unreported {
+                        reason: super::super::versions::KaniToolVersionsAbsence::NotProbed
+                    }
+                );
                 assert!(stand_in.calls().is_empty());
                 let (ir, terminal) = evidence.cancellation_terminal_value().unwrap().unwrap();
                 assert_eq!(ir.kind(), KaniOutcomeKind::Cancelled { source });
