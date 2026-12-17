@@ -83,8 +83,8 @@ fn stopped_premise() -> KaniRunOutcome {
     use filament_contract_codegen::kani::{
         classify::{KaniPremiseStopEvidence, KaniPremiseStopPlayback},
         identity::{
-            KaniAssumptionList, KaniPremiseStopCause, KaniPremiseStopMarker,
-            KaniPremiseStopPayloadKind,
+            KaniAssumption, KaniAssumptionList, KaniPremiseStopCause,
+            KaniPremiseStopMarker, KaniPremiseStopPayloadKind,
         },
     };
     let locus = emitted_fixture(&Twin::new(), "BalanceNeverDrops").clause;
@@ -94,14 +94,32 @@ fn stopped_premise() -> KaniRunOutcome {
         payload_kind: KaniPremiseStopPayloadKind::Incomplete,
         locus: Some(locus),
         harness_path: Some("synthetic::mapping".to_owned()),
-        generation_facts: Some(KaniAssumptionList::Entries(Vec::new())),
-        draw_count: Some(0),
+        generation_facts: Some(KaniAssumptionList::Entries(vec![
+            KaniAssumption::EffectiveRange {
+                operation_identity: "synthetic.operation".to_owned(),
+                parameter_ordinal: Some(0),
+                declaring_node_id: None,
+                member_path: Vec::new(),
+                lower: 0,
+                upper: 5,
+            },
+        ])),
+        draw_count: Some(1),
     };
     KaniRunOutcome::Inconclusive {
         reason: KaniInconclusiveReason::PremiseStopped {
             evidence: KaniPremiseStopEvidence {
                 marker,
-                playback: KaniPremiseStopPlayback::Decoded(Vec::new()),
+                playback: KaniPremiseStopPlayback::Decoded(vec![
+                    filament_contract_codegen::kani::classify::KaniPremiseStopInput {
+                        ordinal: 0,
+                        value: filament_contract_codegen::kani::output::playback::RenderedValue {
+                            boolean: None,
+                            integer: Some(1),
+                        },
+                        bytes: vec![1, 0, 0, 0, 0, 0, 0, 0],
+                    },
+                ]),
             },
         },
     }
@@ -164,9 +182,14 @@ fn premise_stop_keeps_its_codegen_terminal_case_outside_ordinary_rows() {
         kani_run_terminal_value(&evidence, None),
         Ok(KaniTerminalValue::PremiseStopped { evidence: stop, .. })
             if stop.marker.locus.is_some()
-                && stop.marker.generation_facts.is_some()
+                && matches!(stop.marker.generation_facts,
+                    Some(filament_contract_codegen::kani::identity::KaniAssumptionList::Entries(ref entries))
+                        if entries.len() == 1)
                 && matches!(stop.playback,
-                    filament_contract_codegen::kani::classify::KaniPremiseStopPlayback::Decoded(_))
+                    filament_contract_codegen::kani::classify::KaniPremiseStopPlayback::Decoded(ref inputs)
+                        if inputs.len() == 1
+                            && inputs[0].value.integer == Some(1)
+                            && inputs[0].bytes == [1, 0, 0, 0, 0, 0, 0, 0])
     ));
     assert!(matches!(
         run_terminal_value(&evidence, None),

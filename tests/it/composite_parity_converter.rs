@@ -1240,6 +1240,8 @@ fn tc_040_the_ordinary_map_has_no_shadow_input_or_variant() {
         TerminalPairError::MissingProvedCount => "missing_proved_count",
         TerminalPairError::ProvedCountOutOfRange { .. } => "proved_count_out_of_range",
         TerminalPairError::InvalidCancellation(_) => "invalid_cancellation",
+        TerminalPairError::PremiseStopRequiresTypedTerminal => "premise_stop_requires_typed_terminal",
+        TerminalPairError::IncompletePremiseStopEvidence => "incomplete_premise_stop_evidence",
     };
     assert_eq!(
         name(&TerminalPairError::MissingSettlement),
