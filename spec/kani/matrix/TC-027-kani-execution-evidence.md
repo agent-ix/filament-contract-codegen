@@ -615,8 +615,10 @@ otherwise accepted invocation produces a typed refusal and no proof evidence.
 Concrete function replay (FR-017-AC-76): use a linked function that prints JSON-shaped stdout and
 returns values that disagree with the predicted rule, then verify that only the bounded fixed-field
 JSON record written after normal return is parsed and that the result contains no rule verdict. Exercise
-successful exit, panic, abort, timeout, memory stop, missing/partial/second/stale records, a parent
-chosen run value, absence of a result path in argv/environment, and unchanged stdout/stderr handling.
+successful exit, panic, abort, timeout, memory stop, output bound, cancellation, missing/partial/second/
+stale records, a parent chosen run value, absence of a result path in argv/environment, and unchanged
+stdout/stderr handling. Confirm each timeout/memory/output/cancellation result names `prepare`,
+`build` or `run`; only `run` describes a user-function execution that did not complete.
 Repeat an offline Linux invocation with a staged user library whose unchanged lock pins an old
 serde; the generated target has no third-party dependency of its own. Every completed report names
 `user_code_runs_as_written`, the assumption that user code runs as written and controls protect the
