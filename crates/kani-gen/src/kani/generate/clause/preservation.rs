@@ -111,6 +111,7 @@ fn lower(
             Ok(ResultParameter {
                 name: parameter.name().to_owned(),
                 scalar,
+                union: None,
             })
         })
         .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
@@ -349,6 +350,8 @@ pub(super) fn render(
         oracle_symbol: "native_expectation".to_owned(),
         subject_path: linked.function.clone(),
         arguments: preservation.arguments.clone(),
+        argument_groups: Vec::new(),
+        boolean_draws: Vec::new(),
         state_fields: preservation.fields.clone(),
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),

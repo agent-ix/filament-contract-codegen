@@ -544,7 +544,7 @@ fn negotiate_integer_policy(
         })
         .collect::<Result<Vec<_>, KaniObligationError>>()?;
     if native {
-        for (item, state) in request.items.iter().zip(&mut states) {
+        for (index, (item, state)) in request.items.iter().zip(&mut states).enumerate() {
             if let Outcome::LoweredScalar(lowered) = &mut state.outcome {
                 if let Err(reason) = lowered.select_native_integer() {
                     state.outcome = Outcome::Unsupported(reason);
@@ -553,7 +553,9 @@ fn negotiate_integer_policy(
             if let (Some((package, _)), Outcome::LoweredV2Clause(lowered)) =
                 (clause_selection(item), &mut state.outcome)
             {
-                if let Err(reason) = lowered.select_native_integer(package) {
+                let view = checked_lookup(&mut checked_lookups, package, context, index)?
+                    .clause(context, index)?;
+                if let Err(reason) = lowered.select_native_integer(view) {
                     state.outcome = Outcome::Unsupported(reason);
                 }
             }
@@ -1739,13 +1741,13 @@ fn lower_invariant_checked_rule<'a>(
     if state.kind != Some(ObligationKind::Invariant) {
         return Ok(refuse_checked_rule(rule));
     }
+    let view = lookup.clause(context, index)?;
     if route == IntegerRoute::Native {
-        if let Err(reason) = base.select_native_integer(rule.package) {
+        if let Err(reason) = base.select_native_integer(view) {
             state.outcome = Outcome::Unsupported(reason);
             return Ok(state);
         }
     }
-    let view = lookup.clause(context, index)?;
     let mut lowered = Vec::new();
     for (position, operation) in census.operations().iter().enumerate() {
         let entry = *by_name[operation.name()];
@@ -1991,21 +1993,23 @@ fn classify_v2_clause<'a>(
                 ClauseGenerator::Existing
                 | ClauseGenerator::Condition
                 | ClauseGenerator::Record => {
-                    let lowered = match lower_v2_clause(
-                        view, clause, kind, claim, route, decider, context, index,
-                    ) {
-                        Ok(lowered) => Ok(lowered),
-                        Err(ClauseLoweringError::Refused(refusal)) => Err(refusal),
+                    let lowered =
+                        lower_v2_clause(view, clause, kind, claim, route, decider, context, index);
+                    let lowered = match lowered {
                         Err(ClauseLoweringError::Stopped(stop)) => {
                             return Err(KaniObligationError::Stopped(stop));
                         }
+                        result => result,
                     };
                     context
                         .work(index, "lower Kani clause", 0)
                         .map_err(KaniObligationError::Stopped)?;
                     match lowered {
                         Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
-                        Err(reason)
+                        Err(ClauseLoweringError::RequiresBound(unbounded_type)) => {
+                            Outcome::RequiresBound(unbounded_type)
+                        }
+                        Err(ClauseLoweringError::Refused(reason))
                             if matches!(generator, ClauseGenerator::Existing) && !native =>
                         {
                             match lower_collection_operation(
@@ -2021,7 +2025,10 @@ fn classify_v2_clause<'a>(
                                 }
                             }
                         }
-                        Err(reason) => Outcome::Unsupported(reason),
+                        Err(ClauseLoweringError::Refused(reason)) => Outcome::Unsupported(reason),
+                        Err(ClauseLoweringError::Stopped(stop)) => {
+                            return Err(KaniObligationError::Stopped(stop));
+                        }
                     }
                 }
             },

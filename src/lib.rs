@@ -628,9 +628,10 @@ pub use kani::identity::{
     ScalarIntegerRepresentation, ScalarObligationArgument, ScalarObligationIdentity,
     ScalarOriginalLimitsError, StateComparison, StateFieldDomain, StateFrameHarness,
     StateFrameIdentity, StateFrameProperty, StateFrameRecordError, StateFrameScope,
-    StateUnrangedField, StateUnrangedReason, V2ClauseClaimField, V2ClauseElementDomain,
-    V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseObligationRecord,
-    V2ClauseParameter, V2ClauseRead, V2ClauseSelection, V2ClauseStateField,
+    StateUnrangedField, StateUnrangedReason, V2ClauseArgumentGroup, V2ClauseClaimField,
+    V2ClauseElementDomain, V2ClauseObligationClaim, V2ClauseObligationIdentity,
+    V2ClauseObligationRecord, V2ClauseOptionLeaf, V2ClauseParameter, V2ClauseRead,
+    V2ClauseSelection, V2ClauseStateField,
 };
 pub use kani::output::playback::{
     parse_assertion_playback, select_counterexample, CounterexamplePlayback, Playback,

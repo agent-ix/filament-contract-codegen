@@ -18,6 +18,7 @@ use super::{
     MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
     UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
 };
+use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
     generate::rule_function::{
@@ -38,6 +39,7 @@ pub(super) struct LinkedClause {
     argument_invariants: Vec<ArgumentInvariants>,
     receiver_invariants: Vec<LinkedInvariant>,
     result_invariants: Vec<LinkedInvariant>,
+    argument_groups: Vec<V2ClauseArgumentGroup>,
 }
 
 struct ArgumentInvariants {
@@ -49,6 +51,7 @@ struct Parameter {
     model: String,
     rust_type: String,
     aggregate: Option<Aggregate>,
+    optional_record: Option<Aggregate>,
 }
 
 struct Aggregate {
@@ -72,7 +75,7 @@ fn refuse(code: ResolveCode, name: &str) -> UnsupportedObligation {
 }
 
 impl LoweredV2Clause {
-    #[implements("FR-015-AC-174", "FR-015-AC-178")]
+    #[implements("FR-015-AC-174", "FR-015-AC-178", "FR-054-AC-8")]
     pub(in crate::kani::generate) fn bind_link_with_budget(
         &mut self,
         package: &CheckedPackageV2,
@@ -243,14 +246,45 @@ impl LinkedClause {
                     }
                     _ => None,
                 };
+                let optional_record = match &parameter.scalar {
+                    MachineScalar::Option {
+                        record: Some(declaration),
+                        ..
+                    } => {
+                        let slot = TypeInvariantSlot::Argument(parameter.name.clone());
+                        invariant_facts
+                            .for_slot(declaration, slot.clone(), None, budget)
+                            .map_err(invariant_refused)?;
+                        link_aggregate(
+                            package,
+                            declaration,
+                            false,
+                            rust.aggregate.as_ref(),
+                            &invariant_facts,
+                            slot,
+                            budget,
+                        )
+                        .map_err(invariant_refused)?
+                    }
+                    _ => None,
+                };
                 let valid = match &parameter.scalar {
                     MachineScalar::Aggregate { .. } => aggregate.is_some(),
                     MachineScalar::Boolean => rust.rust_type == "bool",
+                    MachineScalar::Integer { .. } if parameter.union.is_some() => {
+                        rust.rust_type == "i64"
+                    }
                     MachineScalar::Integer { .. } => rust
                         .model_range
                         .zip(rust.rust_width)
                         .is_some_and(|(range, width)| fits_width(range, width)),
-                    MachineScalar::Option { leaves } => {
+                    MachineScalar::Option {
+                        record: Some(_), ..
+                    } => optional_record.is_some() && rust.rust_type.starts_with("Option<"),
+                    MachineScalar::Option {
+                        leaves,
+                        record: None,
+                    } => {
                         let [leaf] = leaves.as_slice() else {
                             return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
                         };
@@ -280,6 +314,7 @@ impl LinkedClause {
                     model: parameter.name.clone(),
                     rust_type: rust.rust_type.clone(),
                     aggregate,
+                    optional_record,
                 })
             })
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
@@ -378,6 +413,84 @@ impl LinkedClause {
                     .map_err(invariant_refused)?;
             }
         }
+        let argument_groups = signature
+            .parameters
+            .iter()
+            .map(|parameter| {
+                let name = &parameter.name;
+                let linked = parameters
+                    .iter()
+                    .find(|linked| &linked.model == name)
+                    .ok_or_else(|| refuse(ResolveCode::InvalidFunction, name))?;
+                if let Some((declaration, members)) = &parameter.union {
+                    let declaration = package
+                        .structural_key(declaration)
+                        .ok_or_else(|| refuse(ResolveCode::InvalidDomain, name))?
+                        .clone();
+                    return Ok(Some(V2ClauseArgumentGroup::Union {
+                        parameter: name.clone(),
+                        draw: format!("parameter_{name}_current"),
+                        declaration,
+                        members: members.clone(),
+                    }));
+                }
+                let MachineScalar::Option { leaves, record } = &parameter.scalar else {
+                    return Ok(None);
+                };
+                let presence = format!("parameter_{name}_present_current");
+                let by_path = |path: &str| -> Result<V2ClauseOptionLeaf, UnsupportedObligation> {
+                    let refused = || refuse(ResolveCode::InvalidDomain, name);
+                    let leaf = leaves
+                        .iter()
+                        .find(|leaf| leaf.path == path)
+                        .ok_or_else(refused)?;
+                    let domain = if leaf.boolean {
+                        SymbolicBounds::Boolean
+                    } else {
+                        SymbolicBounds::Integer {
+                            minimum: i64::try_from(leaf.lower).map_err(|_| refused())?,
+                            maximum: i64::try_from(leaf.upper).map_err(|_| refused())?,
+                        }
+                    };
+                    let draw = if path.is_empty() {
+                        format!("parameter_{name}_value_current")
+                    } else {
+                        format!("parameter_{name}_value_{path}_current")
+                    };
+                    Ok(V2ClauseOptionLeaf {
+                        path: path.to_owned(),
+                        draw,
+                        domain,
+                    })
+                };
+                let (record, payload) = match (record, &linked.optional_record) {
+                    (None, None) => (None, vec![by_path("")?]),
+                    (Some(record), Some(linked)) => {
+                        let record = package
+                            .structural_key(record)
+                            .ok_or_else(|| refuse(ResolveCode::InvalidDomain, name))?
+                            .clone();
+                        let payload = linked
+                            .fields
+                            .iter()
+                            .map(|field| by_path(&field.model))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        (Some(record), payload)
+                    }
+                    _ => return Err(refuse(ResolveCode::InvalidDomain, name)),
+                };
+                Ok(Some(V2ClauseArgumentGroup::Option {
+                    parameter: name.clone(),
+                    presence,
+                    record,
+                    payload,
+                    canonical_absent: true,
+                }))
+            })
+            .collect::<Result<Vec<_>, UnsupportedObligation>>()?
+            .into_iter()
+            .flatten()
+            .collect();
         Ok(Self {
             function: crate_path(&resolved.function),
             fallible: selection.error_type.is_some(),
@@ -388,6 +501,7 @@ impl LinkedClause {
             argument_invariants,
             receiver_invariants,
             result_invariants,
+            argument_groups,
             resolved: std::sync::Arc::new(selection),
         })
     }
@@ -408,6 +522,28 @@ impl LoweredV2Clause {
 }
 
 impl LinkedClause {
+    #[implements("FR-054-AC-18", "FR-025-AC-19")]
+    pub(super) fn argument_metadata(
+        &self,
+        body: &[Statement],
+    ) -> (Vec<V2ClauseArgumentGroup>, Vec<String>) {
+        if self.argument_groups.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let booleans = body
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::Input {
+                    name,
+                    ty: KaniPrimitiveType::Boolean,
+                    ..
+                } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        (self.argument_groups.clone(), booleans)
+    }
+
     #[implements("FR-015-AC-180")]
     pub(super) fn record(
         &self,
@@ -686,6 +822,7 @@ impl LinkedClause {
                 model,
                 rust_type,
                 aggregate,
+                optional_record,
             } = parameter;
             if let Some(aggregate) = aggregate {
                 let borrow = match aggregate.passing {
@@ -694,6 +831,26 @@ impl LinkedClause {
                     AggregatePassing::Mutable => "&mut ",
                 };
                 arguments.push(format!("{borrow}linked_argument_{index}"));
+                continue;
+            }
+            if let Some(record) = optional_record {
+                let members = record
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        let draw = format!("parameter_{model}_value_{}_current", field.model);
+                        let value = field.width.map_or_else(
+                            || draw.clone(),
+                            |width| cast_argument(draw.clone(), &format!("i{width}")),
+                        );
+                        format!("{}: {value}", field.rust)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                arguments.push(format!(
+                    "parameter_{model}_present_current.then_some({} {{ {members} }})",
+                    record.path,
+                ));
                 continue;
             }
             if let Some(payload) = rust_type

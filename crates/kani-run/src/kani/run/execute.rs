@@ -4216,6 +4216,8 @@ exit 0
             oracle_symbol: "oracle".to_owned(),
             subject_path: "crate::subject".to_owned(),
             arguments: Vec::new(),
+            argument_groups: Vec::new(),
+            boolean_draws: Vec::new(),
             state_fields: Vec::new(),
             module_symbol,
             harness_symbol,
