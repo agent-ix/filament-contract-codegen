@@ -10,7 +10,7 @@ use super::spec::{ConstrainedConditionSpec, ConstrainedConditionsSpec, HarnessSp
 use crate::kani::identity::constrained::*;
 use crate::{
     kani::{
-        abi::{adapter_options, witness_options, KaniSolver},
+        abi::{adapter_options, witness_options, KaniSolver, KaniUnwind},
         identity::{ProofCeilings, SymbolicBounds},
     },
     oracle::clause::{
@@ -148,11 +148,11 @@ fn prepare_condition(
 ///
 /// # Errors
 /// Returns a typed selection, domain, binding or provision refusal before exposing a harness.
-#[implements("FR-015-AC-174", "FR-015-AC-178")]
+#[implements("FR-015-AC-174", "FR-015-AC-178", "FR-833-AC-29")]
 pub(super) fn lower_with_budget(
     request: &ConstrainedMethodRequest<'_>,
     ceilings: ProofCeilings,
-    unwind: u32,
+    unwind: KaniUnwind,
     native_only: bool,
     view: &crate::core::ir::clause::ClauseGraphView<'_>,
     budget: &mut NativeJoinBudget,
@@ -176,9 +176,14 @@ pub(super) fn lower_with_budget(
             }
         },
     )?;
-    if unwind <= request.maximum_steps
-        || unwind > crate::kani::generate::outcome::MAX_OBLIGATION_UNWIND
-    {
+    let unwind_valid = match unwind {
+        KaniUnwind::Explicit(bound) => {
+            bound > request.maximum_steps
+                && bound <= crate::kani::generate::outcome::MAX_OBLIGATION_UNWIND
+        }
+        KaniUnwind::ToolchainDefault => true,
+    };
+    if !unwind_valid {
         return Err(R::Provision);
     }
     let checked_fields = package

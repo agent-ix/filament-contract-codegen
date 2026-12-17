@@ -572,7 +572,7 @@ fn default_unwind_user_loop_times_out_inconclusive() {
         "pub fn unbounded_user_function() -> bool {{ loop {{}} }}\n{}",
         looping.rust.contents.replace(source_call, "let subject = crate::unbounded_user_function();")
     );
-    looping.identity.ceilings.wall_clock = Duration::from_secs(30);
+    looping.identity.ceilings.wall_clock = Duration::from_secs(2);
     let timed_out = run_scalar_under_real_kani("toolchain-default-unbounded-loop", &looping, &manifest);
     assert_eq!(
         timed_out.outcome,
@@ -582,7 +582,7 @@ fn default_unwind_user_loop_times_out_inconclusive() {
         "the configured wall-clock limit must stop the unbounded user loop: {timed_out:?}"
     );
     assert!(timed_out.exit_code.is_none(), "timed process has no exit code");
-    assert_eq!(timed_out.ceilings.wall_clock, Duration::from_secs(30));
+    assert_eq!(timed_out.ceilings.wall_clock, Duration::from_secs(2));
     assert_eq!(timed_out.unwind, KaniUnwind::ToolchainDefault);
     assert!(!timed_out.arguments.iter().any(|argument| {
         argument == "--unwind" || argument == "--default-unwind"

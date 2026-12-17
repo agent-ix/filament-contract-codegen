@@ -36,7 +36,7 @@ fn evidence(method: &ConstrainedMethodIdentity) -> ConstrainedBackendEvidence {
             harness_path: "constrained::search".into(),
             launcher_path: "unit-conversion".into(),
             arguments: vec![],
-            unwind: crate::kani::abi::KaniUnwind::Explicit(method.unwind),
+            unwind: method.unwind,
             solver: KaniSolver::Cadical,
             tool_versions: crate::kani::run::versions::KaniToolVersions::Unreported {
                 reason: crate::kani::run::versions::KaniToolVersionsAbsence::ProbeFailed,

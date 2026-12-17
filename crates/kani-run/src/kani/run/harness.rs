@@ -311,7 +311,7 @@ impl<'a> KaniExecutableHarness<'a> {
                 rust: &harness.rust,
                 selection: format!("{}::search", harness.identity.module_symbol),
                 kind: None,
-                unwind: crate::kani::abi::KaniUnwind::Explicit(harness.identity.unwind),
+                unwind: harness.identity.unwind,
                 solver: KaniSolver::Cadical,
                 options: &harness.identity.options,
                 witness_options: &harness.identity.witness_options,

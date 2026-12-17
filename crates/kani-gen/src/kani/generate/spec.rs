@@ -1491,13 +1491,19 @@ pub(super) struct ConstrainedConditionSpec {
 }
 
 impl HarnessSpec {
+    #[implements("FR-833-AC-29")]
     pub(super) fn new_constrained(
         identity: crate::kani::identity::constrained::ConstrainedMethodIdentity,
         conditions: ConstrainedConditionsSpec,
     ) -> Result<Self, HarnessSpecError> {
         use crate::core::identity::{HarnessSymbol, ModuleSymbol};
-        if identity.unwind <= identity.maximum_steps
-            || !(1..=MAX_OBLIGATION_UNWIND).contains(&identity.unwind)
+        let unwind_valid = match identity.unwind {
+            KaniUnwind::Explicit(bound) => {
+                bound > identity.maximum_steps && bound <= MAX_OBLIGATION_UNWIND
+            }
+            KaniUnwind::ToolchainDefault => true,
+        };
+        if !unwind_valid
             || conditions.preconditions.len() != identity.operations.len()
         {
             return Err(HarnessSpecError::InvalidDomain);
@@ -1534,7 +1540,7 @@ impl HarnessSpec {
                 condition: ExprText::new("method_reached")?,
                 message: "constrained ordinary nonvacuity".into(),
             },
-            unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
+            unwind,
             solver: KaniSolver::Cadical,
             options,
             witness_options,
