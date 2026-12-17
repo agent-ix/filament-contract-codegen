@@ -126,10 +126,11 @@ mod tests {
     fn refusal_settlement_retains_the_original_typed_refusal() {
         let refusal = ReplayRefusal::WrongModelGraphEntry;
         let outcome = Err(refusal);
+        let original = outcome.as_ref().expect_err("the E-9 outcome is refused");
 
         match replay_settlement(&outcome) {
             ReplaySettlement::Refused(preserved) => {
-                assert!(std::ptr::eq(preserved, &refusal));
+                assert!(std::ptr::eq(preserved, original));
             }
             _ => panic!("the typed refusal must remain a refusal"),
         }
