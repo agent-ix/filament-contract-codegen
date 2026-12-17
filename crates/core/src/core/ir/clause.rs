@@ -1410,7 +1410,8 @@ impl Reader<'_, '_> {
         {
             return None;
         }
-        let members = union_members(self.package, self.nodes, &node.semantic_type)?;
+        let semantic_type = node.semantic_type.clone();
+        let members = union_members(self.package, self.nodes, &semantic_type)?;
         if members.len() != arms.len() {
             return None;
         }
@@ -1446,7 +1447,7 @@ impl Reader<'_, '_> {
                 return None;
             }
             let payload = self.package.model_variant_payload_member_type(
-                &node.semantic_type,
+                &semantic_type,
                 &members[position].0,
             );
             let payload_input = match (members[position].1, payload) {
