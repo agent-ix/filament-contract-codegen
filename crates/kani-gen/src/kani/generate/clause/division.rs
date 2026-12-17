@@ -185,10 +185,10 @@ fn visit(
                 other, bindings, scope, arithmetic, overflow, view, clause, helpers,
             )?;
             for probe in &mut arithmetic[first_then..first_other] {
-                probe.guard = format!("({}) && ({selector})", probe.guard);
+                probe.guard = format!("({selector}) && ({})", probe.guard);
             }
             for probe in &mut arithmetic[first_other..] {
-                probe.guard = format!("({}) && !({selector})", probe.guard);
+                probe.guard = format!("!({selector}) && ({})", probe.guard);
             }
             // The expectation is an expression text that may hold no block, so the selection is a
             // `match` over the condition.
@@ -211,7 +211,7 @@ fn visit(
                     arm, bindings, scope, arithmetic, overflow, view, clause, helpers,
                 )?;
                 for probe in &mut arithmetic[first..] {
-                    probe.guard = format!("({}) && ({selector} == {member}_i64)", probe.guard);
+                    probe.guard = format!("({selector} == {member}_i64) && ({})", probe.guard);
                 }
                 selected.push((format!("{member}_i64"), value));
             }
@@ -322,7 +322,7 @@ fn visit(
                         left.clone()
                     };
                     for probe in &mut arithmetic[first_right..] {
-                        probe.guard = format!("({}) && ({condition})", probe.guard);
+                        probe.guard = format!("({condition}) && ({})", probe.guard);
                     }
                     let expression = agreement::expression(identity, &[], &left, &right)?;
                     return Some(NativeTerm::Boolean(expression));

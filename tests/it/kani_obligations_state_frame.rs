@@ -3946,10 +3946,10 @@ fn tc_025_a_postcondition_yields_a_contract_harness_and_a_scoped_frame_harness()
         "let mut post = ::filament_user_crate::Account { balance: pre.balance, audit: pre.audit };"
     ));
     assert!(post.contains("::filament_user_crate::Account::deposit(&mut post);"));
-    assert!(post.contains("post.balance >= pre.balance"));
+    assert!(post.contains("i128::from(post.balance) >= i128::from(pre.balance)"));
     let frame = &generated.frame.rust.contents;
-    assert!(frame.contains("assert!(post.audit == pre.audit,"));
-    assert!(!frame.contains("post.balance == pre.balance"));
+    assert!(frame.contains("assert!((i128::from(post.audit) == i128::from(pre.audit)),"));
+    assert!(!frame.contains("i128::from(post.balance) == i128::from(pre.balance)"));
     for source in [post, frame] {
         assert_eq!(source.matches("#[kani::proof]").count(), 1);
         assert_eq!(source.matches("kani::cover!(").count(), 1);
@@ -4153,8 +4153,8 @@ fn tc_025_the_frame_harness_follows_the_frame_node_not_the_caller() {
         }
     );
     let frame = &generated.frame.rust.contents;
-    assert!(frame.contains("assert!(post.balance == pre.balance,"));
-    assert!(frame.contains("assert!(post.audit == pre.audit,"));
+    assert!(frame.contains("assert!((i128::from(post.balance) == i128::from(pre.balance)),"));
+    assert!(frame.contains("assert!((i128::from(post.audit) == i128::from(pre.audit)),"));
 }
 
 /// Every shape outside one integer comparison of pre and post reads of one field through
@@ -6432,7 +6432,7 @@ fn tc_035_the_record_carries_every_bound_model_field() {
         .frame
         .rust
         .contents
-        .contains("assert!(post.audit == pre.audit"));
+        .contains("assert!((i128::from(post.audit) == i128::from(pre.audit)"));
 
     let mut without = record.clone();
     without["identity"]

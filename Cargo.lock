@@ -386,6 +386,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codegen-agreement"
+version = "0.0.0"
+dependencies = [
+ "filament-exact",
+ "ix-trace-rs",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

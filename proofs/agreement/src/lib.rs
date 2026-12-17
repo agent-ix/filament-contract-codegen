@@ -35,22 +35,6 @@ fn check(exact: Outcome<NativeInteger>, plain: i128, lo: i128, hi: i128) {
     kani::cover!(admitted);
     kani::cover!(!admitted);
 }
-#[kani::proof]
-fn mul() {
-    let x: i64 = kani::any();
-    let y: i64 = kani::any();
-    kani::assume(x.checked_mul(y).is_some());
-    let (lo, hi, domain) = bounds();
-    let (a, b) = (i128::from(x), i128::from(y));
-    let exact = evaluate_native_integer_multiply_i64(
-        NativeInteger::new(a),
-        NativeInteger::new(b),
-        Some(domain),
-        &mut meter(),
-    )
-    .unwrap();
-    check(exact, plain_mul(a, b), lo, hi);
-}
 
 include!(concat!(env!("OUT_DIR"), "/proofs.rs"));
 

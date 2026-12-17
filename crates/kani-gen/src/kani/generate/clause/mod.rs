@@ -600,7 +600,7 @@ fn lower_with_census<'a>(
                         Some(clause),
                         &mut function_helpers,
                     )
-                        .and_then(NativeTerm::boolean)
+                    .and_then(NativeTerm::boolean)
                 }
                 (MachineScalar::Integer { .. }, Some(term)) => native_term_with_view_and_helpers(
                     term,
@@ -2305,11 +2305,7 @@ pub(in crate::kani::generate) fn render_clause(
         )?;
         let expected = native_expected_expression(expected)?;
         if invariant {
-            body.push(binding(
-                "expected",
-                Init::Expression(expression(expected)?),
-                false,
-            ));
+            append_checked_expectation(&mut body, &lowered.arithmetic, &expected)?;
         } else {
             // A precondition is a cover-only harness. Use the operation completion predicate to
             // gate evaluation of the expectation itself. Keeping it in the right-hand side of
@@ -2628,13 +2624,6 @@ fn render_result_postcondition(
         Some(MachineScalar::Integer { minimum, maximum }) => Some((minimum, maximum)),
         Some(MachineScalar::Option { .. }) | None => return Err(refusal()),
     };
-    if let (true, Some(expectation)) = (lowered.native_integer, &lowered.native_expectation) {
-        body.push(binding(
-            "expected",
-            Init::Expression(expression(native_expected_expression(expectation)?)?),
-            false,
-        ));
-    }
     linked.init_receiver(&mut body, &state_fields)?;
     linked.assume_type_invariants(&mut body, &mut arguments)?;
     let call = linked.call(|parameter| Some(format!("parameter_{parameter}_current")))?;
@@ -2714,8 +2703,9 @@ fn render_result_postcondition(
         callee: "oracle_clause".to_owned(),
         args: oracle_arguments,
     });
-    if lowered.native_integer && lowered.native_expectation.is_some() {
-        let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    if let (true, Some(expectation)) = (lowered.native_integer, &lowered.native_expectation) {
+        let completed_prefix =
+            append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
         body.push(Statement::Assert {
             condition: expression(format!(
                 "!({completed_prefix}) || subject_result == expected"
@@ -2913,12 +2903,7 @@ fn render_result_postcondition_machine(
     }
     // The checked predicate can read the produced result, so evaluate it after the subject call,
     // result binding and independent produced-result domain assertion.
-    body.push(binding(
-        "expected",
-        Init::Expression(expression(native_expected_expression(expectation)?)?),
-        false,
-    ));
-    let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    let completed_prefix = append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
     body.push(Statement::Assert {
         condition: expression(if is_boolean_result {
             format!("({completed_prefix}) && (subject_result == expected)")
@@ -3120,12 +3105,7 @@ fn render_state_postcondition(
     linked.post_fields(&mut body, &state.reads)?;
     linked.assert_type_invariants(&mut body)?;
     // The expectation reads the produced state, so it follows the call.
-    body.push(binding(
-        "expected",
-        Init::Expression(expression(native_expected_expression(expectation)?)?),
-        false,
-    ));
-    let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    let completed_prefix = append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
     let (condition, message) = if state.compare_boolean_result {
         (
             "subject_result == expected",
@@ -3254,6 +3234,27 @@ fn render_state_postcondition(
 }
 
 #[implements("FR-038-AC-4")]
+fn append_checked_expectation(
+    body: &mut Vec<Statement>,
+    arithmetic: &[ArithmeticProbe],
+    expectation: &str,
+) -> Result<String, UnsupportedObligation> {
+    let completed = append_arithmetic_probes(body, arithmetic)?;
+    let expected = native_expected_expression(expectation)?;
+    let guarded = if completed == "true" {
+        expected
+    } else {
+        format!("({completed}) && ({expected})")
+    };
+    body.push(binding(
+        "expected",
+        Init::Expression(expression(guarded)?),
+        false,
+    ));
+    Ok(completed)
+}
+
+#[implements("FR-038-AC-4")]
 fn append_arithmetic_probes(
     body: &mut Vec<Statement>,
     arithmetic: &[ArithmeticProbe],
@@ -3280,7 +3281,7 @@ fn append_arithmetic_probes(
         );
         if probe.semantic_domain.is_some() {
             body.push(Statement::ConditionalProbe {
-                condition: expression(format!("({}) && ({completed_prefix})", probe.guard))?,
+                condition: expression(format!("({completed_prefix}) && ({})", probe.guard))?,
                 body: vec![Statement::Assert {
                     condition: expression(in_domain.clone())?,
                     message: format!(
@@ -3351,13 +3352,7 @@ fn render_postcondition(
     }));
     linked.post_fields(&mut body, &[])?;
     linked.assert_type_invariants(&mut body)?;
-    if lowered.native_integer {
-        body.push(binding(
-            "expected",
-            Init::Expression(expression(native_expected_expression(expectation)?)?),
-            false,
-        ));
-    } else {
+    if !lowered.native_integer {
         body.push(binding(
             "meter",
             Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
@@ -3372,7 +3367,11 @@ fn render_postcondition(
             ],
         });
     }
-    let completed_prefix = append_arithmetic_probes(&mut body, &lowered.arithmetic)?;
+    let completed_prefix = if lowered.native_integer {
+        append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?
+    } else {
+        append_arithmetic_probes(&mut body, &lowered.arithmetic)?
+    };
     if lowered.native_integer {
         body.push(Statement::Assert {
             condition: expression(format!("({completed_prefix}) && expected"))?,
@@ -4913,6 +4912,60 @@ mod control_expectation_tests {
     }
 
     /// FR-015-AC-153: a branch probe runs only where its branch is selected.
+    #[test]
+    #[trace("FR-038-AC-4")]
+    fn dead_outer_branch_and_failed_addition_gate_the_inner_product() {
+        let max = (1_i128 << 62) - 1;
+        let amount = || ClauseTerm::Input(input("amount", max));
+        let op = |key: &str, a, b, result_bound| ClauseTerm::Operation {
+            identity: format!("filament.op.integer.{key}"),
+            arguments: vec![a, b],
+            result_bound,
+        };
+        let sum = op("add", amount(), integer("1"), Some((0, max)));
+        let product = op("mul", sum, integer("2"), None);
+        let inner = ClauseTerm::If {
+            condition: Box::new(op("lt", product, integer("9"), None)),
+            then: Box::new(op("add", amount(), integer("2"), Some((0, max)))),
+            other: Box::new(integer("0")),
+        };
+        let term = ClauseTerm::If {
+            condition: Box::new(op("lt", amount(), integer("500"), None)),
+            then: Box::new(inner),
+            other: Box::new(integer("0")),
+        };
+        let mut probes = Vec::new();
+        native_term(
+            &term,
+            &[NativeBinding::parameter("amount", "amount_current")],
+            &[],
+            &mut probes,
+            &mut None,
+        )
+        .unwrap();
+        let [_, _, inner] = probes.as_slice() else {
+            panic!("expected three arithmetic probes")
+        };
+        assert!(inner.guard.find("500_i128").unwrap() < inner.guard.find("as i64").unwrap());
+        let mut body = Vec::new();
+        let complete = append_checked_expectation(&mut body, &probes, "dependent()").unwrap();
+        let Statement::ConditionalProbe { condition, .. } = &body[1] else {
+            panic!()
+        };
+        assert!(
+            condition.as_str().find(&max.to_string()).unwrap()
+                < condition.as_str().find("as i64").unwrap()
+        );
+        let Some(Statement::Let(LetBinding {
+            init: Init::Expression(expr),
+            ..
+        })) = body.last()
+        else {
+            panic!()
+        };
+        assert!(expr.as_str().starts_with(&format!("({complete}) && ")));
+    }
+
     #[trace("FR-015-AC-153", "FR-015-AC-168", "TC-025")]
     #[test]
     fn a_branch_probe_is_guarded_by_its_selection() {
@@ -4939,7 +4992,7 @@ mod control_expectation_tests {
         let [then, other] = arithmetic.as_slice() else {
             panic!("one probe per branch");
         };
-        assert!(then.guard.ends_with("< 500_i128))") && !then.guard.contains("!("));
+        assert!(then.guard.ends_with("< 500_i128)) && (true)") && !then.guard.contains("!("));
         assert!(other.guard.contains("!(") && other.guard.contains("< 500_i128"));
     }
 }

@@ -53,25 +53,20 @@ needs IR-1541.
      `y = 0`. The real oracle cannot produce these; the scalar meter is
      unlimited, so `Incomplete` never occurs.
    - Assert the healthy assertion rejects each constructed outcome.
-   - Assert each mutated mapping (any `Refused` accepted, the other member
-     accepted, `Incomplete` accepted, `Completed` accepted at zero) accepts the
-     constructed outcome it wrongly admits.
+   - Feed the mapping mutants a wrong value, a zero-divisor outcome at a
+     nonzero divisor, another refusal member and an incomplete outcome. Check
+     that each mutant accepts the outcome it wrongly admits.
 3. **Expected-side inspection (AC-3).**
-   - Each `div` expected side must use the relational window check and the
-     division-free admission from `r(L)` and `r(U)`. Every product must keep
-     the order quotient, then divisor.
-   - Each `rem` and `mod` expected side must shift the `i64` `rem_euclid`
-     (with its `b == -1` arm) into the window over `i128`.
-   - No expected side may contain a forbidden token, a kernel or oracle path,
-     or an `i128` division-family operation. An `i64` `rem_euclid` is allowed
-     in `rem` and `mod` only.
+   - Check that the reference calls general Exact with the lowered profile,
+     member and domain using its own fresh meter. For modulo check the
+     profile-free call. Reject machine quotient-window and remainder arithmetic.
 4. **Host differential (AC-4).**
    - Compile the rendered expected-side text as host Rust.
    - Compare it with filament-exact `divide` (both members) and `modulo` over
      `Integer`, per profile, over the FR-057-AC-4 grid and result ranges.
    - Assert that outcome kind, value and member agree, including at the named
      `div`, `rem` and `mod` vectors.
-   - Swap two window rows and assert the differential fails.
+   - Change the reference profile and assert the differential fails.
 5. **Zero divisor and `MIN / -1` (AC-5).**
    - At `y = 0`, assert `Undefined(DivisionByZero)` from the oracle, from
      filament-exact and from the harness assertion. Check every profile of `div`
@@ -119,7 +114,7 @@ needs IR-1541.
      members.
    - The mutants are:
      - the oracle profile swaps for `div` and for `rem`;
-     - the wrong-profile expected window;
+     - the wrong reference profile;
      - `rem` rendered as `modulo`;
      - `rem` rendered with the quotient member;
      - `mod` rendered as the truncating and as the floor remainder;
@@ -131,7 +126,7 @@ needs IR-1541.
      filament-exact over `Integer`.
    - For each oracle mutant, assert the kernel outcome differs from the mutant
      oracle's.
-   - For the two expected-side mutants (wrong window table, removed zero arm),
+   - For the two expected-side mutants (wrong reference profile, removed zero arm),
      the oracle is healthy. Assert instead that the kernel outcome satisfies the
      healthy mapping and violates the mutated one.
 9. **Non-`Verified` controls (AC-10).** Run separate controls against a

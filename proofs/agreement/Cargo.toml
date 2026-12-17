@@ -4,7 +4,12 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
-[workspace]
-
 [dependencies]
-filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "cef38817ed962811b37cb3805fce602f2c75533d" }
+filament-exact.workspace = true
+
+[dev-dependencies]
+ix-trace-rs.workspace = true
+syn = { version = "2.0.119", features = ["full"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

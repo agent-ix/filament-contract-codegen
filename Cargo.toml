@@ -11,7 +11,7 @@ publish = false
 repository = "https://github.com/agent-ix/filament-contract-codegen"
 
 [workspace]
-members = ["process-runner", "crates/core", "crates/oracle", "crates/strategy", "crates/kani-gen", "crates/kani-run", "crates/replay", "crates/routed", "crates/rule-function", "crates/user-source", "crates/function-runner", "crates/verus-gen", "crates/verus-run"]
+members = ["proofs/agreement", "process-runner", "crates/core", "crates/oracle", "crates/strategy", "crates/kani-gen", "crates/kani-run", "crates/replay", "crates/routed", "crates/rule-function", "crates/user-source", "crates/function-runner", "crates/verus-gen", "crates/verus-run"]
 
 [workspace.dependencies]
 ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }

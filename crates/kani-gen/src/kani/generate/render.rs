@@ -141,6 +141,15 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
         "        let mut post = {} {{ {field_copies} }};\n        {}(&mut post);\n",
         frame.state_path, frame.subject_path
     ));
+    let comparison = |op: &str, left: &str, right: &str, field: &str| {
+        super::agreement::expression(
+            op,
+            &[(i128::MIN, i128::MAX); 2],
+            &format!("i128::from({left}.{field})"),
+            &format!("i128::from({right}.{field})"),
+        )
+        .ok_or(UnsupportedObligation::RenderFailed)
+    };
     match &frame.assertion {
         FrameAssertion::Postcondition {
             field,
@@ -153,14 +162,16 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
             } else {
                 ("post", "pre")
             };
+            let check = comparison(operator, left, right, field)?;
             source.push_str(&format!(
-                "        assert!(\n            {left}.{field} {operator} {right}.{field},\n            \"{{}}\",\n            {message:?}\n        );\n"
+                "        assert!(\n            {check},\n            \"{{}}\",\n            {message:?}\n        );\n"
             ));
         }
         FrameAssertion::Effects(checked) => {
             for (field, message) in checked {
+                let check = comparison("integer.eq", "post", "pre", field)?;
                 source.push_str(&format!(
-                    "        assert!(post.{field} == pre.{field}, \"{{}}\", {message:?});\n"
+                    "        assert!({check}, \"{{}}\", {message:?});\n"
                 ));
             }
         }

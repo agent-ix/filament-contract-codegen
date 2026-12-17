@@ -354,7 +354,6 @@ impl Shape {
     }
 }
 
-#[allow(dead_code)]
 const HOST_TEST: &str = r#"
 #[cfg(test)]
 mod host {
@@ -417,7 +416,6 @@ mod host {
 
 /// A host crate over `harness`: the generated support plus the grid over `operands`, run against
 /// the real `filament-exact`. Each mutant is `(name, mutated mapping, what it wrongly accepts)`.
-#[allow(dead_code)]
 fn host_crate(
     harness: &KaniScalarObligationHarness,
     operands: ((i64, i64), (i64, i64)),
@@ -485,81 +483,44 @@ fn host_crate(
     format!("{}\n{test}", host_prefix(harness))
 }
 
-/// The mapping mutants of AC-2 for `harness`, each a wrong mapping that must be caught.
-#[allow(dead_code)]
 fn mapping_mutants(
     harness: &KaniScalarObligationHarness,
-    member: Option<&str>,
 ) -> Vec<(&'static str, String, &'static str)> {
-    let mapping = function_text(&harness.rust.contents, "fn outcome_agrees<E>").to_owned();
-    let is_division = harness
-        .identity
-        .operation_identity
-        .contains("filament.op.integer.div")
-        || harness.identity.operation_identity.contains("division");
-    let _ = is_division;
-    let mut mutants = vec![
+    let mapping = function_text(&harness.rust.contents, "fn outcome_agrees<E>");
+    let equal = if harness.identity.native_integer_selection.is_some() {
+        "value.to_integer() == expected"
+    } else {
+        "*value == expected"
+    };
+    vec![
+        ("m_value_any", mutate(mapping, equal, "true"), "wrong-value"),
         (
             "m_zero_any",
             mutate(
-                &mapping,
-                "DivisionByZero)) => zero_divisor,",
-                "DivisionByZero)) => true,",
+                mapping,
+                ", rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => true",
+                ", _) => true",
             ),
             "zero-at-nonzero",
         ),
         (
             "m_refusal_any",
-            mutate(&mapping, "=> !zero_divisor && !admitted,", "=> true,"),
-            "refusal-in-domain",
+            mutate(mapping, "*actual == expected", "true"),
+            "other-member",
         ),
         (
             "m_otherwise_true",
-            mutate(&mapping, "_ => false,", "_ => true,"),
+            mutate(mapping, "_ => false,", "_ => true,"),
             "incomplete",
         ),
-    ];
-    let value_check = if mapping.contains("admitted && value.value() >=") {
-        mutate(
-            &mapping,
-            "admitted && value.value() >=",
-            "true || value.value() >=",
-        )
-    } else if mapping.contains("expected_member(") {
-        mutate(
-            &mapping,
-            "admitted && expected_member(",
-            "true || expected_member(",
-        )
-    } else if mapping.contains("value.value() == expected") {
-        mutate(&mapping, "admitted && value.value() == expected", "true")
-    } else {
-        mutate(
-            &mapping,
-            "admitted && *value == rt::Integer::from(expected)",
-            "true",
-        )
-    };
-    mutants.push(("m_value_any", value_check, "wrong-value"));
-    if let Some(member) = member {
-        mutants.push((
-            "m_member_any",
-            mutate(
-                &mapping,
-                &format!("member: rt::DivisionMember::{member}, .."),
-                "member: _, ..",
-            ),
-            "other-member",
-        ));
-    }
-    mutants
+    ]
 }
 
 fn run_host_on(
     shape: &Shape,
     native: bool,
     operands: ((i64, i64), (i64, i64)),
-    _member: Option<&str>,
+    member: Option<&str>,
     label: &str,
 ) {
     let generation = if native {
@@ -568,6 +529,8 @@ fn run_host_on(
         shape.generation()
     };
     let (harness, _) = harness_of(&generation).expect("a division harness");
+    let source = host_crate(harness, operands, &mapping_mutants(harness), member);
+    super::integer_division_bounds::run_generated_native(&source, 1, label);
     let bounds = result_range(harness);
     for left in operands.0 .0..=operands.0 .1 {
         for right in operands.1 .0..=operands.1 .1 {
@@ -625,8 +588,8 @@ fn exact_division_fallback_rejects_a_broken_profile_translation() {
     let (harness, _) = harness_of(&generation).expect("a floor-division harness");
     let source = &harness.rust.contents;
     let mutant = source.replace(
-        "if b > 0 { (0, reach) } else { (-reach, 0) }",
-        "if a >= 0 { (0, reach) } else { (-reach, 0) }",
+        "let reference = rt::divide(rt::DivisionProfile::Floor",
+        "let reference = rt::divide(rt::DivisionProfile::Truncating",
     );
     assert_ne!(
         source, &mutant,
@@ -637,6 +600,11 @@ fn exact_division_fallback_rejects_a_broken_profile_translation() {
 fn assert_exact_fallback(harness: &KaniScalarObligationHarness) {
     let source = &harness.rust.contents;
     assert!(!source.contains("fn machine_division"));
+    assert!(!source.contains("rem_euclid") && !source.contains("expected_member"));
+    assert!(
+        source.contains("let reference = rt::divide(")
+            || source.contains("let reference = rt::modulo(")
+    );
     assert!(source.contains("let mut meter"));
     assert!(source.contains(&harness.identity.oracle_symbol));
     assert!(source.contains("outcome_agrees(left_native, right_native, &outcome)"));
@@ -816,180 +784,36 @@ fn native_route_min_rem_and_mod_over_minus_one_complete_zero_and_zero_divisor_is
     }
 }
 
-const DIFF_TEST: &str = r#"
-#[cfg(test)]
-mod diff {
-    use super::*;
-    fn meter() -> rt::Meter {
-        rt::Meter::new(rt::ScalarLimits {
-            integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX,
-        })
-    }
-    fn domain() -> rt::IntegerDomain {
-        rt::IntegerDomain::Bounded(rt::IntegerInterval::new(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64)).unwrap())
-    }
-    fn real(a: i64, b: i64) -> rt::Outcome<rt::Integer> {
-        @REAL@
-    }
-    fn quotient(value: &rt::Integer) -> i128 {
-        let magnitude = i128::from(value.abs().to_u64().expect("a quotient within i64 range"));
-        if value.is_negative() { -magnitude } else { magnitude }
-    }
-    fn vectors_hold() -> bool {
-        let mut holds = true;
-        for (a, b, expected) in [@VECTORS@] {
-            let outcome = real(a, b);
-            let inside = i128::from(expected) >= i128::from(@LOWER@_i64) && i128::from(expected) <= i128::from(@UPPER@_i64);
-            holds &= if inside { outcome == rt::Outcome::Completed(rt::Integer::from(expected)) } else { matches!(outcome, rt::Outcome::Refused(_)) };
-            @VECTOR_CHECK@
-        }
-        holds
-    }
-    #[test]
-    fn differential() {
-        if @MUTATED@ {
-            assert!(!vectors_hold(), "a swapped window table must fail the named vectors");
-            return;
-        }
-        assert!(vectors_hold(), "the named vectors");
-        let values = [0_i64, 1, -1, 2, -2, 7, -7, i64::MIN, i64::MIN + 1, i64::MAX, 3, -3];
-        for a in values {
-            for b in values {
-                let outcome = real(a, b);
-                assert!(outcome_agrees::<OracleStop>(a, b, &Ok(outcome.clone())), "{a} {b}: {outcome:?}");
-                @UNIQUE@
-                let oracle = @ORACLE@(&rt::Integer::from(a), &rt::Integer::from(b), &mut meter());
-                assert_eq!(oracle.unwrap(), outcome, "the generated oracle equals the owner at {a} {b}");
-            }
-        }
-    }
-}
-"#;
-
-/// The expected side (from its marker to the outcome mapping) of a generated harness.
-fn expected_side(harness: &KaniScalarObligationHarness) -> &str {
-    let text = harness.rust.contents.as_str();
-    let start = text
-        .find("// Independent expected side")
-        .expect("the expected side marker");
-    let end = text.find("fn outcome_agrees").expect("the outcome mapping");
-    &text[start..end]
-}
-
-/// The window arms of each law, restated here independently of the generator.
-const WINDOW_ARMS: [(DivisionProfile, &str); 3] = [
-    (
-        DivisionProfile::Truncating,
-        "if a >= 0 { (0, reach) } else { (-reach, 0) }",
-    ),
-    (
-        DivisionProfile::Floor,
-        "if b > 0 { (0, reach) } else { (-reach, 0) }",
-    ),
-    (DivisionProfile::Euclidean, "(0, reach)"),
-];
-
-fn window_arms(profile: DivisionProfile) -> &'static str {
-    WINDOW_ARMS
-        .iter()
-        .find(|(candidate, _)| *candidate == profile)
-        .map(|(_, arms)| *arms)
-        .unwrap()
-}
-
-/// The `(dividend, divisor, expected)` vectors of FR-057-AC-4 for one operation and law.
-fn named_vectors(operation: &str, profile: DivisionProfile) -> [(i64, i64, i64); 2] {
-    let pick = |truncating: [i64; 2], floor: [i64; 2], euclidean: [i64; 2]| {
-        let row = match profile {
-            DivisionProfile::Truncating => truncating,
-            DivisionProfile::Floor => floor,
-            DivisionProfile::Euclidean => euclidean,
-        };
-        [(-7, 2, row[0]), (-7, -2, row[1])]
-    };
-    match operation {
-        "div" => pick([-3, 3], [-4, 3], [-4, 4]),
-        "rem" => pick([-1, -1], [1, -1], [1, 1]),
-        _ => [(-7, 2, 1), (-7, -2, 1)],
-    }
-}
-
-/// One differential module: the harness's support compiled as host Rust and compared with the
-/// real `filament-exact` evaluation over the grid and the named vectors. With `swapped`, the
-/// expected side's window table is the one of another law and the vectors must then fail.
-#[allow(dead_code)]
-fn diff_module(name: &str, shape: &Shape, swapped: bool) -> String {
-    let generation = shape.generation();
-    let (harness, _) = harness_of(&generation).expect("a division harness");
-    let (lower, upper) = result_range(harness);
-    let mut prefix = host_prefix(harness).to_owned();
-    let window_profile = if shape.operation == "mod" {
-        DivisionProfile::Euclidean
-    } else {
-        shape.profile
-    };
-    if swapped {
-        let other = match window_profile {
-            DivisionProfile::Truncating => DivisionProfile::Floor,
-            _ => DivisionProfile::Truncating,
-        };
-        prefix = mutate(&prefix, window_arms(window_profile), window_arms(other));
-    }
-    let profile = format!("{:?}", shape.profile);
-    let vectors = named_vectors(shape.operation, shape.profile)
-        .iter()
-        .map(|(a, b, expected)| format!("({a}_i64, {b}_i64, {expected}_i64)"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let (real, vector_check, unique) = match shape.operation {
-        "div" => (
-            format!("rt::divide(rt::DivisionProfile::{profile}, rt::DivisionMember::Quotient, &rt::Integer::from(a), &rt::Integer::from(b), &domain(), &mut meter())"),
-            "holds &= expected_member(i128::from(a), i128::from(b), i128::from(expected)) && !expected_member(i128::from(a), i128::from(b), i128::from(expected) - 1) && !expected_member(i128::from(a), i128::from(b), i128::from(expected) + 1);".to_owned(),
-            "if let rt::Outcome::Completed(value) = &outcome { let q = quotient(value); assert!(expected_member(i128::from(a), i128::from(b), q) && !expected_member(i128::from(a), i128::from(b), q - 1) && !expected_member(i128::from(a), i128::from(b), q + 1), \"{a} {b}: exactly one member of the window\"); }".to_owned(),
-        ),
-        "rem" => (
-            format!("rt::divide(rt::DivisionProfile::{profile}, rt::DivisionMember::Remainder, &rt::Integer::from(a), &rt::Integer::from(b), &domain(), &mut meter())"),
-            "holds &= expected_remainder(a, b) == i128::from(expected);".to_owned(),
-            String::new(),
-        ),
-        _ => (
-            "rt::modulo(&rt::Integer::from(a), &rt::Integer::from(b), &domain(), &mut meter())".to_owned(),
-            "holds &= expected_remainder(a, b) == i128::from(expected);".to_owned(),
-            String::new(),
-        ),
-    };
-    let test = DIFF_TEST
-        .replace("@LOWER@", &lower.to_string())
-        .replace("@UPPER@", &upper.to_string())
-        .replace("@REAL@", &real)
-        .replace("@VECTORS@", &vectors)
-        .replace("@VECTOR_CHECK@", &vector_check)
-        .replace("@UNIQUE@", &unique)
-        .replace("@MUTATED@", if swapped { "true" } else { "false" })
-        .replace("@ORACLE@", &harness.identity.oracle_symbol);
-    format!("mod {name} {{\n{prefix}\n{test}\n}}\n")
-}
-
-/// The AC-4 grid result ranges: one holding every member and one excluding most of them.
-#[allow(dead_code)]
-fn diff_ranges(operation: &str, profile: DivisionProfile) -> [(i64, i64); 2] {
-    let non_negative =
-        operation == "mod" || profile == DivisionProfile::Euclidean && operation == "rem";
-    if non_negative {
-        [(0, i64::MAX), (0, 1)]
-    } else if operation == "div" {
-        [(i64::MIN, i64::MAX), (-3, 3)]
-    } else {
-        [(i64::MIN, i64::MAX), (-1, 1)]
-    }
-}
-
-#[trace("TC-071", "FR-057-AC-4", "FR-057-AC-5")]
+#[trace("TC-071", "FR-057-AC-2", "FR-057-AC-4", "FR-057-AC-5", "FR-057-AC-6")]
 #[test]
-fn machine_division_host_differential_of_all_profiles_against_filament_exact() {
-    exact_division_fallback_rejects_a_broken_profile_translation();
+fn generated_division_outcomes_and_mutants_on_both_routes() {
+    let mut source = String::new();
+    for (name, operation, profile) in CLAIMS {
+        let shape = native_mutant_fixture(profile, operation);
+        let member = match operation {
+            "div" => Some("Quotient"),
+            "rem" => Some("Remainder"),
+            _ => None,
+        };
+        for (route, generation) in [
+            ("general", shape.generation()),
+            ("native", shape.native_generation()),
+        ] {
+            let (harness, _) = harness_of(&generation).unwrap();
+            let module = host_crate(
+                harness,
+                (shape.left, shape.right),
+                &mapping_mutants(harness),
+                member,
+            );
+            source.push_str(&format!("mod {name}_{route} {{\n{module}\n}}\n"));
+        }
+    }
+    super::integer_division_bounds::run_generated_native(
+        &source,
+        CLAIMS.len() * 2,
+        "division-typed-outcomes",
+    );
 }
 
 const PARAMETERS: &str = "x: Int[-8, 7], y: Int[-3, 3]";
@@ -1326,10 +1150,9 @@ fn first_harness() -> (
 #[cfg(unix)]
 fn run_with_launcher(
     name: &str,
-    body: &str,
+    timeout: bool,
     ceilings: filament_contract_codegen::ProofCeilings,
 ) -> filament_contract_codegen::KaniExecutionEvidence {
-    use std::os::unix::fs::PermissionsExt;
     let (mut harness, manifest) = first_harness();
     harness.identity.ceilings = ceilings;
     let scratch =
@@ -1337,12 +1160,31 @@ fn run_with_launcher(
     let directory = &scratch.path;
     std::fs::create_dir_all(directory.join("target")).unwrap();
     let launcher = directory.join("cargo-kani");
+    let fixture = directory.join("launcher.rs");
     std::fs::write(
-        &launcher,
-        format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{body}"),
+        &fixture,
+        format!(
+            r#"
+fn main() {{
+    if std::env::args().nth(1).as_deref() == Some("--version") {{
+        println!("Kani Rust Verifier 0.68.0 (cargo plugin)\nCBMC 6.11.0");
+        return;
+    }}
+    if {timeout} {{ std::thread::sleep(std::time::Duration::from_secs(30)); }}
+    eprintln!("Out of memory");
+    std::process::exit(1);
+}}
+"#
+        ),
     )
     .unwrap();
-    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(std::process::Command::new("rustc")
+        .arg(fixture)
+        .arg("-o")
+        .arg(&launcher)
+        .status()
+        .unwrap()
+        .success());
     let cancel = filament_exact::Cancel::new();
     filament_contract_codegen::execute_kani_obligation(
         &filament_contract_codegen::KaniExecutionRequest {
@@ -1419,7 +1261,7 @@ fn an_unsatisfied_cover_an_exhausted_unwind_a_timeout_and_no_verdict_never_verif
     {
         let timed = run_with_launcher(
             "ir854-timeout",
-            "exec sleep 30\n",
+            true,
             crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
                 std::time::Duration::from_millis(300),
             ),
@@ -1432,7 +1274,7 @@ fn an_unsatisfied_cover_an_exhausted_unwind_a_timeout_and_no_verdict_never_verif
         );
         let silent = run_with_launcher(
             "ir854-no-verdict",
-            "printf 'Out of memory\\n' >&2\nexit 1\n",
+            false,
             crate::common::proof_ceilings::proof_ceilings(),
         );
         assert_eq!(
@@ -1452,7 +1294,7 @@ fn an_unsatisfied_cover_an_exhausted_unwind_a_timeout_and_no_verdict_never_verif
 }
 
 /// The AC-8 mutants of one harness as `(name, mutated source)`: a wrong embedded profile, the
-/// wrong member or operator, a completed value at a zero divisor, a wrong expected-side window
+/// wrong member or operator, a completed value at a zero divisor, a wrong reference profile
 /// and a removed expected-side zero arm.
 pub(crate) fn kani_mutants(
     harness: &KaniScalarObligationHarness,
@@ -1523,27 +1365,7 @@ pub(crate) fn kani_mutants(
             "    if *right == rt::Integer::zero() {\n        return Ok(rt::Outcome::Completed(rt::Integer::zero()));\n    }\n    let domain =",
         )),
     ));
-    let window_profile = if operation == "mod" {
-        DivisionProfile::Euclidean
-    } else {
-        profile
-    };
-    let other = match window_profile {
-        DivisionProfile::Truncating => DivisionProfile::Floor,
-        _ => DivisionProfile::Truncating,
-    };
-    mutants.push((
-        "expected-window-table-of-another-law".to_owned(),
-        mutate(text, window_arms(window_profile), window_arms(other)),
-    ));
-    mutants.push((
-        "expected-zero-arm-removed".to_owned(),
-        mutate(
-            text,
-            "fn expected_zero_divisor(b: i64) -> bool {\n    b == 0\n}",
-            "fn expected_zero_divisor(b: i64) -> bool {\n    false\n}",
-        ),
-    ));
+    mutants.extend(reference_mutants(text, profile, operation));
     mutants
 }
 
@@ -1803,8 +1625,35 @@ fn machine_division_historical_timeout_rows_are_stale_not_current_refusals() {
 /// guard on the oracle or the expected side).
 #[trace("TC-071")]
 #[test]
-fn machine_division_generated_profile_mutant_is_detected_against_exact() {
-    exact_division_fallback_rejects_a_broken_profile_translation();
+fn general_division_mutants_change_only_the_selected_side() {
+    check_division_mutants(false);
+}
+
+fn check_division_mutants(native: bool) {
+    for (_, operation, profile) in CLAIMS {
+        let shape = native_mutant_fixture(profile, operation);
+        let generation = if native {
+            shape.native_generation()
+        } else {
+            shape.generation()
+        };
+        let (harness, _) = harness_of(&generation).unwrap();
+        let mutants = if native {
+            native_kani_mutants(harness, operation, profile)
+        } else {
+            kani_mutants(harness, operation, profile)
+        };
+        let split = "fn outcome_agrees";
+        let (oracle, reference) = harness.rust.contents.split_once(split).unwrap();
+        assert!(mutants.iter().any(|(name, _)| name == "completes-at-zero"));
+        assert!(mutants.iter().any(|(name, _)| name == "expected-wrong-law"));
+        for (name, source) in mutants {
+            let (changed_oracle, changed_reference) = source.split_once(split).unwrap();
+            let expected = name.starts_with("expected-");
+            assert_eq!(oracle == changed_oracle, expected, "{name}");
+            assert_eq!(reference != changed_reference, expected, "{name}");
+        }
+    }
 }
 
 /// The explicit-result fixture of FR-057-AC-8 (a negative dividend, both divisor signs and zero,
@@ -1847,7 +1696,7 @@ fn general_route_zero_completing_mutant_times_out() {
 
 /// The AC-8 mutants of one native harness as `(name, mutated source)`: the embedded plan's law
 /// swapped for each other law, the wrong member or operator, a completed value at a zero divisor
-/// in the oracle, a wrong expected-side window and a removed expected-side zero arm.
+/// in the oracle, a wrong reference profile and a removed expected-side zero arm.
 pub(crate) fn native_kani_mutants(
     harness: &KaniScalarObligationHarness,
     operation: &str,
@@ -1901,27 +1750,7 @@ pub(crate) fn native_kani_mutants(
             "    if right.value() == 0 {\n        return Ok(rt::Outcome::Completed(nx::NativeInteger::new(0)));\n    }\n    let plan =",
         )),
     ));
-    let window_profile = if operation == "mod" {
-        DivisionProfile::Euclidean
-    } else {
-        profile
-    };
-    let other = match window_profile {
-        DivisionProfile::Truncating => DivisionProfile::Floor,
-        _ => DivisionProfile::Truncating,
-    };
-    mutants.push((
-        "expected-window-table-of-another-law".to_owned(),
-        mutate(text, window_arms(window_profile), window_arms(other)),
-    ));
-    mutants.push((
-        "expected-zero-arm-removed".to_owned(),
-        mutate(
-            text,
-            "fn expected_zero_divisor(b: i64) -> bool {\n    b == 0\n}",
-            "fn expected_zero_divisor(b: i64) -> bool {\n    false\n}",
-        ),
-    ));
+    mutants.extend(reference_mutants(text, profile, operation));
     mutants
 }
 
@@ -1946,8 +1775,8 @@ fn native_mutant_fixture(profile: DivisionProfile, operation: &'static str) -> S
 /// and the set holds both groups.
 #[trace("TC-071", "FR-057-AC-8")]
 #[test]
-fn machine_division_native_entry_uses_the_same_profile_sensitive_proof() {
-    exact_division_fallback_rejects_a_broken_profile_translation();
+fn native_division_mutants_change_only_the_selected_side() {
+    check_division_mutants(true);
 }
 
 fn expect_native_verified(shape: &Shape, name: &str) {
@@ -2034,14 +1863,18 @@ fn assert_native_generator_mutant_falsified(shape: &Shape, name: &str) {
     );
     let replay_generation = shape.generation();
     let (replay_harness, _) = harness_of(&replay_generation).expect("a routed division harness");
-    replay_window_mutant_at(shape, replay_harness, operands[0], operands[1]);
+    let mut mutated = replay_harness.clone();
+    mutated.rust.contents = reference_mutants(&replay_harness.rust.contents, shape.profile, "div")
+        .remove(0)
+        .1;
+    replay_window_mutant_at(shape, &mutated, operands[0], operands[1]);
     println!();
     println!("VERIFICATION:- FAILED");
     panic!("{name}: the mutated division harness is falsified: {evidence:?}");
 }
 
 /// Replays the native Kani witness through the general routed oracle and the exact `Integer`
-/// division operator. Both share the same healthy oracle; only the generated expected window is
+/// division operator. Both share the same healthy oracle; only the generated reference profile is
 /// different in the mutant mapping.
 fn replay_window_mutant_at(
     shape: &Shape,
@@ -2050,37 +1883,23 @@ fn replay_window_mutant_at(
     divisor: i64,
 ) {
     let source = harness.rust.contents.as_str();
-    let expected_start = source
-        .find("// Independent expected side")
-        .expect("the expected side marker");
-    let oracle_source = &source[..expected_start];
-    let wrong_window = match shape.profile {
-        DivisionProfile::Truncating => DivisionProfile::Euclidean,
-        DivisionProfile::Euclidean => DivisionProfile::Truncating,
-        DivisionProfile::Floor => panic!("only truncating and Euclidean windows are mutated"),
-    };
-    let generated_side = expected_side(harness);
-    let generated_window = function_text(generated_side, "fn expected_window");
-    let broken_window = format!(
-        "fn expected_window(a: i128, b: i128) -> (i128, i128) {{\n    let reach = (if b < 0 {{ -b }} else {{ b }}) - 1;\n    {}\n}}",
-        window_arms(wrong_window)
-    );
-    assert!(
-        generated_window.trim() == broken_window,
-        "the generated expected side contains the broken window: {generated_window}"
-    );
-    let healthy_side = mutate(
-        generated_side,
-        window_arms(wrong_window),
-        window_arms(shape.profile),
-    );
-    let healthy_mapping = function_text(source, "fn outcome_agrees<E>").to_owned();
-    let mutant_side = rename_expected_helpers(generated_side);
-    let mutant_mapping = rename_expected_helpers(&healthy_mapping)
+    let oracle_source = &source[..source.find("fn outcome_agrees").unwrap()];
+    let mutant_mapping = function_text(source, "fn outcome_agrees<E>")
         .replace("fn outcome_agrees<E>", "fn mutated_outcome_agrees<E>");
+    let healthy_mapping = function_text(host_prefix(harness), "fn outcome_agrees<E>");
+    let wrong = if shape.profile == DivisionProfile::Truncating {
+        DivisionProfile::Euclidean
+    } else {
+        DivisionProfile::Truncating
+    };
+    let healthy_mapping = mutate(
+        healthy_mapping,
+        &format!("rt::DivisionProfile::{wrong:?}"),
+        &format!("rt::DivisionProfile::{:?}", shape.profile),
+    );
     let (lower, upper) = result_range(harness);
     let replay = format!(
-        "{oracle_source}\n{healthy_side}\n{healthy_mapping}\n{mutant_side}\n{mutant_mapping}\n{}",
+        "{oracle_source}\n{healthy_mapping}\n{mutant_mapping}\n{}",
         WINDOW_MUTANT_REPLAY
             .replace("@LOWER@", &lower.to_string())
             .replace("@UPPER@", &upper.to_string())
@@ -2096,19 +1915,35 @@ fn replay_window_mutant_at(
     );
 }
 
-fn rename_expected_helpers(source: &str) -> String {
-    [
-        "expected_window",
-        "expected_zero_divisor",
-        "expected_admitted",
-        "expected_member",
-        "expected_remainder",
+fn reference_mutants(
+    text: &str,
+    profile: DivisionProfile,
+    operation: &str,
+) -> Vec<(String, String)> {
+    let wrong = match profile {
+        DivisionProfile::Truncating => DivisionProfile::Euclidean,
+        _ => DivisionProfile::Truncating,
+    };
+    let changed = if operation == "mod" {
+        mutate(text, "let reference = rt::modulo(", "let reference = rt::divide(rt::DivisionProfile::Truncating, rt::DivisionMember::Remainder, ")
+    } else {
+        mutate(
+            text,
+            &format!("let reference = rt::divide(rt::DivisionProfile::{profile:?}"),
+            &format!("let reference = rt::divide(rt::DivisionProfile::{wrong:?}"),
+        )
+    };
+    vec![
+        ("expected-wrong-law".to_owned(), changed),
+        (
+            "expected-zero-arm-removed".to_owned(),
+            mutate(
+                text,
+                ", rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => true",
+                ", rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => false",
+            ),
+        ),
     ]
-    .into_iter()
-    .fold(source.to_owned(), |mut source, helper| {
-        source = source.replace(&format!("{helper}("), &format!("mutated_{helper}("));
-        source
-    })
 }
 
 const WINDOW_MUTANT_REPLAY: &str = r#"
@@ -2153,7 +1988,7 @@ mod replay {
         );
         assert!(
             !mutated_outcome_agrees(@DIVIDEND@_i64, @DIVISOR@_i64, &exact_outcome),
-            "the mutated window mapping rejects the exact routed outcome"
+            "the mutated profile mapping rejects the exact routed outcome"
         );
     }
 }
@@ -2169,20 +2004,9 @@ fn the_truncating_and_euclidean_window_mutants_replay_against_filament_exact() {
         let generation = shape.generation();
         let (harness, _) = harness_of(&generation).expect("a routed division harness");
         let mut mutated = harness.clone();
-        let source = mutated.rust.contents.as_str();
-        let generated_side = expected_side(&mutated);
-        let wrong_window = match profile {
-            DivisionProfile::Truncating => DivisionProfile::Euclidean,
-            DivisionProfile::Euclidean => DivisionProfile::Truncating,
-            DivisionProfile::Floor => unreachable!(),
-        };
-        let broken_side = mutate(
-            generated_side,
-            window_arms(profile),
-            window_arms(wrong_window),
-        );
-        let broken_contents = source.replacen(generated_side, &broken_side, 1);
-        mutated.rust.contents = broken_contents;
+        mutated.rust.contents = reference_mutants(&harness.rust.contents, profile, "div")
+            .remove(0)
+            .1;
         replay_window_mutant_at(&shape, &mutated, -3, 2);
     }
 }

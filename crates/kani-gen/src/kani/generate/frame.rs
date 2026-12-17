@@ -202,6 +202,17 @@ impl StateComparison {
         })
     }
 
+    fn proof_key(self) -> &'static str {
+        match self {
+            Self::Lt => "integer.lt",
+            Self::Le => "integer.le",
+            Self::Gt => "integer.gt",
+            Self::Ge => "integer.ge",
+            Self::Eq => "integer.eq",
+            Self::Ne => "integer.ne",
+        }
+    }
+
     fn rust(self) -> &'static str {
         let symbol = match self {
             Self::Lt => FrameSymbol::Less,
@@ -1528,7 +1539,7 @@ fn render(
             left_is_pre,
         } => FrameAssertion::Postcondition {
             field: rust_field(field)?,
-            operator: comparison.rust(),
+            operator: comparison.proof_key(),
             left_is_pre: *left_is_pre,
             message: postcondition_check_text(&scope.operation, field, *comparison, *left_is_pre),
         },
@@ -1837,18 +1848,18 @@ mod tests {
             "withdraw",
             FrameAssertion::Postcondition {
                 field: "balance".to_owned(),
-                operator: "<",
+                operator: "integer.lt",
                 left_is_pre: true,
                 message: postcondition_check_text("withdraw", "balance", StateComparison::Lt, true),
             },
         );
-        assert!(pre_on_left.contains("pre.balance < post.balance"));
-        assert!(!pre_on_left.contains("post.balance < pre.balance"));
+        assert!(pre_on_left.contains("i128::from(pre.balance) < i128::from(post.balance)"));
+        assert!(!pre_on_left.contains("i128::from(post.balance) < i128::from(pre.balance)"));
         let post_on_left = render_test(
             "withdraw",
             FrameAssertion::Postcondition {
                 field: "balance".to_owned(),
-                operator: "<",
+                operator: "integer.lt",
                 left_is_pre: false,
                 message: postcondition_check_text(
                     "withdraw",
@@ -1858,11 +1869,33 @@ mod tests {
                 ),
             },
         );
-        assert!(post_on_left.contains("post.balance < pre.balance"));
-        assert!(!post_on_left.contains("pre.balance < post.balance"));
+        assert!(post_on_left.contains("i128::from(post.balance) < i128::from(pre.balance)"));
+        assert!(!post_on_left.contains("i128::from(pre.balance) < i128::from(post.balance)"));
     }
 
     fn render_test(operation: &str, assertion: FrameAssertion) -> String {
+        try_render_test(operation, assertion).unwrap()
+    }
+
+    #[test]
+    #[trace("FR-038-AC-4")]
+    fn frame_declines_a_comparison_without_a_row() {
+        assert!(try_render_test(
+            "withdraw",
+            FrameAssertion::Postcondition {
+                field: "balance".to_owned(),
+                operator: "integer.unproved",
+                left_is_pre: true,
+                message: "comparison".to_owned(),
+            }
+        )
+        .is_err());
+    }
+
+    fn try_render_test(
+        operation: &str,
+        assertion: FrameAssertion,
+    ) -> Result<String, crate::kani::generate::outcome::UnsupportedObligation> {
         let path = HarnessPath {
             module: ModuleSymbol::try_from("frame_test").unwrap(),
             harness: HarnessSymbol::try_from(HARNESS).unwrap(),
@@ -1887,7 +1920,7 @@ mod tests {
             KaniSolver::Cadical,
         )
         .unwrap();
-        render_spec(&spec).unwrap().contents
+        render_spec(&spec).map(|artifact| artifact.contents)
     }
 
     /// An operation name that would break a format string reaches the generated assertions as a
@@ -1907,7 +1940,7 @@ mod tests {
             operation,
             FrameAssertion::Postcondition {
                 field: "balance".to_owned(),
-                operator: ">=",
+                operator: "integer.ge",
                 left_is_pre: false,
                 message: postcondition_check_text(operation, "balance", StateComparison::Ge, false),
             },
@@ -1915,7 +1948,7 @@ mod tests {
         syn::parse_file(&frame).expect("the frame harness parses");
         syn::parse_file(&postcondition).expect("the postcondition harness parses");
         // `"{}"` is the format string and the operation-bearing literal its argument.
-        assert!(frame.contains("pre.audit, \"{}\", \"operation `dep{osit}{}` changed"));
+        assert!(frame.contains("pre.audit)), \"{}\", \"operation `dep{osit}{}` changed"));
         assert!(postcondition.contains("\"{}\",\n            \"operation `dep{osit}{}`:"));
     }
 }
