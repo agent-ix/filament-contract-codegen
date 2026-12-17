@@ -328,7 +328,8 @@ pub fn run_function(
     let result_path = target.join(format!(".function-run-result-{run_value}.json"));
     remove_previous_record(&result_path)?;
     let executable = target.join("debug/filament-function-runner");
-    let run = bounded_process(&launcher, vec![executable.into_os_string()], request)?;
+    let run_launcher = create_confined_launcher(proof.path(), &target, &executable)?;
+    let run = bounded_process(&run_launcher, Vec::new(), request)?;
     request.user_source.verify()?;
     if let Some(outcome) = classify_process_outcome(&run.outcome) {
         return Ok(outcome);
