@@ -2035,8 +2035,13 @@ fn required_clause_enum_slots(
                                         && name == selected.name()
                             )
                         });
-                        if slot_exists
-                            && matches!(selected.member_type(), Some(CheckedMemberType::Variant(_)))
+                        if matches!(selected.member_type(), Some(CheckedMemberType::Variant(_)))
+                            && (slot_exists
+                                || !super::clause::parameter_has_nullary_union_case(
+                                    rule.package,
+                                    &rule.occurrence.node_id,
+                                    selected.name(),
+                                ))
                         {
                             required.push((
                                 TypedValueSlot::Parameter {

@@ -1554,6 +1554,22 @@ impl Twin {
         self.with_other_parameter(false)
     }
 
+    /// Add a native Boolean state field alongside the selected enum field.
+    pub fn with_boolean_enabled_field(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let account = domain["types"]
+            .as_array_mut()
+            .expect("types")
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let mut enabled = field(&account_type(), "enabled");
+        enabled["typeRef"] = json!("ix://filament/native/Boolean");
+        account["fields"].as_array_mut().expect("fields").push(enabled);
+        self.domain = domain.to_string().into_bytes();
+        self
+    }
+
     fn with_other_parameter(mut self, optional: bool) -> Self {
         let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let types = domain["types"].as_array_mut().expect("types");

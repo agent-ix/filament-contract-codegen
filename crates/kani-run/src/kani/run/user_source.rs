@@ -338,7 +338,8 @@ fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str) -> io::Resul
     let manifest = format!(
         "[package]\nname = '{name}'\nversion = '0.0.0'\nedition = '2021'\npublish = false\n\
          [workspace]\n\
-         [dependencies]\n{USER_CRATE_ALIAS} = {{ package = '{package}', path = '../{peer}' }}\n"
+         [dependencies]\n{USER_CRATE_ALIAS} = {{ package = '{package}', path = '../{peer}' }}\n\
+         filament-exact = {{ git = 'https://github.com/agent-ix/filament-exact', rev = 'cef38817ed962811b37cb3805fce602f2c75533d' }}\n"
     );
     fs::write(directory.join("Cargo.toml"), manifest)?;
     if let Some(lock) = user.lockfile() {

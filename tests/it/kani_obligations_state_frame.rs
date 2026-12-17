@@ -7090,7 +7090,7 @@ fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
     use filament_contract_codegen::{
         decode_v2_clause_falsification_with_typed_values, parse_assertion_playback,
         CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
-        SelectedCheckedRule, TypedValueSlot, V2ClauseRead, WitnessDecodeLimits,
+        SelectedCheckedRule, TypedValueSlot, WitnessDecodeLimits,
     };
 
     let twin = Twin::with_balance_condition("self.balance = pre(self.balance)")
@@ -7127,35 +7127,34 @@ fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
     let mut pre_claim = crate::common::v2_claim::claim_for(&package, &pre);
     let post_view = [variant_audit_view(&package, &post_claim.record.occurrence)];
     let pre_view = [variant_audit_view(&package, &pre_claim.record.occurrence)];
-    let TypedValueSlot::Field { declaration, name } = &pre_view[0].selection.slot else {
+    let TypedValueSlot::Field { declaration: pre_declaration, name } = &pre_view[0].selection.slot else {
         panic!("the precondition selects the enum receiver field");
     };
-    pre_claim.record.state_reads = vec![V2ClauseRead {
-        declaring_node_id: declaration.clone(),
+    let TypedValueSlot::Field { declaration: post_declaration, .. } = &post_view[0].selection.slot else {
+        panic!("the postcondition carries the sibling enum view");
+    };
+
+    // Keep the enum read only in the sibling precondition's claim. The postcondition's claim
+    // contains only its own source-level balance read.
+    post_claim.record.state_reads = vec![filament_contract_codegen::V2ClauseRead {
+        declaring_node_id: post_declaration.clone(),
+        field_name: "balance".to_owned(),
+        minimum: 0,
+        maximum: 1000,
+        element: None,
+    }];
+    pre_claim.record.state_reads = vec![filament_contract_codegen::V2ClauseRead {
+        declaring_node_id: pre_declaration.clone(),
         field_name: name.clone(),
         minimum: 0,
         maximum: 1,
         element: None,
     }];
-    let TypedValueSlot::Field { declaration, .. } = &post_view[0].selection.slot else {
-        panic!("the postcondition carries the sibling enum view");
-    };
-    post_claim.record.state_reads = vec![
-        V2ClauseRead {
-            declaring_node_id: declaration.clone(),
-            field_name: "audit".to_owned(),
-            minimum: 0,
-            maximum: 1,
-            element: None,
-        },
-        V2ClauseRead {
-            declaring_node_id: declaration.clone(),
-            field_name: "balance".to_owned(),
-            minimum: 0,
-            maximum: 1000,
-            element: None,
-        },
-    ];
+    assert_eq!(pre_claim.record.state_reads.len(), 1);
+    assert_eq!(pre_claim.record.state_reads[0].field_name.as_str(), name);
+    assert_eq!(post_claim.record.state_reads.len(), 1);
+    assert!(post_claim.record.state_reads.iter().any(|read| read.field_name == "balance"));
+    assert!(!post_claim.record.state_reads.iter().any(|read| read.field_name == "audit"));
     let pre_item = SelectedCheckedRule {
         package: &package,
         occurrence: &pre_claim.record.occurrence,
@@ -7168,6 +7167,45 @@ fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
         link: Some(link.as_link()),
         dependencies: None,
     }));
+    let probe_post = SelectedCheckedRule {
+        package: &package,
+        occurrence: &post_claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: CheckedRuleKind::Record,
+        typed_values: &post_view,
+    }
+    .with_inputs(CheckedRuleInputs::Record(CheckedClauseInputs {
+        claim: &post_claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let selected = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[probe_post, pre_item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+        },
+    )
+    .expect("the sibling precondition supplies checked postcondition readback");
+    let ObligationDisposition::Unsupported {
+        reason:
+            UnsupportedObligation::V2ClauseClaimMismatch {
+                field: filament_contract_codegen::V2ClauseClaimField::StateReads,
+                selected: Some(readback),
+                ..
+            },
+    } = &selected.records()[0].disposition
+    else {
+        panic!("the post row must expose its selected reads: {:?}", selected.records());
+    };
+    assert_eq!(post_claim.record.state_reads.len(), 1);
+    assert!(!post_claim.record.state_reads.iter().any(|read| read.field_name == "audit"));
+    assert!(readback.state_reads.iter().any(|read| read.field_name == "audit"));
+    assert!(readback.state_reads.iter().any(|read| read.field_name == "balance"));
+    post_claim.record.parameters = readback.parameters.clone();
+    post_claim.record.state_reads = readback.state_reads.clone();
+
     let post_item = SelectedCheckedRule {
         package: &package,
         occurrence: &post_claim.record.occurrence,
@@ -7271,7 +7309,7 @@ fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
 
     let mut wrong_post_view = post_view.clone();
     wrong_post_view[0].selection.slot = TypedValueSlot::Field {
-        declaration: declaration.clone(),
+        declaration: post_declaration.clone(),
         name: "balance".to_owned(),
     };
     let wrong_post = SelectedCheckedRule {
@@ -7543,7 +7581,7 @@ impl Account {
     ));
 }
 
-#[trace("FR-015-AC-181", "FR-025-AC-20", "FR-049-AC-12")]
+#[trace("FR-015-AC-189", "FR-025-AC-20", "FR-049-AC-12")]
 #[test]
 fn linked_condition_compares_enum_parameter_and_observed_result() {
     use filament_contract_codegen::kani::generate::frame::ClauseShape;
@@ -7563,6 +7601,7 @@ pub struct Account { pub balance: i64, pub audit: i64 }
 impl Account {
     pub fn deposit_by_amount_result(&mut self, amount: Priority) -> Priority { amount }
 }
+
 "#,
     )
     .unwrap();
@@ -7746,6 +7785,87 @@ impl Account {
             .code,
         "cg_witness_typed_value_identity_mismatch",
     );
+}
+
+#[trace("FR-015-AC-189")]
+#[test]
+fn checked_mixed_boolean_and_enum_cover_refuses_without_a_harness() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleInputs, CheckedRuleKind, SelectedCheckedRule, V2ClauseRead,
+    };
+
+    let condition = "result = (self.audit = Bank::audit_range::Clear and self.enabled)";
+    let twin = Twin::with_bounded_amount_implication_condition(condition)
+        .with_variant_audit()
+        .with_boolean_enabled_field();
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let object = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "object_type")
+        .expect("selected Account object");
+    let fields = package
+        .model_object_fields(&object.node_id)
+        .expect("selected Account fields");
+    let Some(CheckedMemberType::Variant(_)) = fields.field("audit").unwrap().member_type()
+    else {
+        panic!("audit is the selected enum field");
+    };
+    let mut claim = crate::common::v2_claim::claim_for(&package, &clause);
+    claim.record.state_reads = ["audit", "enabled"]
+        .into_iter()
+        .map(|name| V2ClauseRead {
+            declaring_node_id: fields.field(name).unwrap().declaring_node_id().clone(),
+            field_name: name.to_owned(),
+            minimum: 0,
+            maximum: 1,
+            element: None,
+        })
+        .collect();
+    let enum_view = variant_audit_view(&package, &claim.record.occurrence);
+    let link = capture_recipe::bound_link::link_for(
+        &twin,
+        "BalanceNeverDrops",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; enabled to "enabled"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" (amount to "amount");
+}
+"#,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/state_frame_support")),
+    );
+    let enum_views = [enum_view];
+    let item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: CheckedRuleKind::Condition,
+        typed_values: &enum_views,
+    }
+    .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+        claim: &claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+        },
+    )
+    .expect("mixed cover is a typed, nonfatal refusal");
+    assert!(outcome.checked_rule_harness(0).is_none());
+    assert!(matches!(
+        &outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::V2ClauseConditionNotRendered { .. }
+        }
+    ), "mixed enum/Boolean cover refusal: {:?}", outcome.records());
 }
 
 /// The playback is decoded against the harness's draw order, not the order of its ranges or its

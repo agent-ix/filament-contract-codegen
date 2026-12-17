@@ -49,7 +49,7 @@ fn option_link(twin: &Twin, method: &str) -> filament_contract_codegen::OwnedRul
     rule_link(twin, method, "amount to \"amount\"")
 }
 
-fn rule_link(
+pub(super) fn rule_link(
     twin: &Twin,
     method: &str,
     parameters: &str,

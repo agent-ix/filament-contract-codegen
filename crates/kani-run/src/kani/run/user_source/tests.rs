@@ -75,12 +75,16 @@ fn user_source_proof_package_compiles_with_colliding_names() {
         fs::read_to_string(proof.path().join("src/lib.rs")).unwrap(),
         PROOF_RUST
     );
+    let proof_manifest = fs::read_to_string(proof.path().join("Cargo.toml")).unwrap();
+    assert!(proof_manifest.contains(
+        "filament-exact = { git = 'https://github.com/agent-ix/filament-exact', rev = 'cef38817ed962811b37cb3805fce602f2c75533d' }"
+    ));
     assert_eq!(user.edition(), "2024");
 
     // Only the absolute external path can compile the const assertion with these colliding names.
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let compiled = Command::new(cargo)
-        .args(["check", "--offline", "--lib", "-j", "4"])
+        .args(["check", "--lib", "-j", "4"])
         .current_dir(proof.path())
         .output()
         .unwrap();
