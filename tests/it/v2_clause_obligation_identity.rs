@@ -800,9 +800,7 @@ fn a_key_mismatch_precedes_a_lowering_refusal() {
     let own = crate::common::v2_claim::claim_for(&package, &clause);
     assert!(matches!(
         disposition(&item(&own), 0),
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::V2ClauseConditionNotRendered { .. }
-        }
+        ObligationDisposition::RequiresBound { .. }
     ));
     // Another clause's hand-written key: the key refusal comes first.
     let other = V2ClauseObligationClaim {

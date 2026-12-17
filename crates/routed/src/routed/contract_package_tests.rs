@@ -28,8 +28,8 @@ mod tests {
     };
     use crate::routed::capability::{
         negotiate_backend_provider, negotiate_contract_package, BackendProviderEnvelope,
-        Candidates, ContractItemSettlement, EnvelopeRefusal, KaniForm, RequestItem, RequestedKind,
-        BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
+        Candidates, ContractItemSettlement, EnvelopeRefusal, KaniForm, KaniRequestInput,
+        RequestItem, RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
     };
     use crate::routed::generate::{
         generate_routed as generate_routed_impl, GenerationContexts, KaniGenerationContext,
@@ -199,15 +199,17 @@ mod tests {
             candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
                 "kani",
             ))]),
-            kani_form: Some(KaniForm::V2FunctionApplication {
-                package: std::sync::Arc::new(package),
-                function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
-                call_node_id: ids.resolve(&code_id(SOURCE_CALL)),
-                argument_node_ids: vec![
-                    ids.resolve(&code_id(SOURCE_PARAM_A)),
-                    ids.resolve(&code_id(SOURCE_PARAM_B)),
-                ],
-            }),
+            kani_input: Some(KaniRequestInput::Projected(
+                KaniForm::V2FunctionApplication {
+                    package: std::sync::Arc::new(package),
+                    function_node_id: ids.resolve(&code_id(SOURCE_FUNCTION)),
+                    call_node_id: ids.resolve(&code_id(SOURCE_CALL)),
+                    argument_node_ids: vec![
+                        ids.resolve(&code_id(SOURCE_PARAM_A)),
+                        ids.resolve(&code_id(SOURCE_PARAM_B)),
+                    ],
+                },
+            )),
             requirements: Default::default(),
         }
     }
@@ -228,12 +230,14 @@ mod tests {
             candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
                 "kani",
             ))]),
-            kani_form: Some(KaniForm::V2FunctionApplication {
-                package: checked.into(),
-                function_node_id: ids[0].clone(),
-                call_node_id: ids[2].clone(),
-                argument_node_ids: vec![ids[3].clone()],
-            }),
+            kani_input: Some(KaniRequestInput::Projected(
+                KaniForm::V2FunctionApplication {
+                    package: checked.into(),
+                    function_node_id: ids[0].clone(),
+                    call_node_id: ids[2].clone(),
+                    argument_node_ids: vec![ids[3].clone()],
+                },
+            )),
             requirements: Default::default(),
         };
         let incomplete_item = oversized_function_item();
@@ -461,12 +465,14 @@ mod tests {
             candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
                 "kani",
             ))]),
-            kani_form: Some(KaniForm::V2FunctionApplication {
-                package: checked.into(),
-                function_node_id: ids[0].clone(),
-                call_node_id: ids[2].clone(),
-                argument_node_ids: vec![ids[3].clone()],
-            }),
+            kani_input: Some(KaniRequestInput::Projected(
+                KaniForm::V2FunctionApplication {
+                    package: checked.into(),
+                    function_node_id: ids[0].clone(),
+                    call_node_id: ids[2].clone(),
+                    argument_node_ids: vec![ids[3].clone()],
+                },
+            )),
             requirements: Default::default(),
         };
         let result = negotiate_backend_provider(&BackendProviderEnvelope {
@@ -1088,22 +1094,26 @@ mod tests {
             candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
                 "kani",
             ))]),
-            kani_form: Some(KaniForm::V2FunctionApplication {
-                package: std::sync::Arc::new(checked),
-                function_node_id: function.clone(),
-                call_node_id: call,
-                argument_node_ids: vec![
-                    ids.resolve(&code_id(SOURCE_PARAM_A)),
-                    ids.resolve(&code_id(SOURCE_PARAM_B)),
-                ],
-            }),
+            kani_input: Some(KaniRequestInput::Projected(
+                KaniForm::V2FunctionApplication {
+                    package: std::sync::Arc::new(checked),
+                    function_node_id: function.clone(),
+                    call_node_id: call,
+                    argument_node_ids: vec![
+                        ids.resolve(&code_id(SOURCE_PARAM_A)),
+                        ids.resolve(&code_id(SOURCE_PARAM_B)),
+                    ],
+                },
+            )),
             requirements: Default::default(),
         };
         assert!(crate::routed::capability::take_package_classifier_indices().is_empty());
         assert!(crate::oracle::function::take_function_preflight_indices().is_empty());
         assert_eq!(crate::oracle::function::take_function_preflight_reads(), 0);
-        let checked = match &envelope.items[1].kani_form {
-            Some(KaniForm::V2FunctionApplication { package, .. }) => package.as_ref(),
+        let checked = match &envelope.items[1].kani_input {
+            Some(KaniRequestInput::Projected(KaniForm::V2FunctionApplication {
+                package, ..
+            })) => package.as_ref(),
             _ => unreachable!("bound call has a V2 source"),
         };
         let settled = negotiate_contract_package(checked, &admitted, &positions, &envelope)
@@ -1249,21 +1259,26 @@ mod tests {
             candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
                 "kani",
             ))]),
-            kani_form: Some(KaniForm::V2FunctionApplication {
-                package: std::sync::Arc::new(checked),
-                function_node_id: function.clone(),
-                call_node_id: call,
-                argument_node_ids: vec![
-                    ids.resolve(&code_id(SOURCE_PARAM_A)),
-                    ids.resolve(&code_id(SOURCE_PARAM_B)),
-                ],
-            }),
+            kani_input: Some(KaniRequestInput::Projected(
+                KaniForm::V2FunctionApplication {
+                    package: std::sync::Arc::new(checked),
+                    function_node_id: function.clone(),
+                    call_node_id: call,
+                    argument_node_ids: vec![
+                        ids.resolve(&code_id(SOURCE_PARAM_A)),
+                        ids.resolve(&code_id(SOURCE_PARAM_B)),
+                    ],
+                },
+            )),
             requirements: Default::default(),
         };
         let mut envelope = empty_backend_request(
             2,
-            match &request.kani_form {
-                Some(KaniForm::V2FunctionApplication { package, .. }) => package,
+            match &request.kani_input {
+                Some(KaniRequestInput::Projected(KaniForm::V2FunctionApplication {
+                    package,
+                    ..
+                })) => package,
                 _ => unreachable!(),
             },
             &body,
@@ -1284,8 +1299,10 @@ mod tests {
                 node_id: function.clone(),
             };
         }
-        let checked = match &envelope.items[1].kani_form {
-            Some(KaniForm::V2FunctionApplication { package, .. }) => package.as_ref(),
+        let checked = match &envelope.items[1].kani_input {
+            Some(KaniRequestInput::Projected(KaniForm::V2FunctionApplication {
+                package, ..
+            })) => package.as_ref(),
             _ => unreachable!("bound call has a V2 source"),
         };
         let result = negotiate_contract_package(checked, &admitted, &positions, &envelope)
@@ -1358,36 +1375,41 @@ mod tests {
             candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
                 "kani",
             ))]),
-            kani_form: Some(KaniForm::V2FunctionApplication {
-                package: std::sync::Arc::new(shared),
-                function_node_id: shared_ids.resolve(&code_id(SOURCE_FUNCTION)),
-                call_node_id: shared_ids.resolve(&code_id(SOURCE_CALL)),
-                argument_node_ids: vec![
-                    shared_ids.resolve(&code_id(SOURCE_PARAM_A)),
-                    shared_ids.resolve(&code_id(SOURCE_PARAM_B)),
-                ],
-            }),
+            kani_input: Some(KaniRequestInput::Projected(
+                KaniForm::V2FunctionApplication {
+                    package: std::sync::Arc::new(shared),
+                    function_node_id: shared_ids.resolve(&code_id(SOURCE_FUNCTION)),
+                    call_node_id: shared_ids.resolve(&code_id(SOURCE_CALL)),
+                    argument_node_ids: vec![
+                        shared_ids.resolve(&code_id(SOURCE_PARAM_A)),
+                        shared_ids.resolve(&code_id(SOURCE_PARAM_B)),
+                    ],
+                },
+            )),
             requirements: Default::default(),
         };
         let second = first.clone();
         let mut wrong_callee = first.clone();
-        let Some(KaniForm::V2FunctionApplication {
-            function_node_id, ..
-        }) = &mut wrong_callee.kani_form
+        let Some(KaniRequestInput::Projected(KaniForm::V2FunctionApplication {
+            function_node_id,
+            ..
+        })) = &mut wrong_callee.kani_input
         else {
             unreachable!("cloned function form")
         };
         *function_node_id = shared_ids.resolve(&code_id(SOURCE_OTHER_FUNCTION));
         let third = RequestItem {
-            kani_form: Some(KaniForm::V2FunctionApplication {
-                package: std::sync::Arc::new(different),
-                function_node_id: different_ids.resolve(&code_id(SOURCE_FUNCTION)),
-                call_node_id: different_ids.resolve(&code_id(SOURCE_CALL)),
-                argument_node_ids: vec![
-                    different_ids.resolve(&code_id(SOURCE_PARAM_A)),
-                    different_ids.resolve(&code_id(SOURCE_PARAM_B)),
-                ],
-            }),
+            kani_input: Some(KaniRequestInput::Projected(
+                KaniForm::V2FunctionApplication {
+                    package: std::sync::Arc::new(different),
+                    function_node_id: different_ids.resolve(&code_id(SOURCE_FUNCTION)),
+                    call_node_id: different_ids.resolve(&code_id(SOURCE_CALL)),
+                    argument_node_ids: vec![
+                        different_ids.resolve(&code_id(SOURCE_PARAM_A)),
+                        different_ids.resolve(&code_id(SOURCE_PARAM_B)),
+                    ],
+                },
+            )),
             requirements: Default::default(),
             ..first.clone()
         };
@@ -1476,10 +1498,10 @@ mod tests {
                 candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
                     "kani",
                 ))]),
-                kani_form: Some(KaniForm::OutsideSet {
+                kani_input: Some(KaniRequestInput::Projected(KaniForm::OutsideSet {
                     package: std::sync::Arc::clone(package),
                     node_id,
-                }),
+                })),
                 requirements: Default::default(),
             };
         let envelope = BackendProviderEnvelope {
@@ -1604,10 +1626,12 @@ mod tests {
                     extent: None,
                     named_backend: None,
                     candidates: Candidates::Set(Vec::new()),
-                    kani_form: Some(crate::routed::capability::KaniForm::OutsideSet {
-                        package: std::sync::Arc::new(package.clone()),
-                        node_id: node_id.clone(),
-                    }),
+                    kani_input: Some(KaniRequestInput::Projected(
+                        crate::routed::capability::KaniForm::OutsideSet {
+                            package: std::sync::Arc::new(package.clone()),
+                            node_id: node_id.clone(),
+                        },
+                    )),
                     requirements: Default::default(),
                 })
                 .collect(),
@@ -2349,13 +2373,15 @@ mod tests {
                     candidates: Candidates::Set(vec![Candidate::new(
                         fsl_foundation::BackendId::new("kani"),
                     )]),
-                    kani_form: Some(crate::routed::capability::KaniForm::V2ScalarClaim {
-                        package: std::sync::Arc::new(source.clone()),
-                        contract: admitted.clone(),
-                        positions,
-                        request_index,
-                        node_id: add.clone(),
-                    }),
+                    kani_input: Some(KaniRequestInput::Projected(
+                        crate::routed::capability::KaniForm::V2ScalarClaim {
+                            package: std::sync::Arc::new(source.clone()),
+                            contract: admitted.clone(),
+                            positions,
+                            request_index,
+                            node_id: add.clone(),
+                        },
+                    )),
                     requirements: Default::default(),
                 }],
             })
@@ -3929,10 +3955,10 @@ mod tests {
                 candidates: Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
                     "temporal-engine",
                 ))]),
-                kani_form: Some(KaniForm::OutsideSet {
+                kani_input: Some(KaniRequestInput::Projected(KaniForm::OutsideSet {
                     package: std::sync::Arc::new(package.clone()),
                     node_id: clause.clone(),
-                }),
+                })),
                 requirements: Default::default(),
             }],
         }
@@ -4091,7 +4117,7 @@ mod tests {
                     candidates: Candidates::Set(vec![Candidate::new(
                         fsl_foundation::BackendId::new("kani"),
                     )]),
-                    kani_form: Some(form),
+                    kani_input: Some(KaniRequestInput::Projected(form)),
                     requirements: Default::default(),
                 })
                 .collect(),
@@ -4497,13 +4523,13 @@ mod tests {
         };
         envelope.items[0].candidates =
             Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new("kani"))]);
-        envelope.items[0].kani_form = Some(KaniForm::V2ScalarClaim {
+        envelope.items[0].kani_input = Some(KaniRequestInput::Projected(KaniForm::V2ScalarClaim {
             package: std::sync::Arc::new(checked.clone()),
             contract: Box::new((*admitted).clone()),
             positions: positions.clone(),
             request_index: 0,
             node_id: clause.clone(),
-        });
+        }));
         let settled = negotiate_contract_package(&checked, &admitted, &positions, &envelope)
             .expect("the lowered temporal item negotiates per item");
         let disposition = settled[0]

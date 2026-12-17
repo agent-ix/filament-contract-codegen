@@ -18,10 +18,11 @@ fn main() {
     for &(op, name) in table::CONTROLS {
         let (_, domain, _) = PROOFS.iter().find(|row| row.0 == op).unwrap();
         let expr = machine::expression(op, "a", "b").unwrap();
-        let wrong = if op == "integer.add" {
-            format!("({expr} ^ 1)")
-        } else {
-            format!("!{expr}")
+        let wrong = match domain {
+            Domain::Add => format!("({expr} ^ 1)"),
+            Domain::I128Unary | Domain::Narrow => format!("({expr} ^ 1_i128)"),
+            Domain::Bool | Domain::I128 => format!("!{expr}"),
+            _ => panic!("no deliberate mutant for {op} in {domain:?}"),
         };
         let body = obligation(op, *domain, &wrong);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
@@ -76,6 +77,34 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
                 check(exact,{expr},lo,hi);"#
             )
         }
+        ("numeric.convert", Domain::I128Unary) => format!(
+            r#"
+            let a:i128 = kani::any();
+            let exact = std::mem::ManuallyDrop::new(Integer::from(a));
+            let plain:i128 = {expr};
+            let rendered = std::mem::ManuallyDrop::new(Integer::from(plain));
+            assert!(*exact == *rendered, "machine agrees with Exact");
+            kani::cover!(a == i128::MIN);
+            kani::cover!(a == i128::MAX);"#
+        ),
+        ("numeric.narrow", Domain::Narrow) => format!(
+            r#"
+            let a:i128 = kani::any();
+            let (lo,hi,_) = bounds();
+            let interval = IntegerInterval::new(Integer::from(lo),Integer::from(hi)).unwrap();
+            let exact = std::mem::ManuallyDrop::new(interval.admit(Integer::from(a)));
+            let plain:i128 = {expr};
+            let rendered = std::mem::ManuallyDrop::new(Integer::from(plain));
+            let in_plain_interval = {};
+            let agrees = match &*exact {{
+                Ok(bounded) => in_plain_interval && bounded.value() == &*rendered,
+                Err(_) => !in_plain_interval,
+            }};
+            assert!(agrees, "machine agrees with Exact");
+            kani::cover!(in_plain_interval);
+            kani::cover!(!in_plain_interval);"#,
+            machine::inclusive_membership("plain", "lo", "hi")
+        ),
         (_, Domain::I128) => {
             let exact = match op {
                 "integer.eq" | "integer.ne" => {

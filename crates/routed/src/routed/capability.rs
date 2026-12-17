@@ -123,7 +123,10 @@ impl<'a> CapabilityLookups<'a> {
             *const filament_contract_model::CheckedPackageV2,
             BTreeSet<CheckedNodeId>,
         >::new();
-        for form in items.iter().filter_map(|item| item.kani_form.as_ref()) {
+        for form in items.iter().filter_map(|item| match &item.kani_input {
+            Some(KaniRequestInput::Projected(form)) => Some(form),
+            Some(KaniRequestInput::CheckedRuleByLinkedProvider) | None => None,
+        }) {
             match form {
                 KaniForm::V2ScalarClaim {
                     package, node_id, ..
@@ -850,6 +853,16 @@ enum KaniFormPreflightOutcome {
     EnvelopeRefusal(EnvelopeRefusal),
 }
 
+/// The input a Kani candidate uses to prepare an obligation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)] // Keep the existing projected form inline.
+pub enum KaniRequestInput {
+    /// Codegen checks this form against the projected contract package.
+    Projected(KaniForm),
+    /// The linked provider prepares the admitted checked rule after routing.
+    CheckedRuleByLinkedProvider,
+}
+
 /// One request item.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RequestItem {
@@ -861,8 +874,8 @@ pub struct RequestItem {
     pub named_backend: Option<String>,
     /// The candidates the registry computed for this item.
     pub candidates: Candidates,
-    /// The typed IR form a Kani candidate's arm reads, absent when the item carries none.
-    pub kani_form: Option<KaniForm>,
+    /// The input a Kani candidate receives, absent when the item carries neither form.
+    pub kani_input: Option<KaniRequestInput>,
     /// The requirements the generic arm compares with the candidate's manifest entry.
     pub requirements: ItemRequirements,
 }
@@ -1636,7 +1649,7 @@ fn descriptor<'a>(
 /// One variant per arm, matched without a catch-all, so a new backend-specific
 /// arm does not build until it is dispatched.
 enum SpecificArm {
-    /// The Kani arm reads a typed IR form.
+    /// The Kani arm distinguishes projected forms from provider-owned preparation.
     Kani,
     /// The backend has no check beyond the generic arm.
     None,
@@ -1682,7 +1695,7 @@ fn negotiate_single_candidate<'a>(
         SpecificArm::Kani => negotiate_kani(
             backend,
             generic,
-            item.kani_form.as_ref(),
+            item.kani_input.as_ref(),
             admitted,
             lookups,
             context,
@@ -1694,27 +1707,30 @@ fn negotiate_single_candidate<'a>(
 
 /// The Kani arm, run after the generic arm passed (`generic`).
 ///
-/// It reads the typed IR form. An item whose Kani candidate needs the form
-/// and lacks it is `invalid-request` naming the candidate. The arm adds a
-/// refusal of the form or a requirement for a bound; otherwise the generic
-/// disposition stands.
+/// A projected input still requires Codegen's typed preflight. A linked
+/// provider prepares its checked input after negotiation, so the generic
+/// disposition stands. An item supplying neither is an invalid request.
 // FR-019 requires the typed projection by value in the public refusal.
 #[allow(clippy::result_large_err)]
 fn negotiate_kani<'a>(
     backend: &NegotiationDescriptor,
     generic: SettlementDisposition,
-    kani_form: Option<&'a KaniForm>,
+    kani_input: Option<&'a KaniRequestInput>,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
     context: &mut GenerationContext<'_>,
     request_index: usize,
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
-    let Some(kani_form) = kani_form else {
-        return Ok(SettlementDisposition::InvalidRequest {
-            cause: Cause::InconsistentCandidates {
-                candidates: vec![backend.backend.candidate().clone()],
-            },
-        });
+    let kani_form = match kani_input {
+        Some(KaniRequestInput::Projected(form)) => form,
+        Some(KaniRequestInput::CheckedRuleByLinkedProvider) => return Ok(generic),
+        None => {
+            return Ok(SettlementDisposition::InvalidRequest {
+                cause: Cause::InconsistentCandidates {
+                    candidates: vec![backend.backend.candidate().clone()],
+                },
+            });
+        }
     };
     let readiness = match kani_form.preflight(backend, admitted, lookups, context, request_index) {
         Ok(readiness) => readiness,

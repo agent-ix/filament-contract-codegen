@@ -67,9 +67,8 @@ use crate::{
         },
     },
     oracle::clause::{
-        admitted_literal_narrow, clause_operation_features,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
+        clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view, V2ClauseOracle,
     },
 };
 
@@ -1120,11 +1119,11 @@ fn read_state_postcondition(
             Err(_) if !enum_shapes.is_empty() => None,
             Err(_) => return Err(not_rendered()),
         };
-        let mut operation_identities = sibling_oracle
+        let operation_identities = sibling_oracle
             .as_ref()
-            .into_iter()
-            .flat_map(|oracle| &oracle.descriptor.operation_identities);
-        if operation_identities.clone().any(|identity| {
+            .map(|oracle| oracle.descriptor.operation_identities.as_slice())
+            .unwrap_or_default();
+        if operation_identities.iter().any(|identity| {
             matches!(
                 identity.as_str(),
                 "filament.op.integer.add"
@@ -1135,13 +1134,16 @@ fn read_state_postcondition(
         }) {
             return Err(not_rendered());
         }
-        // Division, remainder and modulo retain the existing Exact-backed sibling oracle.
+        // Division, remainder, modulo, and narrowing retain the oracle's completion checks.
         // Other sibling conditions use the native machine expression so the new native
         // harness path remains Exact-free.
-        if operation_identities.any(|identity| {
+        if operation_identities.iter().any(|identity| {
             matches!(
                 identity.as_str(),
-                "filament.op.integer.div" | "filament.op.integer.rem" | "filament.op.integer.mod"
+                "filament.op.integer.div"
+                    | "filament.op.integer.rem"
+                    | "filament.op.integer.mod"
+                    | "filament.op.numeric.narrow"
             )
         }) {
             let oracle = sibling_oracle.ok_or_else(not_rendered)?;
@@ -1822,6 +1824,7 @@ fn option_tuple_projection(
     option_payload(view, &option_node.semantic_type) == Some(declaration)
 }
 
+#[implements("FR-015-AC-181", "FR-015-AC-183")]
 fn unsupported_condition_operator(
     view: &ClauseGraphView<'_>,
     condition: &CheckedTerm,
@@ -1840,16 +1843,51 @@ fn unsupported_condition_operator(
         match term {
             CheckedTerm::Reference { target } => {
                 if visited.insert(target) {
+                    if !value_clause && parameters.contains(target) {
+                        let ty = &view.node(target)?.semantic_type;
+                        if unbounded_integer(view, ty) {
+                            return Some(ClauseRefusal::RequiresBound(ty.clone()));
+                        }
+                    }
                     terms.push((view.package().term(target)?, Some(target.clone())));
                 }
             }
             CheckedTerm::Application {
                 operation,
                 arguments,
+                result_type,
                 ..
             } => {
                 let identity = operation.identity()?;
+                if matches!(
+                    identity,
+                    "filament.op.numeric.convert" | "filament.op.numeric.narrow"
+                ) {
+                    let literal_narrow = identity == "filament.op.numeric.narrow"
+                        && match arguments.as_slice() {
+                            [CheckedTerm::Reference { target }] => matches!(
+                                view.package().term(target),
+                                Some(CheckedTerm::Literal {
+                                    value_kind: LiteralKind::Integer,
+                                    ..
+                                })
+                            ),
+                            [CheckedTerm::Literal {
+                                value_kind: LiteralKind::Integer,
+                                ..
+                            }] => true,
+                            _ => false,
+                        };
+                    if !view.integer_conversion(arguments, result_type)
+                        || (value_clause && !literal_narrow)
+                    {
+                        return Some(ClauseRefusal::Operator(identity.to_owned()));
+                    }
+                }
                 if identity == "filament.op.record.project" {
+                    if !value_clause && unbounded_integer(view, result_type) {
+                        return Some(ClauseRefusal::RequiresBound(result_type.clone()));
+                    }
                     // A projection of an option payload (FR-054-AC-8) walks its option read.
                     if let [argument] = arguments.as_slice() {
                         let read = match argument {
@@ -1872,10 +1910,12 @@ fn unsupported_condition_operator(
                     terms.extend(arguments.iter().rev().map(|term| (term, None)));
                     continue;
                 }
-                if matches!(
-                    identity,
-                    "filament.op.state.pre" | "filament.op.model.deref"
-                ) {
+                if identity == "filament.op.state.pre" {
+                    // A pre-state field read needs the same finite declaration as a current read.
+                    terms.extend(arguments.iter().rev().map(|argument| (argument, None)));
+                    continue;
+                }
+                if identity == "filament.op.model.deref" {
                     continue;
                 }
                 if identity.starts_with("filament.op.option.") {
@@ -1919,8 +1959,7 @@ fn unsupported_condition_operator(
                     }
                 }
                 if !supported_clause_operator(identity)
-                    && !(value_clause && matches!(identity, "filament.op.integer.div"))
-                    && identity != "filament.op.numeric.narrow"
+                    && !(value_clause && identity == "filament.op.integer.div")
                 {
                     return Some(ClauseRefusal::Operator(identity.to_owned()));
                 }
@@ -1930,6 +1969,10 @@ fn unsupported_condition_operator(
         }
     }
     None
+}
+
+fn unbounded_integer(view: &ClauseGraphView<'_>, ty: &CheckedNodeId) -> bool {
+    view.kind(ty) == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer))
 }
 
 /// The harness variable of each physical draw of an option parameter: the presence draw, then the
@@ -2142,11 +2185,6 @@ fn unsupported_clause_operator(term: &ClauseTerm) -> Option<&str> {
             arguments,
             ..
         } => {
-            if identity == "filament.op.numeric.narrow" {
-                return admitted_literal_narrow(term)
-                    .is_none()
-                    .then_some(identity.as_str());
-            }
             if !supported_clause_operator(identity) {
                 return Some(identity);
             }
@@ -2186,6 +2224,8 @@ fn supported_clause_operator(identity: &str) -> bool {
             | "filament.op.integer.sub"
             | "filament.op.integer.mul"
             | "filament.op.integer.negate"
+            | "filament.op.numeric.convert"
+            | "filament.op.numeric.narrow"
             | "filament.op.option.present"
             | "filament.op.option.value"
     )
@@ -4692,6 +4732,77 @@ mod unsupported_operator_tests {
     use super::unsupported_clause_operator;
     use crate::core::ir::clause::ClauseTerm;
     use ix_trace_rs::trace;
+    use std::collections::BTreeSet;
+
+    #[trace("FR-015-AC-183", "TC-025")]
+    #[test]
+    fn every_catalogued_conversion_outside_the_integer_slice_names_its_identity() {
+        // `numeric.convert` and `numeric.narrow` are exercised by the integer-slice
+        // controls. Every other catalogued conversion is outside that supported slice and
+        // must be selected by the clause operator audit with its own catalog identity.
+        let cases = [
+            "filament.op.quantity.convert",
+            "filament.op.ieee.to_float32",
+            "filament.op.ieee.to_float64",
+            "filament.op.ieee.to_rational",
+            "filament.op.ieee.from_exact",
+            "filament.op.text.to_integer",
+            "filament.op.text.to_decimal",
+            "filament.op.text.to_rational",
+            "filament.op.text.to_float32",
+            "filament.op.text.to_float64",
+            "filament.op.text.to_quantity",
+            "filament.op.string.to_integer",
+            "filament.op.string.to_decimal",
+            "filament.op.string.to_rational",
+            "filament.op.string.to_float32",
+            "filament.op.string.to_float64",
+            "filament.op.string.to_quantity",
+            "filament.op.reference.upcast",
+            "filament.op.numeric.convert_rounding",
+            "filament.op.rational.narrow",
+            "filament.op.collection.convert",
+        ];
+        let catalog: serde_json::Value = serde_json::from_str(
+            filament_verification_contracts::operation_catalog::CHECKED_OPERATION_CATALOG_V1,
+        )
+        .expect("the pinned checked-operation catalog is JSON");
+        let catalogued: BTreeSet<_> = catalog["operations"]
+            .as_array()
+            .expect("the catalog has an operations array")
+            .iter()
+            .filter(|entry| entry["operator"] == "convert")
+            .map(|entry| {
+                entry["identity"]
+                    .as_str()
+                    .expect("each conversion has an identity")
+            })
+            .filter(|identity| {
+                !matches!(
+                    *identity,
+                    "filament.op.numeric.convert" | "filament.op.numeric.narrow"
+                )
+            })
+            .collect();
+        let table: BTreeSet<_> = cases.into_iter().collect();
+        assert_eq!(
+            table, catalogued,
+            "conversion refusal table drifted from catalog"
+        );
+
+        for identity in cases {
+            let term = ClauseTerm::Operation {
+                identity: identity.to_owned(),
+                arguments: Vec::new(),
+                result_bound: None,
+            };
+            assert_eq!(
+                unsupported_clause_operator(&term),
+                Some(identity),
+                "the named refusal must retain the checked identity"
+            );
+        }
+    }
 
     #[trace("FR-015-AC-42", "TC-025")]
     #[test]
