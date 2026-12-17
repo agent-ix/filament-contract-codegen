@@ -549,7 +549,7 @@ impl SourceAudit {
             return false;
         }
         let mut path = base;
-        path.extend(parts);
+        path.extend(parts.iter().cloned());
         let function_name = path.last().cloned().unwrap_or_default();
         let function_owner = path[..path.len().saturating_sub(1)].to_vec();
         let function_key = (function_owner.clone(), function_name.clone());
