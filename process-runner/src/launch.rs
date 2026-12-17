@@ -77,6 +77,8 @@ pub enum LaunchOutcome {
     TimedOut,
     /// The process group exceeded its selected resident-memory ceiling.
     MemoryLimitExceeded,
+    /// The host cannot provide the required hard process-group memory ceiling.
+    MemoryEnforcementUnavailable { detail: String },
     /// The host could not confirm the memory scope's enforcement result or teardown.
     MemoryObservationFailed { detail: String },
     /// The caller-owned handle stopped the run with this retained source.
@@ -463,7 +465,13 @@ fn run_monitored_with(
                     launch.memory_enforcement_error = Some(cleanup.to_string());
                     return Ok(launch);
                 }
-                Err(crate::memory::PreflightError::Host(error)) => return Err(error),
+                Err(crate::memory::PreflightError::Host(error)) => {
+                    return Ok(SharedLaunch::not_started(
+                        LaunchOutcome::MemoryEnforcementUnavailable {
+                            detail: error.to_string(),
+                        },
+                    ));
+                }
             }
             if let Some(source) = observed_cancellation(cancel) {
                 return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {

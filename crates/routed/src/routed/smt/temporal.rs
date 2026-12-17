@@ -340,6 +340,7 @@ impl TemporalProofQuery {
             ProcessOutcome::TimedOut => SolverStatus::StoppedAtWallClockLimit,
             ProcessOutcome::OutputOverLimit { .. } => SolverStatus::StoppedAtOutputLimit,
             ProcessOutcome::MemoryLimitExceeded => SolverStatus::StoppedAtMemoryLimit,
+            ProcessOutcome::MemoryEnforcementUnavailable { .. } => SolverStatus::ProcessFailed,
             ProcessOutcome::MemoryObservationFailed { .. } => SolverStatus::ProcessFailed,
             ProcessOutcome::Cancelled { .. } => SolverStatus::Cancelled,
             ProcessOutcome::Completed { success: true, .. } if process.started => process
