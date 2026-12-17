@@ -35,6 +35,7 @@ fn visit(
         ClauseTerm::FunctionCall {
             call_node_id,
             function_node_id,
+            function_package_id,
             function_name,
             helper_name,
             parameters,
@@ -50,7 +51,8 @@ fn visit(
                     )
                 })
                 .collect::<Option<Vec<_>>>()?;
-            if !helpers.source.contains_key(helper_name) {
+            let function_identity = (function_package_id.clone(), function_node_id.clone());
+            if !helpers.source.contains_key(&function_identity) {
                 let parameter_names = parameters
                     .iter()
                     .enumerate()
@@ -117,11 +119,13 @@ fn visit(
                 let source = format!(
                     "// checked function declaration {function_node_id:?}; call occurrence {call_locus}; source name {function_name}\n#[inline(never)]\nfn {helper_name}({parameter_source}) -> {return_type} {{\n{checks}    {return_expression}\n}}\n"
                 );
-                helpers.source.insert(helper_name.clone(), source);
+                helpers
+                    .source
+                    .insert(function_identity.clone(), (helper_name.clone(), source));
                 if let Some((lower, upper)) = bounds {
                     helpers
                         .integer_bounds
-                        .insert(helper_name.clone(), (lower, upper));
+                        .insert(function_identity.clone(), (lower, upper));
                 }
             }
             let argument_source = actuals
@@ -142,7 +146,7 @@ fn visit(
             if *result_boolean {
                 Some(NativeTerm::Boolean(expression))
             } else {
-                let (lower, upper) = helpers.integer_bounds.get(helper_name)?;
+                let (lower, upper) = helpers.integer_bounds.get(&function_identity)?;
                 Some(NativeTerm::Integer {
                     expression,
                     lower: *lower,
@@ -452,7 +456,7 @@ fn visit(
                                 *overflow = Some(identity.clone());
                                 return None;
                             };
-                            let corners = [corners.0 .0, corners.0 .1, corners.1 .0, corners.1 .1];
+                            let corners = [corners.0.0, corners.0.1, corners.1.0, corners.1.1];
                             ("Multiply", (*corners.iter().min()?, *corners.iter().max()?))
                         }
                         _ => return None,

@@ -473,9 +473,13 @@ fn check_machine_population(
 fn operator_refusal(root: &CheckedNodeId, refusal: ClauseRefusal) -> UnsupportedObligation {
     match refusal {
         ClauseRefusal::RequiresBound(_) => not_rendered(root),
-        ClauseRefusal::Operator(operation_identity) => {
+        ClauseRefusal::Operator {
+            operation_identity,
+            node: operator_node_id,
+        } => {
             UnsupportedObligation::V2ClauseOperatorNotSupported {
                 node_id: root.clone(),
+                operator_node_id,
                 operation_identity,
             }
         }
@@ -545,6 +549,7 @@ fn plan(
             V2ClauseRefusal::OperatorNotSupported { operation_identity } => {
                 UnsupportedObligation::V2ClauseOperatorNotSupported {
                     node_id: root.clone(),
+                    operator_node_id: None,
                     operation_identity,
                 }
             }
