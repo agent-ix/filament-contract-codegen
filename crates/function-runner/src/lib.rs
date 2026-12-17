@@ -1013,6 +1013,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[implements("FR-017-AC-75")]
     #[test]
     fn confined_runner_observes_real_linked_function_not_printed_json() {
         let user_source = fixture_snapshot();
