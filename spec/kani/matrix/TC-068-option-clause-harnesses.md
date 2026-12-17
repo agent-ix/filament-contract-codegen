@@ -49,8 +49,8 @@ mutant fails the step "produced result agrees with the independent checked condi
    classifying the record-held option leaf as `PayloadNotScalar`, and by lowering `field?` as a
    two-state option; each must fail. While the funded Contract IR tuple layout read is pending,
    request the admitted `Option` of an integer-range and Boolean tuple with guarded position
-   reads. Expect `TuplePayloadNotLowered` at the presence read with detail `tuple_value_type`
-   and no harness.
+   reads. Expect `OptionNotLowered` with reason `TuplePayloadNotLowered`, the clause node and
+   the exact `present(amount)` read node, detail `tuple_value_type`, and no harness (FR-054-AC-24).
 9. Request a refused clause beside a supported sibling and assert the sibling keeps its harness
    (FR-054-AC-15). Request an option of an unbounded integer and assert `requires_bound`; mutate
    to `PayloadNotScalar` and require failure (FR-054-AC-16).

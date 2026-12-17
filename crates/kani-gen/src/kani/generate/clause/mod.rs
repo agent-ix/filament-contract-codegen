@@ -1652,6 +1652,7 @@ fn option_symbolics(name: &str, leaves: &[OptionLeaf]) -> Vec<(ClauseLeaf, Strin
 /// The refusal of one `filament.op.option.*` application, from its operation and the shape of the
 /// option it reads (FR-054-AC-10 to FR-054-AC-13). `None` when it is lowered, or when the clause is
 /// refused later by the generic `V2ClauseConditionNotRendered` because of its clause context.
+#[implements("FR-054-AC-24")]
 fn option_refusal(
     view: &ClauseGraphView<'_>,
     identity: &str,

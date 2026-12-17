@@ -800,7 +800,7 @@ fn tc_068_a_non_scalar_payload_is_refused_naming_its_family() {
     );
 }
 
-#[trace("TC-068")]
+#[trace("FR-054-AC-24", "TC-068")]
 #[test]
 fn tc_068_a_tuple_payload_has_its_own_located_refusal() {
     let twin = Twin::with_bounded_amount_implication_condition(
