@@ -37,7 +37,7 @@ use crate::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
             option_payload, option_shape, read_clause, union_members, ClauseCondition,
-            ClauseCaseArm, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, OptionLeaf,
+            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, OptionLeaf,
             OptionShape, CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS,
             OPTION_PRESENT, OPTION_VALUE,
         },
@@ -5074,15 +5074,15 @@ mod control_expectation_tests {
             scrutinee: input("kind", 2),
             payloads: vec![Vec::new(), Vec::new(), Vec::new()],
             arms: vec![
-                ClauseCaseArm {
+                crate::core::ir::clause::ClauseCaseArm {
                     binders: Vec::new(),
                     body: integer("1"),
                 },
-                ClauseCaseArm {
+                crate::core::ir::clause::ClauseCaseArm {
                     binders: Vec::new(),
                     body: integer("2"),
                 },
-                ClauseCaseArm {
+                crate::core::ir::clause::ClauseCaseArm {
                     binders: Vec::new(),
                     body: integer("0"),
                 },
