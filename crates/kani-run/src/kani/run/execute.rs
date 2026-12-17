@@ -1883,6 +1883,7 @@ fn run_group(
         &streams,
         report?,
         totality_lines,
+        stop_assertion_line_sets,
     )
     .map(|reported| {
         reported
@@ -1978,6 +1979,7 @@ fn finish_group(
     streams: &CapturedStreams,
     report: Option<Vec<u8>>,
     totality_lines: &[Option<u32>],
+    stop_assertion_line_sets: &[Vec<crate::kani::identity::KaniPremiseStopMarker>],
 ) -> Result<Vec<ReportedExecution>, KaniExecutionRefusal> {
     let Some((_, first)) = group.first() else {
         return Ok(Vec::new());

@@ -399,7 +399,8 @@ fn proof_failure_class(
         KaniRunOutcome::Inconclusive { reason } => match reason {
             KaniInconclusiveReason::MissingCoverSummary
             | KaniInconclusiveReason::VacuousProof
-            | KaniInconclusiveReason::UnwindBoundExhausted => CompletionRefusal,
+            | KaniInconclusiveReason::UnwindBoundExhausted
+            | KaniInconclusiveReason::PremiseStopped { .. } => CompletionRefusal,
             KaniInconclusiveReason::TimedOut
             | KaniInconclusiveReason::MemoryExhausted
             | KaniInconclusiveReason::NoVerdict
