@@ -308,7 +308,7 @@ impl<'a> ClauseGraphView<'a> {
 struct Reader<'a, 'view> {
     package: &'a CheckedPackageV2,
     nodes: &'view ClauseGraphView<'a>,
-    self_id: CheckedNodeId,
+    self_id: Option<CheckedNodeId>,
     result_id: Option<CheckedNodeId>,
     allowed_parameters: BTreeSet<CheckedNodeId>,
     inputs: BTreeSet<ClauseInput>,
@@ -684,7 +684,7 @@ impl Reader<'_, '_> {
         else {
             return None;
         };
-        if reference(subject)? != &self.self_id {
+        if reference(subject)? != self.self_id.as_ref()? {
             return None;
         }
         let fields = self.package.model_object_fields(declaration).ok()?;
@@ -778,8 +778,24 @@ pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<Cl
         .skip(if result_id.is_some() { 2 } else { 1 })
         .map(|term| reference(term).cloned())
         .collect::<Option<_>>()?;
+    read_condition(
+        nodes,
+        condition,
+        Some(self_id),
+        result_id,
+        allowed_parameters,
+    )
+}
+
+fn read_condition(
+    nodes: &ClauseGraphView<'_>,
+    condition: &CheckedTerm,
+    self_id: Option<CheckedNodeId>,
+    result_id: Option<CheckedNodeId>,
+    allowed_parameters: BTreeSet<CheckedNodeId>,
+) -> Option<ClauseCondition> {
     let mut reader = Reader {
-        package,
+        package: nodes.package(),
         nodes,
         self_id,
         result_id,
