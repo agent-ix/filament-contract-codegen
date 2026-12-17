@@ -259,6 +259,28 @@ fn a_parameter_outside_the_machine_population_is_refused_without_a_harness() {
 
 #[trace("TC-030", "FR-019-AC-55")]
 #[test]
+fn value_clause_nonliteral_narrowing_refuses_the_checked_operator() {
+    let input = fixture(
+        "function Growth using v(n: Int[0,20], m: Int[0,9]): Boolean pure {\n\
+            if n <= 9 then let x = convert<Int[0,9]>(n) in x = m else false\n\
+        }",
+    );
+    let outcome = input.generate(&input.declaration);
+    assert!(
+        matches!(
+            &outcome.records()[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::V2ClauseOperatorNotSupported { node_id, operation_identity }
+            } if node_id == &input.occurrence.node_id && operation_identity == "filament.op.numeric.narrow"
+        ),
+        "{:?}",
+        outcome.records()
+    );
+    assert!(outcome.checked_rule_harness(0).is_none());
+}
+
+#[trace("TC-030", "FR-019-AC-55")]
+#[test]
 fn value_clause_cases_keep_member_order_and_refuse_payload_cases_by_name() {
     let input = fixture(
         "union Choice { A, B }\n\

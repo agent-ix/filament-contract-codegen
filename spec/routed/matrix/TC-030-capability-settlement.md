@@ -423,3 +423,9 @@ playback at `n = 255`. Check that declared parameters are drawn in order even if
 authored zero-divisor branch returns its Boolean result, and that empty and unsupported domains
 produce typed refusals with no harness. Check that proof scope records the inclusive ranges and
 identifies the checked expression as the subject, with no Rust implementation call.
+
+Settle a guarded, checked `convert<Int[0,9]>(n)` inside a Boolean value clause and exercise the
+typed generation entry for that clause. Both report `V2ClauseOperatorNotSupported` with
+`filament.op.numeric.narrow` because the operand is a parameter. Settle two distinct clauses from
+one package with the caller budget funded for one package lookup. Both items settle with the
+shared lookup, and a tighter budget stops the second item with its exact typed denial.

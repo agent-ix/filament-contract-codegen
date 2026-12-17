@@ -237,7 +237,11 @@ that precondition; CG's typed refusal defends it rather than establishing it.
   and AC-5 name those nodes at `expression` occurrences, where they are
   scalar-operation claims or not claims. A renderable value clause with a finite, nonempty declared
   parameter population settles supported for bounded Kani. For a valid form outside this coverage,
-  settlement reports a typed refusal and emits no artifact. This check follows request and
+  settlement reports a typed refusal and emits no artifact. A checked numeric narrowing whose
+  operand or result domain the clause planner cannot admit reports the checked operator identity.
+  Items over the same package share the owner and graph lookup under the caller's cumulative
+  traversal allowance. A denial or cancellation stops settlement with the original typed cause.
+  This check follows request and
   candidate/manifest validation and precedes extent and advertised-mode settlement.
 - CG shall expose `BackendKind::from_descriptor(&BackendDescriptor) ->
   Option<BackendKind>` as its public descriptor-to-kind conversion. It shall

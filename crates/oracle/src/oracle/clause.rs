@@ -122,6 +122,11 @@ pub struct V2ClauseCoverageRegion {
 pub enum V2ClauseRefusal {
     /// The checked clause's body is outside this generator's supported shape.
     UnsupportedCondition,
+    /// A checked operator has no plan for the supplied operands or result domain.
+    OperatorNotSupported {
+        /// The original checked operation identity.
+        operation_identity: String,
+    },
     /// An admitted node is absent or is not a state clause.
     NotClause,
     /// Source rendering exceeded a finite ceiling or failed internally.
@@ -367,7 +372,10 @@ fn plan_clause(
         return Err(V2ClauseRefusal::NotClause);
     }
     let condition = read_clause(node_id, nodes).ok_or(V2ClauseRefusal::UnsupportedCondition)?;
-    plan_condition(node_id, condition)
+    plan_condition(node_id, condition).map_err(|refusal| match refusal {
+        V2ClauseRefusal::OperatorNotSupported { .. } => V2ClauseRefusal::UnsupportedCondition,
+        other => other,
+    })
 }
 
 fn plan_condition(
@@ -1018,8 +1026,11 @@ fn lower_in(
             result_bound,
         } => {
             if identity == "filament.op.numeric.narrow" {
-                let literal =
-                    admitted_literal_narrow(term).ok_or(V2ClauseRefusal::UnsupportedCondition)?;
+                let literal = admitted_literal_narrow(term).ok_or_else(|| {
+                    V2ClauseRefusal::OperatorNotSupported {
+                        operation_identity: identity.clone(),
+                    }
+                })?;
                 return lower_in(literal, names, plan, scope);
             }
             let operation = clause_scalar_operation(identity, *result_bound)
@@ -1458,10 +1469,17 @@ mod tests {
                 result_bound: Some((0, 1000)),
             },
         ] {
-            assert!(matches!(
-                lower(&refused, &BTreeMap::new(), &mut plan),
-                Err(V2ClauseRefusal::UnsupportedCondition)
-            ));
+            let expected = match &refused {
+                ClauseTerm::Operation { identity, .. }
+                    if identity == "filament.op.numeric.narrow" =>
+                {
+                    V2ClauseRefusal::OperatorNotSupported {
+                        operation_identity: identity.clone(),
+                    }
+                }
+                _ => V2ClauseRefusal::UnsupportedCondition,
+            };
+            assert_eq!(lower(&refused, &BTreeMap::new(), &mut plan), Err(expected));
             assert_eq!(plan.len(), 2, "a refused term must not disturb a sibling");
             assert!(matches!(&plan[0].term, StepTerm::Integer(value) if value == "0"));
             assert!(matches!(&plan[1].term, StepTerm::Boolean(true)));

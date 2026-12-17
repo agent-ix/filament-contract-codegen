@@ -362,7 +362,7 @@ pub enum TypeInvariantRefusal {
     /// The caller's original traversal stopped before a complete read.
     Budget {
         /// Original exhausted charge or cancellation, with its locus and paid prefix.
-        #[serde(serialize_with = "serialize_invariant_budget")]
+        #[serde(serialize_with = "serialize_traversal_budget")]
         source: Box<CheckedTraversalBudgetError>,
     },
     /// An admitted allocation could not be made.
@@ -376,7 +376,8 @@ pub enum TypeInvariantRefusal {
     Unsupported(Box<TypeInvariantAttribution>),
 }
 
-fn serialize_invariant_budget<S: Serializer>(
+/// Serialize the original typed traversal stop without reducing it to a diagnostic string.
+pub fn serialize_traversal_budget<S: Serializer>(
     error: &CheckedTraversalBudgetError,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {

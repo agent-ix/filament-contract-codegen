@@ -84,8 +84,8 @@ use ix_trace_rs::implements;
 use filament_contract_model::{
     compare_checked_node_ids, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
     CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalFootprint, ContractPackageV1,
-    ContractSourceV1, StateClauseKind,
+    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError, CheckedTraversalFootprint,
+    ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -245,6 +245,7 @@ struct CheckedLookup<'a> {
     package: &'a CheckedPackageV2,
     sources: BTreeMap<&'a CheckedNodeId, Vec<&'a CheckedSourceMapEntry>>,
     clause: Option<ClauseGraphView<'a>>,
+    value_clause: Option<value::PackageLookup<'a>>,
     collection: Option<CollectionGraph<'a>>,
 }
 
@@ -265,6 +266,7 @@ impl<'a> CheckedLookup<'a> {
             package,
             sources,
             clause: None,
+            value_clause: None,
             collection: None,
         })
     }
@@ -298,6 +300,23 @@ impl<'a> CheckedLookup<'a> {
             .collection
             .as_ref()
             .expect("collection view initialized"))
+    }
+
+    fn value_clause(
+        &mut self,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<&value::PackageLookup<'a>, KaniObligationError> {
+        if self.value_clause.is_none() {
+            self.value_clause = Some(
+                value::PackageLookup::new(self.package, context, index)
+                    .map_err(KaniObligationError::Stopped)?,
+            );
+        }
+        Ok(self
+            .value_clause
+            .as_ref()
+            .expect("value-clause lookup initialized"))
     }
 
     fn occurrences(&self, id: &CheckedNodeId) -> Vec<CheckedSourceMapEntry> {
@@ -396,6 +415,7 @@ pub struct ScalarFormLookups<'a> {
     checked:
         BTreeMap<*const CheckedPackageV2, BTreeMap<&'a CheckedNodeId, &'a CheckedSemanticNodeV2>>,
     contract: BTreeMap<(*const CheckedPackageV2, *const ContractPackageV1), ContractLookup<'a>>,
+    value: BTreeMap<*const CheckedPackageV2, value::PackageLookup<'a>>,
 }
 
 impl<'a> ScalarFormLookups<'a> {
@@ -1403,13 +1423,17 @@ fn classify_checked_value_clause<'a>(
         role: rule.occurrence.role.clone(),
         ordinal: rule.occurrence.ordinal,
     };
-    let view = checked_lookup(lookups, rule.package, context, index)?.clause(context, index)?;
-    if let Err(refusal) = value::check_form(rule.package, root, &occurrence, |id| view.node(id)) {
-        state.outcome = Outcome::Invalid(refusal);
-        return Ok(state);
-    }
-    let Some(source) = checked_rule_source(rule, context, index)? else {
-        return Ok(state);
+    let lookup =
+        checked_lookup(lookups, rule.package, context, index)?.value_clause(context, index)?;
+    let source = match lookup
+        .select(root, &occurrence, context, index)
+        .map_err(KaniObligationError::Stopped)?
+    {
+        Ok(source) => source,
+        Err(refusal) => {
+            state.outcome = Outcome::Invalid(refusal);
+            return Ok(state);
+        }
     };
     state.subject = ObligationSubject::CheckedNode {
         node_id: root.clone(),
@@ -1429,7 +1453,7 @@ fn classify_checked_value_clause<'a>(
         name: rule.package.name().into(),
         lock: rule.package.lock().clone(),
     };
-    state.outcome = match value::lower(view, source, declaration, decider, context, index)? {
+    state.outcome = match value::lower(lookup, source, declaration, decider, context, index)? {
         Ok(plan) => match plan.bind(rule.occurrence, package.clone(), obligation) {
             Ok(lowered) => Outcome::LoweredValueClause(Box::new(lowered)),
             Err(refusal) => Outcome::Unsupported(refusal),
@@ -2164,16 +2188,23 @@ pub fn classify_value_clause_form<'a>(
     node_id: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
     lookups: &mut ScalarFormLookups<'a>,
-) -> ScalarFormAssessment {
-    if let Err(refusal) = value::check_form(package, node_id, occurrence, |id| {
-        lookups.checked_node(package, id)
-    }) {
-        return ScalarFormAssessment::Invalid(refusal);
-    }
-    match value::preflight(package, node_id, occurrence) {
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<ScalarFormAssessment, CheckedTraversalBudgetError> {
+    use std::collections::btree_map::Entry;
+    context.charge(index, "classify Kani value-clause form")?;
+    let lookup = match lookups.value.entry(std::ptr::from_ref(package)) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(value::PackageLookup::new(package, context, index)?),
+    };
+    let source = match lookup.select(node_id, occurrence, context, index)? {
+        Ok(source) => source,
+        Err(refusal) => return Ok(ScalarFormAssessment::Invalid(refusal)),
+    };
+    Ok(match value::preflight(lookup, source, context, index)? {
         Ok(()) => ScalarFormAssessment::Supported,
         Err(refusal) => ScalarFormAssessment::Unsupported(refusal),
-    }
+    })
 }
 
 pub enum ScalarFormAssessment {

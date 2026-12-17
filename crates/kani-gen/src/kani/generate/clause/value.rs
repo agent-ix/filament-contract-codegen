@@ -8,6 +8,7 @@ use super::{
 use crate::{
     core::{
         canonical::{content_digest, preimage_value},
+        ir::checked_term::reference,
         ir::clause::{
             integer_bound, read_value_clause, union_members, ClauseGraphView, ClauseInput,
             ClauseInputSide, ClauseLeaf, ClauseTerm,
@@ -39,13 +40,14 @@ use crate::{
     },
 };
 use filament_contract_model::{
-    BoundedDomainForm, CheckedBodyLocationOrigin, CheckedCallable, CheckedNodeId, CheckedNodeKind,
-    CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, ContractSourceV1, ScalarTypeForm,
+    BoundedDomainForm, CheckedBindingNameKind, CheckedBodyLocationOrigin, CheckedCallable,
+    CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
+    CheckedTraversalFootprint, ContractSourceV1, ScalarTypeForm,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const WORK: &str = "resolve value-clause source callable";
 const SCOPE: &str = "The proof checks the expression for every assignment in the listed inclusive parameter ranges. It calls and certifies no user Rust implementation.";
@@ -90,116 +92,250 @@ fn not_rendered(root: &CheckedNodeId) -> UnsupportedObligation {
 }
 
 /// Authenticate the expression and exact occurrence before resolving its source callable.
-pub(in crate::kani::generate) fn check_form<'a>(
-    package: &CheckedPackageV2,
+fn check_form(
+    view: &ClauseGraphView<'_>,
     root: &CheckedNodeId,
-    occurrence: &CheckedOccurrence,
-    mut node_at: impl FnMut(&CheckedNodeId) -> Option<&'a CheckedSemanticNodeV2>,
+    role: &CheckedOccurrenceRole,
 ) -> Result<(), InvalidObligationItem> {
-    let node = node_at(root).ok_or(InvalidObligationItem::UnknownNode)?;
-    if !matches!(
-        package.node_kind(root),
-        Some(CheckedNodeKind::Expression(_))
-    ) {
+    let node = view.node(root).ok_or(InvalidObligationItem::UnknownNode)?;
+    if !matches!(view.kind(root), Some(CheckedNodeKind::Expression(_))) {
         return Err(InvalidObligationItem::ValueClauseNotExpression);
     }
     let mut type_id = &node.semantic_type;
-    if matches!(
-        package.node_kind(type_id),
-        Some(CheckedNodeKind::BoundedDomain(_))
-    ) {
-        type_id = &node_at(type_id)
+    if matches!(view.kind(type_id), Some(CheckedNodeKind::BoundedDomain(_))) {
+        type_id = &view
+            .node(type_id)
             .ok_or(InvalidObligationItem::ValueClauseNotBoolean)?
             .semantic_type;
     }
-    if package.node_kind(type_id) != Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) {
+    if view.kind(type_id) != Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) {
         return Err(InvalidObligationItem::ValueClauseNotBoolean);
     }
     if !matches!(
-        occurrence.role,
+        role,
         CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
-    ) || !node.occurrences.contains(occurrence)
-    {
+    ) {
         return Err(InvalidObligationItem::ValueClauseOccurrenceMismatch);
     }
     Ok(())
 }
 
-/// Use the checked source-region join to locate the lexical owner of the selected occurrence.
-/// `source_callable` then authenticates the exact declaration and its ordered parameters.
-fn callable(
-    package: &CheckedPackageV2,
-    source: &CheckedSourceMapEntry,
-    mut charge: impl FnMut(u128) -> Result<(), KaniObligationError>,
-    work_limit: u64,
-) -> Result<Option<CheckedCallable>, KaniObligationError> {
-    let mut found = None;
-    let mut ordinals = BTreeSet::new();
-    for entry in package.source_map() {
-        charge(1)?;
-        // Control roots carry no term-location row. Their declaration region still
-        // encloses the exact selected occurrence in the same locked source.
-        if entry.role == CheckedOccurrenceRole::Declaration
-            && entry.node_id != source.node_id
-            && matches!(
-                package.node_kind(&entry.node_id),
-                Some(CheckedNodeKind::Function(_))
-            )
-            && source.regions.iter().all(|body| {
-                entry.regions.iter().any(|declaration| {
-                    body.source == declaration.source
-                        && declaration.start <= body.start
-                        && body.end <= declaration.end
-                })
-            })
+const INDEX: &str = "index Kani value-clause owners";
+
+// Both checked entry points retain one view and a source-owner index per package.
+// The source map is keyed by node and occurrence. The declaration fallback is
+// keyed by its referenced body, so payload/control roots need no sidecar row.
+type OccurrenceKey<'a> = (&'a CheckedOccurrenceRole, u64);
+type SourceEntries<'a> = BTreeMap<OccurrenceKey<'a>, &'a CheckedSourceMapEntry>;
+
+pub(in crate::kani::generate) struct PackageLookup<'a> {
+    view: ClauseGraphView<'a>,
+    sources: BTreeMap<&'a CheckedNodeId, SourceEntries<'a>>,
+    declarations: BTreeMap<&'a CheckedNodeId, Vec<&'a CheckedSourceMapEntry>>,
+    owners: BTreeMap<(&'a CheckedNodeId, OccurrenceKey<'a>), Vec<&'a CheckedNodeId>>,
+}
+
+impl<'a> PackageLookup<'a> {
+    pub(in crate::kani::generate) fn new(
+        package: &'a CheckedPackageV2,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<Self, CheckedTraversalBudgetError> {
+        let view = ClauseGraphView::try_new(package, || {
+            index_entry::<(&CheckedNodeId, &CheckedSemanticNodeV2, CheckedNodeKind)>(context, index)
+        })?;
+        let mut lookup = Self {
+            view,
+            sources: BTreeMap::new(),
+            declarations: BTreeMap::new(),
+            owners: BTreeMap::new(),
+        };
+        for entry in package.source_map() {
+            index_entry::<(&CheckedNodeId, OccurrenceKey<'_>, &CheckedSourceMapEntry)>(
+                context, index,
+            )?;
+            lookup
+                .sources
+                .entry(&entry.node_id)
+                .or_default()
+                .insert((&entry.role, entry.ordinal), entry);
+            if entry.role != CheckedOccurrenceRole::Declaration
+                || !matches!(
+                    lookup.view.kind(&entry.node_id),
+                    Some(CheckedNodeKind::Function(_))
+                )
+            {
+                continue;
+            }
+            let Some(CheckedTerm::Aggregate { members, .. }) = package.term(&entry.node_id) else {
+                continue;
+            };
+            for member in members {
+                context.charge(index, INDEX)?;
+                let CheckedTerm::Binding { name, value, .. } = member else {
+                    continue;
+                };
+                if name.kind() != CheckedBindingNameKind::Body {
+                    continue;
+                }
+                if let Some(body) = reference(value) {
+                    index_entry::<(&CheckedNodeId, &CheckedSourceMapEntry)>(context, index)?;
+                    lookup.declarations.entry(body).or_default().push(entry);
+                }
+            }
+        }
+        for row in package
+            .checked_term_data()
+            .into_iter()
+            .flat_map(|data| &data.body_locations)
         {
-            if found.is_some_and(|previous| previous != &entry.node_id) {
+            index_entry::<(&CheckedNodeId, OccurrenceKey<'_>, &CheckedNodeId)>(context, index)?;
+            let CheckedBodyLocationOrigin::FunctionBody { function, .. } = &row.location.origin;
+            lookup
+                .owners
+                .entry((
+                    &row.application,
+                    (&row.occurrence.role, row.occurrence.ordinal),
+                ))
+                .or_default()
+                .push(function);
+        }
+        Ok(lookup)
+    }
+
+    /// Authenticate the exact Boolean occurrence against the admitted source table.
+    #[implements("FR-019-AC-55")]
+    pub(in crate::kani::generate) fn select(
+        &self,
+        root: &CheckedNodeId,
+        occurrence: &CheckedOccurrence,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<Result<&'a CheckedSourceMapEntry, InvalidObligationItem>, CheckedTraversalBudgetError>
+    {
+        context.charge(index, WORK)?;
+        if let Err(refusal) = check_form(&self.view, root, &occurrence.role) {
+            return Ok(Err(refusal));
+        }
+        // Admission already joined the source table to the graph's occurrence set.
+        Ok(self
+            .sources
+            .get(root)
+            .and_then(|entries| entries.get(&(&occurrence.role, occurrence.ordinal)))
+            .copied()
+            .ok_or(InvalidObligationItem::ValueClauseOccurrenceMismatch))
+    }
+
+    /// Join only the selected expression's source occurrences and possible owners.
+    /// `source_callable` authenticates the declaration and its ordered parameters.
+    fn callable(
+        &self,
+        source: &CheckedSourceMapEntry,
+        context: &mut GenerationContext<'_>,
+        index: usize,
+    ) -> Result<Option<CheckedCallable>, CheckedTraversalBudgetError> {
+        let root = &source.node_id;
+        context.charge(index, WORK)?;
+        let mut found = None;
+        for declaration in self.declarations.get(root).into_iter().flatten() {
+            context.charge(index, WORK)?;
+            if contains_regions(declaration, source, context, index)?
+                && !agree_on_owner(&mut found, &declaration.node_id)
+            {
                 return Ok(None);
             }
-            found = Some(&entry.node_id);
         }
-        if entry.node_id == source.node_id
-            && entry.role == CheckedOccurrenceRole::Expression
-            && entry.regions == source.regions
-        {
-            ordinals.insert(entry.ordinal);
-        }
-    }
-    for row in package
-        .checked_term_data()
-        .into_iter()
-        .flat_map(|data| &data.body_locations)
-    {
-        charge(1)?;
-        if row.application != source.node_id
-            || !((row.occurrence.role == source.role && row.occurrence.ordinal == source.ordinal)
-                || (row.occurrence.role == CheckedOccurrenceRole::Expression
-                    && ordinals.contains(&row.occurrence.ordinal)))
-        {
-            continue;
-        }
-        let CheckedBodyLocationOrigin::FunctionBody { function, .. } = &row.location.origin;
-        if found.is_some_and(|previous| previous != function) {
+        context.charge(index, WORK)?;
+        let Some(entries) = self.sources.get(root) else {
             return Ok(None);
+        };
+        for ((role, ordinal), entry) in entries {
+            context.charge(index, WORK)?;
+            let is_selected = **role == source.role && *ordinal == source.ordinal;
+            if !is_selected {
+                if **role != CheckedOccurrenceRole::Expression {
+                    continue;
+                }
+                context.work(
+                    index,
+                    WORK,
+                    entry.regions.len().min(source.regions.len()) as u128,
+                )?;
+                if entry.regions != source.regions {
+                    continue;
+                }
+            }
+            for owner in self
+                .owners
+                .get(&(root, (*role, *ordinal)))
+                .into_iter()
+                .flatten()
+            {
+                context.charge(index, WORK)?;
+                if !agree_on_owner(&mut found, owner) {
+                    return Ok(None);
+                }
+            }
         }
-        found = Some(function);
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        let work_limit = context.budget.work_limit() - context.budget.consumed().work;
+        match self.view.package().source_callable(found, work_limit) {
+            Ok(read) => {
+                context.work(index, WORK, read.work().into())?;
+                Ok(read
+                    .callable()
+                    .filter(|callable| callable.body == *root)
+                    .cloned())
+            }
+            Err(refusal) => {
+                context.work(index, WORK, refusal.work.into())?;
+                Ok(None)
+            }
+        }
     }
-    let Some(found) = found else {
-        return Ok(None);
-    };
-    match package.source_callable(found, work_limit) {
-        Ok(read) => {
-            charge(read.work().into())?;
-            Ok(read
-                .callable()
-                .filter(|callable| callable.body == source.node_id)
-                .cloned())
+}
+
+fn index_entry<T>(
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<(), CheckedTraversalBudgetError> {
+    context.index_entry(
+        index,
+        INDEX,
+        CheckedTraversalFootprint {
+            logical_units: 2,
+            owned_bytes: std::mem::size_of::<T>() as u128,
+        },
+    )
+}
+
+fn contains_regions(
+    declaration: &CheckedSourceMapEntry,
+    source: &CheckedSourceMapEntry,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<bool, CheckedTraversalBudgetError> {
+    for body in &source.regions {
+        let mut contains = false;
+        for region in &declaration.regions {
+            context.charge(index, WORK)?;
+            if body.source == region.source && region.start <= body.start && body.end <= region.end
+            {
+                contains = true;
+                break;
+            }
         }
-        Err(refusal) => {
-            charge(refusal.work.into())?;
-            Ok(None)
+        if !contains {
+            return Ok(false);
         }
     }
+    Ok(true)
+}
+
+fn agree_on_owner<'a>(found: &mut Option<&'a CheckedNodeId>, candidate: &'a CheckedNodeId) -> bool {
+    *found.get_or_insert(candidate) == candidate
 }
 
 fn parameter_input(
@@ -336,6 +472,12 @@ fn plan(
             V2ClauseRefusal::NativeCapability { .. } => {
                 UnsupportedObligation::NativeV2ClauseCapability { refusal }
             }
+            V2ClauseRefusal::OperatorNotSupported { operation_identity } => {
+                UnsupportedObligation::V2ClauseOperatorNotSupported {
+                    node_id: root.clone(),
+                    operation_identity,
+                }
+            }
             _ => not_rendered(root),
         })?;
     let bindings = oracle
@@ -363,38 +505,24 @@ fn plan(
 
 /// Plan routed settlement through the same reader as generation.
 pub(in crate::kani::generate) fn preflight(
-    package: &CheckedPackageV2,
-    root: &CheckedNodeId,
-    occurrence: &CheckedOccurrence,
-) -> Result<(), UnsupportedObligation> {
-    let source = package
-        .source_map()
-        .iter()
-        .find(|entry| {
-            &entry.node_id == root
-                && entry.role == occurrence.role
-                && entry.ordinal == occurrence.ordinal
-        })
-        .ok_or_else(|| not_rendered(root))?;
-    let callable = callable(package, source, |_| Ok(()), u64::MAX)
-        .ok()
-        .flatten()
-        .ok_or_else(|| not_rendered(root))?;
+    lookup: &PackageLookup<'_>,
+    source: &CheckedSourceMapEntry,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<Result<(), UnsupportedObligation>, CheckedTraversalBudgetError> {
+    let root = &source.node_id;
+    let Some(callable) = lookup.callable(source, context, index)? else {
+        return Ok(Err(not_rendered(root)));
+    };
     let filament_contract_model::CheckedCallableIdentity::Function(declaration) = callable.identity
     else {
-        return Err(not_rendered(root));
+        return Ok(Err(not_rendered(root)));
     };
-    plan(
-        &ClauseGraphView::new(package),
-        &declaration,
-        root,
-        &callable.parameters,
-    )
-    .map(|_| ())
+    Ok(plan(&lookup.view, &declaration, root, &callable.parameters).map(|_| ()))
 }
 
 pub(in crate::kani::generate) fn lower(
-    view: &ClauseGraphView<'_>,
+    lookup: &PackageLookup<'_>,
     source: &CheckedSourceMapEntry,
     selected_declaration: &CheckedNodeId,
     decider: &dyn TractabilityDecider,
@@ -402,20 +530,9 @@ pub(in crate::kani::generate) fn lower(
     index: usize,
 ) -> Result<Result<ValueClausePlan, ValueClauseRefusal>, KaniObligationError> {
     let root = &source.node_id;
-    let limit = context
-        .budget
-        .work_limit()
-        .saturating_sub(context.budget.consumed().work);
-    let Some(callable) = callable(
-        view.package(),
-        source,
-        |units| {
-            context
-                .work(index, WORK, units)
-                .map_err(KaniObligationError::Stopped)
-        },
-        limit,
-    )?
+    let Some(callable) = lookup
+        .callable(source, context, index)
+        .map_err(KaniObligationError::Stopped)?
     else {
         return Ok(Err(ValueClauseRefusal::Unsupported(not_rendered(root))));
     };
@@ -428,7 +545,7 @@ pub(in crate::kani::generate) fn lower(
             InvalidObligationItem::ValueClauseCallableMismatch,
         )));
     }
-    Ok(plan(view, &declaration, root, &callable.parameters)
+    Ok(plan(&lookup.view, &declaration, root, &callable.parameters)
         .and_then(|plan| {
             let widths = plan
                 .oracle
