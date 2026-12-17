@@ -108,9 +108,12 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.rational.negate", "filament.op.rational.add", "filament.op.rational.sub",
         "filament.op.rational.mul", "filament.op.rational.div"),
-    row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
+    // Fractions use Verus with hints; the roadmap keeps Kani only for small comparisons.
+    row!(Operation, Verus, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.rational.eq", "filament.op.rational.ne", "filament.op.rational.lt",
         "filament.op.rational.le", "filament.op.rational.gt", "filament.op.rational.ge"),
+    // Decimal values stored as whole units use the integer route; rust_decimal remains open to
+    // Kani measurement without Exact. Kani is the default first measurement in the roadmap.
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/scalar.rs";
         "filament.op.decimal.negate", "filament.op.decimal.add", "filament.op.decimal.sub",
         "filament.op.decimal.mul", "filament.op.decimal.div", "filament.op.numeric.convert_rounding"),
@@ -126,6 +129,7 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
         "filament.op.quantity.le", "filament.op.quantity.gt", "filament.op.quantity.ge"),
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/derive.rs; crates/kani-gen/src/kani/generate/frame.rs";
         "filament.op.quantity.convert"),
+    // Floating arithmetic is open to measurement; the roadmap's first candidate is Kani.
     row!(Operation, Kani, Refused, None, "crates/oracle/src/oracle/scalar/lower.rs";
         "filament.op.ieee.float32.add", "filament.op.ieee.float32.sub", "filament.op.ieee.float32.mul",
         "filament.op.ieee.float32.div", "filament.op.ieee.float32.sqrt", "filament.op.ieee.float32.fma",
@@ -284,7 +288,8 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(ValueType, Kani, Partial, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "bounded-integer-i64"),
     row!(ValueType, Neither, Refused, None, "crates/kani-gen/src/kani/generate/negotiate.rs"; "unbounded-integer"),
     row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "rational"),
-    row!(ValueType, Verus, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "decimal"),
+    // Same cents versus rust_decimal distinction as the decimal operation rows above.
+    row!(ValueType, Kani, Refused, None, "crates/kani-gen/src/kani/generate/clause/mod.rs"; "decimal"),
     row!(ValueType, Kani, KernelOnly,
         harness("float_scalar_harness", "kani_numeric_equal_asked_as_bit_identical_is_falsified"),
         "crates/kani-gen/src/kani/generate/float_scalar.rs"; "float32-float64"),
