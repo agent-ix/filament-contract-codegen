@@ -14,7 +14,7 @@ use filament_codegen_core::core::artifact::Artifact;
 use filament_contract_model::{CheckedUseLocationSlot, NativeJoinChargeKind};
 use filament_semantic_value::{provenance::OccurrenceKey, temporal::StateClauseKind};
 use fsl_foundation::source::provenance::SourceRegion;
-use fsl_package::{BoundItem, CheckedPackage, export_bindings};
+use fsl_package::{export_bindings, BoundItem, CheckedPackage};
 use fsl_semantics::check::{
     AbstractionKey, CheckedBinding, CheckedFrameBinding, ObjectBinding, RustReceiver,
     SourceCheckedGraph, SourceUseBudget, SourceUseLocus, SourceUseRefusal,
@@ -339,8 +339,7 @@ fn generate<B: SourceUseBudget>(
 
     let annotated = target::annotate(
         request.library_root,
-        frame.binding(),
-        object,
+        &fresh,
         &field,
         &condition,
         requires_clause.as_deref(),

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "212ba64f3a48521347e781b8c9394747525b30f5" }
 filament-codegen-core.workspace = true
+filament-codegen-rule-function.workspace = true
 filament-contract-model.workspace = true
 filament-exact.workspace = true
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "8414e7dc96b94bd46938c0ce7bde45a8f4c0cd02" }

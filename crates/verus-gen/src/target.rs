@@ -1,25 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{
-    fs::{self, File},
-    io::{self, Read},
-    ops::Range,
-    path::Path,
-};
+use std::{ops::Range, path::Path};
 
 use filament_checked::model::observation::Observation;
 use filament_codegen_core::core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES};
+use filament_codegen_rule_function::{resolve, IntegerRange, RangeFacts, ResolvedFunction};
 use fsl_foundation::source::provenance::SourceRegion;
-use fsl_semantics::check::{FrameBinding, ObjectBinding};
+use fsl_package::BoundItem;
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
-use syn::{
-    Field, Fields, ImplItem, ImplItemFn, Item, ItemImpl, ItemStruct, Type, spanned::Spanned,
-};
 
 use crate::{
-    UnsupportedPostcondition as Unsupported, VerusItemRefusal, invalid_rust_binding,
+    invalid_rust_binding,
     lower::{self, ReceiverInhabitant, Rule, Rules},
+    UnsupportedPostcondition as Unsupported, VerusItemRefusal,
 };
 
 pub(super) struct Annotated {
@@ -41,53 +35,52 @@ pub(super) struct Annotated {
 )]
 pub(super) fn annotate(
     root: &Path,
-    frame: &FrameBinding,
-    object: &ObjectBinding,
+    bound: &BoundItem,
     field: &lower::Field<'_>,
     condition: &str,
     authored_precondition: Option<&str>,
     locus: &SourceRegion,
     rules: &impl Rules,
 ) -> Result<Annotated, VerusItemRefusal> {
-    let invalid_function = || invalid_rust_binding(frame.function.as_str(), root, locus);
-    let invalid_type = || invalid_rust_binding(object.rust_type.as_str(), root, locus);
-    let function = path_components(frame.function.as_str()).ok_or_else(invalid_function)?;
-    let (method_name, receiver_path) = function.split_last().ok_or_else(invalid_function)?;
-    if path_components(object.rust_type.as_str()).as_deref() != Some(receiver_path) {
-        return Err(invalid_type());
+    let mut range_facts = RangeFacts::default();
+    let representation = &field.representation;
+    let field_range = IntegerRange {
+        lower: representation.lower,
+        upper: representation.upper,
+    };
+    range_facts
+        .fields
+        .insert(representation.model_field.clone(), field_range);
+    range_facts.assumed.push(field_range);
+    if let Some(parameter) = &field.parameter {
+        let parameter_range = IntegerRange {
+            lower: parameter.lower,
+            upper: parameter.upper,
+        };
+        range_facts
+            .parameters
+            .insert(parameter.rust_name.clone(), parameter_range);
+        range_facts.assumed.push(parameter_range);
     }
-    if frame.parameters.len() != usize::from(field.parameter.is_some()) {
-        return Err(invalid_function());
+    let invalid_function = || invalid_rust_binding(bound.item.to_string().as_str(), root, locus);
+    let resolved = resolve(bound, root, &range_facts)
+        .map_err(|error| invalid_rust_binding(&error.element, root, locus))?;
+    if resolved.parameters.len() != usize::from(field.parameter.is_some()) {
+        return Err(invalid_rust_binding(
+            resolved.function.join("::").as_str(),
+            root,
+            locus,
+        ));
     }
-    let (type_name, modules) = receiver_path.split_last().ok_or_else(invalid_type)?;
-    let source = read_source(root)?;
-    let tree = syn::parse_file(&source).map_err(|_| invalid_function())?;
-    let items = module_items(&tree, modules).ok_or_else(invalid_function)?;
-    let receiver = unique(items.iter().filter_map(|item| match item {
-        Item::Struct(item) if item.ident == type_name => Some(item),
-        _ => None,
-    }))
-    .ok_or_else(invalid_type)?;
-    if !receiver.attrs.is_empty()
-        || !receiver.generics.params.is_empty()
-        || receiver.generics.where_clause.is_some()
-        || shadows_primitive(items)
-    {
-        return Err(invalid_type());
-    }
-
-    let (implementation, method) =
-        inherent_method(items, type_name, method_name).ok_or_else(invalid_function)?;
-    let return_type = method_return_type(implementation, method, field.parameter.as_ref())
-        .ok_or_else(invalid_function)?;
-    let inhabitant = checked_inhabitant(root, receiver, receiver_path, field)?;
+    let return_type = resolved.return_type.as_ref();
+    let inhabitant = checked_inhabitant(root, &resolved, field)?;
 
     let representation = &field.representation;
     let entry = lower::read(&representation.rust_field, Observation::Pre);
     let exit = lower::read(&representation.rust_field, Observation::Post);
     let entry = rules.apply(Rule::EntryRange, membership(&entry, representation));
     let exit = rules.apply(Rule::ExitRange, membership(&exit, representation));
-    let original_body = method.block.span().byte_range();
+    let original_body = resolved.body_span.clone();
     let authored_requires = authored_precondition
         .map(|condition| format!("        {condition},\n"))
         .unwrap_or_default();
@@ -108,11 +101,11 @@ pub(super) fn annotate(
         .map(|_| format!("({}: bool)", lower::RESULT))
         .unwrap_or_default();
     let (contents, generated_body) = splice(
-        &source,
+        &resolved.source,
         Edits {
-            receiver: receiver.span().byte_range(),
-            implementation: implementation.span().byte_range(),
-            return_type: return_type.map(|ty| ty.span().byte_range()),
+            receiver: resolved.receiver_span.clone(),
+            implementation: resolved.implementation_span.clone(),
+            return_type: resolved.return_type_span.clone(),
             body: original_body.clone(),
             return_binding: &return_binding,
             specifications: &specifications,
@@ -121,7 +114,10 @@ pub(super) fn annotate(
     )
     .ok_or_else(invalid_function)?;
     if contents.len() > MAX_GENERATED_SOURCE_BYTES {
-        return Err(source_too_large(root));
+        return Err(VerusItemRefusal::SourceTooLarge {
+            path: root.to_owned(),
+            limit: MAX_GENERATED_SOURCE_BYTES,
+        });
     }
     let file_name = root
         .file_name()
@@ -129,223 +125,33 @@ pub(super) fn annotate(
         .ok_or_else(invalid_function)?;
     Ok(Annotated {
         rust: Artifact::new(file_name, contents),
-        function,
-        source_sha256: Sha256::digest(source.as_bytes()).into(),
+        function: resolved.function,
+        source_sha256: Sha256::digest(resolved.source.as_bytes()).into(),
         source_body: original_body,
         generated_body,
         inhabitant,
     })
 }
 
-fn read_source(root: &Path) -> Result<String, VerusItemRefusal> {
-    let read_error = |cause| VerusItemRefusal::SourceRead {
-        path: root.to_owned(),
-        cause,
-    };
-    if !root.is_absolute() || !fs::metadata(root).map_err(read_error)?.is_file() {
-        return Err(read_error(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected an absolute library source file",
-        )));
-    }
-    let mut bytes = Vec::new();
-    File::open(root)
-        .map_err(read_error)?
-        .take((MAX_GENERATED_SOURCE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(read_error)?;
-    if bytes.len() > MAX_GENERATED_SOURCE_BYTES {
-        return Err(source_too_large(root));
-    }
-    String::from_utf8(bytes)
-        .map_err(|error| read_error(io::Error::new(io::ErrorKind::InvalidData, error)))
-}
-
-fn source_too_large(root: &Path) -> VerusItemRefusal {
-    VerusItemRefusal::SourceTooLarge {
-        path: root.to_owned(),
-        limit: MAX_GENERATED_SOURCE_BYTES,
-    }
-}
-
-fn path_components(spelling: &str) -> Option<Vec<String>> {
-    let path = syn::parse_str::<syn::Path>(spelling).ok()?;
-    if path.leading_colon.is_some()
-        || path
-            .segments
-            .iter()
-            .any(|segment| !segment.arguments.is_empty())
-    {
-        return None;
-    }
-    let mut parts = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .peekable();
-    if parts.peek().is_some_and(|name| name == "crate") {
-        parts.next();
-    }
-    Some(parts.collect())
-}
-
-fn module_items<'a>(tree: &'a syn::File, modules: &[String]) -> Option<&'a [Item]> {
-    let mut items = tree.items.as_slice();
-    if tree
-        .attrs
-        .iter()
-        .any(|attribute| attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr"))
-    {
-        return None;
-    }
-    for name in modules {
-        let module = unique(items.iter().filter_map(|item| match item {
-            Item::Mod(module) if module.ident == name => Some(module),
-            _ => None,
-        }))?;
-        if !module.attrs.is_empty() {
-            return None;
-        }
-        items = module.content.as_ref()?.1.as_slice();
-    }
-    Some(items)
-}
-
-fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
-    let selected = candidates.next()?;
-    candidates.next().is_none().then_some(selected)
-}
-
-fn shadows_primitive(items: &[Item]) -> bool {
-    items.iter().any(|item| match item {
-        // A macro invocation or import can introduce a type binding without a local
-        // declaration bearing its name. This slice resolves plain local declarations.
-        Item::Macro(_) | Item::Use(_) => true,
-        Item::Type(item) => item.ident == "i64" || item.ident == "bool",
-        Item::Struct(item) => item.ident == "i64" || item.ident == "bool",
-        Item::Enum(item) => item.ident == "i64" || item.ident == "bool",
-        Item::Union(item) => item.ident == "i64" || item.ident == "bool",
-        _ => false,
-    })
-}
-
-fn inherent_method<'a>(
-    items: &'a [Item],
-    type_name: &str,
-    method_name: &str,
-) -> Option<(&'a ItemImpl, &'a ImplItemFn)> {
-    unique(items.iter().flat_map(|item| {
-        let matching = match item {
-            Item::Impl(implementation)
-                if implementation.trait_.is_none()
-                    && plain_type_path(&implementation.self_ty)
-                        .is_some_and(|path| path.is_ident(type_name)) =>
-            {
-                Some(implementation)
-            }
-            _ => None,
-        };
-        matching.into_iter().flat_map(|implementation| {
-            implementation
-                .items
-                .iter()
-                .filter_map(move |item| match item {
-                    ImplItem::Fn(method) if method.sig.ident == method_name => {
-                        Some((implementation, method))
-                    }
-                    _ => None,
-                })
-        })
-    }))
-}
-
-fn plain_type_path(ty: &Type) -> Option<&syn::Path> {
-    match ty {
-        Type::Path(path) if path.qself.is_none() => Some(&path.path),
-        _ => None,
-    }
-}
-
-fn method_return_type<'a>(
-    implementation: &ItemImpl,
-    method: &'a ImplItemFn,
-    parameter: Option<&lower::IntegerParameter>,
-) -> Option<Option<&'a Type>> {
-    let sig = &method.sig;
-    if !implementation.attrs.is_empty()
-        || !implementation.generics.params.is_empty()
-        || implementation.generics.where_clause.is_some()
-        || !method.attrs.is_empty()
-        || !sig.generics.params.is_empty()
-        || sig.generics.where_clause.is_some()
-        || sig.constness.is_some()
-        || sig.asyncness.is_some()
-        || sig.unsafety.is_some()
-        || sig.abi.is_some()
-        || sig.variadic.is_some()
-        || sig.inputs.len() != if parameter.is_some() { 2 } else { 1 }
-    {
-        return None;
-    }
-    let receiver = sig.receiver()?;
-    if receiver.reference.is_none()
-        || receiver.mutability.is_none()
-        || receiver.colon_token.is_some()
-    {
-        return None;
-    }
-    if let Some(parameter) = parameter {
-        let mut inputs = sig.inputs.iter();
-        let _ = inputs.next()?;
-        let syn::FnArg::Typed(argument) = inputs.next()? else {
-            return None;
-        };
-        let syn::Pat::Ident(pattern) = argument.pat.as_ref() else {
-            return None;
-        };
-        if pattern.ident != parameter.rust_name
-            || plain_type_path(&argument.ty)?.is_ident("i64") == false
-        {
-            return None;
-        }
-        return matches!(sig.output, syn::ReturnType::Default).then_some(None);
-    }
-    let syn::ReturnType::Type(_, ty) = &sig.output else {
-        return None;
-    };
-    plain_type_path(ty)
-        .filter(|path| path.is_ident("bool"))
-        .map(|_| Some(ty.as_ref()))
-}
-
 #[implements("FR-059-AC-2", "FR-059-AC-3", "FSpec-FR-350-AC-8")]
 fn checked_inhabitant(
     root: &Path,
-    receiver: &ItemStruct,
-    receiver_path: &[String],
+    resolved: &ResolvedFunction,
     field: &lower::Field<'_>,
 ) -> Result<ReceiverInhabitant, VerusItemRefusal> {
     let range = &field.representation;
     let field_name = &range.rust_field;
     let missing = || invalid_rust_binding(field_name, root, &range.locus);
-    let Fields::Named(fields) = &receiver.fields else {
-        return Err(missing());
-    };
-    let concrete = unique(fields.named.iter().filter(|candidate| {
-        candidate
-            .ident
-            .as_ref()
-            .is_some_and(|name| name == field_name)
-    }))
-    .ok_or_else(missing)?;
     let unsupported = |reason| VerusItemRefusal::Postcondition {
         reason,
         locus: range.locus.clone(),
     };
-    if !concrete.attrs.is_empty() {
-        return Err(missing());
-    }
-    let bits = signed_width(concrete).ok_or_else(|| unsupported(Unsupported::RustStorage))?;
+    let resolved_field = resolved
+        .fields
+        .iter()
+        .find(|candidate| candidate.rust_name == *field_name)
+        .ok_or_else(missing)?;
+    let bits = resolved_field.rust_width;
     let limit = 1_i128 << (bits.min(64) - 1);
     if i128::from(range.lower) < -limit || i128::from(range.upper) >= limit {
         return Err(unsupported(Unsupported::InexactIntegerRepresentation));
@@ -353,25 +159,13 @@ fn checked_inhabitant(
     if bits != 64 {
         return Err(unsupported(Unsupported::RustStorage));
     }
-    if fields.named.len() != 1 || !(range.lower..=range.upper).contains(&0) {
+    if !resolved.single_field_receiver || !(range.lower..=range.upper).contains(&0) {
         return Err(unsupported(Unsupported::ReceiverInhabitant));
     }
     Ok(ReceiverInhabitant {
-        initializer: format!("{} {{ {field_name}: 0_i64 }}", receiver_path.join("::")),
+        initializer: format!("{} {{ {field_name}: 0_i64 }}", resolved.receiver.join("::")),
         model_value: 0,
     })
-}
-
-fn signed_width(field: &Field) -> Option<u32> {
-    let name = plain_type_path(&field.ty)?.get_ident()?.to_string();
-    match name.as_str() {
-        "i8" => Some(8),
-        "i16" => Some(16),
-        "i32" => Some(32),
-        "i64" => Some(64),
-        "i128" => Some(128),
-        _ => None,
-    }
 }
 
 fn membership(value: &str, domain: &lower::IntegerRepresentation) -> String {
