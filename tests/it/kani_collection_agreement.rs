@@ -11,7 +11,9 @@ use filament_exact::{
     CollectionValue, Integer, Meter, Outcome, ScalarLimits, Value, ValueArc, ValueType,
 };
 use filament_semantic_value::declaration::TypeEnvironment;
-use fsl_eval::value::collections::{self, Absorbed, Flow, Halt, Iteration, Shape, Spec};
+use fsl_eval::value::collections::{
+    self, Absorbed, Flow, Iteration, Shape, Spec, ValueCollectionHalt,
+};
 use ix_trace_rs::trace;
 
 include!("../../crates/kani-gen/src/kani/generate/collection/native/operations.rs");
@@ -76,7 +78,7 @@ fn exact_query(
     seed: Option<Value>,
     reduce: bool,
     mut body: impl FnMut(Option<&Value>, Value) -> Value,
-) -> Result<Value, Halt> {
+) -> Result<Value, ValueCollectionHalt> {
     let meter = &mut meter();
     let spec = Spec::new(shape, ty, false);
     let mut iteration = Iteration::start(&spec, source.clone(), seed, reduce, meter)?;
@@ -94,7 +96,7 @@ fn exact_query(
     Ok(iteration.finish(&spec, false, meter)?.value)
 }
 
-trait SmallElement: Copy + Default + Ord + Debug {
+trait SmallElement: Copy + Default + Ord + Debug + 'static {
     const DOMAIN: &'static [Self];
     fn exact_type() -> ValueType;
     fn exact(self) -> Value;
