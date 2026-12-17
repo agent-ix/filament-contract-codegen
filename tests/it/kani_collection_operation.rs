@@ -430,6 +430,14 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
             };
             assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
             assert!(!expression.contains("range_value"), "{expression}");
+            assert!(harness
+                .rust
+                .contents
+                .contains("let field_0_occurrences = match field_0_len"));
+            assert!(harness
+                .rust
+                .contents
+                .contains("field_0_len <= 2 || field_0_items[2] != field_0_items[1]"));
         }
         assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
         assert!(!harness
