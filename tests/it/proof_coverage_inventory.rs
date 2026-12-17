@@ -121,6 +121,9 @@ fn roadmap_tool_conditions_are_structured_on_affected_rows() {
 
 fn has_test_and_ignore(module_source: &str, test_name: &str) -> Result<bool, String> {
     let file = syn::parse_file(module_source).map_err(|error| error.to_string())?;
+    if !cfg_attributes_are_active(&file.attrs)? {
+        return Ok(false);
+    }
     let Some(function) = file.items.iter().find_map(|item| match item {
         Item::Fn(function) if function.sig.ident == test_name => Some(function),
         _ => None,
@@ -147,6 +150,13 @@ fn module_is_registered(integration_main: &str, module_name: &str) -> Result<boo
     }) else {
         return Ok(false);
     };
+    if module
+        .attrs
+        .iter()
+        .any(|attribute| attribute.path().is_ident("path"))
+    {
+        return Err("#[path] module overrides are unsupported for harness registration".to_owned());
+    }
     Ok(module.content.is_none() && cfg_attributes_are_active(&module.attrs)?)
 }
 
@@ -307,7 +317,7 @@ fn every_claimed_real_kani_harness_is_registered_ignored_and_lane_selected() {
         };
         assert!(
             module_is_registered(&integration_main, harness.module).unwrap_or_else(|error| panic!(
-                "unsupported cfg on module {}: {error}",
+                "unsupported registration attributes on module {}: {error}",
                 harness.module
             )),
             "{} is named as a harness module but is not registered by tests/it/main.rs",
@@ -349,17 +359,42 @@ fn right_name_without_ignored_lane_registration_is_not_kani_evidence() {
         !(has_test_and_ignore(&source, test_name).unwrap()
             && selected_by_kani_lane(module_name, test_name, &filters))
     );
+}
 
-    let disabled_function = format!("#[cfg(any())] #[test] #[ignore] fn {test_name}() {{}}\n");
-    assert!(!has_test_and_ignore(&disabled_function, test_name).unwrap());
+#[test]
+fn disabled_cfg_and_path_overrides_are_not_kani_evidence() {
+    let module_name = "kani_obligations_v2_control";
+    let test_name = "tc_025_installed_if_healthy_subject_verifies";
+    let filters = ["kani_obligations"];
+
+    assert!(selected_by_kani_lane(module_name, test_name, &filters));
+    let active_module = format!("mod {module_name};\n");
+    assert!(module_is_registered(&active_module, module_name).unwrap());
+    let active_function = format!("#[cfg(test)] #[test] #[ignore] fn {test_name}() {{}}\n");
+    assert!(has_test_and_ignore(&active_function, test_name).unwrap());
+
+    let outer_disabled_module = format!("#[cfg(any())] mod {module_name};\n");
+    assert!(selected_by_kani_lane(module_name, test_name, &filters));
+    assert!(!module_is_registered(&outer_disabled_module, module_name).unwrap());
+
+    let function_cfg_disabled = format!("#[cfg(any())] #[test] #[ignore] fn {test_name}() {{}}\n");
+    assert!(selected_by_kani_lane(module_name, test_name, &filters));
+    assert!(!has_test_and_ignore(&function_cfg_disabled, test_name).unwrap());
+
+    let inner_cfg_disabled = format!("#![cfg(any())]\n#[test] #[ignore] fn {test_name}() {{}}\n");
+    assert!(selected_by_kani_lane(module_name, test_name, &filters));
+    assert!(module_is_registered(&active_module, module_name).unwrap());
+    assert!(!has_test_and_ignore(&inner_cfg_disabled, test_name).unwrap());
+
     let unsupported_function =
         format!("#[cfg(feature = \"kani\")] #[test] #[ignore] fn {test_name}() {{}}\n");
     assert!(has_test_and_ignore(&unsupported_function, test_name).is_err());
-
-    let disabled_module = format!("#[cfg(any())] mod {module_name};\n");
-    assert!(!module_is_registered(&disabled_module, module_name).unwrap());
     let unsupported_module = format!("#[cfg(feature = \"kani\")] mod {module_name};\n");
     assert!(module_is_registered(&unsupported_module, module_name).is_err());
+
+    let path_override = format!("#[path = \"different.rs\"] mod {module_name};\n");
+    assert!(selected_by_kani_lane(module_name, test_name, &filters));
+    assert!(module_is_registered(&path_override, module_name).is_err());
 
     let active_test_module = format!("#[cfg(test)] mod {module_name};\n");
     assert!(module_is_registered(&active_test_module, module_name).unwrap());
