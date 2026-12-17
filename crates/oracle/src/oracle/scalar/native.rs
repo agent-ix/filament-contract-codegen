@@ -405,7 +405,6 @@ mod tests {
         assert!(render("oracle", IntegerOperator::Add, &add).is_none());
     }
 
-    #[trace("FR-038-AC-4")]
     #[test]
     fn checked_scalar_arithmetic_renders_the_typed_non_division_route() {
         for (identity, operator, operands, result) in [
