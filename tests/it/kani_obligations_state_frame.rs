@@ -4159,17 +4159,19 @@ fn out_of_line_link_with_auxiliary_fields(
     directory: &std::path::Path,
     count: usize,
 ) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let balance_view = twin.integer_field_view("balance");
+    let audit_view = twin.integer_field_view("audit");
     let mappings = (0..count)
         .map(|index| {
             let name = format!("aux_{index:02}");
-            format!(r#"{name} to "{name}";"#)
+            format!(r#"{name} to "{name}"{balance_view};"#)
         })
         .collect::<String>();
     let source = format!(
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
-    type Bank::Account to "account::Account" {{ balance to "balance"; audit to "audit"; {mappings} }};
+    type Bank::Account to "account::Account" {{ balance to "balance"{balance_view}; audit to "audit"{audit_view}; {mappings} }};
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "account::Account::deposit" receiver "self" ();
 }}

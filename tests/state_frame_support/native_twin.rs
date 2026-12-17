@@ -466,6 +466,12 @@ impl Twin {
             fields.push(field);
         }
         self.domain = domain.to_string().into_bytes();
+        // The auxiliary fields share balance's range. An authored read on
+        // transfer gives the range a source region even when the selected
+        // deposit clause only reads audit.
+        self.unit.extend_from_slice(
+            b"post TransferBalance using v on Bank::Account::transfer { self.balance >= pre(self.balance) }\n",
+        );
         self
     }
 
