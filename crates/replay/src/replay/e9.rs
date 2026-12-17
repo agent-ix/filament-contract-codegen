@@ -97,7 +97,7 @@ impl StateClauseReplayRequest {
 #[derive(Debug)]
 pub enum ReplayE9Result {
     /// The result of a function request, whose witness arm Codegen interprets as evidence.
-    Function(ReplayResult),
+    Function(Box<ReplayResult>),
     /// A frame result retaining FSL's checked claim and report.
     Frame(Box<FrameReplayResult>),
     /// A state-clause result retaining FSL's checked claim and report.
@@ -111,7 +111,7 @@ pub enum ReplayE9Result {
 #[implements("FR-029-AC-16")]
 pub fn replay_settlement(result: &Result<ReplayE9Result, ReplayRefusal>) -> ReplaySettlement<'_> {
     match result {
-        Ok(ReplayE9Result::Function(result)) => function_settlement(result),
+        Ok(ReplayE9Result::Function(result)) => function_settlement(result.as_ref()),
         Ok(ReplayE9Result::Frame(result)) => ReplaySettlement::from(result.as_ref()),
         Ok(ReplayE9Result::StateClause(result)) => ReplaySettlement::from(result.as_ref()),
         Err(refusal) => ReplaySettlement::Refused(refusal),
