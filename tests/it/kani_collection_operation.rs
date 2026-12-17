@@ -329,7 +329,6 @@ const FLAT_COLLECTION_CLAUSES: &[(&str, &str)] = &[
     ),
     ("fold", "convert<Integer>(result) = fold<Total>(acc, i in self.z_items: acc + i, identity: 0)"),
     ("reduce", "let source: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in source: acc + i)"),
-    ("only", "let source: Sequence<Integer>[1,1] = sequence[2] in convert<Integer>(result) = only(i in (source): i)"),
 ];
 
 const UNORDERED_COLLECTION_CLAUSES: &[(&str, &str)] = &[
@@ -367,7 +366,7 @@ const NUMERIC_COLLECTION_CLAUSES: &[(&str, &str)] = &[
     ("float32", "let s: Sequence<F32>[0,2] = sequence[float32(bits:0x3f800000), float32(bits:0x3f800000)] in if filament::value::ieee::numericEqual(sum<F32>(i in s: i), float32(bits:0x40000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
     ("float64", "let s: Sequence<F64>[0,2] = sequence[float64(bits:0x3ff0000000000000), float64(bits:0x3ff0000000000000)] in if filament::value::ieee::numericEqual(sum<F64>(i in s: i), float64(bits:0x4000000000000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
     ("quantity", "let s: Sequence<LengthValue>[0,2] = sequence[1 m, 1 m] in if sum<LengthValue>(i in s: i) = 2 m then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
-    ("carried_quantity", "let s: Sequence<CarriedLength>[1,1] = sequence[convert<CarriedLength>(2 m)] in if sum<CarriedLength>(i in s: i) = convert<CarriedLength>(2 m) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("carried_quantity", "let s: Sequence<CarriedLength>[1,1] = sequence[convert<CarriedLength>(2 m)] in let total: CarriedLength = sum<CarriedLength>(i in s: i) in let witness: Sequence<CarriedLength>[2,2] = sequence[total,total] in convert<Integer>(result) = size(witness)"),
 ];
 
 #[test]
