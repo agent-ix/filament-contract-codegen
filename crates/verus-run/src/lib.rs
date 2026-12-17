@@ -588,8 +588,8 @@ impl SourceAudit {
         };
         let name = first.ident.to_string();
         self.function_bindings
-            .last()
-            .is_some_and(|bindings| bindings.contains(&name))
+            .iter()
+            .any(|bindings| bindings.contains(&name))
     }
 }
 
@@ -659,6 +659,29 @@ impl<'ast> Visit<'ast> for FunctionBindings {
         self.names.insert(item.ident.to_string());
         syn::visit::visit_item_trait(self, item);
     }
+}
+
+#[derive(Default)]
+struct CallExpressionFinder {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for CallExpressionFinder {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        self.found = true;
+        syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        self.found = true;
+        syn::visit::visit_expr_method_call(self, call);
+    }
+}
+
+fn contains_call_expression(expression: &syn::Expr) -> bool {
+    let mut finder = CallExpressionFinder::default();
+    finder.visit_expr(expression);
+    finder.found
 }
 
 impl<'ast> Visit<'ast> for SourceAudit {
@@ -749,6 +772,24 @@ impl<'ast> Visit<'ast> for SourceAudit {
             ));
         syn::visit::visit_item_fn(self, item);
         self.function_bindings.pop();
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        if contains_call_expression(&item.expr) && self.refusal.is_none() {
+            self.refusal = Some(
+                "unsupported user source: calls in const initializers have no resolved local owner",
+            );
+        }
+        syn::visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        if contains_call_expression(&item.expr) && self.refusal.is_none() {
+            self.refusal = Some(
+                "unsupported user source: calls in static initializers have no resolved local owner",
+            );
+        }
+        syn::visit::visit_item_static(self, item);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
@@ -1438,6 +1479,54 @@ abstraction A using v {
                 "{body}: {result:?}"
             );
             assert!(result.record.is_none(), "{body}: {result:?}");
+        }
+    }
+
+    #[test]
+    #[trace("FR-059-AC-9", "TC-072")]
+    fn public_runner_refuses_nested_shadowing_and_calling_initializers() {
+        for (items, body, expected) in [
+            (
+                "",
+                "mod helper { fn run() {} } fn nested() { helper::run(); } nested(); if self.number < 1000 { self.number += 1; true } else { false }",
+                "shadowed by a lexical binding",
+            ),
+            (
+                "",
+                "const fn helper() {} fn nested() { helper(); } nested(); if self.number < 1000 { self.number += 1; true } else { false }",
+                "shadowed by a lexical binding",
+            ),
+            (
+                "const fn compute() -> bool { true } const VALUE: bool = compute();",
+                "if self.number < 1000 { self.number += 1; true } else { false }",
+                "calls in const initializers",
+            ),
+            (
+                "const fn compute() -> bool { true } static VALUE: bool = compute();",
+                "if self.number < 1000 { self.number += 1; true } else { false }",
+                "calls in static initializers",
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let library = directory.path().join("lib.rs");
+            let source = format!(
+                "pub mod store {{ pub struct Version {{ pub number: i64 }} pub static history: [Version; 0] = []; fn helper() {{}} {items} impl Version {{ pub fn attempt_update(&mut self) -> bool {{ {body} }} }} }}"
+            );
+            let artifact = generate_artifact(&library, &source);
+            let result = run_verus(VerusRunRequest {
+                executable: directory.path().join("missing-verus"),
+                artifact: &artifact,
+                limits: limits(Duration::from_secs(1)),
+                cancel: Cancel::new(),
+            });
+            assert!(
+                matches!(
+                    result.outcome,
+                    VerusRunOutcome::Refused { ref reason } if reason.contains(expected)
+                ),
+                "{items} {body}: {result:?}"
+            );
+            assert!(result.record.is_none(), "{items} {body}: {result:?}");
         }
     }
 
