@@ -872,7 +872,11 @@ fn tc_1456_predicate_call_wrong_subject_is_falsified_at_one() {
         run.evidence.outcome,
         run.evidence.diagnostics
     );
-    let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
+    let values = assert_two_phase_falsified(
+        &run,
+        &harness,
+        "the produced V2 result agrees with the machine-integer clause",
+    );
     assert_eq!(values, vec![1]);
 }
 
