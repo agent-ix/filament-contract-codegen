@@ -95,7 +95,7 @@ fn fixture_with_invariant_table(
         &fsl_replay::RequestClocks::default(),
         &ClauseName(Identifier::new("CollectionReady").unwrap()),
     )
-    .expect("FSL emits the authored operation clauses");
+    .unwrap_or_else(|error| panic!("FSL emits {body}: {error:?}"));
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     evidence
@@ -111,9 +111,13 @@ fn fixture_with_invariant_table(
         );
         filament_canonical::to_vec(&wire, filament_canonical::Limits::new(1 << 20)).unwrap()
     };
-    match CheckedPackageV2::read(&package, CheckedPackageReadLimits::bounded(), &evidence) {
+    match CheckedPackageV2::read(
+        &package,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    ) {
         CheckedPackageV2ReadResult::Admitted(package) => *package,
-        other => panic!("strict reader must admit FSL emission: {other:?}"),
+        other => panic!("strict reader must admit FSL emission for {body}: {other:?}"),
     }
 }
 
@@ -189,7 +193,11 @@ fn linked_collection_fixture(
     let mut doc = document();
     let method = if result {
         doc["types"][1]["operations"][0]["returns"] = json!({"typeRef":SMALL,"nullable":false,"multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}});
-        "step_result"
+        if alternate {
+            "wrong_result"
+        } else {
+            "step_result"
+        }
     } else if alternate {
         "alternate"
     } else {
@@ -289,26 +297,95 @@ fn postcondition(outcome: KaniObligationOutcome) -> KaniV2ClauseObligationHarnes
 }
 
 const FLAT_COLLECTION_CLAUSES: &[(&str, &str)] = &[
-    ("size", "result = size(self.z_items)"),
+    ("size", "convert<Integer>(result) = size(self.z_items)"),
     (
         "index",
-        "if size(self.z_items) >= 1 then result = self.z_items[0] else result = 0",
+        "if size(self.z_items) >= 1 then convert<Integer>(result) = convert<Integer>(self.z_items[0]) else convert<Integer>(result) = 0",
     ),
-    ("seq", "result = size(seq(i in 0 .. 1: i))"),
-    ("contains", "contains(self.z_items, result) or result = 0"),
-    ("count", "result = count(i in self.z_items where i >= 1)"),
     (
-        "only",
-        "if size(self.z_items) = 1 then result = only(i in self.z_items: i) else result = 0",
+        "seq",
+        "convert<Integer>(result) = size(seq(i in 0 .. 1: i))",
     ),
-    ("sum.integer", "result = sum(i in self.z_items: i)"),
-    ("map", "result = size(map(i in self.z_items: i + 1))"),
+    ("contains", "contains(self.z_items, result) or convert<Integer>(result) = 0"),
+    (
+        "count",
+        "convert<Integer>(result) = count<Total>(i in self.z_items: i >= 1)",
+    ),
+    (
+        "sum.integer",
+        "convert<Integer>(result) = sum<Total>(i in self.z_items: i)",
+    ),
+    (
+        "map",
+        "convert<Integer>(result) = size(map(i in self.z_items: i + 1))",
+    ),
     (
         "filter",
-        "result = size(filter(i in self.z_items where i >= 1))",
+        "convert<Integer>(result) = size(filter(i in self.z_items: i >= 1))",
     ),
-    ("remove_one", "result = size(removeOne(self.z_items, 1))"),
+    (
+        "remove_one",
+        "convert<Integer>(result) = size(removeOne(self.z_items, limit))",
+    ),
+    ("fold", "convert<Integer>(result) = fold<Total>(acc, i in self.z_items: acc + i, identity: 0)"),
+    ("reduce", "let source: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in source: acc + i)"),
+    ("only", "let source: Sequence<Integer>[1,1] = sequence[2] in convert<Integer>(result) = only(i in (source): i)"),
 ];
+
+const UNORDERED_COLLECTION_CLAUSES: &[(&str, &str)] = &[
+    (
+        "set",
+        "let items: Set<Integer>[0,3] = set[1,2,2] in convert<Integer>(result) = size(items)",
+    ),
+    (
+        "bag",
+        "let items: Bag<Integer>[0,3] = bag[1,1] in convert<Integer>(result) = size(items)",
+    ),
+];
+
+const NESTED_COLLECTION_CLAUSES: &[(&str, &str)] = &[
+    ("flatten", "let rows: Sequence<Sequence<Integer>[0,2]>[0,3] = sequence[sequence[1], sequence[1]] in convert<Integer>(result) = size(flatten(rows))"),
+    ("flat_map", "convert<Integer>(result) = size(flatMap(i in seq(index in 0 .. 1: index): seq(index in i .. i: index)))"),
+    ("nested_quantifier", "let rows: Sequence<Sequence<Integer>[0,2]>[0,3] = sequence[sequence[1], sequence[1]] in if forall(row in rows: exists(item in row: item = 1)) then convert<Integer>(result) = size(flatten(rows)) else convert<Integer>(result) = 0"),
+];
+
+const NUMERIC_COLLECTION_TYPES: &str = "\
+type RIn = Rational[1,1;1,1];
+type R = Rational[0,2;1,1];
+type DIn = Decimal[10,10;1,1;exact];
+type D = Decimal[0,20;0,1;exact];
+type F32 = Float32[nearest-even];
+type F64 = Float64[nearest-even];
+dimension Length;
+unit m : Length = rational(1,1);
+type LengthValue = Quantity<m>;
+type CarriedLength = Quantity<m, Int[0,4]>;";
+
+const NUMERIC_COLLECTION_CLAUSES: &[(&str, &str)] = &[
+    ("rational", "let s: Sequence<RIn>[0,2] = sequence[rational(1,1), rational(1,1)] in if sum<R>(i in s: i) = rational(2,1) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("decimal", "let s: Sequence<DIn>[0,2] = sequence[1.0, 1.0] in if sum<D>(i in s: i) = 2.0 then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("float32", "let s: Sequence<F32>[0,2] = sequence[float32(bits:0x3f800000), float32(bits:0x3f800000)] in if filament::value::ieee::numericEqual(sum<F32>(i in s: i), float32(bits:0x40000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("float64", "let s: Sequence<F64>[0,2] = sequence[float64(bits:0x3ff0000000000000), float64(bits:0x3ff0000000000000)] in if filament::value::ieee::numericEqual(sum<F64>(i in s: i), float64(bits:0x4000000000000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("quantity", "let s: Sequence<LengthValue>[0,2] = sequence[1 m, 1 m] in if sum<LengthValue>(i in s: i) = 2 m then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("carried_quantity", "let s: Sequence<CarriedLength>[1,1] = sequence[convert<CarriedLength>(2 m)] in if sum<CarriedLength>(i in s: i) = convert<CarriedLength>(2 m) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+];
+
+#[test]
+#[trace("TC-025", "FR-015-AC-181")]
+fn linked_numeric_collection_sums_generate_from_fsl() {
+    let document = result_document();
+    for &(kind, body) in NUMERIC_COLLECTION_CLAUSES {
+        let package = fixture_with_body(&document, NUMERIC_COLLECTION_TYPES, body);
+        let harness = postcondition(negotiate(&package, &clauses(&package)));
+        let executable = Executable::compile(&harness);
+        let output = executable.run("healthy", "3,0,1,2,1,2,2,1", "0,1,2");
+        assert!(
+            output.status.success(),
+            "{kind}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
 
 fn result_document() -> Value {
     let mut doc = document();
@@ -320,13 +397,32 @@ fn result_document() -> Value {
 }
 
 #[test]
-#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-184")]
+#[trace(
+    "TC-025",
+    "FR-015-AC-181",
+    "FR-015-AC-182",
+    "FR-015-AC-183",
+    "FR-015-AC-184"
+)]
 fn linked_bounded_collection_expressions_generate_from_fsl() {
     let document = result_document();
-    for &(name, body) in FLAT_COLLECTION_CLAUSES {
-        let package = fixture_with_body(&document, "", body);
+    for &(name, body) in FLAT_COLLECTION_CLAUSES
+        .iter()
+        .chain(UNORDERED_COLLECTION_CLAUSES)
+        .chain(NESTED_COLLECTION_CLAUSES)
+    {
+        let package = fixture_with_body(&document, "type Total = Integer;", body);
         let ids = clauses(&package);
-        let harness = postcondition(negotiate(&package, &ids));
+        let outcome = negotiate(&package, &ids);
+        assert!(
+            outcome.records().iter().all(|record| matches!(
+                record.disposition,
+                ObligationDisposition::Supported { .. }
+            )),
+            "{name}: {:?}",
+            outcome.records()
+        );
+        let harness = postcondition(outcome);
         let context = harness.identity.collection_operation.as_ref().expect(name);
         assert!(context.quantifier_id.is_none(), "{name}");
         assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
@@ -336,12 +432,118 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
             .iter()
             .any(|option| option == "--no-unwinding-checks"));
     }
-    let package = fixture_with_body(&document, "", "result = size(seq(i in 0 .. 6: i))");
+    let package = fixture_with_body(
+        &document,
+        "",
+        "convert<Integer>(result) = size(seq(i in 0 .. 6: i))",
+    );
     let outcome = negotiate_with_request(&package, &clauses(&package), false, 7);
     assert!(matches!(outcome.records()[0].disposition,
         ObligationDisposition::Unsupported { reason: UnsupportedObligation::CollectionClaimNotRendered {
             reason: filament_contract_codegen::CollectionUnsupportedReason::UnwindBelowCollectionBound { required: 8, supplied: 7 }, ..
         }}));
+}
+
+#[test]
+#[ignore = "kani lane: run through ix-build with installed Kani"]
+#[trace(
+    "TC-025",
+    "FR-015-AC-181",
+    "FR-015-AC-182",
+    "FR-015-AC-183",
+    "FR-015-AC-185"
+)]
+fn linked_collection_expressions_verify_and_falsify_user_results() {
+    use filament_contract_codegen::kani::run::user_source::{
+        execute_kani_user_proof, KaniUserProofRequest,
+    };
+    use filament_contract_codegen::{KaniExecutableHarness, KaniInstallation, KaniRunOutcome};
+    let installation = KaniInstallation::discover().expect("installed Kani");
+    let manifest = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/it/kani_collection_user_crate/Cargo.toml"
+    ));
+    let document = result_document();
+    for &(name, body) in [
+        (
+            "range",
+            "convert<Integer>(result) = size(seq(i in 0 .. 1: i))",
+        ),
+        (
+            "sequence_literal",
+            "let s: Sequence<Integer>[0,3] = sequence[1,2] in convert<Integer>(result) = size(s)",
+        ),
+        (
+            "ordered_set_literal",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,1,2] in convert<Integer>(result) = size(s)",
+        ),
+        ("index", "let s: Sequence<Integer>[1,3] = sequence[2,3] in convert<Integer>(result) = s[0]"),
+        (
+            "count",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,2,3] in convert<Integer>(result) = count<Total>(i in s: i >= 2)",
+        ),
+        (
+            "contains",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,2] in if contains(s, 2) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0",
+        ),
+        (
+            "sum",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[0,2] in convert<Integer>(result) = sum<Total>(i in s: i)",
+        ),
+        (
+            "fold",
+            "let s: Sequence<Integer>[0,3] = sequence[1,1] in convert<Integer>(result) = fold<Total>(acc, i in s: acc + i, identity: 0)",
+        ),
+        (
+            "reduce",
+            "let s: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in s: acc + i)",
+        ),
+        (
+            "map",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,2] in convert<Integer>(result) = size(map(i in s: i + 1))",
+        ),
+        (
+            "filter",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,2,3] in convert<Integer>(result) = size(filter(i in s: i >= 2))",
+        ),
+        (
+            "drop_first",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[0,1,2] in convert<Integer>(result) = size(dropFirst(s))",
+        ),
+        (
+            "remove_one",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[0,1,2] in convert<Integer>(result) = size(removeOne(s, 0))",
+        ),
+        (
+            "convert",
+            "let s: Sequence<Integer>[0,3] = sequence[0,2] in convert<Integer>(result) = size(convert<OrderedSet<Integer>[0,3]>(s))",
+        ),
+    ].iter().chain(UNORDERED_COLLECTION_CLAUSES).chain(NESTED_COLLECTION_CLAUSES) {
+        let package = fixture_with_body(&document, "type Total = Integer;", body);
+        for wrong in [false, true] {
+            let ids = clauses(&package);
+            let unwind = 8;
+            let harness = postcondition(negotiate_with_request(&package, &ids, wrong, unwind));
+            assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
+            let evidence = execute_kani_user_proof(&KaniUserProofRequest {
+                manifest_path: manifest,
+                harness: KaniExecutableHarness::V2Clause(&harness),
+                installation: &installation,
+                cancel: &filament_exact::Cancel::new(),
+                home_directory: None,
+            })
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let verdict = &evidence.execution.outcome;
+            eprintln!("{name} wrong={wrong} unwind={unwind}: {verdict:?}");
+            assert!(
+                matches!(
+                    (wrong, verdict),
+                    (false, KaniRunOutcome::Verified) | (true, KaniRunOutcome::Falsified { .. })
+                ),
+                "{name} wrong={wrong}: {evidence:?}"
+            );
+        }
+    }
 }
 
 #[test]

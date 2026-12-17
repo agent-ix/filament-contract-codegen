@@ -69,9 +69,8 @@ fn schema(
                 return Err(failure());
             }
             append(bindings, format!("{name}_len"), KaniPrimitiveType::I64);
-            let ty = primitive(element).ok_or_else(failure)?;
             for index in 0..maximum {
-                append(bindings, format!("{name}_{index}"), ty);
+                schema(bindings, &format!("{name}_{index}"), element, limit)?;
             }
         }
         _ => {
@@ -102,8 +101,9 @@ fn value<'a>(
     decoded: &mut impl Iterator<Item = &'a (String, WitnessValue)>,
     name: &str,
     bounds: &SymbolicBounds,
-    kind: Option<CollectionKindIdentity>,
-) -> Result<WitnessValue, DecodeFailure> {
+    kinds: &[CollectionKindIdentity],
+    active: bool,
+) -> Result<Option<WitnessValue>, DecodeFailure> {
     let failure = || DecodeFailure::new("cg_witness_out_of_domain", name, "whole object input");
     match bounds {
         SymbolicBounds::Sequence {
@@ -114,36 +114,40 @@ fn value<'a>(
             let (_, WitnessValue::Integer(length)) = decoded.next().ok_or_else(failure)? else {
                 return Err(failure());
             };
-            if !(i128::from(*minimum_length)..=i128::from(*maximum_length)).contains(length) {
+            if active
+                && !(i128::from(*minimum_length)..=i128::from(*maximum_length)).contains(length)
+            {
                 return Err(failure());
             }
-            let mut active = Vec::new();
+            let (kind, child_kinds) = kinds.split_first().ok_or_else(failure)?;
+            let mut elements = Vec::new();
             for index in 0..*maximum_length {
-                let (_, item) = decoded.next().ok_or_else(failure)?;
-                if i128::from(index) < *length {
-                    if !check(item, element)
-                        || (kind.is_some_and(CollectionKindIdentity::is_unique)
-                            && active.contains(item))
-                    {
+                if let Some(item) = value(
+                    decoded,
+                    name,
+                    element,
+                    child_kinds,
+                    active && i128::from(index) < *length,
+                )? {
+                    if kind.is_unique() && elements.contains(&item) {
                         return Err(failure());
                     }
-                    active.push(item.clone());
+                    elements.push(item);
                 }
             }
-            match kind {
-                Some(CollectionKindIdentity::Sequence) => Ok(WitnessValue::Sequence(active)),
-                Some(CollectionKindIdentity::OrderedSet) => Ok(WitnessValue::OrderedSet(active)),
-                Some(CollectionKindIdentity::Set) => Ok(WitnessValue::Set(active)),
-                Some(CollectionKindIdentity::Bag) => Ok(WitnessValue::Bag(active)),
-                None => Err(failure()),
-            }
+            Ok(active.then(|| match kind {
+                CollectionKindIdentity::Sequence => WitnessValue::Sequence(elements),
+                CollectionKindIdentity::OrderedSet => WitnessValue::OrderedSet(elements),
+                CollectionKindIdentity::Set => WitnessValue::Set(elements),
+                CollectionKindIdentity::Bag => WitnessValue::Bag(elements),
+            }))
         }
         _ => {
             let (_, value) = decoded.next().ok_or_else(failure)?;
-            if !check(value, bounds) {
+            if active && !check(value, bounds) {
                 return Err(failure());
             }
-            Ok(value.clone())
+            Ok(active.then(|| value.clone()))
         }
     }
 }
@@ -183,21 +187,36 @@ pub(super) fn decode(
     let mut result = Vec::new();
     for field in &context.fields {
         let name = format!("self.{}", field.field_name);
+        let kinds = field
+            .collection_kind
+            .into_iter()
+            .chain(field.nested_kinds.iter().copied())
+            .collect::<Vec<_>>();
         result.push((
             name.clone(),
-            value(&mut cursor, &name, &field.bounds, field.collection_kind)?,
+            active_value(&mut cursor, &name, &field.bounds, &kinds)?,
         ));
     }
     for parameter in &context.parameters {
         result.push((
             parameter.name.clone(),
-            value(
+            active_value(
                 &mut cursor,
                 &parameter.name,
                 &scalar_domain(&parameter.domain),
-                None,
+                &[],
             )?,
         ));
     }
     Ok(result)
+}
+
+fn active_value<'a>(
+    decoded: &mut impl Iterator<Item = &'a (String, WitnessValue)>,
+    name: &str,
+    bounds: &SymbolicBounds,
+    kinds: &[CollectionKindIdentity],
+) -> Result<WitnessValue, DecodeFailure> {
+    value(decoded, name, bounds, kinds, true)?
+        .ok_or_else(|| DecodeFailure::new("cg_witness_out_of_domain", name, "whole object input"))
 }

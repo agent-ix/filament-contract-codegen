@@ -17,6 +17,8 @@ use crate::{
 };
 use std::fmt::Write;
 
+mod nested;
+
 fn primitive_type(domain: &CollectionElementIdentity) -> &'static str {
     match domain {
         CollectionElementIdentity::Boolean => "bool",
@@ -73,6 +75,9 @@ fn draw_scalar(source: &mut String, name: &str, domain: &SymbolicBounds) -> Opti
 }
 
 fn collection_schema(source: &mut String, field: &CollectionObjectFieldIdentity) -> Option<()> {
+    if !field.nested_kinds.is_empty() {
+        return nested::schema(source, field);
+    }
     let SymbolicBounds::Sequence {
         minimum_length,
         maximum_length,
@@ -94,7 +99,14 @@ fn collection_schema(source: &mut String, field: &CollectionObjectFieldIdentity)
     Some(())
 }
 
-fn draw_field(source: &mut String, field: &CollectionObjectFieldIdentity) -> Option<()> {
+fn draw_field(
+    source: &mut String,
+    field: &CollectionObjectFieldIdentity,
+    expression_route: bool,
+) -> Option<()> {
+    if !field.nested_kinds.is_empty() {
+        return nested::draw(source, field);
+    }
     let name = &field.slot;
     match &field.bounds {
         SymbolicBounds::Sequence {
@@ -127,7 +139,18 @@ fn draw_field(source: &mut String, field: &CollectionObjectFieldIdentity) -> Opt
                     writeln!(source, "for prior in 0..index {{ kani::assume(item != {name}_items[prior as usize]); }}").ok()?;
                 }
             }
-            writeln!(source, "{name}_occurrences.push({conversion});\n}}\nlet {name} = match filament_exact::build_typed_prestate(&type_{name}(), {name}_occurrences, &mut meter(), Some(&mut admit_{name})) {{\nOk(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"the complete admitted prestate must construct\"),\n}};").ok()?;
+            if expression_route
+                && matches!(
+                    field.collection_kind,
+                    Some(CollectionKindIdentity::Sequence | CollectionKindIdentity::OrderedSet)
+                )
+            {
+                // The draws already establish the full primitive domain, bounds and uniqueness.
+                // These ordered kinds retain the admitted occurrence order verbatim.
+                writeln!(source, "{name}_occurrences.push({conversion});\n}}\nlet {name} = filament_exact::from_admitted(type_{name}(), {name}_occurrences);").ok()?;
+            } else {
+                writeln!(source, "{name}_occurrences.push({conversion});\n}}\nlet {name} = match filament_exact::build_typed_prestate(&type_{name}(), {name}_occurrences, &mut meter(), Some(&mut admit_{name})) {{\nOk(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"the complete admitted prestate must construct\"),\n}};").ok()?;
+            }
         }
         bounds => {
             let value = draw_scalar(source, &format!("{name}_input"), bounds)?;
@@ -207,6 +230,14 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     for field in &operation.identity.fields {
         collection_schema(&mut source, field)?;
     }
+    if operation
+        .identity
+        .fields
+        .iter()
+        .any(|field| !field.nested_kinds.is_empty())
+    {
+        source.push_str(nested::ADMISSION);
+    }
     source.push_str("fn structural_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::planned_equality(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted collection equality must complete\") } }\n");
     let uses_expressions = |condition: &CollectionOperationConditionIdentity| {
         matches!(
@@ -248,6 +279,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     };
     writeln!(source, "#[allow(dead_code)] enum ClauseEvaluation {{ Completed(bool), Undefined, Refused, Incomplete }}\nfn oracle_clause({}) -> ClauseEvaluation {{", oracle_parameters.join(", ")).ok()?;
     let claim = condition_expression(&operation.identity.condition, "state")?;
+    let expression_route = uses_expressions(&operation.identity.condition);
     let evaluation = if uses_expressions(&operation.identity.condition) {
         format!("match (|| Some({claim}))() {{ Some(value) => ClauseEvaluation::Completed(value), None => ClauseEvaluation::Undefined }}")
     } else {
@@ -260,7 +292,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     )
     .ok()?;
     for field in &operation.identity.fields {
-        draw_field(&mut source, field)?;
+        draw_field(&mut source, field, expression_route)?;
     }
     for parameter in &operation.identity.parameters {
         draw_scalar(
@@ -350,7 +382,13 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
         for field in &operation.identity.fields {
             match &field.bounds {
                 SymbolicBounds::Sequence { .. } => {
-                    writeln!(source, "assert!(matches!(filament_exact::inspect_typed_poststate(&type_{}(), &post.{}, &mut meter(), Some(&mut admit_{})), Ok(filament_exact::Outcome::Completed(_))), \"every produced collection retains its admitted type and domain\");", field.slot, field.slot, field.slot).ok()?;
+                    let slot = &field.slot;
+                    let already_admitted = if expression_route {
+                        format!("same_collection(&pre.{slot}, &post.{slot}) || ")
+                    } else {
+                        String::new()
+                    };
+                    writeln!(source, "assert!({already_admitted}matches!(filament_exact::inspect_typed_poststate(&type_{slot}(), &post.{slot}, &mut meter(), Some(&mut admit_{slot})), Ok(filament_exact::Outcome::Completed(_))), \"every produced collection retains its admitted type and domain\");").ok()?;
                 }
                 bounds => {
                     writeln!(source, "assert!({}, \"every produced field retains its admitted type and domain\");", domain_check(&format!("&post.{}", field.slot), bounds)?).ok()?;

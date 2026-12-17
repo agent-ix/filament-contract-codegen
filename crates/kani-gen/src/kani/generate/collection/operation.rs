@@ -65,7 +65,8 @@ fn primitive(
 
 fn field_domain(
     member: &CheckedMemberType,
-) -> Result<(SymbolicBounds, Option<CollectionKindIdentity>), CollectionDomainRefusal> {
+    kinds: &mut Vec<CollectionKindIdentity>,
+) -> Result<SymbolicBounds, CollectionDomainRefusal> {
     let scalar = |member: &CheckedMemberType| match member {
         CheckedMemberType::Boolean => Ok(SymbolicBounds::Boolean),
         CheckedMemberType::IntRange { lower, upper } if lower <= upper => {
@@ -92,20 +93,18 @@ fn field_domain(
                 CheckedCollectionKind::Set => CollectionKindIdentity::Set,
                 CheckedCollectionKind::Bag => CollectionKindIdentity::Bag,
             };
-            Ok((
-                SymbolicBounds::Sequence {
-                    minimum_length: i64::try_from(*minimum).map_err(|_| {
-                        refused(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
-                    })?,
-                    maximum_length: i64::try_from(*maximum).map_err(|_| {
-                        refused(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
-                    })?,
-                    element: Box::new(scalar(element)?),
-                },
-                Some(kind),
-            ))
+            kinds.push(kind);
+            Ok(SymbolicBounds::Sequence {
+                minimum_length: i64::try_from(*minimum).map_err(|_| {
+                    refused(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+                })?,
+                maximum_length: i64::try_from(*maximum).map_err(|_| {
+                    refused(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+                })?,
+                element: Box::new(field_domain(element, kinds)?),
+            })
         }
-        _ => Ok((scalar(member)?, None)),
+        _ => scalar(member),
     }
 }
 
@@ -194,16 +193,23 @@ pub(super) fn lower(
         .iter()
         .enumerate()
         .map(|(index, field)| {
-            let (bounds, collection_kind) =
-                field_domain(field.member_type().ok_or_else(|| {
-                    refused(CollectionUnsupportedReason::UnsupportedObjectState)
-                })?)?;
+            let mut kinds = Vec::new();
+            let bounds = field_domain(
+                field
+                    .member_type()
+                    .ok_or_else(|| refused(CollectionUnsupportedReason::UnsupportedObjectState))?,
+                &mut kinds,
+            )?;
+            if !extended && kinds.len() > 1 {
+                return Err(refused(CollectionUnsupportedReason::UnsupportedObjectState));
+            }
             Ok(CollectionObjectFieldIdentity {
                 declaring_node_id: field.declaring_node_id().clone(),
                 field_name: field.name().to_owned(),
                 slot: format!("field_{index}"),
                 bounds,
-                collection_kind,
+                collection_kind: kinds.first().copied(),
+                nested_kinds: kinds.into_iter().skip(1).collect(),
             })
         })
         .collect::<Result<Vec<_>, CollectionDomainRefusal>>()?;
@@ -664,6 +670,7 @@ pub(super) fn validate(
         if let CollectionOperationConditionIdentity::Expression {
             node_id,
             maximum_iterations,
+            value_slots,
             ..
         } = condition
         {
@@ -679,9 +686,41 @@ pub(super) fn validate(
                     },
                 });
             }
+            bytes = value_slots
+                .checked_mul(value_bytes)
+                .and_then(|value| bytes.checked_add(value))
+                .ok_or_else(|| {
+                    failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+                })?;
         }
     }
     for field in &operation.spec.identity.fields {
+        if !field.nested_kinds.is_empty() {
+            let (draws, iterations) = nested_size(&field.bounds).ok_or_else(|| {
+                failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+            })?;
+            let required = iterations.checked_add(1).ok_or_else(|| {
+                failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+            })?;
+            if required > u64::from(request.unwind) {
+                return Err(failure(
+                    CollectionUnsupportedReason::UnwindBelowCollectionBound {
+                        required,
+                        supplied: request.unwind,
+                    },
+                ));
+            }
+            let storage = value_bytes
+                .checked_mul(2)
+                .and_then(|bytes| bytes.checked_add(8))
+                .and_then(|bytes| draws.checked_mul(bytes));
+            bytes = storage
+                .and_then(|nested| bytes.checked_add(nested))
+                .ok_or_else(|| {
+                    failure(CollectionUnsupportedReason::DomainNotRepresentableInHarness)
+                })?;
+            continue;
+        }
         let storage = match &field.bounds {
             SymbolicBounds::Sequence {
                 maximum_length,
@@ -762,4 +801,22 @@ pub(super) fn validate(
         return Err(failure(reason));
     }
     Ok(())
+}
+
+fn nested_size(bounds: &SymbolicBounds) -> Option<(u64, u64)> {
+    let SymbolicBounds::Sequence {
+        maximum_length,
+        element,
+        ..
+    } = bounds
+    else {
+        return Some((1, 0));
+    };
+    let maximum = u64::try_from(*maximum_length).ok()?;
+    let (child_draws, child_iterations) = nested_size(element)?;
+    let descendants = maximum.checked_mul(child_draws)?;
+    Some((
+        descendants.checked_add(1)?,
+        maximum.max(child_iterations).max(descendants),
+    ))
 }
