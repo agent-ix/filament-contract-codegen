@@ -862,7 +862,7 @@ fn tc_025_installed_linked_case_mutant_is_falsified_at_member_b() {
 #[test]
 fn tc_025_a_case_with_an_unbounded_integer_payload_refuses_at_the_case_node() {
     let twin = Twin::with_bounded_amount_implication_condition(
-        "result = (case amount { A(n): n >= 0; B: true; C: false; })",
+        "result = ((case amount { A(n): n >= 0; B: true; C: false; }) and self.balance >= 0)",
     )
     .with_union_amount("ix://filament/native/Integer");
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
@@ -1554,9 +1554,11 @@ fn imported_predicate_kani_harness(
     .expect("admit the imported predicate interface");
     let unit = std::str::from_utf8(unit).expect("native unit");
     let (language, body) = unit.split_once('\n').expect("language header");
+    let (value_profile, body) = body.split_once('\n').expect("value profile");
     let source = format!(
         r#"{language}
 profile links = "filament.model.complete/v1";
+{value_profile}
 import "test/function-library" as lib;
 {body}
 abstraction Bindings using links {{
