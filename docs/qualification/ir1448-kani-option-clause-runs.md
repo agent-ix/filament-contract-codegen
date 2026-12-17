@@ -120,5 +120,16 @@ resolution in `crates/core/src/core/ir/clause.rs`,
 | Qualified primitive tuple ABI control | ix-build `r20951` | Passed |
 | Locked workspace all-targets compile (`test-support`, no-run) | ix-build `r20952` | Passed |
 
+The subsequent SR-001 FND-002 fix changed tuple projection lookup to direct indexing by the admitted
+position in the retained declaration-ordered leaf array. The wide-tuple production-lowering test
+uses three reads of position 31 in a 32-position tuple and calls `lower()` with fresh clause views
+for each budget run, exercising the real funded resolver rather than a cached layout.
+
+| Check | Receipt | Result |
+| --- | --- | --- |
+| Production lowering, repeated late position, exact and one-short caller budgets | ix-build `r20973` | Passed; one-short is typed `ClauseLoweringError::Stopped` at the option-read locus |
+| Tuple budget controls | ix-build `r20968` | 2 passed; exact and one-short controls both pass |
+| Tuple Option integration filter (`test-support`) | ix-build `r20969` | 28 passed, 0 failed, 9 ignored |
+
 The installed Kani selectors above remain attributed to their earlier snapshot; no Kani run was
-repeated during this rebase.
+repeated during these review-fix rounds.

@@ -671,8 +671,10 @@ impl<'a> ClauseGraphView<'a> {
                 upper,
             });
         }
-        // The accessor returns positions in declaration order; retaining that order preserves the
-        // numeric tuple paths (including positions 2 through 9 before position 10).
+        // The accessor returns positions in declaration order. A `Leaves` shape is only returned
+        // when every position is scalar; unsupported, optional, or unbounded members return a
+        // refusal shape instead of skipping a position. Therefore leaf index equals checked
+        // tuple position, including positions 2 through 9 before position 10.
         if let Some(node) = unbounded {
             return Ok(OptionShape::Unbounded(node));
         }
@@ -1321,17 +1323,16 @@ impl Reader<'_, '_> {
         let Some(option) = self.option_operand(argument, side) else {
             return Some(None);
         };
-        let payload = option
-            .leaves
-            .iter()
-            .find(|leaf| leaf.path.parse::<usize>() == Ok(position));
-        Some(payload.map(|leaf| {
-            let payload = option.payload_input(leaf);
-            self.inputs.insert(payload.clone());
-            ClauseTerm::OptionValue {
-                presence: option.presence.clone(),
-                payload,
-            }
+        // `read_option_tuple` retains all scalar leaves in the admitted declaration order, so
+        // this checked position is also the direct index. Do not scan or parse paths per read.
+        let Some(leaf) = option.leaves.get(position) else {
+            return Some(None);
+        };
+        let payload = option.payload_input(leaf);
+        self.inputs.insert(payload.clone());
+        Some(Some(ClauseTerm::OptionValue {
+            presence: option.presence.clone(),
+            payload,
         }))
     }
 

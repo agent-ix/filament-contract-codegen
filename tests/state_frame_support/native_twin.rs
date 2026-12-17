@@ -1334,6 +1334,41 @@ impl Twin {
         self.with_amount_type(vec![shape], declarations, option)
     }
 
+    /// The tuple Option fixture with a wide, declaration-ordered set of bounded integer positions.
+    #[allow(dead_code)]
+    pub fn with_wide_tuple_option_amount(self, width: usize) -> Self {
+        assert!(width >= 2, "the wide tuple needs multiple positions");
+        let tuple = format!("ix://{PACKAGE}/Duo");
+        let option = format!("ix://{PACKAGE}/duo_option");
+        let mut shape = construct(
+            "tuple_value_type",
+            "filament.meaning.model.tuple-value-type/v1",
+        );
+        shape["construct"]["shape"] = json!("tuple");
+        shape["construct"]["members"] = json!({"positions": "required"});
+        let positions = (0..width)
+            .map(|index| {
+                let identity = format!("{tuple}/p{index}");
+                json!({
+                    "identity": identity,
+                    "origin": generated(&identity),
+                    "typeRef": range_type("balance"),
+                })
+            })
+            .collect::<Vec<_>>();
+        let declarations = vec![
+            json!({
+                "identity": tuple, "displayName": tuple,
+                "kind": {"module": PACKAGE, "name": "tuple_value_type"},
+                "roles": [], "origin": generated(&tuple), "constraints": [],
+                "extensions": [], "unknownPolicy": "reject",
+                "positions": positions,
+            }),
+            option_declaration(&option, &tuple),
+        ];
+        self.with_amount_type(vec![shape], declarations, option)
+    }
+
     /// The same selected tuple option plus a distinct tuple declaration with the same leaves.
     pub fn with_same_layout_foreign_tuple(mut self) -> Self {
         let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");

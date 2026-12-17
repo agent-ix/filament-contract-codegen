@@ -5142,4 +5142,77 @@ mod tuple_option_budget_tests {
         assert_eq!(one_short.consumed().work, exact.work);
         assert!(one_short.consumed().storage < exact.storage);
     }
+
+    #[trace("FR-054-AC-24", "TC-068")]
+    #[test]
+    fn production_lowerer_funds_repeated_late_reads_in_a_wide_tuple() {
+        let width = 32;
+        let position = width - 1;
+        let condition = format!(
+            "result = (present(amount) implies ((value(amount)[{position}] <= 1000 and value(amount)[{position}] <= 1000) and value(amount)[{position}] <= 1000))"
+        );
+        let twin = native_twin::Twin::with_bounded_amount_implication_condition(&condition)
+            .with_wide_tuple_option_amount(width);
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let locus = GenerationContext::locus(1, "read Kani option record");
+        let cancel = Cancel::new();
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: crate::kani::identity::V2ClauseObligationRecord {
+                occurrence: crate::core::requirement::RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Postcondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let read_view = ClauseGraphView::new(&package);
+        let read = read_clause(&clause, &read_view).expect("the late tuple reads are lowered");
+        let late_path = position.to_string();
+        assert!(read.inputs.iter().any(|input| matches!(
+            &input.leaf,
+            ClauseLeaf::Payload(path) if path == &late_path
+        )));
+        let run = |generation: &mut GenerationContext<'_>| {
+            let view = ClauseGraphView::new(&package);
+            lower(
+                &view,
+                &clause,
+                ObligationKind::Postcondition,
+                &claim,
+                IntegerRoute::General,
+                &crate::kani::tractability::TractabilityTable::empty(),
+                generation,
+                1,
+            )
+        };
+
+        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
+        run(&mut GenerationContext::new(&mut funded, &cancel))
+            .expect("the production lowerer consumes the repeated position-31 reads");
+        let exact = funded.consumed();
+        assert!(exact.work > 0 && exact.storage > 0);
+
+        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
+        run(&mut GenerationContext::new(&mut exact_budget, &cancel))
+            .expect("the exact caller allowance admits the full lower");
+        assert_eq!(exact_budget.consumed(), exact);
+
+        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let stopped = match run(&mut GenerationContext::new(&mut one_short, &cancel)) {
+            Err(error) => error,
+            Ok(_) => panic!("one fewer storage unit stops production lowering"),
+        };
+        assert!(matches!(
+            stopped,
+            ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Exhausted {
+                denied,
+                locus: denied_at,
+                ..
+            }) if denied.kind == NativeJoinChargeKind::Storage && denied_at == locus
+        ));
+    }
 }
