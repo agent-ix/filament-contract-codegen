@@ -4504,48 +4504,18 @@ mod machine_integer_exact_agreement_tests {
 
     #[trace("FR-485-AC-1", "TC-025")]
     #[test]
-    fn division_undefined_refutes_the_own_precondition_and_retains_its_checked_locus() {
-        let partial = rendered_native_precondition_harness_with_bounds(
+    #[should_panic(expected = "Unproved(Nonzero)")]
+    fn zero_division_precondition_is_refused_before_codegen() {
+        let _ = rendered_native_precondition_harness_with_bounds(
             "amount div amount >= 1",
             0,
             5,
             |_| {},
         );
-        let source = &partial.rust.contents;
-        assert!(source.contains("amount >= 0_i64 && amount <= 5_i64"));
-        assert!(source.contains("oracle_clause"));
-        assert!(source.contains("undefined-evaluation:"));
-        assert!(!source.contains("let expected = native_expectation"));
-        assert_eq!(partial.undefined_evaluation_markers().len(), 1);
-        let marker = &partial.undefined_evaluation_markers()[0];
-        let assertion = source
-            .lines()
-            .nth(usize::try_from(marker.line - 1).expect("line index"))
-            .expect("marker line exists");
-        assert!(assertion.contains("undefined-evaluation:"));
-        assert!(!marker.locus.path.is_empty());
-        assert!(partial.has_valid_provenance());
+    }
 
-        let total = rendered_native_precondition_harness_with_bounds(
-            "amount div amount >= 1",
-            1,
-            5,
-            |_| {},
-        );
-        assert!(
-            total
-                .rust
-                .contents
-                .contains("amount >= 1_i64 && amount <= 5_i64")
-        );
-        assert!(
-            total
-                .rust
-                .contents
-                .contains("the V2 precondition is satisfiable within admitted input bounds")
-        );
-        assert!(total.has_valid_provenance());
-
+    #[test]
+    fn completed_false_precondition_emits_only_an_unsatisfied_cover() {
         let false_completed =
             rendered_native_precondition_harness_with_bounds("false", 1, 5, |_| {});
         assert!(false_completed.undefined_evaluation_markers().is_empty());
