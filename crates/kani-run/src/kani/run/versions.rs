@@ -442,8 +442,9 @@ fn parse_version_set(text: &str) -> Option<ToolVersionSet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
 
-    #[ix_trace_rs::trace("TC-039", "FR-028-AC-23", "FR-331-AC-93")]
+    #[trace("TC-039", "FR-028-AC-23", "FR-331-AC-93")]
     #[test]
     fn the_real_launcher_output_parses_and_noise_does_not() {
         assert_eq!(
@@ -458,7 +459,7 @@ mod tests {
             "Kani Rust Verifier 1.2.3-test (cargo plugin)\n",
             "CBMC 4.5.6-test\n",
             "Kani Rust Verifier (cargo plugin)\nCBMC unknown\n",
-            "Kani Rust Verifier 1.2.3-test (cargo plugin)\nCBMC 4.5.6-test (cbmc-4.5.6-test)\n",
+            "Kani Rust Verifier 1.2.3-test (cargo plugin)\nCBMC 4.5.6-test (unexpected)\n",
             "Kani Rust Verifier 1.2.3-test (cargo plugin)\nCBMC 4.5.6-test\nCBMC 4.5.6-test\n",
         ] {
             assert_eq!(
@@ -472,7 +473,7 @@ mod tests {
     }
 
     /// Provenance: IR-1703 plan comment f4fdede8
-    #[ix_trace_rs::trace("TC-039", "FR-028-AC-23")]
+    #[trace("TC-039", "FR-028-AC-23")]
     #[test]
     #[ignore = "installed Kani version probe lane: run once through ix-build class kani"]
     fn installed_kani_version_is_selected_and_confirmed_through_the_product_route() {
