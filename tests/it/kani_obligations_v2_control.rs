@@ -191,7 +191,10 @@ pub(crate) fn rewrite_nodes(
     (*constructed, resolved.ids.resolve(&clause))
 }
 
-fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
+fn renamed_let_package(
+    condition: &str,
+    replacement: &str,
+) -> (CheckedPackageV2, CheckedNodeId) {
     let twin = Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(999);
     let mut changes = 0;
     let (package, clause) = rewrite_nodes(&twin, "BalanceNeverDrops", |_, _, _, node| {
@@ -215,6 +218,19 @@ fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
         changes, 2,
         "the let and its parameter declaration were renamed"
     );
+    (package, clause)
+}
+
+fn renamed_let_harness(
+    condition: &str,
+    replacement: &str,
+) -> KaniV2ClauseObligationHarness {
+    let (package, clause) = renamed_let_package(condition, replacement);
+    negotiate_package(&package, &clause).expect("the admitted lexical scope lowers")
+}
+
+fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
+    let (package, clause) = renamed_let_package(condition, replacement);
     let oracle = filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
         .expect("the admitted lexical scope lowers");
     let result = |value| {
@@ -677,8 +693,17 @@ fn kani_crate(
     subject_body: &str,
 ) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
     let harness = negotiate_condition(condition).expect("the control clause lowers");
+    let scratch = kani_crate_for_harness(label, &harness, subject_body);
+    (scratch, harness)
+}
+
+fn kani_crate_for_harness(
+    label: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    subject_body: &str,
+) -> ScratchCrate {
     let lib = format!("{}{}", harness.rust.contents, subject_module(subject_body));
-    (ScratchCrate::new(label, &lib, None), harness)
+    ScratchCrate::new(label, &lib, None)
 }
 
 const ORDERED_FUNCTION: &str = "function before_pair using v(left: Int[0, 1000], right: Int[0, 1000]): Boolean pure { left < right }\n";
@@ -903,6 +928,38 @@ fn assert_verified(label: &str, condition: &str, subject_body: &str) {
 
 fn assert_falsified_at(label: &str, condition: &str, subject_body: &str, input: i64) {
     let (scratch, harness) = kani_crate(label, condition, subject_body);
+    let run = run_installed(&scratch, &harness);
+    let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
+    assert_eq!(values, vec![input]);
+}
+
+fn assert_verified_renamed_let(
+    label: &str,
+    condition: &str,
+    replacement: &str,
+    subject_body: &str,
+) {
+    let harness = renamed_let_harness(condition, replacement);
+    let scratch = kani_crate_for_harness(label, &harness, subject_body);
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(run.evidence.proof_phase.is_none());
+    assert!(run
+        .evidence
+        .checks
+        .iter()
+        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+}
+
+fn assert_falsified_renamed_let_at(
+    label: &str,
+    condition: &str,
+    replacement: &str,
+    subject_body: &str,
+    input: i64,
+) {
+    let harness = renamed_let_harness(condition, replacement);
+    let scratch = kani_crate_for_harness(label, &harness, subject_body);
     let run = run_installed(&scratch, &harness);
     let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
     assert_eq!(values, vec![input]);
@@ -1142,6 +1199,56 @@ fn tc_025_installed_nested_healthy_subject_verifies() {
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_installed_nested_mutant_is_falsified_at_500() {
     assert_falsified_at("ir1447-nested-mutant", NESTED, IF_MUTANT, 500);
+}
+
+#[trace("FR-015-AC-170", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_parameter_shadow_healthy_verifies() {
+    assert_verified_renamed_let(
+        "ir1546-parameter-shadow-healthy",
+        "result = (let renamed = amount + 2 in renamed <= 1000)",
+        "amount",
+        "amount + 2 <= 1000",
+    );
+}
+
+#[trace("FR-015-AC-170", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_parameter_shadow_mutant_is_falsified_at_999() {
+    assert_falsified_renamed_let_at(
+        "ir1546-parameter-shadow-mutant",
+        "result = (let renamed = amount + 2 in renamed <= 1000)",
+        "amount",
+        "amount <= 1000",
+        999,
+    );
+}
+
+#[trace("FR-015-AC-173", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_nested_shadow_healthy_verifies() {
+    assert_verified_renamed_let(
+        "ir1546-nested-shadow-healthy",
+        "result = (let outer = amount + 1 in (let renamed = outer + 1 in renamed <= 1000))",
+        "outer",
+        "amount + 2 <= 1000",
+    );
+}
+
+#[trace("FR-015-AC-173", "FR-017-AC-63", "TC-025")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_installed_nested_shadow_mutant_is_falsified_at_999() {
+    assert_falsified_renamed_let_at(
+        "ir1546-nested-shadow-mutant",
+        "result = (let outer = amount + 1 in (let renamed = outer + 1 in renamed <= 1000))",
+        "outer",
+        "amount + 1 <= 1000",
+        999,
+    );
 }
 
 // ---- lazy branches and strict initializers (FR-015-AC-168, AC-169, AC-172) -----------------
