@@ -138,6 +138,10 @@ fn scalar_subject(body: &str) -> String {
     format!("\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_option(&mut self, amount: Option<i64>) -> bool {{ let present = amount.is_some(); let value = amount.unwrap_or_default(); {body} }} }}\n")
 }
 
+fn tuple_subject(bound: &str) -> String {
+    format!("\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_tuple_option(&mut self, amount: Option<(i64, bool)>) -> bool {{ amount.map_or(true, |(n, flag)| n {bound} 1000 && flag) }} }}\n")
+}
+
 // ---- the draw: a presence bool and native payload leaves (FR-054-AC-1, AC-2, AC-9) -----------
 
 /// Whether the generated source declares an enum with a payload-carrying variant: a heap enum arm
@@ -1240,10 +1244,25 @@ fn assert_verified(label: &str, twin: &Twin, subject: &str) {
 
 /// The playback vectors of a falsified run, in draw order.
 fn assert_falsified(label: &str, twin: &Twin, subject: &str, expected: &[Vec<u8>]) {
-    let harness = harness_of(twin);
+    assert_falsified_with_method(label, twin, "check_option", subject, expected);
+}
+
+fn assert_falsified_with_method(
+    label: &str,
+    twin: &Twin,
+    method: &str,
+    subject: &str,
+    expected: &[Vec<u8>],
+) {
+    let harness = linked_harness(twin, method);
     let scratch = ScratchCrate::new(label, &format!("{}{subject}", harness.rust.contents), None);
     let run = run_installed(&scratch, &harness);
-    let counterexample = assert_two_phase_structure(&run, &harness, RESULT_CHECK);
+    let check = if method == "check_tuple_option" {
+        "the produced V2 result agrees with the machine-integer clause"
+    } else {
+        RESULT_CHECK
+    };
+    let counterexample = assert_two_phase_structure(&run, &harness, check);
     let vectors = counterexample
         .lines()
         .map(str::trim)
@@ -1329,6 +1348,46 @@ fn tc_068_installed_present_and_value_subject_is_falsified_when_absent() {
         &linked_option_twin(GUARDED),
         &scalar_subject(AND_SUBJECT),
         &[vec![0], payload(0)],
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_068_installed_tuple_option_claim_verifies() {
+    let twin = tuple_twin(
+        "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
+    );
+    let harness = linked_harness(&twin, "check_tuple_option");
+    let scratch = ScratchCrate::new(
+        "ir1448-tuple-option-healthy",
+        &format!("{}{}", harness.rust.contents, tuple_subject("<=")),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied"),
+        "the tuple option cover is satisfied"
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_068_installed_tuple_option_mutant_falsifies_at_the_inclusive_bound() {
+    let twin = tuple_twin(
+        "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
+    );
+    assert_falsified_with_method(
+        "ir1448-tuple-option-mutant",
+        &twin,
+        "check_tuple_option",
+        &tuple_subject("<"),
+        &[vec![1], payload(1000), vec![1]],
     );
 }
 
