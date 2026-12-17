@@ -1030,6 +1030,8 @@ Generated artifacts and canonical identity inputs SHALL bind the actual selected
 
 For a rule about linked user code, the Kani generator consumes the checked conversion identity and its admitted integer operand and result types. It evaluates the operand once. An exact conversion preserves the integer value. A checked range narrowing preserves that value at both inclusive endpoints and every point between them. A value outside the target interval cannot complete the narrowing or supply a result to the rest of the rule. Decimal scale reduction, quantity conversion, and IEEE conversions retain their named unsupported dispositions.
 
+FSpec FR-149, “Conversion classes,” gives narrowing the `unproved-range` obligation. The generated oracle stops with its typed `IntegerOutOfDomain` condition if execution reaches a value outside the admitted target interval. The linked harness must establish completion before it can verify the rule. Its range check does not narrow the symbolic input domain.
+
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-015-AC-181 | A state clause that reads a parameter or field of plain `Integer` requires a declared finite bound. Codegen returns `RequiresBound` with the admitted unbounded type node and emits no harness. FSL reports the authored parameter or field and the `Int[lo, hi]` suggestion. A precondition interval does not change the declaration. | Test (TC-025) |

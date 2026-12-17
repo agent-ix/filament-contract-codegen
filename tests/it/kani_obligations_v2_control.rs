@@ -669,7 +669,7 @@ const IF_MUTANT: &str = "(if amount <= 500 { amount + 1 } else { amount - 1 }) >
 
 const INTEGER_CONVERT: &str = "result = (convert<Integer>(amount) >= 1 and self.balance >= 0)";
 const INTEGER_NARROW: &str =
-    "result = ((if amount <= 999 then convert<Int[0,999]>(amount) >= 999 else false) and self.balance >= 0)";
+    "result = ((if amount >= 1 and amount <= 999 then convert<Int[1,999]>(amount) >= 999 else false) and self.balance >= 0)";
 
 fn kani_crate(
     label: &str,
@@ -927,6 +927,55 @@ fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
             .contents
             .contains("check_case(&mut linked_state"));
     }
+}
+
+#[trace("FR-015-AC-182", "TC-025")]
+#[test]
+fn tc_025_integer_narrow_oracle_checks_the_two_endpoints_and_adjacent_values() {
+    let twin = Twin::with_bounded_amount_implication_condition(INTEGER_NARROW);
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let oracle = filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
+        .expect("the native integer narrowing oracle");
+    let stop = oracle
+        .source
+        .find("return Err(ClauseStop::IntegerOutOfDomain);")
+        .expect("the conversion has its own range stop");
+    let signature = oracle.source[..stop]
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("fn value_"))
+        .expect("the checked conversion step");
+    let (step, _) = signature.split_once('(').expect("the step has inputs");
+    // Call the narrowing step directly to test the boundary independently of the
+    // authored guard that proves the source expression is in range.
+    let calls = [0, 1, 999, 1000].map(|amount| {
+        let mut arguments = oracle
+            .descriptor
+            .inputs
+            .iter()
+            .map(|input| {
+                if input.boolean {
+                    "true".to_owned()
+                } else {
+                    let value = if input.declared_name == "amount" {
+                        amount
+                    } else {
+                        0
+                    };
+                    format!("&nx::NativeInteger::new({value}_i128)")
+                }
+            })
+            .collect::<Vec<_>>();
+        arguments.push("&mut meter".to_owned());
+        format!("value_{step}({})", arguments.join(", "))
+    });
+    let call = format!("[{}]", calls.join(", "));
+    assert_eq!(
+        super::kani_obligations_v2_option::direct_oracle_result(
+            "ir1452-narrow-edges", &oracle.source, &call,
+        ),
+        "[Err(IntegerOutOfDomain), Ok(NativeInteger(1)), Ok(NativeInteger(999)), Err(IntegerOutOfDomain)]"
+    );
 }
 
 fn run_integer_conversion(label: &str, source: &str, subject: &str, counterexample: Option<i64>) {
