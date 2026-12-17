@@ -76,16 +76,14 @@ fn user_source_proof_package_compiles_with_colliding_names() {
         PROOF_RUST
     );
     let proof_manifest = fs::read_to_string(proof.path().join("Cargo.toml")).unwrap();
-    assert!(proof_manifest.contains(&format!(
-        "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}"
-    )));
-    assert_eq!(proof_manifest.matches("filament-exact =").count(), 1);
+    assert!(!proof_manifest.contains("filament-exact ="));
     assert_eq!(user.edition(), "2024");
 
     // Only the absolute external path can compile the const assertion with these colliding names.
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let compiled = Command::new(cargo)
         .args(["check", "--lib", "-j", "4"])
+        .env("CARGO_NET_OFFLINE", "true")
         .current_dir(proof.path())
         .output()
         .unwrap();
@@ -104,6 +102,27 @@ fn user_source_proof_package_compiles_with_colliding_names() {
     );
     assert!(!original.path().join("target").exists());
     user.verify().unwrap();
+}
+
+#[trace("FR-015-AC-189")]
+#[test]
+fn user_source_stages_exact_only_for_generated_exact_paths() {
+    let original = user_tree();
+    let user = UserSourceSnapshot::capture(&original.path().join("Cargo.toml")).unwrap();
+
+    let without_exact = user.create_proof_tree().unwrap();
+    prepare(without_exact.path(), &user, PROOF_RUST).unwrap();
+    let manifest = fs::read_to_string(without_exact.path().join("Cargo.toml")).unwrap();
+    assert!(!manifest.contains("filament-exact ="));
+
+    let with_exact = user.create_proof_tree().unwrap();
+    let exact_rust = "pub fn exact_name() -> filament_exact::VariantId { unreachable!() }";
+    prepare(with_exact.path(), &user, exact_rust).unwrap();
+    let manifest = fs::read_to_string(with_exact.path().join("Cargo.toml")).unwrap();
+    assert!(manifest.contains(&format!(
+        "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}"
+    )));
+    assert_eq!(manifest.matches("filament-exact =").count(), 1);
 }
 
 #[trace("FR-017-AC-74", "TC-027")]

@@ -84,10 +84,10 @@ use ix_trace_rs::implements;
 use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, CheckedMemberType, CheckedMemberTypeView,
     CheckedModelFieldReadError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
-    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudget, CheckedTraversalBudgetError,
-    CheckedTraversalCharge, CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1,
-    StateClauseKind,
+    CheckedOccurrence, CheckedOperationParameter, CheckedPackageV2,
+    CheckedReferenceTraversalError, CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm,
+    CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalCharge,
+    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -2019,6 +2019,13 @@ fn required_clause_enum_slots(
                 .iter()
                 .find(|operation| operation.name() == operation_name)
             {
+                let nullary_union_case_parameters = nullary_union_case_parameters(
+                    rule.package,
+                    &rule.occurrence.node_id,
+                    operation.parameters(),
+                    context,
+                    index,
+                )?;
                 for parameter in &claim.record.parameters {
                     context
                         .work(
@@ -2042,14 +2049,11 @@ fn required_clause_enum_slots(
                                         && name == selected.name()
                             )
                         });
-                        if matches!(selected.member_type(), Some(CheckedMemberType::Variant(_)))
-                            && (slot_exists
-                                || !super::clause::parameter_has_nullary_union_case(
-                                    rule.package,
-                                    &rule.occurrence.node_id,
-                                    selected.name(),
-                                ))
-                        {
+                        let needs_view =
+                            matches!(selected.member_type(), Some(CheckedMemberType::Variant(_)))
+                                && !slot_exists
+                                && !nullary_union_case_parameters.contains(selected.name());
+                        if needs_view {
                             required.push((
                                 TypedValueSlot::Parameter {
                                     operation: frame.clone(),
@@ -2081,6 +2085,237 @@ fn required_clause_enum_slots(
         }
     }
     Ok(required)
+}
+
+/// Whether the exact selected operation parameter is the scrutinee of a checked nullary-union
+/// case. This bounded scan uses the caller's ledger; a failed or truncated scan requires the
+/// ordinary typed view instead of silently granting the exemption.
+#[implements("FR-015-AC-189")]
+fn nullary_union_case_parameters(
+    package: &CheckedPackageV2,
+    clause: &CheckedNodeId,
+    operation_parameters: &[CheckedOperationParameter<'_>],
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<BTreeSet<String>, KaniObligationError> {
+    use crate::core::ir::checked_term::{application, reference};
+
+    let Some([CheckedTerm::Aggregate { members, .. }, _, condition]) =
+        package.term(clause).and_then(|term| {
+            application(
+                term,
+                ApplicationOperator::StateClause,
+                "filament.op.state.clause",
+            )
+        })
+    else {
+        return Ok(BTreeSet::new());
+    };
+    let mut candidates = BTreeMap::<CheckedNodeId, String>::new();
+    for selected in operation_parameters {
+        let Some(CheckedMemberType::Variant(declaration)) = selected.member_type() else {
+            continue;
+        };
+        if !is_nullary_union(package, &declaration, context, index)? {
+            continue;
+        }
+        context
+            .work(
+                index,
+                "select Kani parameter declaration for case scan",
+                members.len() as u128 + selected.name().len() as u128,
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        if let Some(parameter_id) = members.iter().filter_map(reference).find(|id| {
+            package
+                .parameter_declaration(id)
+                .is_ok_and(|parameter| parameter.name.as_ref() == selected.name())
+        }) {
+            context
+                .index_entry(
+                    index,
+                    "retain selected Kani parameter case identity",
+                    CheckedTraversalFootprint {
+                        logical_units: 1,
+                        owned_bytes: std::mem::size_of::<(CheckedNodeId, String)>() as u128
+                            + parameter_id.path.len() as u128
+                            + selected.name().len() as u128,
+                    },
+                )
+                .map_err(KaniObligationError::Stopped)?;
+            candidates.insert(parameter_id.clone(), selected.name().to_owned());
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut pending = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut found = BTreeSet::new();
+    context
+        .index_entry(
+            index,
+            "retain selected Kani parameter case scan root",
+            CheckedTraversalFootprint {
+                logical_units: 1,
+                owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+            },
+        )
+        .map_err(KaniObligationError::Stopped)?;
+    pending.push(condition);
+    let mut visits = 0usize;
+    while let Some(term) = pending.pop() {
+        visits = visits.saturating_add(1);
+        if visits > crate::core::ir::clause::MAX_CONDITION_TERMS {
+            return Ok(BTreeSet::new());
+        }
+        context
+            .charge(index, "scan selected Kani parameter case")
+            .map_err(KaniObligationError::Stopped)?;
+        match term {
+            CheckedTerm::Application {
+                operation,
+                arguments,
+                ..
+            } => {
+                let selected_case = operation.identity() == Some("filament.op.control.case")
+                    && arguments.first().is_some_and(
+                        |scrutinee| matches!(scrutinee, CheckedTerm::Reference { target } if candidates.contains_key(target)),
+                    );
+                if selected_case {
+                    if let Some(CheckedTerm::Reference { target }) = arguments.first() {
+                        if let Some(name) = candidates.get(target) {
+                            context
+                                .index_entry(
+                                    index,
+                                    "retain selected Kani parameter case result",
+                                    CheckedTraversalFootprint {
+                                        logical_units: 1,
+                                        owned_bytes: std::mem::size_of::<String>() as u128
+                                            + name.len() as u128,
+                                    },
+                                )
+                                .map_err(KaniObligationError::Stopped)?;
+                            found.insert(name.clone());
+                        }
+                    }
+                }
+                for argument in arguments.iter().rev() {
+                    context
+                        .index_entry(
+                            index,
+                            "retain selected Kani parameter case operand",
+                            CheckedTraversalFootprint {
+                                logical_units: 1,
+                                owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+                            },
+                        )
+                        .map_err(KaniObligationError::Stopped)?;
+                    pending.push(argument);
+                }
+            }
+            CheckedTerm::Aggregate { members, .. } => {
+                for member in members.iter().rev() {
+                    context
+                        .index_entry(
+                            index,
+                            "retain selected Kani parameter case member",
+                            CheckedTraversalFootprint {
+                                logical_units: 1,
+                                owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+                            },
+                        )
+                        .map_err(KaniObligationError::Stopped)?;
+                    pending.push(member);
+                }
+            }
+            CheckedTerm::Binding { value, .. } => {
+                context
+                    .index_entry(
+                        index,
+                        "retain selected Kani parameter case binding",
+                        CheckedTraversalFootprint {
+                            logical_units: 1,
+                            owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+                        },
+                    )
+                    .map_err(KaniObligationError::Stopped)?;
+                pending.push(value);
+            }
+            CheckedTerm::Reference { target } => {
+                context
+                    .index_entry(
+                        index,
+                        "retain selected Kani parameter case identity",
+                        CheckedTraversalFootprint {
+                            logical_units: 1,
+                            owned_bytes: std::mem::size_of::<CheckedNodeId>() as u128
+                                + target.path.len() as u128,
+                        },
+                    )
+                    .map_err(KaniObligationError::Stopped)?;
+                if seen.insert(target) {
+                    if let Some(target_term) = package.term(target) {
+                        context
+                            .index_entry(
+                                index,
+                                "retain selected Kani parameter case target",
+                                CheckedTraversalFootprint {
+                                    logical_units: 1,
+                                    owned_bytes: std::mem::size_of::<&CheckedTerm>() as u128,
+                                },
+                            )
+                            .map_err(KaniObligationError::Stopped)?;
+                        pending.push(target_term);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+fn is_nullary_union(
+    package: &CheckedPackageV2,
+    declaration: &CheckedNodeId,
+    context: &mut GenerationContext<'_>,
+    index: usize,
+) -> Result<bool, KaniObligationError> {
+    use filament_contract_model::{CheckedNodeKind, CompositeTypeForm};
+
+    if package.node_kind(declaration)
+        == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Union))
+    {
+        let Some(CheckedTerm::Aggregate { members, .. }) = package.term(declaration) else {
+            return Ok(false);
+        };
+        context
+            .work(
+                index,
+                "inspect selected Kani nullary union declaration",
+                1 + members.len() as u128,
+            )
+            .map_err(KaniObligationError::Stopped)?;
+        return Ok(members.iter().all(|member| {
+            let CheckedTerm::Binding { value, .. } = member else {
+                return false;
+            };
+            matches!(value.as_ref(), CheckedTerm::Aggregate { members, .. } if members.is_empty())
+        }));
+    }
+    let Some(body) = package.model_variant_body(declaration) else {
+        return Ok(false);
+    };
+    let cases = body.cases().len();
+    context
+        .work(
+            index,
+            "inspect selected Kani nullary union declaration",
+            1 + cases as u128,
+        )
+        .map_err(KaniObligationError::Stopped)?;
+    Ok(body.family() == "union" && body.cases().all(|case| case.arity() == 0))
 }
 
 fn selected_clause_operation(
@@ -4067,6 +4302,114 @@ mod tests {
             ),
             "cancellation must stop the no-match census before scanning: {result:?}"
         );
+    }
+
+    #[test]
+    #[trace("FR-015-AC-189")]
+    fn nullary_union_case_scan_stops_before_its_first_unfunded_term() {
+        use filament_contract_model::{CheckedTerm, NativeJoinBudget};
+        use filament_exact::Cancel;
+
+        let twin = linked_twin::Twin::with_bounded_amount_implication_condition(
+            "result = (let selected = (case amount { A: false; B: if self.balance >= 0 then true else false; C: false; }) in selected)",
+        )
+        .with_union_amount("ix://filament/native/Clock");
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let Some(CheckedTerm::Application { arguments, .. }) = package.term(&clause) else {
+            panic!("selected state clause application");
+        };
+        let [
+            CheckedTerm::Aggregate { members, .. },
+            CheckedTerm::Reference { target: anchor },
+            _,
+        ] = arguments.as_slice()
+        else {
+            panic!("state clause has parameters and anchor");
+        };
+        let graph = crate::core::ir::clause::ClauseGraphView::new(&package);
+        let scope = graph.scope(anchor).expect("selected operation scope");
+        let operations = package
+            .model_operations(&scope.object, 16_384)
+            .expect("selected model operation");
+        let operation = operations
+            .operations()
+            .iter()
+            .find(|operation| operation.name() == "deposit")
+            .expect("selected operation");
+        let parameter = &operation.parameters()[0];
+        let CheckedMemberType::Variant(declaration) =
+            parameter.member_type().expect("checked parameter type")
+        else {
+            panic!("case parameter has a checked variant declaration");
+        };
+        let body = package
+            .model_variant_body(&declaration)
+            .expect("checked union body");
+        let candidate_work =
+            1 + body.cases().len() + members.len() + parameter.name().len() + 1 + 1;
+        let mut budget = NativeJoinBudget::new(candidate_work as u64, 1_000_000);
+        let cancel = Cancel::new();
+        let result = nullary_union_case_parameters(
+            &package,
+            &clause,
+            operation.parameters(),
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(KaniObligationError::Stopped(
+                    filament_contract_model::CheckedTraversalBudgetError::Exhausted { locus, .. }
+                )) if locus == GenerationContext::locus(0, "scan selected Kani parameter case")
+            ),
+            "the first unaffordable term stops at the selected case scan: {result:?}"
+        );
+    }
+
+    #[test]
+    #[trace("FR-015-AC-189")]
+    fn mixed_union_and_enum_parameters_exempt_only_the_case_owner() {
+        use filament_contract_model::NativeJoinBudget;
+        use filament_exact::Cancel;
+
+        let twin = linked_twin::Twin::with_bounded_amount_implication_condition("result = amount")
+            .with_union_amount("ix://filament/native/Clock")
+            .with_additional_integer_parameter()
+            .with_mixed_union_and_enum_parameters();
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let Some(CheckedTerm::Application { arguments, .. }) = package.term(&clause) else {
+            panic!("selected state clause application");
+        };
+        let [_, CheckedTerm::Reference { target: anchor }, _] = arguments.as_slice() else {
+            panic!("state clause has its operation anchor");
+        };
+        let graph = crate::core::ir::clause::ClauseGraphView::new(&package);
+        let scope = graph.scope(anchor).expect("selected operation scope");
+        let operations = package
+            .model_operations(&scope.object, 16_384)
+            .expect("selected model operation");
+        let operation = operations
+            .operations()
+            .iter()
+            .find(|operation| operation.name() == "deposit")
+            .expect("selected operation");
+        assert_eq!(operation.parameters().len(), 2);
+        assert!(operation.parameters().iter().all(|parameter| matches!(
+            parameter.member_type(),
+            Some(CheckedMemberType::Variant(_))
+        )));
+        let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
+        let cancel = Cancel::new();
+        let found = nullary_union_case_parameters(
+            &package,
+            &clause,
+            operation.parameters(),
+            &mut GenerationContext::new(&mut budget, &cancel),
+            0,
+        )
+        .expect("one bounded scan distinguishes the selected variant owners");
+        assert_eq!(found, BTreeSet::from(["amount".to_owned()]));
     }
 
     #[trace("FR-015-AC-77", "FR-015-AC-174", "FR-038-AC-4")]

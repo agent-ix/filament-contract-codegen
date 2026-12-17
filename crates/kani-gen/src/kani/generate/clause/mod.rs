@@ -67,7 +67,7 @@ use crate::{
         },
     },
     oracle::clause::{
-        V2ClauseOracle, admitted_literal_narrow, clause_operation_features,
+        V2ClauseOracle, clause_operation_features,
         generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
     },
 };
@@ -1656,61 +1656,6 @@ fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
         }
     }
     names
-}
-
-#[implements("FR-015-AC-189")]
-pub(super) fn parameter_has_nullary_union_case(
-    package: &CheckedPackageV2,
-    clause: &CheckedNodeId,
-    parameter: &str,
-) -> bool {
-    let view = ClauseGraphView::new(package);
-    let Some(condition) = crate::core::ir::clause::read_clause_with_enums(
-        clause,
-        &view,
-        &BTreeMap::new(),
-    ) else {
-        return false;
-    };
-    fn contains_case(term: &ClauseTerm, parameter: &str) -> bool {
-        match term {
-            ClauseTerm::Case { scrutinee, arms } => {
-                (scrutinee.side == ClauseInputSide::Parameter && scrutinee.name == parameter)
-                    || arms.iter().any(|arm| contains_case(arm, parameter))
-            }
-            ClauseTerm::Operation { arguments, .. } => {
-                arguments.iter().any(|argument| contains_case(argument, parameter))
-            }
-            ClauseTerm::FunctionCall {
-                body, arguments, ..
-            } => {
-                contains_case(body, parameter)
-                    || arguments.iter().any(|argument| contains_case(argument, parameter))
-            }
-            ClauseTerm::IntegerDivision {
-                dividend, divisor, ..
-            } => contains_case(dividend, parameter) || contains_case(divisor, parameter),
-            ClauseTerm::Let { value, body, .. } => {
-                contains_case(value, parameter) || contains_case(body, parameter)
-            }
-            ClauseTerm::If {
-                condition,
-                then,
-                other,
-            } => {
-                contains_case(condition, parameter)
-                    || contains_case(then, parameter)
-                    || contains_case(other, parameter)
-            }
-            ClauseTerm::Boolean(_)
-            | ClauseTerm::Integer(_)
-            | ClauseTerm::Input(_)
-            | ClauseTerm::Enum { .. }
-            | ClauseTerm::OptionValue { .. }
-            | ClauseTerm::Binder { .. } => false,
-        }
-    }
-    contains_case(&condition.term, parameter)
 }
 
 /// The first refusal the depth-first, left-to-right walk of a clause body meets.

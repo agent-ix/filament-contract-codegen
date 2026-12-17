@@ -7290,22 +7290,52 @@ fn linked_postcondition_admits_enum_view_from_same_anchor_precondition() {
         limits.values,
     )
     .expect("the linked harness playback has exactly its retained argument draws");
+    let owner_view = variant_audit_view(&package, &post_claim.record.occurrence);
+    let filament_contract_codegen::TypedValueKind::Enum(enum_view) = &owner_view.kind else {
+        panic!("the independently selected owner view is an enum");
+    };
+    let owner_domain = enum_view.admit(&package).expect("the owner view matches the checked declaration");
+    let owner_identity = filament_contract_codegen::TypedValueIdentity {
+        selection: filament_contract_codegen::TypedValueSelectionIdentity {
+            package: owner_view.selection.package.clone(),
+            occurrence_node: owner_view.selection.occurrence.node_id.clone(),
+            occurrence_role: owner_view.selection.occurrence.role.as_wire().to_owned(),
+            occurrence_ordinal: owner_view.selection.occurrence.ordinal,
+            slot: owner_view.selection.slot.clone(),
+        },
+        kind: filament_contract_codegen::TypedValueKindIdentity::Enum(owner_domain.identity()),
+    };
     let decoded = decode_v2_clause_falsification_with_typed_values(
         harness,
         &playback,
         limits,
         &package,
-        &harness.identity.typed_values,
+        std::slice::from_ref(&owner_identity),
     )
     .expect("typed playback decodes the deduplicated sibling enum draw once");
+    let enum_values = decoded
+        .iter()
+        .filter_map(|(_, value)| match value {
+            fsl_replay::WitnessValue::Enum { declaration, member } => Some((declaration, member)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(declaration, member)] = enum_values.as_slice() else {
+        panic!("typed playback contains one selected enum value: {decoded:?}");
+    };
+    let filament_contract_codegen::TypedValueKindIdentity::Enum(domain_identity) =
+        &owner_identity.kind
+    else {
+        panic!("the independently admitted owner identity is an enum");
+    };
     assert_eq!(
-        decoded
-            .iter()
-            .filter(|(_, value)| matches!(value, fsl_replay::WitnessValue::Enum { .. }))
-            .count(),
-        1,
-        "typed playback contains one authenticated enum value"
+        *declaration,
+        &crate::common::v2_claim::resolved_key(&package, &domain_identity.declaration)
     );
+    assert_eq!(member.as_str(), "Clear");
+    assert!(domain_identity.member_map.iter().any(|mapping| {
+        mapping.member_key == "Clear" && mapping.rust_variant == "Empty"
+    }));
 
     let mut wrong_post_view = post_view.clone();
     wrong_post_view[0].selection.slot = TypedValueSlot::Field {
@@ -7866,6 +7896,130 @@ abstraction Bindings using links {
             reason: UnsupportedObligation::V2ClauseConditionNotRendered { .. }
         }
     ), "mixed enum/Boolean cover refusal: {:?}", outcome.records());
+}
+
+#[trace("FR-015-AC-189")]
+#[test]
+fn mixed_enum_and_boolean_precondition_requires_its_enum_view() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleInputs, CheckedRuleKind, EnumValueView,
+        EnumVariantMapping, SelectedCheckedRule, TypedValueKind, TypedValueSelection,
+        TypedValueSlot, TypedValueView,
+    };
+
+    let twin = Twin::with_bounded_amount_implication_condition("result = amount")
+        .with_enum_amount()
+        .with_enum_and_boolean_precondition();
+    let (package, clause) = twin.emitted_package("EnumAndBoolean");
+    assert_eq!(
+        package
+            .term(&clause)
+            .and_then(|term| match term {
+                filament_contract_model::CheckedTerm::Application { operation, .. } => {
+                    operation.state_clause_kind().ok().flatten()
+                }
+                _ => None,
+            }),
+        Some(filament_contract_model::StateClauseKind::Precondition),
+        "this control reaches the enum precondition route"
+    );
+    let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let graph = filament_contract_codegen::core::ir::clause::ClauseGraphView::new(&package);
+    let Some(filament_contract_model::CheckedTerm::Application { arguments, .. }) =
+        package.term(&clause)
+    else {
+        panic!("selected state clause application");
+    };
+    let [_, filament_contract_model::CheckedTerm::Reference { target: anchor }, _] =
+        arguments.as_slice()
+    else {
+        panic!("selected state clause has its operation anchor");
+    };
+    let scope = graph.scope(anchor).expect("selected precondition operation scope");
+    let operations = package
+        .model_operations(&scope.object, 16_384)
+        .expect("checked operation");
+    let operation = operations
+        .operations()
+        .iter()
+        .find(|operation| operation.name() == "deposit")
+        .expect("deposit operation");
+    let Some(CheckedMemberType::Variant(declaration)) = operation.parameters()[0].member_type()
+    else {
+        panic!("amount is the selected enum parameter");
+    };
+    let owner = crate::common::v2_claim::resolved_key(&package, &declaration);
+    let members = ["A", "B", "C"]
+        .map(|name| filament_exact::VariantId::new(owner.clone(), name).unwrap());
+    let enum_view = TypedValueView {
+        selection: TypedValueSelection {
+            package: filament_contract_model::ContractSourceV1 {
+                name: package.name().into(),
+                lock: package.lock().clone(),
+            },
+            occurrence: claim.record.occurrence.clone(),
+            slot: TypedValueSlot::Parameter {
+                operation: scope.frame,
+                position: 0,
+                name: "amount".to_owned(),
+            },
+        },
+        kind: TypedValueKind::Enum(EnumValueView {
+            declaration: declaration.clone(),
+            ordered: false,
+            members: members.to_vec(),
+            mappings: ["A", "B", "C"]
+                .iter()
+                .zip(&members)
+                .map(|(rust_variant, member)| EnumVariantMapping {
+                    member: member.clone(),
+                    rust_variant: (*rust_variant).to_owned(),
+                })
+                .collect(),
+        }),
+    };
+    let enum_views = [enum_view];
+    let link = capture_recipe::bound_link::link_for(
+        &twin,
+        "EnumAndBoolean",
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" (amount to "amount", enabled to "enabled");
+}
+"#,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/state_frame_support")),
+    );
+    let item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "EnumAndBoolean",
+        kind: CheckedRuleKind::Condition,
+        typed_values: &enum_views,
+    }
+    .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+        claim: &claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+        },
+    )
+    .expect("an absent enum view is a typed refusal");
+    assert!(outcome.checked_rule_harness(0).is_none());
+    assert!(matches!(
+        &outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::V2ClauseConditionNotRendered { .. }
+        }
+    ), "mixed enum/Boolean precondition has a named refusal and no harness: {:?}", outcome.records());
 }
 
 /// The playback is decoded against the harness's draw order, not the order of its ranges or its

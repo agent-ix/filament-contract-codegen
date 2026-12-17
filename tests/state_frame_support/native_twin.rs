@@ -2547,6 +2547,90 @@ impl Twin {
         self
     }
 
+    /// A precondition whose selected enum and Boolean operation inputs share one cover.
+    pub fn with_enum_and_boolean_precondition(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let account = domain["types"]
+            .as_array_mut()
+            .expect("types")
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let deposit = account["operations"]
+            .as_array_mut()
+            .expect("operations")
+            .iter_mut()
+            .find(|operation| operation["name"] == "deposit")
+            .expect("deposit operation");
+        let identity = format!("{}/deposit/enabled", account_type());
+        deposit["params"]
+            .as_array_mut()
+            .expect("operation parameters")
+            .push(json!({
+                "identity": identity,
+                "name": "enabled",
+                "typeRef": "ix://filament/native/Boolean",
+                "presence": "required",
+                "nullable": false,
+                "defaultKind": "none",
+                "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true},
+                "origin": generated(&identity),
+            }));
+        self.domain = domain.to_string().into_bytes();
+        let source = String::from_utf8(self.unit).expect("native unit");
+        let changed = source.replace(
+            "post BalanceNeverDrops using v on Bank::Account::deposit { result = amount }",
+            "pre EnumAndBoolean using v on Bank::Account::deposit { amount = Bank::Kind::A and enabled }",
+        );
+        assert_ne!(changed, source, "the enum/Boolean precondition replaces the postcondition");
+        self.unit = changed.into_bytes();
+        self
+    }
+
+    /// A union case plus a distinct enum-valued operation parameter in one clause.
+    pub fn with_mixed_union_and_enum_parameters(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let types = domain["types"].as_array_mut().expect("types");
+        let union = types
+            .iter()
+            .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/Kind"))
+            .expect("union declaration")
+            .clone();
+        let enum_identity = format!("ix://{PACKAGE}/OtherKind");
+        let mut enumeration = union;
+        enumeration["identity"] = json!(enum_identity);
+        enumeration["displayName"] = json!(enum_identity);
+        for variant in enumeration["variants"].as_array_mut().expect("variants") {
+            let name = variant["name"].as_str().expect("variant name");
+            variant["identity"] = json!(format!("ix://{PACKAGE}/variant/OtherKind-{name}"));
+            variant
+                .as_object_mut()
+                .expect("variant object")
+                .remove("payloadType");
+        }
+        types.push(enumeration);
+        let account = types
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let deposit = account["operations"]
+            .as_array_mut()
+            .expect("operations")
+            .iter_mut()
+            .find(|operation| operation["name"] == "deposit")
+            .expect("deposit operation");
+        deposit["params"][1]["typeRef"] = json!(enum_identity);
+        self.domain = domain.to_string().into_bytes();
+        let source = String::from_utf8(self.unit).expect("native unit");
+        let changed = source.replace(
+            "post BalanceNeverDrops using v on Bank::Account::deposit { result = amount }",
+            "post BalanceNeverDrops using v on Bank::Account::deposit { result = ((case amount { A: true; B: false; C: true; }) and other = Bank::OtherKind::A) }",
+        );
+        assert_ne!(changed, source, "the mixed enum/union condition replaces the postcondition");
+        self.unit = changed.into_bytes();
+        self
+    }
+
     fn emitted_package_with_model(
         &self,
         clause: &str,

@@ -340,11 +340,16 @@ fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str) -> io::Resul
         })?;
     // The peer name comes from the shared tree's fixed prefix and random ASCII suffix.
     // The package name was checked as a Cargo identifier when creating the snapshot.
+    let exact_dependency = if rust_uses_filament_exact(rust) {
+        format!("filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n")
+    } else {
+        String::new()
+    };
     let manifest = format!(
         "[package]\nname = '{name}'\nversion = '0.0.0'\nedition = '2021'\npublish = false\n\
          [workspace]\n\
          [dependencies]\n{USER_CRATE_ALIAS} = {{ package = '{package}', path = '../{peer}' }}\n\
-         filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n"
+         {exact_dependency}"
     );
     fs::write(directory.join("Cargo.toml"), manifest)?;
     if let Some(lock) = user.lockfile() {
@@ -352,6 +357,10 @@ fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str) -> io::Resul
     }
     fs::create_dir(directory.join("src"))?;
     fs::write(directory.join("src/lib.rs"), rust)
+}
+
+fn rust_uses_filament_exact(rust: &str) -> bool {
+    rust.contains("filament_exact::") || rust.contains("use filament_exact")
 }
 
 #[cfg(test)]
