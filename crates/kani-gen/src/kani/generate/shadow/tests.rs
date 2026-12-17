@@ -478,7 +478,7 @@ fn boolean_operand_identity() -> ShadowIdentity {
         unexercised: Vec::new(),
         shared_helpers: Vec::new(),
         solver: KaniSolver::Cadical,
-        unwind: 1,
+        unwind: crate::kani::abi::KaniUnwind::Explicit(1),
         options: Vec::new(),
         witness_options: Vec::new(),
         composite: Some(CompositeIdentity {

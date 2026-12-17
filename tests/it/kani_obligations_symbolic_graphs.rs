@@ -216,7 +216,7 @@ fn outcome_with(
         &KaniObligationRequest {
             ceilings: ceilings(),
             items: &items,
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
         },
     )
     .unwrap()
@@ -767,7 +767,7 @@ fn components(
     u64,
     &filament_contract_codegen::GraphEdgeIdentity,
     &str,
-    u32,
+    filament_contract_codegen::kani::abi::KaniUnwind,
 ) {
     let identity = &harness.identity;
     (
@@ -1204,7 +1204,7 @@ fn verified(label: &str, condition: &str, maximum: u64, path: &[usize]) {
     let evidence = run_graph_kani(&installation, &harness, label);
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{label}");
     assert_eq!(evidence.exit_code, Some(0));
-    assert_eq!(evidence.unwind, 8);
+    assert_eq!(evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
 }
 
 /// Smoke run over a unique `{0,3}` end: the claim is a tautology, so `Verified` shows only that

@@ -599,7 +599,10 @@ fn the_record_retains_declaration_operator_encoding_unwind_and_options() {
         identity["enumScalar"]["declaration"]["path"],
         serde_json::json!(["Level"])
     );
-    assert_eq!(identity["unwind"], 1);
+    assert_eq!(
+        identity["unwind"],
+        serde_json::json!({"kind": "explicit", "bound": 1})
+    );
     assert_eq!(identity["solver"], "cadical");
     assert_eq!(
         identity["options"].as_array().unwrap().len(),
@@ -1386,7 +1389,7 @@ fn a_timeout_and_a_missing_verdict_settle_the_enum_harness_inconclusive() {
         run_terminal_value(&silent, None).unwrap(),
         fsl_replay::TerminalValue::Failed
     );
-    assert_eq!(silent.unwind, 1);
+    assert_eq!(silent.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1));
     assert_eq!(
         silent.solver,
         filament_contract_codegen::KaniSolver::Cadical

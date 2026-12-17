@@ -265,7 +265,7 @@ fn negotiate_with_request(
                 Duration::from_secs(600),
             ),
             items: &items,
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
         },
     )
     .unwrap()
@@ -1362,7 +1362,7 @@ fn collection_outcome(
                 Duration::from_secs(600),
             ),
             items: std::slice::from_ref(&item),
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
         },
     )
     .unwrap()

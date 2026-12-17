@@ -43,6 +43,15 @@ impl From<u32> for KaniUnwind {
     }
 }
 
+impl std::fmt::Display for KaniUnwind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Explicit(bound) => write!(formatter, "explicit({bound})"),
+            Self::ToolchainDefault => formatter.write_str("toolchain-default"),
+        }
+    }
+}
+
 // Construct and destructure the Exact type exhaustively so an added field must be rendered.
 macro_rules! scalar_harness_limits {
     ($($field:ident: $value:expr),+ $(,)?) => {

@@ -5584,7 +5584,10 @@ exec sleep 45
                 evidence.launcher_path,
                 stand_in.installation.launcher.display().to_string()
             );
-            assert_eq!(evidence.unwind, expected_unwind);
+            assert_eq!(
+                evidence.unwind,
+                filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(expected_unwind)
+            );
             assert_eq!(evidence.solver, KaniSolver::Cadical);
             assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
             assert_eq!(evidence.checks.len(), 2);

@@ -1826,7 +1826,7 @@ mod tests {
                     for seconds in [30, 600] {
                         let request = KaniObligationRequest {
                             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings_with_wall_clock(std::time::Duration::from_secs(seconds)),
-                            items: &[], unwind,
+                            items: &[], unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
                         };
                         let lowered = LoweredScalarClaim {
                             node_id: checked_node_id("2"),

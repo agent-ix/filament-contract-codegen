@@ -388,7 +388,7 @@ fn ir1530_probe_general_route_four_bit_subtraction() {
         .map(|argument| (argument.minimum, argument.maximum))
         .collect();
     assert_eq!(arguments, [(0, 9), (0, 9)]);
-    assert_eq!(harness.identity.unwind, 3);
+    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
     let manifest = artifacts
         .into_iter()
         .find(|artifact| artifact.path == "Cargo.toml")

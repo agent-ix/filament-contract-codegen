@@ -1601,13 +1601,13 @@ pub mod tests {
             minimum: 0,
             maximum: 1,
         };
-        let request = |unwind, memory_bytes| KaniObligationRequest {
+        let request = |unwind: u32, memory_bytes| KaniObligationRequest {
             ceilings: crate::kani::identity::ProofCeilings {
                 memory_bytes: std::num::NonZeroU64::new(memory_bytes).unwrap(),
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            unwind,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
         };
         assert!(matches!(
             render_collection(&request(2, 1 << 20), &claim),
@@ -1847,7 +1847,7 @@ pub mod tests {
                 wall_clock: std::time::Duration::from_secs(60),
             },
             items: &[],
-            unwind,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
         };
         render_collection(&request, claim)
             .expect("the base collection renders")

@@ -952,7 +952,16 @@ fn tc_048_the_evidence_of_another_harness_refuses_with_no_value() {
             });
         }),
         ("no shadow size", &|e| e.shadow_size = None),
-        ("unwind", &|e| e.unwind += 1),
+        ("unwind", &|e| {
+            e.unwind = match e.unwind {
+                filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound) => {
+                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound + 1)
+                }
+                filament_contract_codegen::kani::abi::KaniUnwind::ToolchainDefault => {
+                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1)
+                }
+            };
+        }),
         ("symbolic arguments", &|e| e.symbolic_arguments.clear()),
     ];
     for (name, edit) in cases {

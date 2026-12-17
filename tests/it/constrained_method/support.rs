@@ -271,7 +271,7 @@ pub(super) fn emit_method_with_unwind(
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {
             ceilings: proof_ceilings(),
-            unwind,
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
             items: &[item],
         },
     )

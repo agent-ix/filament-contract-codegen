@@ -2104,7 +2104,7 @@ mod tests {
             harness_path: "table-only".into(),
             launcher_path: "not-invoked".into(),
             arguments: Vec::new(),
-            unwind: 1,
+            unwind: crate::kani::abi::KaniUnwind::Explicit(1),
             solver: KaniSolver::Cadical,
             tool_versions: crate::kani::run::versions::KaniToolVersions::Unreported {
                 reason: crate::kani::run::versions::KaniToolVersionsAbsence::ProbeFailed,
