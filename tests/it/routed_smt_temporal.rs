@@ -61,10 +61,7 @@ fn assert_uncertified_proof(actual: &TerminalValue, expected_basis: ProofBasis) 
         filament_semantic_value::catalog::Category::Success
     );
     assert_eq!(actual.proof_basis(), Some(&expected_basis));
-    assert_eq!(
-        actual.certification(),
-        Some(Certification::Uncertified)
-    );
+    assert_eq!(actual.certification(), Some(Certification::Uncertified));
 }
 
 fn assert_same_proof(actual: &TerminalValue, expected: &TerminalValue) {
@@ -93,6 +90,7 @@ fn query(kind: SmtQueryKind, response: &[u8]) -> TemporalProofQuery {
             started: true,
             stdout: Some(response.to_vec()),
             stderr: Some(Vec::new()),
+            memory_enforcement_error: None,
             outcome: ProcessOutcome::Completed {
                 success: true,
                 exit_code: Some(0),
@@ -124,9 +122,7 @@ fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
         outcome.clone(),
         vec![query],
         cross_check,
-        Err(ModelCheckSettlementError::NativeConstruction(
-            stop,
-        )),
+        Err(ModelCheckSettlementError::NativeConstruction(stop)),
     )
     .expect("a native construction stop remains a typed result");
     let TemporalSmtProofResult::Stopped {
@@ -158,11 +154,8 @@ fn bounded_complete_outcome_keeps_fsl_query_and_captured_proof() {
     let query_bytes = b"(query unrolling)";
     let proof_bytes = b"(step t0 (cl) :rule hole)";
     let run = query(kind, b"unsat\n((step t0 (cl) :rule hole))\n");
-    let outcome = map_proof_outcome(
-        SmtProofBasis::BoundedComplete { depth: 3 },
-        &[run],
-    )
-    .expect("a completed Unsat proof maps to an FSL proof outcome");
+    let outcome = map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[run])
+        .expect("a completed Unsat proof maps to an FSL proof outcome");
     assert_eq!(
         outcome,
         SmtProofOutcome {
@@ -192,8 +185,7 @@ fn induction_requires_both_unsat_query_roles_and_preserves_order() {
     );
     let outcome =
         map_proof_outcome(basis, &[base, step]).expect("the base and step proofs map together");
-    let Some(SmtProofCertificate::Inductive { base, step, .. }) = outcome.certificate
-    else {
+    let Some(SmtProofCertificate::Inductive { base, step, .. }) = outcome.certificate else {
         panic!("induction must retain both proof parts");
     };
     assert!(base.query.ends_with(b"induction-base)"));
@@ -205,10 +197,7 @@ fn induction_requires_both_unsat_query_roles_and_preserves_order() {
         SmtQueryKind::InductionBase { depth: 1 },
         b"unsat\n((step base-proof (cl) :rule hole))\n",
     );
-    let step_sat = query(
-        SmtQueryKind::InductionStep { depth: 1 },
-        b"sat\n",
-    );
+    let step_sat = query(SmtQueryKind::InductionStep { depth: 1 }, b"sat\n");
     assert!(map_proof_outcome(basis, &[base, step_sat]).is_none());
 }
 
@@ -217,20 +206,13 @@ fn induction_requires_both_unsat_query_roles_and_preserves_order() {
 fn proof_mode_without_certificate_maps_to_uncertified_outcome() {
     let kind = SmtQueryKind::Unrolling { depth: 3 };
     let run = query(kind, b"unsat\n");
-    let outcome = map_proof_outcome(
-        SmtProofBasis::BoundedComplete { depth: 3 },
-        &[run],
-    )
-    .expect("a completed Unsat response remains an FSL outcome");
+    let outcome = map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[run])
+        .expect("a completed Unsat response remains an FSL outcome");
     assert!(outcome.certificate.is_none());
 
     let malformed = query(kind, b"unsat\n((step t0 (cl) :rule hole))\n(extra)\n");
     assert_eq!(malformed.status(), SolverStatus::MalformedResponse);
-    assert!(map_proof_outcome(
-        SmtProofBasis::BoundedComplete { depth: 3 },
-        &[malformed]
-    )
-    .is_none());
+    assert!(map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[malformed]).is_none());
 }
 
 struct TemporalRequestFixture {
@@ -443,9 +425,7 @@ impl TemporalRequestFixture {
                         vec![
                             PathSegment::Text("relation".to_owned()),
                             PathSegment::Text("population".to_owned()),
-                            PathSegment::Text(
-                                "ix://test/temporal-smt/gadgets".to_owned(),
-                            ),
+                            PathSegment::Text("ix://test/temporal-smt/gadgets".to_owned()),
                         ],
                         0,
                     )
@@ -506,6 +486,7 @@ fn completed_process(request: ProcessRequest, stdout: &[u8]) -> ProcessRun {
         started: true,
         stdout: Some(stdout.to_vec()),
         stderr: Some(Vec::new()),
+        memory_enforcement_error: None,
         outcome: ProcessOutcome::Completed {
             success: true,
             exit_code: Some(0),
@@ -598,6 +579,7 @@ fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
                 started: true,
                 stdout: Some(b"partial output".to_vec()),
                 stderr: Some(Vec::new()),
+                memory_enforcement_error: None,
                 outcome: ProcessOutcome::MemoryLimitExceeded,
             })
         },
@@ -623,6 +605,54 @@ fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
             tool: "z3".to_owned()
         }
     );
+}
+
+#[trace("FR-045-AC-3", "FR-290-AC-16", "TC-1642")]
+#[test]
+fn temporal_memory_enforcement_unavailable_stays_visible_in_the_process_record() {
+    let fixture = TemporalRequestFixture::new();
+    let request = fixture.request();
+    let result = super::run_and_settle_temporal_smt_proof_with(
+        &request,
+        SmtProofBasis::BoundedComplete { depth: 3 },
+        PathBuf::from("/test/cvc5").as_path(),
+        &[],
+        None,
+        process_limits(),
+        &CertificateCheckLimits::default(),
+        &mut output_owner(),
+        &Cancel::new(),
+        |process_request| {
+            Ok(ProcessRun {
+                executable: process_request.executable,
+                arguments: process_request.arguments,
+                limits: process_request.limits,
+                started: false,
+                stdout: None,
+                stderr: None,
+                memory_enforcement_error: None,
+                outcome: ProcessOutcome::MemoryEnforcementUnavailable {
+                    detail: "no hard process-group memory scope".into(),
+                },
+            })
+        },
+    )
+    .expect("host refusal is a typed non-proof result");
+
+    let TemporalSmtProofResult::NonProof {
+        queries, status, ..
+    } = result
+    else {
+        panic!("unavailable memory enforcement cannot produce proof evidence");
+    };
+    assert_eq!(status, SolverStatus::ProcessFailed);
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].status(), SolverStatus::ProcessFailed);
+    assert!(matches!(
+        queries[0].process().outcome,
+        ProcessOutcome::MemoryEnforcementUnavailable { ref detail }
+            if detail == "no hard process-group memory scope"
+    ));
 }
 
 #[trace("FR-290-AC-16", "FR-290-AC-21", "TC-1642")]
@@ -660,6 +690,7 @@ fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
                 started: true,
                 stdout: Some(b"unsat\n".to_vec()),
                 stderr: Some(Vec::new()),
+                memory_enforcement_error: None,
                 outcome: ProcessOutcome::Completed {
                     success: true,
                     exit_code: Some(0),
@@ -691,10 +722,7 @@ fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
         settlement.fsl_settlement.cross_check(),
         Some(&settlement.cross_check.run)
     );
-    assert_uncertified_proof(
-        settlement.terminal(),
-        ProofBasis::Inductive { depth: 1 },
-    );
+    assert_uncertified_proof(settlement.terminal(), ProofBasis::Inductive { depth: 1 });
     assert_eq!(invocations.len(), 4);
     for (index, (cvc5, z3)) in settlement
         .queries
@@ -768,10 +796,9 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         )
         .expect("FSL's FR-290 table settles the cross-check beside its proof");
         match expected_verdict {
-            CrossCheckVerdict::Proved => assert_uncertified_proof(
-                record.value(),
-                ProofBasis::BoundedComplete { depth: 3 },
-            ),
+            CrossCheckVerdict::Proved => {
+                assert_uncertified_proof(record.value(), ProofBasis::BoundedComplete { depth: 3 })
+            }
             CrossCheckVerdict::Refuted => assert!(matches!(
                 record.value(),
                 TerminalValue::Inconclusive(
@@ -824,10 +851,7 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         record.cross_check_warning(),
         Some(RecordedWarningView::CrossCheckAbsent { tool }) if tool == "z3"
     ));
-    assert_uncertified_proof(
-        record.value(),
-        ProofBasis::BoundedComplete { depth: 3 },
-    );
+    assert_uncertified_proof(record.value(), ProofBasis::BoundedComplete { depth: 3 });
 }
 
 #[trace(
@@ -986,10 +1010,7 @@ fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified(
     assert_eq!(settlement.queries[0].query_bytes(), expected_query);
     assert!(settlement.queries[0].process().started);
     assert!(settlement.outcome.certificate.is_none());
-    assert_uncertified_proof(
-        settlement.terminal(),
-        ProofBasis::Inductive { depth: 1 },
-    );
+    assert_uncertified_proof(settlement.terminal(), ProofBasis::Inductive { depth: 1 });
 }
 
 #[trace("TC-041", "FR-030-AC-20", "FSpec-FR-127-AC-14")]

@@ -209,6 +209,7 @@ pub(super) fn run_query_bytes(
         ProcessOutcome::TimedOut => SolverStatus::StoppedAtWallClockLimit,
         ProcessOutcome::OutputOverLimit { .. } => SolverStatus::StoppedAtOutputLimit,
         ProcessOutcome::MemoryLimitExceeded => SolverStatus::StoppedAtMemoryLimit,
+        ProcessOutcome::MemoryEnforcementUnavailable { .. } => SolverStatus::ProcessFailed,
         ProcessOutcome::MemoryObservationFailed { .. } => SolverStatus::ProcessFailed,
         ProcessOutcome::Cancelled { .. } => SolverStatus::Cancelled,
         ProcessOutcome::Completed { success: true, .. } => process

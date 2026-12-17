@@ -134,6 +134,7 @@ pub enum VerusStopCause {
     Cancelled { source: filament_exact::CancelCause },
     OutputOverLimit,
     MemoryLimitExceeded,
+    MemoryEnforcementUnavailable { detail: String },
     MemoryObservationFailed { detail: String },
     OutputUnread { detail: String },
     InputOverLimit,
@@ -2123,6 +2124,17 @@ abstraction A using v {
             }
         );
         assert_eq!(
+            map_stop(ProcessOutcome::MemoryEnforcementUnavailable {
+                detail: "no hard process-group memory scope".into()
+            })
+            .unwrap(),
+            VerusRunOutcome::Stopped {
+                cause: VerusStopCause::MemoryEnforcementUnavailable {
+                    detail: "no hard process-group memory scope".into()
+                }
+            }
+        );
+        assert_eq!(
             map_stop(ProcessOutcome::MemoryObservationFailed {
                 detail: "rss".into()
             })
@@ -2350,6 +2362,9 @@ fn map_stop(outcome: ProcessOutcome) -> Option<VerusRunOutcome> {
         ProcessOutcome::Cancelled { source } => VerusStopCause::Cancelled { source },
         ProcessOutcome::OutputOverLimit { .. } => VerusStopCause::OutputOverLimit,
         ProcessOutcome::MemoryLimitExceeded => VerusStopCause::MemoryLimitExceeded,
+        ProcessOutcome::MemoryEnforcementUnavailable { detail } => {
+            VerusStopCause::MemoryEnforcementUnavailable { detail }
+        }
         ProcessOutcome::MemoryObservationFailed { detail } => {
             VerusStopCause::MemoryObservationFailed { detail }
         }
