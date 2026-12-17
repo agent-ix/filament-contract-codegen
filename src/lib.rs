@@ -715,6 +715,7 @@ pub use replay::state_clause::{
 };
 pub use replay::witness::{
     decode_falsification, decode_v2_clause_falsification,
+    decode_v2_clause_falsification_with_typed_values,
     settle_v2_collection_precondition_falsification, DecodeFailure,
 };
 pub use strategy::diagnostic::{StrategyDiagnostic, StrategyErrorCode};

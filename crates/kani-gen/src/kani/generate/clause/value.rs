@@ -30,8 +30,8 @@ use crate::{
             spec::{Argument, Cover, HarnessSpec, Init, LetBinding, ProofKind, Statement},
             typed_value::{
                 admit_typed_value, selected_views_work, validate_selected_views,
-                AdmittedTypedValue, AdmittedTypedValueKind, TypedValueIdentity, TypedValueSlot,
-                TypedValueViewRefusal,
+                AdmittedTypedValue, AdmittedTypedValueKind, TypedValueIdentity,
+                TypedValueKindIdentity, TypedValueSlot, TypedValueViewRefusal,
             },
         },
         identity::{
@@ -1054,6 +1054,27 @@ fn render_proof(
         )?
     };
     let rust = render::render(&spec)?;
+    let argument_groups = plan
+        .typed_values
+        .iter()
+        .filter(|value| matches!(value.kind, TypedValueKindIdentity::Enum(_)))
+        .map(|value| {
+            let slot = &value.selection.slot;
+            let TypedValueSlot::Parameter { name, .. } = slot else {
+                return Err(UnsupportedObligation::RenderFailed);
+            };
+            let draw = plan
+                .inputs
+                .iter()
+                .find(|input| &input.declared_name == name)
+                .map(|input| input.name.clone())
+                .ok_or(UnsupportedObligation::RenderFailed)?;
+            Ok(crate::kani::identity::V2ClauseArgumentGroup::Enum {
+                slot: slot.clone(),
+                draw,
+            })
+        })
+        .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
     let identity = V2ClauseObligationIdentity {
         dependencies: Vec::new(),
         readiness: dependency_readiness(&[]),
@@ -1088,8 +1109,16 @@ fn render_proof(
         .to_owned(),
         subject_path: String::new(),
         arguments,
-        argument_groups: Vec::new(),
-        boolean_draws: Vec::new(),
+        argument_groups,
+        boolean_draws: if has_enum {
+            plan.inputs
+                .iter()
+                .filter(|input| input.boolean)
+                .map(|input| input.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        },
         state_fields: Vec::new(),
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),

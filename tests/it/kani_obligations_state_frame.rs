@@ -7288,6 +7288,74 @@ impl Account {
     );
     assert!(source.contains("compare_native_enum"), "{source}");
     assert!(source.contains("subject_result: i64"), "{source}");
+
+    use filament_contract_codegen::{
+        decode_v2_clause_falsification_with_typed_values, parse_assertion_playback,
+        TypedValueKindIdentity, WitnessDecodeLimits,
+    };
+    let selected = views
+        .iter()
+        .map(|view| {
+            filament_codegen_core::core::typed_value::admit_typed_value(
+                &views,
+                &package,
+                &claim.record.occurrence,
+                &view.selection.slot,
+                &CheckedMemberType::Variant(declaration.clone()),
+            )
+            .unwrap()
+            .identity()
+        })
+        .collect::<Vec<_>>();
+    let limits = WitnessDecodeLimits {
+        bytes: 4096,
+        values: 3,
+    };
+    let module = harness.identity.module_symbol.as_str();
+    let symbol = harness.identity.harness_symbol.as_str();
+    let path = format!("{module}::{symbol}");
+    let transcript =
+        native_twin::playback_text_for_path(&path, "selected postcondition", &[5, 0, 1]);
+    let playback =
+        parse_assertion_playback(&transcript, symbol, module, limits.bytes, limits.values)
+            .expect("the playback has two receiver draws and one enum argument draw");
+    let decoded = decode_v2_clause_falsification_with_typed_values(
+        harness, &playback, limits, &package, &selected,
+    )
+    .unwrap();
+    let [_, _, (
+        name,
+        fsl_replay::WitnessValue::Enum {
+            declaration,
+            member,
+        },
+    )] = decoded.as_slice()
+    else {
+        panic!("expected one enum argument after both receiver fields: {decoded:?}");
+    };
+    assert_eq!(name, "amount");
+    assert_eq!(declaration, &owner);
+    assert_eq!(member, "B");
+
+    let mut foreign = selected.clone();
+    let TypedValueKindIdentity::Enum(domain) = &mut foreign[0].kind else {
+        panic!("the first view belongs to the enum parameter");
+    };
+    domain.member_map.swap(0, 1);
+    assert_eq!(
+        decode_v2_clause_falsification_with_typed_values(
+            harness, &playback, limits, &package, &foreign
+        )
+        .unwrap_err()
+        .code,
+        "cg_witness_typed_value_identity_mismatch",
+    );
+    assert_eq!(
+        filament_contract_codegen::decode_v2_clause_falsification(harness, &playback, limits)
+            .unwrap_err()
+            .code,
+        "cg_witness_typed_value_identity_mismatch",
+    );
 }
 
 /// The playback is decoded against the harness's draw order, not the order of its ranges or its

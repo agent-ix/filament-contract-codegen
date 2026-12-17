@@ -1059,6 +1059,8 @@ pub enum GraphUnsupportedReason {
     },
     /// The condition or operands cannot be encoded faithfully.
     UnsupportedClaimShape,
+    /// An enum comparison occurs in a reachability predicate.
+    EnumPredicateNotLowered,
     /// The population's object type is not the selected edge's source and destination type.
     PopulationTypeMismatch,
     /// A `reaches_field` application's field is absent from the declaring type's admitted model

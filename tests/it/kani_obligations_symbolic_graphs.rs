@@ -1061,6 +1061,34 @@ fn a_field_edge_and_a_relationship_end_reachability_are_separate_items() {
     ));
 }
 
+#[trace("FR-015-AC-181")]
+#[test]
+fn reachability_with_an_enum_predicate_has_a_named_refusal() {
+    let authored = authored_declarations(
+        &[
+            "enum Color { Red, Green }".to_owned(),
+            declaration(
+                "invariant",
+                "Graph",
+                "reaches(self, self, kids) and Color::Red = Color::Green",
+            ),
+        ],
+        Some(3),
+    );
+    let clause = clause(&authored.package);
+    let occurrence = first_occurrence(&authored.package, &clause);
+    let (dispositions, harnesses) =
+        dispositions_at(&authored.package, &[(&clause, &occurrence, &[0])]);
+    assert!(harnesses.is_empty());
+    assert!(
+        refused_with(
+            &dispositions[0],
+            &GraphUnsupportedReason::EnumPredicateNotLowered
+        ),
+        "{dispositions:?}"
+    );
+}
+
 #[trace("TC-025", "FR-015-AC-107")]
 #[test]
 fn a_collection_claim_and_a_clause_without_reachability_settle_missing_claim() {

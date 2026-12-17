@@ -3321,7 +3321,31 @@ fn render_state_postcondition(
         })?,
         message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
     }];
-    let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
+    let (mut argument_groups, boolean_draws) = linked.argument_metadata(&body);
+    for typed in &lowered.typed_values {
+        use super::typed_value::{TypedValueKindIdentity, TypedValueSlot};
+        if !matches!(&typed.kind, TypedValueKindIdentity::Enum(_)) {
+            continue;
+        }
+        let draw = match &typed.selection.slot {
+            TypedValueSlot::Field { declaration, name } => state_fields
+                .iter()
+                .find(|field| &field.declaring_node_id == declaration && &field.field_name == name)
+                .map(|field| field.identifier.clone()),
+            TypedValueSlot::Parameter { name, .. } => state
+                .parameters
+                .iter()
+                .find(|parameter| &parameter.name == name)
+                .map(|parameter| parameter.drawn.clone()),
+            TypedValueSlot::Result { .. } => continue,
+            TypedValueSlot::InvariantField { .. } => return Err(refusal()),
+        }
+        .ok_or_else(refusal)?;
+        argument_groups.push(crate::kani::identity::V2ClauseArgumentGroup::Enum {
+            slot: typed.selection.slot.clone(),
+            draw,
+        });
+    }
     let spec = if state
         .requires
         .iter()

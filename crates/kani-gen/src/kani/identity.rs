@@ -313,6 +313,13 @@ pub enum V2ClauseArgumentGroup {
         /// Case names in authored declaration order.
         members: Vec<String>,
     },
+    /// A direct enum slot represented by one bounded rank draw.
+    Enum {
+        /// Exact slot of the enum view retained in the proof identity.
+        slot: crate::core::typed_value::TypedValueSlot,
+        /// Physical i64 identifier.
+        draw: String,
+    },
 }
 
 /// One payload draw of a clause Option.

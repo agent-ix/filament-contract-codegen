@@ -639,6 +639,13 @@ impl Shape<'_> {
             Some("filament.op.collection.exists") => {
                 return self.quantifier(false, arguments, depth)
             }
+            Some(identity)
+                if super::enum_scalar::OPERATORS
+                    .iter()
+                    .any(|(id, _, _)| *id == identity) =>
+            {
+                return Err(Reason::EnumPredicateNotLowered.into());
+            }
             _ => {}
         }
         let mut rendered = Vec::with_capacity(arguments.len());
