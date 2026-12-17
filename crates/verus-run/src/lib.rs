@@ -1184,7 +1184,7 @@ abstraction A using v {
             assert!(
                 matches!(
                     result.outcome,
-                    VerusRunOutcome::Refused { reason } if reason.contains(expected)
+                    VerusRunOutcome::Refused { ref reason } if reason.contains(expected)
                 ),
                 "{extra}: {result:?}"
             );
