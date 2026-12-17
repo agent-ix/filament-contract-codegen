@@ -378,6 +378,7 @@ fn validate_user_source(source: &str) -> Result<(), String> {
         symbols: collector.symbols,
         modules: Vec::new(),
         current_impl: None,
+        function_bindings: Vec::new(),
     };
     audit.visit_file(&parsed);
     match audit.refusal {
@@ -508,9 +509,11 @@ struct SourceAudit {
     symbols: LocalSymbols,
     modules: Vec<String>,
     current_impl: Option<String>,
+    function_bindings: Vec<HashSet<String>>,
 }
 
 impl SourceAudit {
+    #[implements("FR-059-AC-9")]
     fn callable_is_local(&self, path: &syn::Path) -> bool {
         if path.segments.is_empty() {
             return false;
@@ -520,7 +523,8 @@ impl SourceAudit {
             .iter()
             .map(|segment| segment.ident.to_string())
             .collect::<Vec<_>>();
-        if parts.first().is_some_and(|part| part == "Self") {
+        let self_qualified = parts.first().is_some_and(|part| part == "Self");
+        if self_qualified {
             let Some(type_name) = &self.current_impl else {
                 return false;
             };
@@ -566,13 +570,54 @@ impl SourceAudit {
         {
             return true;
         }
-        if path.len() >= 2 {
-            let method_name = path.last().cloned().unwrap_or_default();
-            let type_name = path[path.len() - 2].clone();
-            let owner = path[..path.len() - 2].to_vec();
-            return self.symbols.methods.get(&(owner, type_name, method_name)) == Some(&1);
+        if self_qualified && parts.len() == 2 {
+            let method_name = parts.last().cloned().unwrap_or_default();
+            let type_name = parts[parts.len() - 2].clone();
+            return self
+                .symbols
+                .methods
+                .get(&(self.modules.clone(), type_name, method_name))
+                == Some(&1);
         }
         false
+    }
+
+    fn shadowed_first_path_segment(&self, path: &syn::Path) -> bool {
+        let Some(first) = path.segments.first() else {
+            return false;
+        };
+        let name = first.ident.to_string();
+        self.function_bindings
+            .last()
+            .is_some_and(|bindings| bindings.contains(&name))
+    }
+}
+
+#[derive(Default)]
+struct FunctionBindings {
+    names: HashSet<String>,
+}
+
+impl FunctionBindings {
+    fn for_signature_and_body(signature: &syn::Signature, body: &syn::Block) -> HashSet<String> {
+        let mut bindings = Self::default();
+        for input in &signature.inputs {
+            bindings.visit_fn_arg(input);
+        }
+        bindings.visit_block(body);
+        bindings.names
+    }
+}
+
+impl<'ast> Visit<'ast> for FunctionBindings {
+    fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
+        self.names.insert(pattern.ident.to_string());
+        syn::visit::visit_pat_ident(self, pattern);
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.names.insert(item.sig.ident.to_string());
+        syn::visit::visit_item_fn(self, item);
     }
 }
 
@@ -598,6 +643,15 @@ impl<'ast> Visit<'ast> for SourceAudit {
             _ => None,
         };
         if let Some(path) = target {
+            if self.shadowed_first_path_segment(path) {
+                if self.refusal.is_none() {
+                    self.refusal = Some(
+                        "unsupported user source: callable path is shadowed by a lexical binding",
+                    );
+                }
+                syn::visit::visit_expr_call(self, call);
+                return;
+            }
             if self.callable_is_local(path) {
                 syn::visit::visit_expr_call(self, call);
                 return;
@@ -637,6 +691,16 @@ impl<'ast> Visit<'ast> for SourceAudit {
                 Some("unsupported user source: method-call target has no established local owner");
         }
         syn::visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.function_bindings
+            .push(FunctionBindings::for_signature_and_body(
+                &item.sig,
+                &item.block,
+            ));
+        syn::visit::visit_item_fn(self, item);
+        self.function_bindings.pop();
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
@@ -679,18 +743,35 @@ impl<'ast> Visit<'ast> for SourceAudit {
             }
             return;
         }
-        let Some(type_name) =
-            type_path_segments(item.self_ty.as_ref()).and_then(|p| p.last().cloned())
-        else {
+        let Some(type_segments) = type_path_segments(item.self_ty.as_ref()) else {
             if self.refusal.is_none() {
                 self.refusal =
                     Some("unsupported user source: implementation owner is not a local type path");
             }
             return;
         };
+        if type_segments.len() != 1 {
+            if self.refusal.is_none() {
+                self.refusal = Some(
+                    "unsupported user source: qualified inherent implementation owner is unresolved",
+                );
+            }
+            return;
+        }
+        let type_name = type_segments[0].clone();
         let previous = self.current_impl.replace(type_name);
         syn::visit::visit_item_impl(self, item);
         self.current_impl = previous;
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.function_bindings
+            .push(FunctionBindings::for_signature_and_body(
+                &item.sig,
+                &item.block,
+            ));
+        syn::visit::visit_impl_item_fn(self, item);
+        self.function_bindings.pop();
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
@@ -832,6 +913,8 @@ abstraction A using v {
             "other::assume_specification!();",
             "fn f() { unowned_assumption(); }",
             "fn f() { value.unknown_method(); }",
+            "struct Thing; impl crate::Thing { fn method() {} }",
+            "struct Thing; impl Thing { fn method() {} } fn call() { Thing::method(); }",
         ] {
             assert!(validate_user_source(source)
                 .unwrap_err()
@@ -1206,6 +1289,62 @@ abstraction A using v {
         assert!(matches!(
             result.outcome,
             VerusRunOutcome::Refused { reason } if reason.contains("stale")
+        ));
+        assert!(result.record.is_none());
+    }
+
+    #[test]
+    #[trace("FR-059-AC-9", "TC-072")]
+    fn public_runner_resolves_local_calls_and_rejects_shadowed_targets() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = directory.path().join("lib.rs");
+        let resolved_source = r#"
+            pub mod store {
+                pub struct Version { pub number: i64 }
+                pub static history: [Version; 0] = [];
+                fn helper() {}
+                impl Version {
+                    pub fn attempt_update(&mut self) -> bool {
+                        helper();
+                        if self.number < 1000 { self.number += 1; true } else { false }
+                    }
+                }
+            }
+        "#;
+        let artifact = generate_artifact(&library, resolved_source);
+        let result = run_verus(VerusRunRequest {
+            executable: directory.path().join("missing-verus"),
+            artifact: &artifact,
+            limits: limits(Duration::from_secs(1)),
+            cancel: Cancel::new(),
+        });
+        assert_eq!(result.outcome, VerusRunOutcome::MissingTool);
+
+        let shadowed_source = r#"
+            pub mod store {
+                pub struct Version { pub number: i64 }
+                pub static history: [Version; 0] = [];
+                fn helper() {}
+                impl Version {
+                    pub fn attempt_update(&mut self) -> bool {
+                        let helper = || {};
+                        helper();
+                        if self.number < 1000 { self.number += 1; true } else { false }
+                    }
+                }
+            }
+        "#;
+        let artifact = generate_artifact(&library, shadowed_source);
+        let result = run_verus(VerusRunRequest {
+            executable: directory.path().join("missing-verus"),
+            artifact: &artifact,
+            limits: limits(Duration::from_secs(1)),
+            cancel: Cancel::new(),
+        });
+        assert!(matches!(
+            result.outcome,
+            VerusRunOutcome::Refused { reason }
+                if reason.contains("shadowed by a lexical binding")
         ));
         assert!(result.record.is_none());
     }
