@@ -5385,6 +5385,56 @@ mod postcondition_signature_tests {
             ));
         }
     }
+
+    #[test]
+    fn linked_postcondition_exposes_typed_assumption_entries() {
+        use crate::core::requirement::RequirementOccurrence;
+        use crate::kani::identity::{KaniAssumptionList, V2ClauseObligationRecord};
+        use std::num::NonZeroU64;
+
+        let (package, clause) =
+            native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
+        let view = ClauseGraphView::new(&package);
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: V2ClauseObligationRecord {
+                occurrence: RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Postcondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let mut lowered = lower(
+            &view,
+            &clause,
+            ObligationKind::Postcondition,
+            &claim,
+            IntegerRoute::General,
+            &crate::kani::tractability::TractabilityTable::empty(),
+            crate::generation_context::generation_context!(),
+            0,
+        )
+        .expect("linked postcondition lowers");
+        let ceilings = crate::kani::identity::ProofCeilings {
+            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+            wall_clock: std::time::Duration::from_secs(60),
+        };
+        let request = KaniObligationRequest {
+            ceilings,
+            items: &[],
+            unwind: crate::kani::abi::KaniUnwind::Explicit(3),
+        };
+        let harness = render_clause(&request, &lowered).expect("postcondition renders");
+        let KaniAssumptionList::Entries(entries) = harness.assumption_list() else {
+            panic!("linked postcondition has a complete typed assumption manifest");
+        };
+        assert!(!entries.is_empty());
+        assert!(harness.has_valid_provenance());
+    }
 }
 
 #[cfg(test)]
