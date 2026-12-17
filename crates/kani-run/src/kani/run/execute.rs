@@ -66,8 +66,19 @@ pub const OUTPUT_OVER_LIMIT_CODE: &str = "kani_output_over_limit";
 /// The stable code of a run refused because a stream could not be read to its end.
 pub const OUTPUT_UNREAD_CODE: &str = "kani_output_unread";
 
+/// Stable code of a run refused because its Cargo library name cannot fit Kani's metadata filename.
+pub const CRATE_NAME_TOO_LONG_CODE: &str = "kani_crate_name_too_long";
+
 /// Product-wide Kani memory ceiling (16 GiB).
 pub const KANI_MEMORY_LIMIT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+// Kani 0.68 writes metadata beside rustc's object output basename. Cargo and rustc append a
+// disambiguator, and Kani replaces the object extension with its metadata extension. Reserve
+// 64 bytes for those generated suffixes below the POSIX 255-byte filename component limit.
+const KANI_OUTPUT_COMPONENT_MAX_BYTES: usize = 255;
+const KANI_OUTPUT_SUFFIX_RESERVE_BYTES: usize = 64;
+const KANI_MAX_CARGO_LIB_NAME_BYTES: usize =
+    KANI_OUTPUT_COMPONENT_MAX_BYTES - KANI_OUTPUT_SUFFIX_RESERVE_BYTES;
 
 /// One execution of one harness in a crate the caller wrote.
 pub struct KaniExecutionRequest<'a> {
@@ -196,6 +207,16 @@ pub enum KaniExecutionRefusal {
         /// The generated artifact path.
         harness_path: String,
     },
+    /// The Cargo library target name would make Kani's generated metadata filename exceed the
+    /// filesystem filename component limit.
+    CargoCrateNameTooLong {
+        /// The Cargo library target name after hyphen-to-underscore normalization.
+        crate_name: String,
+        /// Its byte length.
+        bytes: usize,
+        /// Largest accepted byte length after reserving room for Cargo, rustc and Kani suffixes.
+        maximum_bytes: usize,
+    },
     /// The sealed collection-precondition totality assertion or its unique source binding
     /// disagrees with the crate supplied for execution.
     BoundTotalityAssertionMismatch {
@@ -281,6 +302,7 @@ impl KaniExecutionRefusal {
             }
             Self::OutputOverLimit { .. } => Some(OUTPUT_OVER_LIMIT_CODE),
             Self::OutputUnread { .. } => Some(OUTPUT_UNREAD_CODE),
+            Self::CargoCrateNameTooLong { .. } => Some(CRATE_NAME_TOO_LONG_CODE),
             Self::WrongMethodExecutionRoute
             | Self::BatchCancelled { .. }
             | Self::Tool(_)
@@ -350,6 +372,14 @@ impl fmt::Display for KaniExecutionRefusal {
             Self::HarnessProvenanceMismatch { harness_path } => write!(
                 formatter,
                 "the generated source or identity for {harness_path} changed after generation"
+            ),
+            Self::CargoCrateNameTooLong {
+                crate_name,
+                bytes,
+                maximum_bytes,
+            } => write!(
+                formatter,
+                "{CRATE_NAME_TOO_LONG_CODE}: Cargo library target name `{crate_name}` is {bytes} bytes; Kani metadata output supports at most {maximum_bytes} bytes"
             ),
             Self::BoundTotalityAssertionMismatch { harness_path } => write!(
                 formatter,
@@ -790,6 +820,40 @@ fn require_in_crate(
     Ok(totality_line)
 }
 
+/// Refuse before invoking Kani when the Cargo library target name leaves too little room for
+/// rustc's output disambiguator and Kani's metadata extension in one filename component.
+fn refuse_overlong_cargo_lib_name(crate_directory: &Path) -> Result<(), KaniExecutionRefusal> {
+    let manifest_path = crate_directory.join("Cargo.toml");
+    let Ok(source) = fs::read_to_string(manifest_path) else {
+        return Ok(());
+    };
+    let Ok(manifest) = toml::from_str::<toml::Value>(&source) else {
+        return Ok(());
+    };
+    let Some(package_name) = manifest
+        .get("package")
+        .and_then(|package| package.get("name"))
+        .and_then(toml::Value::as_str)
+    else {
+        return Ok(());
+    };
+    let crate_name = manifest
+        .get("lib")
+        .and_then(|lib| lib.get("name"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or(package_name)
+        .replace('-', "_");
+    let bytes = crate_name.len();
+    if bytes > KANI_MAX_CARGO_LIB_NAME_BYTES {
+        return Err(KaniExecutionRefusal::CargoCrateNameTooLong {
+            crate_name,
+            bytes,
+            maximum_bytes: KANI_MAX_CARGO_LIB_NAME_BYTES,
+        });
+    }
+    Ok(())
+}
+
 fn bound_totality_line(library: &str, source: &str, artifact_line: u32) -> Option<u32> {
     let source_line = usize::try_from(artifact_line.checked_sub(1)?).ok()?;
     if source.lines().nth(source_line)?.trim()
@@ -847,6 +911,7 @@ fn start(
             not_probed_versions(),
         ));
     }
+    refuse_overlong_cargo_lib_name(request.crate_directory)?;
     let deadline = Instant::now().checked_add(timeout);
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         request
@@ -2299,6 +2364,38 @@ mod tests {
             },
         },
     };
+
+    #[trace("FR-017-AC-69", "TC-025")]
+    #[test]
+    fn overlong_cargo_library_names_get_a_named_prelaunch_refusal() {
+        let directory = discover_scratch("overlong-cargo-lib-name");
+        let manifest_path = directory.join("Cargo.toml");
+        let manifest = |crate_name: &str| {
+            format!(
+                "[package]\nname = \"package\"\nversion = \"0.1.0\"\n\n[lib]\nname = \"{crate_name}\"\n"
+            )
+        };
+        let crate_name = "a".repeat(KANI_MAX_CARGO_LIB_NAME_BYTES);
+        fs::write(&manifest_path, manifest(&crate_name)).unwrap();
+        assert!(refuse_overlong_cargo_lib_name(&directory).is_ok());
+
+        let crate_name = format!("{crate_name}a");
+        fs::write(&manifest_path, manifest(&crate_name)).unwrap();
+
+        let refusal = refuse_overlong_cargo_lib_name(&directory).unwrap_err();
+        assert_eq!(refusal.code(), Some(CRATE_NAME_TOO_LONG_CODE));
+        assert!(matches!(
+            refusal,
+            KaniExecutionRefusal::CargoCrateNameTooLong {
+                crate_name: observed,
+                bytes,
+                maximum_bytes,
+            } if observed == crate_name
+                && bytes == KANI_MAX_CARGO_LIB_NAME_BYTES + 1
+                && maximum_bytes == KANI_MAX_CARGO_LIB_NAME_BYTES
+        ));
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     const TEST_VERSION_OUTPUT: &str =
         "printf 'Kani Rust Verifier 9.8.7 (cargo plugin)\\nCBMC 6.5.4\\n'\nexit 0";

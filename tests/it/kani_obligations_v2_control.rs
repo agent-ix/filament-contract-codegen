@@ -769,13 +769,57 @@ fn kani_crate_for_harness(
     harness: &KaniV2ClauseObligationHarness,
     subject_body: &str,
 ) -> ScratchCrate {
+    kani_crate_for_harness_with_account(
+        label,
+        harness,
+        subject_body,
+        super::kani_obligations_v2_clause_controls::linked_account_module().to_owned(),
+    )
+}
+
+fn kani_crate_for_renamed_let_harness(
+    label: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    subject_body: &str,
+) -> ScratchCrate {
+    kani_crate_for_harness_with_account(
+        label,
+        harness,
+        subject_body,
+        linked_account_module_with_balance_maximum(999),
+    )
+}
+
+fn kani_crate_for_harness_with_account(
+    label: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    subject_body: &str,
+    account_module: String,
+) -> ScratchCrate {
     let lib = format!(
         "{}{}{}",
         harness.rust.contents,
-        super::kani_obligations_v2_clause_controls::linked_account_module(),
+        account_module,
         subject_module(subject_body)
     );
     ScratchCrate::new(label, &lib, None)
+}
+
+/// This AC-170/173 fixture uses the same inclusive balance maximum admitted by the constructed
+/// package; the generic clause-control account fixture retains its separate 1000 cap.
+fn linked_account_module_with_balance_maximum(maximum: i64) -> String {
+    format!(
+        r#"
+extern crate self as filament_user_crate;
+pub struct Account {{ pub balance: i64, pub audit: i64 }}
+impl Account {{
+    pub fn deposit_by_amount_result(&mut self, amount: i64) -> bool {{
+        self.balance = self.balance.saturating_add(amount).min({maximum});
+        crate::subject::check(amount)
+    }}
+}}
+"#
+    )
 }
 
 const ORDERED_FUNCTION: &str = "function before_pair using v(left: Int[0, 1000], right: Int[0, 1000]): Boolean pure { left < right }\n";
@@ -1012,7 +1056,7 @@ fn assert_verified_renamed_let(
     subject_body: &str,
 ) {
     let harness = renamed_let_harness(condition, replacement);
-    let scratch = kani_crate_for_harness(label, &harness, subject_body);
+    let scratch = kani_crate_for_renamed_let_harness(label, &harness, subject_body);
     let run = run_installed(&scratch, &harness);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
     assert!(run.evidence.proof_phase.is_none());
@@ -1031,7 +1075,7 @@ fn assert_falsified_renamed_let_at(
     input: i64,
 ) {
     let harness = renamed_let_harness(condition, replacement);
-    let scratch = kani_crate_for_harness(label, &harness, subject_body);
+    let scratch = kani_crate_for_renamed_let_harness(label, &harness, subject_body);
     let run = run_installed(&scratch, &harness);
     let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
     assert_eq!(values, vec![input]);
@@ -1278,7 +1322,8 @@ fn tc_025_installed_nested_mutant_is_falsified_at_500() {
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_installed_parameter_shadow_healthy_verifies() {
     assert_verified_renamed_let(
-        "ir1546-p-h",
+        // Keep the original long crate label as a regression control for Kani output names.
+        "ir1546-parameter-shadow-healthy",
         "result = (let renamed = amount + 2 in renamed <= 1000)",
         "amount",
         "amount + 2 <= 1000",
