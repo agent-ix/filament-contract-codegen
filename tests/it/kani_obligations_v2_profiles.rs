@@ -608,7 +608,7 @@ fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
         .expect("the counterexample decodes in the package's domain");
     let replay = StateClauseReplay::new_invariant(inputs).expect("the replay is built");
     let snapshot = replay
-        .wire
+        .wire()
         .documents
         .iter()
         .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
@@ -619,7 +619,7 @@ fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
         expected.to_string(),
         "the replayed state is the counterexample"
     );
-    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire.source else {
+    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire().source else {
         panic!("the invariant envelope rides the witness arm");
     };
     assert_eq!(

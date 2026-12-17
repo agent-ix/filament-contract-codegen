@@ -36,9 +36,9 @@ use filament_semantic_value::catalog::InternalFault;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
 use fsl_foundation::{InvalidQualifiedName, QualifiedName};
 use fsl_model_intake::ModelPackageInput;
-#[cfg(any(test, feature = "test-support"))]
-use fsl_replay::{derive_state_clause_witness, replay_state_clause, StateClauseReplayResult};
 use fsl_replay::{DerivationRefusal, ReplayRefusal, ReplayRequestWire};
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::{StateClauseReplayResult, derive_state_clause_witness, replay_state_clause};
 use fsl_replay_base::{
     identity::DeclaredDomain,
     outcome::call_site_refusal::{CallSiteRefusal, ClauseName, OperationName},
@@ -54,12 +54,12 @@ use fsl_semantics::model::observation::{ClauseSelectionInput, DocumentRef};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    core::canonical::{content_bytes, DigestError},
+    core::canonical::{DigestError, content_bytes},
     core::ir::clause::ClauseGraphView,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         generate::{
-            frame::{field_range, postcondition_check_text, ClauseShape},
+            frame::{ClauseShape, field_range, postcondition_check_text},
             outcome::{BoundNotResolvedCause, StateFrameRefusal},
         },
         identity::{ObligationBinding, StateFrameIdentity, StateFrameProperty},
@@ -68,8 +68,8 @@ use crate::{
     },
     replay::{
         e9::StateClauseReplayRequest,
-        function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
-        witness::{decode_playback, DecodeFailure},
+        function::{DependencyLockError, ProvidedDocument, ReplayInputs, render_witness},
+        witness::{DecodeFailure, decode_playback},
     },
 };
 
@@ -481,11 +481,11 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
 /// reconstructed from.
 pub struct StateClauseReplay {
     /// The request supplying the package reference, byte provision and limits.
-    pub wire: ReplayRequestWire,
+    wire: ReplayRequestWire,
     /// The normalized model packages admitted with the request.
     model_packages: ModelPackageInput,
     /// The envelope's members. `clause_node` and `occurrence_key` are the `ClauseSite`'s.
-    pub packet: WitnessPacket<StateClauseCounterexample>,
+    packet: WitnessPacket<StateClauseCounterexample>,
     /// The caller's configured replay reader bound.
     replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
@@ -667,6 +667,16 @@ impl StateClauseReplayInputs<'_> {
 }
 
 impl StateClauseReplay {
+    /// Returns the immutable admitted wire request.
+    pub fn wire(&self) -> &ReplayRequestWire {
+        &self.wire
+    }
+
+    /// Returns the immutable typed packet admitted with the wire request.
+    pub fn packet(&self) -> &WitnessPacket<StateClauseCounterexample> {
+        &self.packet
+    }
+
     /// The caller's reader bound used to admit this request and envelope.
     pub fn replay_limits(&self) -> fsl_replay_base::bounds::ReplayLimits {
         self.replay_limits

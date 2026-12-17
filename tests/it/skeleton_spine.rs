@@ -1009,7 +1009,7 @@ fn playback(harness: &KaniObligationIdentity, amount: i64, balance: i64) -> Stri
 }
 
 /// A counterexample in domain that the violating twin falsifies is a reproduced violation.
-#[trace("FR-016-AC-3", "TC-026")]
+#[trace("FR-016-AC-3", "FR-024-AC-79", "TC-026")]
 #[test]
 fn ir492_tc_026_public_function_request_settles_as_reproduced() {
     let harness = spine_identity();
@@ -1021,13 +1021,17 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
         .prepare_counterexample(&harness, &typed_playback(&playback(&harness, 1, 5)))
         .expect("Codegen prepares the public function request");
     let (wire, packages, limits, _envelope) = prepared.into_parts();
-    assert!(
-        wire.observation
-            .as_ref()
-            .is_some_and(|identity| !identity.authority.is_empty() && !identity.identity.is_empty()),
-        "the prepared function request retains its selected observation: {:?}",
-        wire.observation
-    );
+    let selected_invocation = crate::test_invocation_ref();
+    for (member, identity) in [
+        ("invocation", wire.invocation.as_ref()),
+        ("source_invocation", wire.source_invocation.as_ref()),
+    ] {
+        assert_eq!(
+            identity,
+            Some(&selected_invocation),
+            "the prepared request retains all four selected {member} identity labels"
+        );
+    }
     let request = fsl_replay::decode_replay_request(wire, limits);
     let result = fsl_replay::replay(fsl_replay::ReplayJob::new(
         request,

@@ -1,12 +1,18 @@
 //! Workspace-wide regression guard for Codegen-owned FSL E9 entry calls.
 
-use std::{collections::BTreeSet, fs, path::Path, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 use ix_trace_rs::trace;
 use syn::{
+    Attribute, Expr, ExprCall, Item, ItemFn, ItemImpl, ItemMod, Meta, UseTree,
+    parse::Parser,
     visit::{self, Visit},
-    Attribute, Expr, ExprCall, Item, ItemFn, ItemImpl, ItemMod, UseTree,
 };
+use syn::{Token, punctuated::Punctuated};
 
 const E9_ENTRIES: &[&str] = &[
     "replay",
@@ -23,20 +29,109 @@ struct E9Call {
     test_gated: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProductionCfg {
+    False,
+    True,
+    Unknown,
+}
+
+impl ProductionCfg {
+    fn all(values: impl IntoIterator<Item = Self>) -> Self {
+        let mut unknown = false;
+        for value in values {
+            match value {
+                Self::False => return Self::False,
+                Self::Unknown => unknown = true,
+                Self::True => {}
+            }
+        }
+        if unknown { Self::Unknown } else { Self::True }
+    }
+
+    fn any(values: impl IntoIterator<Item = Self>) -> Self {
+        let mut unknown = false;
+        for value in values {
+            match value {
+                Self::True => return Self::True,
+                Self::Unknown => unknown = true,
+                Self::False => {}
+            }
+        }
+        if unknown { Self::Unknown } else { Self::False }
+    }
+
+    fn not(self) -> Self {
+        match self {
+            Self::False => Self::True,
+            Self::True => Self::False,
+            Self::Unknown => Self::Unknown,
+        }
+    }
+}
+
+fn production_cfg(meta: &Meta) -> ProductionCfg {
+    match meta {
+        Meta::Path(path) if path.is_ident("test") => ProductionCfg::False,
+        Meta::Path(_) => ProductionCfg::Unknown,
+        Meta::NameValue(value)
+            if value.path.is_ident("feature")
+                && matches!(&value.value, Expr::Lit(expression)
+                    if matches!(&expression.lit, syn::Lit::Str(feature) if feature.value() == "test-support")) =>
+        {
+            ProductionCfg::False
+        }
+        Meta::NameValue(_) => ProductionCfg::Unknown,
+        Meta::List(list) if list.path.is_ident("all") => {
+            let values = Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .map(|values| values.iter().map(production_cfg).collect::<Vec<_>>())
+                .unwrap_or_default();
+            ProductionCfg::all(values)
+        }
+        Meta::List(list) if list.path.is_ident("any") => {
+            let values = Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .map(|values| values.iter().map(production_cfg).collect::<Vec<_>>())
+                .unwrap_or_default();
+            ProductionCfg::any(values)
+        }
+        Meta::List(list) if list.path.is_ident("not") => {
+            let mut values = Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .map(|values| values.iter().map(production_cfg).collect::<Vec<_>>())
+                .unwrap_or_default();
+            if values.len() == 1 {
+                values.remove(0).not()
+            } else {
+                ProductionCfg::Unknown
+            }
+        }
+        Meta::List(_) => ProductionCfg::Unknown,
+    }
+}
+
 fn test_gate(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         if !attribute.path().is_ident("cfg") {
             return false;
         }
-        matches!(&attribute.meta, syn::Meta::List(list)
-        if {
-            let cfg = list.tokens.to_string();
-            cfg.contains("test") || cfg.contains("test-support")
-        })
+        match &attribute.meta {
+            Meta::List(list) => syn::parse2::<Meta>(list.tokens.clone())
+                .map(|predicate| production_cfg(&predicate) == ProductionCfg::False)
+                .unwrap_or(false),
+            _ => false,
+        }
     })
 }
 
-fn import_names(tree: &UseTree, prefix: &mut Vec<String>, imported: &mut BTreeSet<String>) {
+#[derive(Clone, Debug, Default)]
+struct Imports {
+    e9_entries: BTreeMap<String, String>,
+    replay_modules: BTreeSet<String>,
+}
+
+fn import_names(tree: &UseTree, prefix: &mut Vec<String>, imported: &mut Imports) {
     match tree {
         UseTree::Path(path) => {
             prefix.push(path.ident.to_string());
@@ -48,15 +143,19 @@ fn import_names(tree: &UseTree, prefix: &mut Vec<String>, imported: &mut BTreeSe
             if prefix.first().is_some_and(|part| part == "fsl_replay")
                 && E9_ENTRIES.contains(&name.as_str())
             {
-                imported.insert(name);
+                imported.e9_entries.insert(name.clone(), name);
             }
         }
         UseTree::Rename(rename) => {
             let original = rename.ident.to_string();
-            if prefix.first().is_some_and(|part| part == "fsl_replay")
+            if prefix.is_empty() && original == "fsl_replay" {
+                imported.replay_modules.insert(rename.rename.to_string());
+            } else if prefix.first().is_some_and(|part| part == "fsl_replay")
                 && E9_ENTRIES.contains(&original.as_str())
             {
-                imported.insert(rename.rename.to_string());
+                imported
+                    .e9_entries
+                    .insert(rename.rename.to_string(), original);
             }
         }
         UseTree::Group(group) => {
@@ -70,7 +169,7 @@ fn import_names(tree: &UseTree, prefix: &mut Vec<String>, imported: &mut BTreeSe
 
 struct Calls<'a> {
     file: &'a str,
-    imported: BTreeSet<String>,
+    imported: Imports,
     test_gated: bool,
     item: String,
     calls: Vec<E9Call>,
@@ -78,7 +177,9 @@ struct Calls<'a> {
 
 impl<'ast> Visit<'ast> for Calls<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
-        if !matches!(item, Item::Use(_)) {
+        if let Item::Use(item_use) = item {
+            import_names(&item_use.tree, &mut Vec::new(), &mut self.imported);
+        } else {
             visit::visit_item(self, item);
         }
     }
@@ -140,18 +241,25 @@ impl<'ast> Visit<'ast> for Calls<'_> {
                 .iter()
                 .map(|segment| segment.ident.to_string())
                 .collect::<Vec<_>>();
-            if let Some(entry) = segments.last() {
-                let qualified = segments.first().is_some_and(|part| part == "fsl_replay");
-                if E9_ENTRIES.contains(&entry.as_str())
-                    && (qualified || (segments.len() == 1 && self.imported.contains(entry)))
+            let resolved = match segments.as_slice() {
+                [entry] => self.imported.e9_entries.get(entry).cloned(),
+                [module, entry]
+                    if module == "fsl_replay" || self.imported.replay_modules.contains(module) =>
                 {
-                    self.calls.push(E9Call {
-                        file: self.file.to_owned(),
-                        item: self.item.clone(),
-                        entry: entry.clone(),
-                        test_gated: self.test_gated,
-                    });
+                    Some(entry.clone())
                 }
+                _ => None,
+            };
+            if resolved
+                .as_deref()
+                .is_some_and(|resolved| E9_ENTRIES.contains(&resolved))
+            {
+                self.calls.push(E9Call {
+                    file: self.file.to_owned(),
+                    item: self.item.clone(),
+                    entry: resolved.expect("matched entry").to_owned(),
+                    test_gated: self.test_gated,
+                });
             }
         }
         visit::visit_expr_call(self, call);
@@ -160,7 +268,7 @@ impl<'ast> Visit<'ast> for Calls<'_> {
 
 fn scan_source(source: &str, file: &str) -> Vec<E9Call> {
     let parsed = syn::parse_file(source).unwrap_or_else(|error| panic!("parse {file}: {error}"));
-    let mut imported = BTreeSet::new();
+    let mut imported = Imports::default();
     for item in &parsed.items {
         if let Item::Use(item_use) = item {
             import_names(&item_use.tree, &mut Vec::new(), &mut imported);
@@ -233,7 +341,7 @@ fn violations(calls: &[E9Call]) -> Vec<String> {
 }
 
 #[test]
-#[trace("FR-024-AC-79", "FR-015-AC-33", "FR-024-AC-11")]
+#[trace("TC-035")]
 fn every_shipped_e9_call_is_cfg_gated_and_the_guard_rejects_regressions() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -264,4 +372,30 @@ fn every_shipped_e9_call_is_cfg_gated_and_the_guard_rejects_regressions() {
         "<misplaced-cfg>",
     );
     assert!(!violations(&misplaced_cfg).is_empty());
+
+    for predicate in ["not(test)", "any(test, unix)"] {
+        let source = format!("#[cfg({predicate})] fn route() {{ fsl_replay::replay(request); }}");
+        assert!(
+            !violations(&scan_source(&source, "<production-cfg-expression>")).is_empty(),
+            "cfg({predicate}) may still be enabled in production"
+        );
+    }
+
+    let aliased = scan_source(
+        "use fsl_replay::replay as renamed_route; fn route() { renamed_route(request); }",
+        "<renamed-entrypoint>",
+    );
+    assert!(
+        !violations(&aliased).is_empty(),
+        "renamed E9 imports are resolved"
+    );
+
+    let aliased_module = scan_source(
+        "use fsl_replay as replay_api; fn route() { replay_api::replay(request); }",
+        "<renamed-module>",
+    );
+    assert!(
+        !violations(&aliased_module).is_empty(),
+        "renamed FSL replay modules are resolved"
+    );
 }

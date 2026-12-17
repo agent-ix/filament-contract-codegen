@@ -204,7 +204,7 @@ fn assert_verdicts(result: &StateClauseReplayResult) {
 
 fn snapshot_document(replay: &StateClauseReplay) -> Value {
     let snapshots = replay
-        .wire
+        .wire()
         .documents
         .iter()
         .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -238,10 +238,10 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
     let twin = strengthened();
     let fixture = generate(&twin, CLAUSE);
     let replay = fixture.built(&twin, CLAUSE, &[0]);
-    assert!(replay.wire.invocation.is_none());
-    assert!(replay.wire.source_invocation.is_none());
+    assert!(replay.wire().invocation.is_none());
+    assert!(replay.wire().source_invocation.is_none());
     fsl_replay_certificate_check::request::decoder::decode(
-        replay.wire.clone(),
+        replay.wire().clone(),
         ReplayLimits::default(),
     )
     .expect("FSL admits the state-clause request without function invocation references");
@@ -249,7 +249,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
         (false, "/replay/invocation"),
         (true, "/replay/source/invocation"),
     ] {
-        let mut wire = replay.wire.clone();
+        let mut wire = replay.wire().clone();
         if source {
             wire.source_invocation = Some(crate::test_invocation_ref());
         } else {
@@ -273,7 +273,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
             "{refusal:?}"
         );
     }
-    let payload = replay.packet.family_payload.as_ref().expect("a payload");
+    let payload = replay.packet().family_payload.as_ref().expect("a payload");
     let ClauseSelectionInput::Current {
         snapshot,
         anchor,
@@ -292,7 +292,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
 
     // One state document: the current snapshot. No invocation and no post snapshot.
     let formats = replay
-        .wire
+        .wire()
         .documents
         .iter()
         .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -324,9 +324,9 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
 
     // The identities are the call site's.
     let site = twin.clause_site(CLAUSE).expect("the clause is declared");
-    assert_eq!(replay.packet.clause_node, Some(site.node));
+    assert_eq!(replay.packet().clause_node, Some(site.node));
     assert_eq!(
-        replay.packet.occurrence_key.as_ref(),
+        replay.packet().occurrence_key.as_ref(),
         Some(&site.occurrence)
     );
 }
@@ -694,16 +694,16 @@ fn tc_035_invariant_is_selected_by_its_declared_name() {
             let site = twin.clause_site(clause).expect("the clause is declared");
             assert_eq!(
                 replay
-                    .packet
+                    .packet()
                     .replay_target
                     .state_clause
                     .as_ref()
                     .map(fsl_foundation::QualifiedName::render_double_colon),
                 Some(clause.to_owned())
             );
-            assert_eq!(replay.packet.clause_node, Some(site.node.clone()));
+            assert_eq!(replay.packet().clause_node, Some(site.node.clone()));
             assert_eq!(
-                replay.packet.occurrence_key.as_ref(),
+                replay.packet().occurrence_key.as_ref(),
                 Some(&site.occurrence)
             );
             let result = replay.replay().expect("replays");
@@ -1130,9 +1130,9 @@ fn tc_035_bank_invariant_mutants_settle_a_violation() {
     let twin = strengthened();
     let fixture = generate(&twin, CLAUSE);
     let replay = fixture.built(&twin, CLAUSE, &[0]);
-    let payload = replay.packet.family_payload.as_ref().expect("a payload");
+    let payload = replay.packet().family_payload.as_ref().expect("a payload");
     assert!(payload.witness.is_none());
-    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire.source else {
+    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire().source else {
         panic!("the invariant envelope rides the witness arm");
     };
     assert_eq!(
@@ -1447,11 +1447,11 @@ fn tc_035_an_equal_obligation_identity_is_accepted_and_carried_unchanged() {
 
     let replay = StateClauseReplay::new_invariant(inputs).expect("the replay is built");
     let packet = replay
-        .packet
+        .packet()
         .obligation_identity
         .as_ref()
         .expect("the packet carries an identity");
-    for carried in [packet, &replay.wire.obligation_identity] {
+    for carried in [packet, &replay.wire().obligation_identity] {
         assert_eq!(carried.node(), identity.node());
         assert_eq!(carried.model(), identity.model());
         assert_eq!(carried.ordinal(), identity.ordinal());
