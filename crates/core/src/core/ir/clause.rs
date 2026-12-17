@@ -8,6 +8,7 @@ use filament_contract_model::{
     CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, CompositeTypeForm, LiteralKind,
     ScalarTypeForm,
 };
+use ix_trace_rs::implements;
 
 pub const MAX_CONDITION_TERMS: usize = 256;
 
@@ -49,6 +50,13 @@ pub enum ClauseTerm {
     Operation {
         identity: String,
         arguments: Vec<ClauseTerm>,
+        result_bound: Option<(i128, i128)>,
+    },
+    /// Integer quotient with the exact law selected by the checker.
+    IntegerDivision {
+        profile: filament_exact::DivisionProfile,
+        dividend: Box<ClauseTerm>,
+        divisor: Box<ClauseTerm>,
         result_bound: Option<(i128, i128)>,
     },
     /// `filament.op.option.value` of an option operand: the payload leaf, defined only where the
@@ -199,7 +207,7 @@ fn payload_leaves(
 }
 
 /// The inclusive bounds of an `integer_range` node.
-fn integer_bound(package: &CheckedPackageV2, id: &CheckedNodeId) -> Option<(i128, i128)> {
+pub fn integer_bound(package: &CheckedPackageV2, id: &CheckedNodeId) -> Option<(i128, i128)> {
     let CheckedTerm::Aggregate { members, .. } = package.term(id)? else {
         return None;
     };
@@ -337,7 +345,9 @@ impl Reader<'_, '_> {
                 }
                 let node = self.node(&id)?;
                 if &*node.node_tag == "value" && &*node.semantic_form == "parameter" {
-                    if let Some(binder) = self.binder(&id) {
+                    let declared_value_parameter =
+                        self.self_id.is_none() && self.allowed_parameters.contains(&id);
+                    if let Some(binder) = self.binder(&id).filter(|_| !declared_value_parameter) {
                         self.visiting.remove(&id);
                         return Some(ClauseTerm::Binder { binder });
                     }
@@ -463,6 +473,30 @@ impl Reader<'_, '_> {
                         })
                     }
                     CONTROL_CASE => self.case_term(args, side),
+                    "filament.op.integer.div" if self.self_id.is_none() => {
+                        let [dividend, divisor] = args.as_slice() else {
+                            return None;
+                        };
+                        let mut profiles =
+                            filament_exact::DivisionProfile::ALL
+                                .into_iter()
+                                .filter(|profile| {
+                                    super::scalar::has_law(
+                                        Some(value),
+                                        profile.definition_identity(),
+                                    )
+                                });
+                        let profile = profiles.next()?;
+                        if profiles.next().is_some() {
+                            return None;
+                        }
+                        Some(ClauseTerm::IntegerDivision {
+                            profile,
+                            dividend: Box::new(self.term(dividend, side)?),
+                            divisor: Box::new(self.term(divisor, side)?),
+                            result_bound,
+                        })
+                    }
                     _ => {
                         let arguments = args
                             .iter()
@@ -784,6 +818,25 @@ pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<Cl
         Some(self_id),
         result_id,
         allowed_parameters,
+    )
+}
+
+/// Read a Boolean clause root with the parameter identities of its authenticated callable.
+#[implements("FR-019-AC-55")]
+pub fn read_value_clause(
+    root: &CheckedNodeId,
+    nodes: &ClauseGraphView<'_>,
+    parameters: &[CheckedNodeId],
+) -> Option<ClauseCondition> {
+    let condition = CheckedTerm::Reference {
+        target: root.clone(),
+    };
+    read_condition(
+        nodes,
+        &condition,
+        None,
+        None,
+        parameters.iter().cloned().collect(),
     )
 }
 

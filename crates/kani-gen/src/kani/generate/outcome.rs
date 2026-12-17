@@ -500,12 +500,24 @@ pub enum UnsupportedObligation {
         /// Selected clause node.
         node_id: CheckedNodeId,
     },
-    /// A Boolean value clause (FR-484 `clause` or `case-clause` form) is a valid request, but Kani
-    /// has no harness that asserts a value clause yet (QSL-4266); it settles `unsupported`
-    /// before any generator runs (FR-019-AC-55).
+    /// A Boolean value clause is outside the bounded clause reader's supported forms.
     V2ValueClauseNotRendered {
         /// Selected clause node.
         node_id: CheckedNodeId,
+    },
+    /// A declared parameter does not have a finite machine-representable population.
+    V2ValueClauseParameterNotBounded {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+        /// The parameter with the unsupported domain.
+        parameter: CheckedNodeId,
+    },
+    /// A declared parameter has an empty inclusive range.
+    V2ValueClauseEmptyRange {
+        /// Selected clause node.
+        node_id: CheckedNodeId,
+        /// The parameter with the empty range.
+        parameter: CheckedNodeId,
     },
     /// This V2 clause cannot be represented by the bounded clause renderer.
     V2ClauseConditionNotRendered {
@@ -863,6 +875,8 @@ pub enum InvalidObligationItem {
     /// A value clause's node is not an `expression` node (a function declaration, for one, is
     /// not a form: FSpec FR-484 "Forms").
     ValueClauseNotExpression,
+    /// The selected declaration is not the callable that owns this exact clause occurrence.
+    ValueClauseCallableMismatch,
     /// The item repeats an earlier item.
     DuplicateItem {
         /// Index of the first occurrence.
@@ -1142,6 +1156,7 @@ impl KaniObligationOutcome {
                 let harness = v2_clause_harnesses.get(index)?;
                 match rule.kind {
                     CheckedRuleKind::Condition => Some(CheckedRuleHarness::Condition(harness)),
+                    CheckedRuleKind::ValueClause => Some(CheckedRuleHarness::ValueClause(harness)),
                     CheckedRuleKind::Record => Some(CheckedRuleHarness::Record(harness)),
                     CheckedRuleKind::Frame
                     | CheckedRuleKind::Collection

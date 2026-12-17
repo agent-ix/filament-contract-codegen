@@ -52,7 +52,7 @@ const INSTALLED_CEILINGS: ProofCeilings = ProofCeilings {
 
 /// The host stand-in for the `kani` crate. `any` yields the bytes `concrete_playback_run`
 /// queued, `assume(false)` panics so that it fails its value, and `cover!` does nothing.
-const HOST_KANI: &str = r#"
+pub(crate) const HOST_KANI: &str = r#"
 mod kani {
     use std::cell::RefCell;
     thread_local! { static QUEUE: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) }; }

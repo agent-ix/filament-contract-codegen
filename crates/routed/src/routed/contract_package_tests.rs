@@ -4115,46 +4115,28 @@ mod tests {
         }
     }
 
-    /// QSL-4264: the body root of a Boolean function is FR-484's `clause` form at its `claim` or
-    /// `declaration` occurrence. It is a valid request that Kani cannot yet generate, so it
-    /// settles `unsupported` with a typed form refusal and never `invalid-request`.
+    /// Both authenticated source occurrences select the bounded expression proof.
     #[trace("TC-030", "FR-019-AC-55")]
     #[test]
-    fn a_boolean_function_body_root_settles_unsupported_as_a_value_clause() {
+    fn a_boolean_function_body_root_settles_supported_as_a_value_clause() {
         let checked = admitted_source(VALUE_CLAUSE_SOURCE);
         let (root, occurrences) = value_clause_root(&checked);
-        let occurrence = occurrences
-            .iter()
-            .find(|occurrence| {
-                matches!(
-                    occurrence.role,
-                    CheckedOccurrenceRole::Claim | CheckedOccurrenceRole::Declaration
-                )
-            })
-            .expect("a claim or declaration occurrence")
-            .clone();
-        let disposition = settle_value_clause_form(value_clause(
-            &checked,
-            &root,
-            occurrence.role.clone(),
-            occurrence.ordinal,
-        ));
-        match disposition {
-            SettlementDisposition::Unsupported {
-                cause:
-                    Cause::KaniFormRefused {
-                        form,
-                        refusal:
-                            crate::kani::generate::outcome::UnsupportedObligation::V2ValueClauseNotRendered {
-                                node_id,
-                            },
-                        ..
-                    },
-            } => {
-                assert_eq!(node_id, root);
-                assert_eq!(form.form, crate::routed::vocabulary::KaniFormName::V2ValueClause);
-            }
-            other => panic!("expected V2ValueClauseNotRendered: {other:?}"),
+        for role in [
+            CheckedOccurrenceRole::Claim,
+            CheckedOccurrenceRole::Declaration,
+        ] {
+            let occurrence = occurrences
+                .iter()
+                .find(|occurrence| occurrence.role == role)
+                .expect("authentic value clause occurrence");
+            let disposition =
+                settle_value_clause_form(value_clause(&checked, &root, role, occurrence.ordinal));
+            assert_eq!(
+                disposition,
+                SettlementDisposition::Supported {
+                    backend: "kani".to_owned()
+                }
+            );
         }
     }
 
