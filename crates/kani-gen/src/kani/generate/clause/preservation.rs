@@ -1,6 +1,7 @@
 //! Bound operation preservation of one checked context invariant.
 
 use filament_contract_model::{CheckedModelOperation, CheckedTraversalFootprint};
+use ix_trace_rs::implements;
 
 use super::{
     append_arithmetic_probes, binding, expression, harness_path, machine_scalar, native_term,
@@ -39,6 +40,7 @@ pub(super) struct Preservation {
 }
 
 impl LoweredV2Clause {
+    #[implements("FSpec-FR-196-AC-7", "FR-015-AC-178", "FR-015-AC-179")]
     pub(in crate::kani::generate) fn preserve_operation(
         &self,
         view: &ClauseGraphView<'_>,
