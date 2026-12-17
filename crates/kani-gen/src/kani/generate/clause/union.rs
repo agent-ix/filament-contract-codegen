@@ -145,6 +145,7 @@ pub(super) struct NominalUnion {
 }
 
 impl NominalUnion {
+    #[implements("FR-025-AC-22", "FR-025-AC-23")]
     pub(super) fn bind(layout: &V2ClauseArgumentGroup, rust: &ResolvedUnion) -> Option<Self> {
         let (_, members) = slots(layout)?;
         if members.len() != rust.variants.len() {

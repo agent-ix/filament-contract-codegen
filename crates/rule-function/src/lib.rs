@@ -669,6 +669,7 @@ fn named_field<'a>(receiver: &'a ItemStruct, name: &str) -> Option<&'a Field> {
     )
 }
 
+#[implements("FR-025-AC-22", "FR-025-AC-23")]
 fn enum_abi(ty: &Type, items: &[Item], modules: &[String]) -> Option<ResolvedUnion> {
     let name = plain_type_path(ty)?.get_ident()?;
     let item = unique(items.iter().filter_map(|item| match item {

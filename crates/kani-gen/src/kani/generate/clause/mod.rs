@@ -1598,6 +1598,7 @@ fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
     names
 }
 
+#[implements("FR-025-AC-22", "FR-025-AC-23")]
 fn clause_union_payload_groups(
     term: &ClauseTerm,
     view: &ClauseGraphView<'_>,

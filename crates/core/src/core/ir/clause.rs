@@ -1411,6 +1411,7 @@ impl Reader<'_, '_> {
         })
     }
 
+    #[implements("FR-015-AC-162")]
     fn case_term(&mut self, args: &[CheckedTerm], side: ClauseInputSide) -> Option<ClauseTerm> {
         let (scrutinee, arms) = args.split_first()?;
         let id = reference(scrutinee)?.clone();
