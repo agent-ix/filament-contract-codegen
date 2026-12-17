@@ -92,9 +92,9 @@ fn package_from_identity_with_models(
     path: &str,
     additional_models: &[&str],
 ) -> CheckedPackage {
-    let mut models = vec![
-        filament_specification::published_file(MODEL_PATH).expect("published ConfigVersion model"),
-    ];
+    let mut models =
+        vec![filament_specification::published_file(MODEL_PATH)
+            .expect("published ConfigVersion model")];
     models.extend(additional_models.iter().map(|model| {
         filament_specification::published_file(model).expect("published secondary model")
     }));
@@ -152,7 +152,7 @@ abstraction A using v {{
 }
 
 fn withdrawal_model_with_amount_lower(amount_lower: i64) -> Vec<u8> {
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     let package = "test/bank";
     let account = "ix://test/bank/Account";
     let population = "ix://test/bank/accounts";
@@ -479,6 +479,48 @@ fn generated(package: &CheckedPackage, root: &Path) -> VerusArtifact {
     .expect("generated selected Verus postcondition")
 }
 
+#[trace("FR-059-AC-2", "FR-059-AC-3")]
+#[test]
+fn shared_rule_function_resolver_retains_width_model_range_and_assumptions() {
+    let package = fixture();
+    let selected = occurrence(&package, "VersionAdvances");
+    let bound = bindings(&package, &selected);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(
+        &root,
+        "pub mod store { pub struct Version { pub number: i16 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }",
+    )
+    .unwrap();
+    let field_range = filament_codegen_rule_function::IntegerRange {
+        lower: -120,
+        upper: 120,
+    };
+    let facts = filament_codegen_rule_function::RangeFacts {
+        fields: [("versionNumber".to_owned(), field_range)].into(),
+        parameters: Default::default(),
+        assumed: vec![field_range],
+    };
+    let resolved = filament_codegen_rule_function::resolve(&bound, &root, &facts)
+        .expect("the FSL link resolves into the bound Rust crate");
+    assert_eq!(resolved.function, ["store", "Version", "attempt_update"]);
+    assert_eq!(resolved.receiver, ["store", "Version"]);
+    assert_eq!(resolved.fields.len(), 1);
+    assert_eq!(resolved.fields[0].rust_name, "number");
+    assert_eq!(resolved.fields[0].rust_width, 16);
+    assert_eq!(resolved.fields[0].model_range, Some(field_range));
+    assert!(resolved.parameters.is_empty());
+    assert_eq!(resolved.return_type.as_deref(), Some("bool"));
+    assert_eq!(resolved.assumed_ranges, [field_range]);
+    assert!(resolved.mutable_receiver);
+    let artifact = generate_verus_operation_contract(
+        post_request(&package, &selected, &bound, &root),
+        &mut Allowance::new(None),
+    )
+    .expect("Verus generation uses the shared resolver for a narrow Rust field");
+    assert!(artifact.inhabitant().initializer.contains("number: 0_i16"));
+}
+
 #[trace("FR-059-AC-8")]
 #[test]
 fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
@@ -495,6 +537,27 @@ fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
     let pre = occurrence(&package, "CanAfford");
     let post_bindings = bindings(&package, &post);
     let pre_bindings = bindings(&package, &pre);
+    let parameter_range = filament_codegen_rule_function::IntegerRange {
+        lower: 0,
+        upper: 100,
+    };
+    let resolved = filament_codegen_rule_function::resolve(
+        &post_bindings,
+        &root,
+        &filament_codegen_rule_function::RangeFacts {
+            fields: [("balance".to_owned(), parameter_range)].into(),
+            parameters: [("amount".to_owned(), parameter_range)].into(),
+            assumed: vec![parameter_range],
+        },
+    )
+    .expect("the checked bank link resolves directly for the shared resolver consumer");
+    assert_eq!(resolved.parameters.len(), 1);
+    assert_eq!(resolved.parameters[0].model_name, "amount");
+    assert_eq!(resolved.parameters[0].rust_name, "amount");
+    assert_eq!(resolved.parameters[0].rust_type, "i64");
+    assert_eq!(resolved.parameters[0].rust_width, 64);
+    assert_eq!(resolved.parameters[0].model_range, Some(parameter_range));
+    assert_eq!(resolved.assumed_ranges, [parameter_range]);
     let artifact = generate_verus_operation_contract(
         post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
         &mut Allowance::new(None),
@@ -976,6 +1039,42 @@ fn preserves_export_field_target_and_exact_representation_refusals() {
         if model == "example/config-version" && field == "versionNumber"
         && locus.start() as usize > source.find("post VersionAdvances").unwrap())
     );
+
+    fs::write(
+        &root,
+        implementation("false").replace("number: i64", "wrong_name: i64"),
+    )
+    .unwrap();
+    let error = filament_codegen_rule_function::resolve(
+        &full,
+        &root,
+        &filament_codegen_rule_function::RangeFacts::default(),
+    )
+    .expect_err("the resolver identifies a missing bound Rust field");
+    assert_eq!(
+        error.code,
+        filament_codegen_rule_function::ResolveCode::InvalidField
+    );
+    assert_eq!(error.element, "number");
+    assert!(error.to_string().contains("number"));
+
+    fs::write(
+        &root,
+        implementation("false").replace("fn attempt_update", "fn different"),
+    )
+    .unwrap();
+    let error = filament_codegen_rule_function::resolve(
+        &full,
+        &root,
+        &filament_codegen_rule_function::RangeFacts::default(),
+    )
+    .expect_err("the resolver identifies the missing linked function");
+    assert_eq!(
+        error.code,
+        filament_codegen_rule_function::ResolveCode::InvalidFunction
+    );
+    assert_eq!(error.element, "store::Version::attempt_update");
+    assert!(error.to_string().contains("store::Version::attempt_update"));
 
     for original in [
         implementation("false").replace("number: i64", "wrong_name: i64"),
