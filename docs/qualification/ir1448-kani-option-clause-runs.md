@@ -6,6 +6,10 @@ One job at a time, 24 GiB cgroup, no swap, each verdict in its own scope. The me
 scope's cgroup `memory.peak`, which covers the test binary and the backend. Probe context:
 `ir1448-kani-option-probe.md`, which is not CG evidence.
 
+The scalar and record rows below retain their earlier run snapshot. The tuple refusal under
+"Historical tuple refusal" is preserved as pre-cohort evidence; current tuple runs are recorded
+separately below with their exact source snapshot.
+
 | Criterion | Fixture | Verdict | Wall | cgroup memory.peak | Witness (presence, payload) |
 | --- | --- | --- | --- | --- | --- |
 | FR-054-AC-3 | `result = present(amount)`, subject `present` | Verified, cover satisfied | 3.1 s | 392,069,120 B | none |
@@ -42,12 +46,10 @@ admitted at payload 1 as well; with the present bound widened payload 1001 is ad
 
 ## Not reachable or not run (PARTIAL, unowned, planner to assign)
 
-- The source fixture checks and strictly admits both guarded reads `value(amount)[0]` and
-  `value(amount)[1]` over an option of a tuple of `Int[0, 1000]` and `Boolean`. The Option type
-  references the admitted `model/tuple_value_type` node, which carries an empty aggregate body.
-  Codegen returns `OptionNotLowered` with reason `TuplePayloadNotLowered`, detail
-  `tuple_value_type`, and the exact node of `present(amount)`. No harness is emitted. Tuple
-  lowering and playback await a funded read of the complete layout from Contract IR.
+- Historical tuple refusal before the funded tuple-position accessor: the source fixture admitted
+  guarded reads `value(amount)[0]` and `value(amount)[1]`, but Codegen returned
+  `TuplePayloadNotLowered` and emitted no harness. This row documents that pre-cohort snapshot only;
+  the current tuple generation, playback and installed-run evidence are below.
 - The direct option of an option (FR-054-AC-11) is refused by the pinned model intake with
   `Option<Option<T>> has no spelling`.
 - Record field read as an option (FR-054-AC-12): a `field?` slot and a required `Option<T>` field
@@ -85,3 +87,49 @@ Installed Kani 0.68.0 and CBMC 6.11.0 ran serially with a 16 GB ix-build memory 
 The retained mutant wall time is 1.2 s. The healthy test's individual wall time was not printed.
 The first mutant attempt in r20460 hit a Kani compiler filename limit before a verdict.
 The successful r20461 retry changed only the scratch crate name.
+
+## Tuple Option installed evidence
+
+Both selectors ran against committed Codegen snapshot
+`f12a06649e48b4c70114c41a3939bb6d65a92cc9` (before the later review-fix diff). Each request ran
+one selector, with `test-support`, ignored tests enabled, and one test thread. The controls link
+the real tuple subject `check_tuple_option(&mut self, amount: Option<(i64, bool)>)`.
+
+| Selector | Receipt | Outcome | Distinguishing evidence |
+| --- | --- | --- | --- |
+| `tc_068_installed_tuple_option_claim_verifies` | ix-build `r20870` | Passed; Kani `Verified`, cover satisfied | Guarded tuple claim, present `n <= 1000` and `flag` |
+| `tc_068_installed_tuple_option_mutant_falsifies_at_the_inclusive_bound` | ix-build `r20873` | Passed; Kani `Falsified` in witness phase | `(1000, true)`, option playback `[vec![1], payload(1000), vec![1]]` |
+
+The pass receipts belong to snapshot `f12a06649e48b4c70114c41a3939bb6d65a92cc9`; they are not
+attributed to the subsequent review-fix tree. The earlier tuple refusal above remains historical
+evidence for the pre-accessor implementation.
+
+## Tuple fix rebase qualification
+
+The review-fix branch was rebased onto Codegen main `5a0c99d5260bbc76872bb3f370cd1d19ed19a313`.
+The merge retained the tuple resolver and main's selected-state clause work. Git required manual
+resolution in `crates/core/src/core/ir/clause.rs`,
+`crates/kani-gen/src/kani/generate/clause/link.rs` and
+`crates/kani-gen/src/kani/generate/clause/mod.rs`; `native_twin.rs` merged without a conflict.
+
+| Check | Receipt | Result |
+| --- | --- | --- |
+| Repeated tuple-position reads, exact and one-short caller budgets | ix-build `r20948` | Passed; exact allowance succeeds, one-short storage refuses at the added charge |
+| Main's linked-state rebinding control | ix-build `r20949` | Passed |
+| Tuple Option integration filter (`test-support`) | ix-build `r20950` | 28 passed, 0 failed, 9 ignored |
+| Qualified primitive tuple ABI control | ix-build `r20951` | Passed |
+| Locked workspace all-targets compile (`test-support`, no-run) | ix-build `r20952` | Passed |
+
+The subsequent SR-001 FND-002 fix changed tuple projection lookup to direct indexing by the admitted
+position in the retained declaration-ordered leaf array. The wide-tuple production-lowering test
+uses three reads of position 31 in a 32-position tuple and calls `lower()` with fresh clause views
+for each budget run, exercising the real funded resolver rather than a cached layout.
+
+| Check | Receipt | Result |
+| --- | --- | --- |
+| Production lowering, repeated late position, exact and one-short caller budgets | ix-build `r20973` | Passed; one-short is typed `ClauseLoweringError::Stopped` at the option-read locus |
+| Tuple budget controls | ix-build `r20968` | 2 passed; exact and one-short controls both pass |
+| Tuple Option integration filter (`test-support`) | ix-build `r20969` | 28 passed, 0 failed, 9 ignored |
+
+The installed Kani selectors above remain attributed to their earlier snapshot; no Kani run was
+repeated during these review-fix rounds.
