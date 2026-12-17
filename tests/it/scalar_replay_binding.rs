@@ -367,6 +367,28 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     let observation = observe(&fixture, &original, false);
     let completed = original.complete(observation.clone()).unwrap();
     let (wire, claim, limits) = completed.request();
+    let invocation = crate::test_invocation_ref();
+    let source_observation = crate::function_source_observation(
+        &invocation,
+        filament_semantic_value::value_path::ObservationIdentity {
+            authority: "agent-ix".to_owned(),
+            identity: "test:pre-snapshot".to_owned(),
+        },
+    );
+    let selected_pre = fsl_semantics::model::observation::function_source_pre_reference(
+        &source_observation.invocation_document,
+        &invocation,
+        Default::default(),
+    )
+    .expect("FSL admits the source invocation identity");
+    fsl_semantics::model::observation::check_function_source_observation(
+        &source_observation.pre_snapshot_document,
+        &selected_pre,
+        &invocation,
+        &source_observation.identity,
+        Default::default(),
+    )
+    .expect("FSL admits the source observation identity");
     let report = fsl_replay::replay_operator_parity(
         wire.clone(),
         &crate::empty_model_packages(),
