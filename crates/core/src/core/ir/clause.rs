@@ -38,7 +38,10 @@ pub enum ClauseLeaf {
     /// A payload leaf of an option operand, by its path (empty for a scalar payload).
     Payload(String),
     /// One finite scalar payload slot of a union parameter, in checked member/component order.
-    UnionPayload { member: String, component: usize },
+    UnionPayload {
+        member: String,
+        component: usize,
+    },
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1446,17 +1449,12 @@ impl Reader<'_, '_> {
             if ordered[position].is_some() {
                 return None;
             }
-            let payload = self.package.model_variant_payload_member_type(
-                &semantic_type,
-                &members[position].0,
-            );
-            let payload_input = match (members[position].1, payload) {
-                (0, None) => None,
-                (1, Some(CheckedMemberType::Boolean)) => Some((true, 0, 1)),
-                (1, Some(CheckedMemberType::IntRange { lower, upper })) => {
-                    Some((false, lower, upper))
+            let payload_input = match (members[position].1, binders.as_slice()) {
+                (0, []) => None,
+                (1, [binder_term]) => {
+                    // An unbounded integer or a non-scalar payload has no finite draw.
+                    Some(union_payload_scalar(self.nodes, binder_term)?)
                 }
-                // An unbounded integer or a non-scalar payload has no admitted finite draw.
                 _ => return None,
             };
             let expected_binders = usize::from(payload_input.is_some());
@@ -1467,7 +1465,10 @@ impl Reader<'_, '_> {
             for binder_term in binders {
                 let binder_id = match binder_term {
                     CheckedTerm::Reference { target } => target,
-                    CheckedTerm::Binding { binder: Some(target), .. } => target,
+                    CheckedTerm::Binding {
+                        binder: Some(target),
+                        ..
+                    } => target,
                     _ => return None,
                 };
                 let binder_name = self
@@ -1617,6 +1618,30 @@ pub fn union_members(
             Some((name.to_string(), payload.len()))
         })
         .collect()
+}
+
+/// The admitted native scalar draw domain of one checked union arm binder.
+pub fn union_payload_scalar(
+    nodes: &ClauseGraphView<'_>,
+    binder: &CheckedTerm,
+) -> Option<(bool, i128, i128)> {
+    let binder_id = match binder {
+        CheckedTerm::Reference { target } => target,
+        CheckedTerm::Binding {
+            binder: Some(target),
+            ..
+        } => target,
+        _ => return None,
+    };
+    let binder_type = &nodes.node(binder_id)?.semantic_type;
+    match nodes.kind(binder_type) {
+        Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) => Some((true, 0, 1)),
+        Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)) => {
+            let (lower, upper) = integer_bound(nodes.package(), binder_type)?;
+            Some((false, lower, upper))
+        }
+        _ => None,
+    }
 }
 
 pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<ClauseCondition> {

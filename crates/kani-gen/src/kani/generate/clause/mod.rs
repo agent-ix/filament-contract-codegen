@@ -36,9 +36,9 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            option_payload, option_shape, read_clause, union_members, ClauseCondition,
-            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, OptionLeaf,
-            OptionShape, CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS,
+            option_payload, option_shape, read_clause, union_members, union_payload_scalar,
+            ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
+            OptionLeaf, OptionShape, CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS,
             OPTION_PRESENT, OPTION_VALUE,
         },
     },
@@ -1597,21 +1597,28 @@ fn control_operands<'a>(
                 if *arity == 0 {
                     continue;
                 }
-                if *arity != 1
-                    || !matches!(
-                        view.package().model_variant_payload_member_type(
-                            &view
-                                .node(match scrutinee {
-                                    CheckedTerm::Reference { target } => target,
-                                    _ => return Err(V2ClauseControlReason::CaseScrutineeNotParameter),
-                                })
-                                .ok_or(V2ClauseControlReason::CaseScrutineeNotParameter)?
-                                .semantic_type,
-                            member,
-                        ),
-                        Some(CheckedMemberType::Boolean | CheckedMemberType::IntRange { .. })
-                    )
-                {
+                let supported = arms.iter().find_map(|arm| {
+                    let CheckedTerm::Binding { name, value, .. } = arm else {
+                        return None;
+                    };
+                    if name.as_ref() != member {
+                        return None;
+                    }
+                    let CheckedTerm::Aggregate { members: parts, .. } = value.as_ref() else {
+                        return None;
+                    };
+                    let [CheckedTerm::Aggregate {
+                        members: binders, ..
+                    }, _] = parts.as_slice()
+                    else {
+                        return None;
+                    };
+                    let [binder] = binders.as_slice() else {
+                        return None;
+                    };
+                    union_payload_scalar(view, binder)
+                });
+                if *arity != 1 || supported.is_none() {
                     return Err(V2ClauseControlReason::CaseUnionPayloadNotSupported);
                 }
             }
@@ -5282,11 +5289,12 @@ mod control_shape_tests {
 
     #[trace("FR-015-AC-162", "TC-025")]
     #[test]
-    fn a_case_over_a_union_with_a_payload_member_is_refused_for_the_payload() {
+    fn unbounded_union_payload_case_is_refused_but_finite_payload_case_contributes_its_arms() {
         assert_eq!(
             shape(CONTROL_CASE, "area", true),
             Err(V2ClauseControlReason::CaseUnionPayloadNotSupported)
         );
+        assert_eq!(shape(CONTROL_CASE, "finite_area", true), Ok(3));
     }
 
     #[trace("FR-015-AC-163", "TC-025")]

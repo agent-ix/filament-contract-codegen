@@ -10,9 +10,11 @@ const SOURCE: &str = concat!(
     "profile v = \"filament.value.complete/v1\";\n",
     "union Kind { A, B, C }\n",
     "union Shape { Empty, Circle(Integer) }\n",
+    "union FiniteShape { Empty, Circle(Int[0, 9]), Flag(Boolean) }\n",
     "function pick using v(k: Kind): Integer pure { case k { C: 3; A: 1; B: 2; } }\n",
     "function words using v(k: Kind, t: Text[0, 8; nfc]): Text[0, 8; nfc] pure { case k { A: t; B: t; C: t; } }\n",
     "function area using v(s: Shape): Integer pure { case s { Empty: 0; Circle(r): r; } }\n",
+    "function finite_area using v(s: FiniteShape): Integer pure { case s { Empty: 0; Circle(r): r; Flag(enabled): if enabled then 1 else 0; } }\n",
     "function texts using v(c: Boolean, t: Text[0, 8; nfc]): Text[0, 8; nfc] pure { if c then t else t }\n",
     "function plain using v(c: Boolean): Integer pure { if c then 1 else 2 }\n",
 );
