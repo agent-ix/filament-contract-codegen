@@ -16,7 +16,7 @@ const MODEL_PATH: &str =
     "proposals/conformance-corpus-v1/fixtures/frame-replay-structural/model.semantic-ir.json";
 const RELATION: &str = r#"
 abstraction A using v {
-    type Config::ConfigVersion to "store::Version" { versionNumber to "number"; };
+    type Config::ConfigVersion to "store::Version" { versionNumber to "number" means Int[0, 1000]; };
     population Config::config_history to "store::history";
     operation Config::ConfigVersion::attemptUpdate to "store::Version::attempt_update" receiver "self" ();
 }
@@ -144,9 +144,9 @@ model Bank = "test/bank";
 pre CanAfford using v on Bank::Account::withdraw {{ {pre} }}
 post Debited using v on Bank::Account::withdraw {{ {post} }}
 abstraction A using v {{
-    type Bank::Account to "store::Account" {{ balance to "balance"; }};
+    type Bank::Account to "store::Account" {{ balance to "balance" means Int[0, 100]; }};
     population Bank::accounts to "store::accounts";
-    operation Bank::Account::withdraw to "store::Account::withdraw" receiver "self" (amount to "amount");
+    operation Bank::Account::withdraw to "store::Account::withdraw" receiver "self" (amount to "amount" means Int[0, 100]);
 }}"#
     )
 }
