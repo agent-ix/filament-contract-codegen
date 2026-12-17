@@ -250,7 +250,7 @@ fn absent_or_repeated_anchors_are_malformed_and_other_failures_are_fail() {
     assert!(text.contains("total=3 pass=0 fail=1 malformed=2"), "{text}");
 }
 
-#[trace("FR-055-AC-9", "TC-069")]
+#[trace("FR-055-AC-5", "TC-069")]
 #[test]
 fn a_missing_listed_source_file_is_malformed_and_fails_without_running_the_proof() {
     let sandbox = Sandbox::new();
