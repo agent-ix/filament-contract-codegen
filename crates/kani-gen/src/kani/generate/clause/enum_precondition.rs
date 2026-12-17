@@ -224,7 +224,10 @@ mod tests {
             lower: 0,
             upper: 1,
         };
-        assert!(native_inputs_have_supported_types(&[input("enum_rank", false)]));
+        assert!(native_inputs_have_supported_types(&[input(
+            "enum_rank",
+            false
+        )]));
         assert!(!native_inputs_have_supported_types(&[
             input("enum_rank", false),
             input("enabled", true),

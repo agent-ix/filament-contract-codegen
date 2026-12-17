@@ -25,13 +25,21 @@ pub(super) fn lower<'a>(
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
         node_id: clause.clone(),
     };
-    let signature = read_postcondition_signature(view, clause, typed_values, census)?;
+    let signature = read_postcondition_signature(view, clause, typed_values, true, census)?;
     let condition =
         crate::core::ir::clause::read_clause_with_enums(clause, view, &signature.enum_shapes())
             .ok_or_else(refusal)?;
     let mut helpers = FunctionHelpers::default();
     let (state_postcondition, expectation, arithmetic) =
-        read_state_postcondition(view, clause, &condition, &signature, siblings, &mut helpers)?;
+        read_state_postcondition(
+            view,
+            clause,
+            &condition,
+            &signature,
+            siblings,
+            (&[], None),
+            &mut helpers,
+        )?;
     let inputs = condition
         .inputs
         .iter()

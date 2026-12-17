@@ -65,16 +65,13 @@ use crate::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarObligationArgument,
             V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead,
             V2ClauseSelection, V2ClauseStateField, V2_INVARIANT_ASSERTION_MESSAGE,
-            SymbolicBounds, V2ClauseArgumentGroup, V2ClauseObligationClaim,
-            V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead, V2ClauseSelection,
-            V2ClauseStateField, V2ClauseUnionPayloadComponent, V2ClauseUnionPayloadMember,
-            V2_INVARIANT_ASSERTION_MESSAGE,
+            SymbolicBounds, V2ClauseArgumentGroup, V2ClauseUnionPayloadComponent,
+            V2ClauseUnionPayloadMember,
         },
     },
     oracle::clause::{
-        admitted_literal_narrow, clause_operation_features,
-        generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
+        clause_operation_features, generate_v2_clause_native_oracle_with_view,
+        generate_v2_clause_oracle_with_view, V2ClauseOracle,
     },
 };
 
@@ -1239,6 +1236,7 @@ fn read_state_postcondition(
             name: &input.name,
             leaf: input.leaf.clone(),
             symbolic: union_symbol(input)?,
+            enumeration: None,
         })
     }));
     for (name, _, draws) in &options {
@@ -2998,7 +2996,6 @@ impl LoweredV2Clause {
                     side: input.side,
                     name: &input.name,
                     leaf: input.leaf.clone(),
-                    enumeration: None,
                     symbolic: self
                         .argument_groups
                         .iter()

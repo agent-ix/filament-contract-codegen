@@ -153,7 +153,6 @@ pub struct ClauseCaseArm {
     /// The selected member's body.
     pub body: ClauseTerm,
 }
-}
 
 /// Option identities the clause readers lower (FR-054).
 pub const OPTION_PRESENT: &str = "filament.op.option.present";

@@ -4134,17 +4134,22 @@ fn out_of_line_link(
     twin: &Twin,
     directory: &std::path::Path,
 ) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let balance_view = twin.integer_field_view("balance");
+    let audit_view = twin.integer_field_view("audit");
+    let relation = format!(
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {{
+    type Bank::Account to "account::Account" {{ balance to "balance"{balance_view}; audit to "audit"{audit_view}; }};
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "account::Account::deposit" receiver "self" ();
+}}
+"#
+    );
     capture_recipe::bound_link::link_for(
         twin,
         "BalanceNeverDrops",
-        r#"
-profile links = "filament.model.complete/v1";
-abstraction Bindings using links {
-    type Bank::Account to "account::Account" { balance to "balance"; audit to "audit"; };
-    population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "account::Account::deposit" receiver "self" ();
-}
-"#,
+        &relation,
         directory,
     )
 }
