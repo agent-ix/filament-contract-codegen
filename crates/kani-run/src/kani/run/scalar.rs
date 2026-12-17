@@ -363,6 +363,7 @@ impl KaniScalarNativeError {
                 | KaniExecutionRefusal::ConcretePlaybackSourceMismatch { .. }
                 | KaniExecutionRefusal::ConcretePlaybackTestNotObserved { .. }
                 | KaniExecutionRefusal::BoundTotalityAssertionMismatch { .. }
+                | KaniExecutionRefusal::CargoCrateNameTooLong { .. }
                 | KaniExecutionRefusal::OutputOverLimit { .. }
                 | KaniExecutionRefusal::PlaybackForNonMember { .. } => CompletionRefusal,
                 KaniExecutionRefusal::Tool(_)
@@ -2208,6 +2209,9 @@ mod tests {
             KaniExecutionRefusal::ConcretePlaybackSourceMismatch { .. } => (R, None),
             KaniExecutionRefusal::ConcretePlaybackTestNotObserved { .. } => (R, None),
             KaniExecutionRefusal::BoundTotalityAssertionMismatch { .. } => (R, None),
+            KaniExecutionRefusal::CargoCrateNameTooLong { .. } => {
+                (R, Some(crate::kani::run::execute::CRATE_NAME_TOO_LONG_CODE))
+            }
             KaniExecutionRefusal::Report(_) => (F, None),
             // The class is the spec's (FR-017-AC-63): a refused witness phase is a fault, even
             // when the refusal it wraps is a completion refusal; its stable code is the wrapped one.

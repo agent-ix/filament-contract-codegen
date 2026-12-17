@@ -71,6 +71,8 @@ use crate::{
 
 pub(in crate::kani::generate) struct LoweredV2Clause {
     dependencies: Vec<ProofDependencyEdge>,
+    /// Canonical full identity used to derive the bounded module symbol.
+    pub(super) module_identity: serde_json::Value,
     pub(super) package: ContractSourceV1,
     pub(super) node_id: CheckedNodeId,
     kind: ObligationKind,
@@ -89,6 +91,65 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     pub(super) link_refusal: Option<UnsupportedObligation>,
     pub(super) module_symbol: String,
     pub(super) harness_symbol: String,
+}
+
+const V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN: usize = 10;
+
+fn v2_clause_module_symbol(kind: ObligationKind, digest: &[u8; 32]) -> String {
+    let stem = if kind == ObligationKind::Postcondition {
+        "kob_v2_clause"
+    } else if kind == ObligationKind::Invariant {
+        "kob_v2_inv"
+    } else {
+        "kob_v2_pre"
+    };
+    let suffix: String = digest
+        .iter()
+        .take(V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN / 2)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{stem}_{suffix}")
+}
+
+/// Whether equal short module symbols conceal distinct complete clause identities.
+pub(super) fn v2_clause_module_symbol_collision(
+    existing_symbol: &str,
+    existing_identity: &serde_json::Value,
+    candidate_symbol: &str,
+    candidate_identity: &serde_json::Value,
+) -> bool {
+    existing_symbol == candidate_symbol && existing_identity != candidate_identity
+}
+
+#[cfg(test)]
+mod bounded_module_symbol_tests {
+    use super::*;
+
+    #[test]
+    fn truncated_clause_symbols_are_stable_and_collisions_check_full_identity() {
+        let digest = [0x5a; 32];
+        let mut distinct_digest = digest;
+        distinct_digest[V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN / 2] ^= 1;
+        let symbol = v2_clause_module_symbol(ObligationKind::Postcondition, &digest);
+        let same_prefix_symbol =
+            v2_clause_module_symbol(ObligationKind::Postcondition, &distinct_digest);
+
+        assert_eq!(symbol, format!("kob_v2_clause_{}", "5a".repeat(5)));
+        assert_eq!(symbol.len(), 14 + V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN);
+        assert_eq!(symbol, same_prefix_symbol);
+        assert!(v2_clause_module_symbol_collision(
+            &symbol,
+            &serde_json::json!({"identity": "A"}),
+            &same_prefix_symbol,
+            &serde_json::json!({"identity": "B"}),
+        ));
+        assert!(!v2_clause_module_symbol_collision(
+            &symbol,
+            &serde_json::json!({"identity": "A"}),
+            &same_prefix_symbol,
+            &serde_json::json!({"identity": "A"}),
+        ));
+    }
 }
 
 #[derive(Clone)]
@@ -666,22 +727,10 @@ fn lower_with_census<'a>(
     .map_err(|_| UnsupportedObligation::RenderFailed)?;
     let digest = crate::core::canonical::content_digest(&preimage)
         .map_err(|_| UnsupportedObligation::RenderFailed)?;
-    let module_symbol = format!(
-        "{}_{}",
-        if kind == ObligationKind::Postcondition {
-            "kob_v2_clause"
-        } else if kind == ObligationKind::Invariant {
-            "kob_v2_inv"
-        } else {
-            "kob_v2_pre"
-        },
-        digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
+    let module_symbol = v2_clause_module_symbol(kind, &digest);
     Ok(LoweredV2Clause {
         dependencies: Vec::new(),
+        module_identity: preimage,
         package: package_identity,
         node_id: clause.clone(),
         kind,
