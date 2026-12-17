@@ -8,9 +8,8 @@
 #![allow(clippy::result_large_err)]
 
 use filament_contract_codegen::{
-    negotiate_kani_native_obligations, KaniObligationOutcome, KaniObligationRequest,
-    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem, ProofCeilings,
-    UnsupportedObligation, V2ClauseControlReason,
+    generate_checked_rule, KaniObligationOutcome, KaniV2ClauseObligationHarness,
+    ObligationDisposition, ProofCeilings, UnsupportedObligation, V2ClauseControlReason,
 };
 use ix_trace_rs::trace;
 
@@ -41,12 +40,12 @@ fn ceilings() -> ProofCeilings {
 pub(crate) fn negotiate_twin(
     twin: &Twin,
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let (package, clause) = twin.emitted_source_package("BalanceNeverDrops");
     negotiate_package(&package, &clause)
 }
 
 pub(crate) fn negotiate_package(
-    package: &CheckedPackageV2,
+    package: &crate::common::v2_claim::SourceBackedPackage,
     clause: &CheckedNodeId,
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
     negotiate_packages(&[(package, clause)])
@@ -57,49 +56,40 @@ pub(crate) fn negotiate_package(
 /// One request holding every `(package, clause)` item: per item, its refusal or its harness
 /// (`None` when the item is neither refused nor emitted as a V2 clause harness).
 pub(crate) fn negotiate_packages(
-    items: &[(&CheckedPackageV2, &CheckedNodeId)],
+    items: &[(&crate::common::v2_claim::SourceBackedPackage, &CheckedNodeId)],
 ) -> Vec<Result<Option<KaniV2ClauseObligationHarness>, UnsupportedObligation>> {
     let claims: Vec<_> = items
         .iter()
         .map(|(package, clause)| crate::common::v2_claim::claim_for(package, clause))
         .collect();
-    let requests: Vec<_> = items
+    claims
         .iter()
-        .zip(&claims)
-        .map(|((package, clause), claim)| ObligationItem::V2Clause {
-            package,
-            clause,
-            claim,
-            link: None,
-            dependencies: None,
+        .map(|claim| {
+            let job = claim.job();
+            let outcome = generate_checked_rule(
+                crate::generation_context::generation_context!(),
+                &job,
+                None,
+                ceilings(),
+                filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+            )
+            .expect("the checked clause negotiates");
+            match outcome {
+                KaniObligationOutcome::Emitted {
+                    mut v2_clause_harnesses,
+                    records,
+                    ..
+                } => match records.first().map(|record| &record.disposition) {
+                    Some(ObligationDisposition::Unsupported { reason }) => Err(reason.clone()),
+                    Some(_) => Ok(v2_clause_harnesses.pop()),
+                    None => panic!("the checked clause has one disposition record"),
+                },
+                KaniObligationOutcome::Rejected { records } => {
+                    panic!("checked clause request rejected: {records:?}")
+                }
+            }
         })
-        .collect();
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: ceilings(),
-            items: &requests,
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the clauses negotiate");
-    match outcome {
-        KaniObligationOutcome::Emitted {
-            v2_clause_harnesses,
-            records,
-            ..
-        } => {
-            let mut harnesses = v2_clause_harnesses.into_iter();
-            records
-                .iter()
-                .map(|record| match &record.disposition {
-                    ObligationDisposition::Unsupported { reason } => Err(reason.clone()),
-                    _ => Ok(harnesses.next()),
-                })
-                .collect()
-        }
-        KaniObligationOutcome::Rejected { records } => panic!("rejected: {records:?}"),
-    }
+        .collect()
 }
 
 pub(crate) fn negotiate_condition(

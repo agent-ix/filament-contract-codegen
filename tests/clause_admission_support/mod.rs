@@ -388,7 +388,10 @@ impl Twin {
         Self { unit, domain }
     }
 
-    pub fn emitted_package(&self, clause: &str) -> (CheckedPackageV2, CheckedNodeId) {
+    pub fn emitted_package(
+        &self,
+        clause: &str,
+    ) -> (crate::common::v2_claim::SourceBackedPackage, CheckedNodeId) {
         let located = call_site(
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new(AUTHORITY, IDENTITY),
@@ -405,6 +408,7 @@ impl Twin {
             .insert_domain_package_document(PACKAGE, self.domain.clone())
             .expect("retain authored domain document");
         evidence.support_feature("filament.value.complete/v1");
+        let package_bytes = located.package.clone();
         let package = match CheckedPackageV2::read(
             &located.package,
             CheckedPackageReadLimits::bounded(),
@@ -425,6 +429,25 @@ impl Twin {
             .expect("FSL clause site names an admitted structural node")
             .node_id
             .clone();
-        (package, node)
+        (
+            crate::common::v2_claim::SourceBackedPackage::new(
+                package,
+                package_bytes,
+                AUTHORITY,
+                IDENTITY,
+                IDENTITY,
+                self.unit.clone(),
+                self.domain.clone(),
+            ),
+            node,
+        )
+    }
+
+    /// Explicitly named alias for source-backed proof-job fixtures.
+    pub fn emitted_source_package(
+        &self,
+        clause: &str,
+    ) -> (crate::common::v2_claim::SourceBackedPackage, CheckedNodeId) {
+        self.emitted_package(clause)
     }
 }

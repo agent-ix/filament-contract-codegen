@@ -558,13 +558,7 @@ fn fsl_operation_without_a_result_reads_only_its_parameter() {
 fn fsl_result_unbounded_refuses_without_a_scalar_harness() {
     let (package, clause) =
         Twin::with_unbounded_result_postcondition().emitted_package("DepositResult");
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     assert!(matches!(
         &outcome.records()[0].disposition,
         ObligationDisposition::Unsupported {
@@ -599,13 +593,7 @@ fn fsl_parameter_precondition_is_a_separate_v2_cover_obligation() {
         (0, 1000)
     );
 
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     let [record] = outcome.records() else {
         panic!("one selected precondition");
     };
@@ -657,13 +645,7 @@ fn fsl_precondition_draws_selected_own_field_domain() {
     assert_eq!(source_field.declaring_node_id, *balance.declaring_node_id());
     assert_eq!(source_field.field_name, balance.name());
 
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     assert!(matches!(
         outcome.records()[0].disposition,
         ObligationDisposition::Supported { .. }
@@ -729,13 +711,7 @@ fn fsl_two_parameter_precondition_draws_each_declared_domain() {
         [("parameter_offset", -5, 10), ("parameter_other", 0, 1000)]
     );
 
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     assert!(matches!(
         outcome.records()[0].disposition,
         ObligationDisposition::Supported { .. }
@@ -786,13 +762,7 @@ fn fsl_two_parameter_precondition_refuses_unrenderable_domains() {
         (Twin::with_wide_second_parameter_precondition(), false),
     ] {
         let (package, clause) = twin.emitted_package("TwoParameters");
-        let outcome = negotiate(&[ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &crate::common::v2_claim::claim_for(&package, &clause),
-            link: None,
-            dependencies: None,
-        }]);
+        let outcome = generate_source_rule(&package, &clause);
         match &outcome.records()[0].disposition {
             ObligationDisposition::RequiresBound { unbounded_type } if unbounded => {
                 assert!(package
@@ -855,13 +825,7 @@ fn fsl_v2_precondition_embeds_exact_referenced_clause_oracle() {
                 .any(|identity| identity == operation_identity),
             "{condition}: the expected operation was not derived"
         );
-        let outcome = negotiate(&[ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &crate::common::v2_claim::claim_for(&package, &clause),
-            link: None,
-            dependencies: None,
-        }]);
+        let outcome = generate_source_rule(&package, &clause);
         let KaniObligationOutcome::Emitted {
             v2_clause_harnesses,
             ..
@@ -945,13 +909,7 @@ fn inline_v2_precondition_embeds_exact_clause_oracle() {
 fn ordinary_v2_clause_cannot_settle_as_a_collection_totality_failure() {
     let (package, clause) =
         Twin::with_bounded_other_precondition().emitted_package("OtherBelowLimit");
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -4691,6 +4649,24 @@ fn negotiate(items: &[ObligationItem<'_>]) -> KaniObligationOutcome {
     .expect("a well-formed request")
 }
 
+/// Public checked-rule route for clauses emitted by FSL. The returned claim and all entry values
+/// originate in `contract_entry_values`; legacy package-builder fixtures remain lowerer tests.
+fn generate_source_rule(
+    package: &crate::common::v2_claim::SourceBackedPackage,
+    clause: &CheckedNodeId,
+) -> KaniObligationOutcome {
+    let prepared = crate::common::v2_claim::claim_for(package, clause);
+    let job = prepared.job();
+    filament_contract_codegen::generate_checked_rule(
+        crate::generation_context::generation_context!(),
+        &job,
+        None,
+        crate::common::proof_ceilings::proof_ceilings(),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    )
+    .expect("FSL checked source enters the checked-rule route")
+}
+
 /// The record `item` has in a request holding it alone, placed at `request_index`.
 fn alone(item: ObligationItem<'_>, request_index: usize) -> ObligationRecord {
     let record = negotiate(&[item]).records()[0].clone();
@@ -8125,13 +8101,7 @@ fn fsl_state_invariant_is_a_separate_v2_assertion_obligation() {
         ),
         (0, 1000)
     );
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     let [record] = outcome.records() else {
         panic!("one selected invariant");
     };
@@ -8219,13 +8189,7 @@ fn fsl_invariant_draws_each_selected_model_field_it_reads() {
             .collect::<Vec<_>>(),
         [("current_audit", 7, 12), ("current_balance", -5, 10)]
     );
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -8259,13 +8223,7 @@ fn fsl_invariant_draws_each_selected_model_field_it_reads() {
 fn fsl_invariant_unbounded_field_refuses_without_harness() {
     let (package, clause) =
         Twin::with_unbounded_balance_invariant().emitted_package("BalanceNonnegative");
-    let outcome = negotiate(&[ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }]);
+    let outcome = generate_source_rule(&package, &clause);
     let [record] = outcome.records() else {
         panic!("one selected invariant record");
     };

@@ -598,9 +598,11 @@ pub use crate::oracle::clause::{
 };
 pub use core::canonical::DigestError;
 pub use kani::generate::checked_rule::{
-    CheckedClauseInputs, CheckedInvariantInputs, CheckedInvariantOperationLink, CheckedRuleHarness,
+    generate_checked_rule, CheckedClauseInputs, CheckedInvariantInputs,
+    CheckedInvariantOperationLink, CheckedRuleGenerationError, CheckedRuleHarness,
     CheckedRuleInputs, CheckedRuleKind, CheckedRuleRecord, SelectedCheckedRule,
 };
+pub use kani::generate::{EntryValueDifference, EntryValueMismatch};
 pub use kani::generate::context::GenerationContext;
 pub use kani::generate::frame::{
     generate_state_frame_obligations, StateFrameObligations, StateFrameRequest,
@@ -635,7 +637,7 @@ pub use kani::identity::{
     StateFrameIdentity, StateFrameProperty, StateFrameRecordError, StateFrameScope,
     StateUnrangedField, StateUnrangedReason, V2ClauseArgumentGroup, V2ClauseClaimField,
     V2ClauseElementDomain, V2ClauseObligationClaim, V2ClauseObligationIdentity,
-    V2ClauseObligationRecord, V2ClauseOptionLeaf, V2ClauseParameter, V2ClauseRead,
+    V2ClauseOptionLeaf, V2ClauseParameter, V2ClauseRead,
     V2ClauseSelection, V2ClauseStateField,
 };
 pub use kani::output::playback::{

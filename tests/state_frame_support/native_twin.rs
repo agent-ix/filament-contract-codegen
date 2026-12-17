@@ -2043,12 +2043,13 @@ impl Twin {
         maximum["operands"]["value"] = json!("9223372036854775808");
         // FSL rejects an authored integer operand above 2^53. The clause graph is
         // unchanged; IR reads this selected model document to test the wider bound.
-        self.admit_emitted_package(
+        let (package, node) = self.admit_emitted_package(
             clause,
             &self.unit,
             &self.domain,
             document.to_string().into_bytes(),
-        )
+        );
+        (package.into_package(), node)
     }
 
     /// A twin whose operations' frames modify `granted`, whose unit holds `clauses` and has
@@ -2201,8 +2202,25 @@ impl Twin {
     /// admitted by the model reader, with the twin's domain package as the evidence of its model
     /// selection. Nothing here is hand-built, so a harness generated from it carries the node
     /// ids FSL itself names.
-    pub fn emitted_package(&self, clause: &str) -> (CheckedPackageV2, CheckedNodeId) {
+    pub fn emitted_package(
+        &self,
+        clause: &str,
+    ) -> (
+        crate::common::v2_claim::SourceBackedPackage,
+        CheckedNodeId,
+    ) {
         self.emitted_package_with_model(clause, None)
+    }
+
+    /// Explicitly named alias for source-backed proof-job fixtures.
+    pub fn emitted_source_package(
+        &self,
+        clause: &str,
+    ) -> (
+        crate::common::v2_claim::SourceBackedPackage,
+        CheckedNodeId,
+    ) {
+        self.emitted_package(clause)
     }
 
     /// The wire document FSL emitted for the one located clause, whole: every sidecar the reader
@@ -2370,7 +2388,9 @@ impl Twin {
             ));
             constraint["origin"] = generated(&range_type("audit"));
         }
-        self.emitted_package_with_model(clause, Some(document.to_string().into_bytes()))
+        let (package, node) =
+            self.emitted_package_with_model(clause, Some(document.to_string().into_bytes()));
+        (package.into_package(), node)
     }
 
     /// Admit the balance clause against a selected model whose unread audit names a clock.
@@ -2390,12 +2410,13 @@ impl Twin {
             "kind": "reference",
             "target": "ix://filament/native/Clock",
         });
-        self.admit_emitted_package(
+        let (package, node) = self.admit_emitted_package(
             clause,
             &self.unit,
             &self.domain,
             document.to_string().into_bytes(),
-        )
+        );
+        (package.into_package(), node)
     }
 
     /// Admit FSL's emitted graph with an unread field declared as a selected model variant.
@@ -2450,7 +2471,10 @@ impl Twin {
         &self,
         clause: &str,
         model_override: Option<Vec<u8>>,
-    ) -> (CheckedPackageV2, CheckedNodeId) {
+    ) -> (
+        crate::common::v2_claim::SourceBackedPackage,
+        CheckedNodeId,
+    ) {
         let document = model_override.unwrap_or_else(|| self.domain.clone());
         self.admit_emitted_package(clause, &self.unit, &document, document.clone())
     }
@@ -2461,7 +2485,10 @@ impl Twin {
         unit: &[u8],
         fsl_document: &[u8],
         selected_document: Vec<u8>,
-    ) -> (CheckedPackageV2, CheckedNodeId) {
+    ) -> (
+        crate::common::v2_claim::SourceBackedPackage,
+        CheckedNodeId,
+    ) {
         let name = ClauseName(Identifier::new(clause).expect("identifier"));
         let located = call_site(
             &fsl_cst::ParserContext::new(),
@@ -2479,6 +2506,7 @@ impl Twin {
             .insert_domain_package_document(PACKAGE, selected_document)
             .expect("retain emitted model document");
         evidence.support_feature("filament.value.complete/v1");
+        let package_bytes = located.package.clone();
         let package = match CheckedPackageV2::read(
             &located.package,
             CheckedPackageReadLimits::bounded(),
@@ -2499,7 +2527,18 @@ impl Twin {
             .expect("FSL clause site names an admitted structural node")
             .node_id
             .clone();
-        (package, clause_node)
+        (
+            crate::common::v2_claim::SourceBackedPackage::new(
+                package,
+                package_bytes,
+                AUTHORITY,
+                self.identity,
+                self.identity,
+                unit.to_vec(),
+                fsl_document.to_vec(),
+            ),
+            clause_node,
+        )
     }
 
     /// The invocation of `deposit` on `account` from `pre` to `post`, each `(balance, audit)`.
