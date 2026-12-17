@@ -76,14 +76,12 @@ impl LoweredV2Clause {
 }
 
 fn expression_occurrence(
-    package: &CheckedPackageV2,
+    view: &ClauseGraphView<'_>,
     node: &CheckedNodeId,
 ) -> Option<CheckedOccurrence> {
-    let semantic = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|candidate| &candidate.node_id == node)?;
+    // The view's node index was populated under the clause traversal budget; do not rescan the
+    // package graph to recover this occurrence.
+    let semantic = view.node(node)?;
     let mut occurrences = semantic
         .occurrences
         .iter()
@@ -346,7 +344,7 @@ fn lower(
     let missing_selected =
         (!clauses.invariants.contains(&&lowered.node_id)).then_some(&lowered.node_id);
     for node in clauses.invariants.iter().copied().chain(missing_selected) {
-        let occurrence = expression_occurrence(package, node).ok_or_else(|| refuse(node))?;
+        let occurrence = expression_occurrence(view, node).ok_or_else(|| refuse(node))?;
         let (completed, expectation, stop_checks) = predicate(node, false, "linked_state")?;
         body.extend(stop_checks);
         body.push(Statement::BoundAssume {
@@ -372,7 +370,7 @@ fn lower(
         }
     }
     for node in &clauses.preconditions {
-        let occurrence = expression_occurrence(package, node).ok_or_else(|| refuse(node))?;
+        let occurrence = expression_occurrence(view, node).ok_or_else(|| refuse(node))?;
         let (completed, expectation, stop_checks) = predicate(node, true, "linked_state")?;
         body.extend(stop_checks);
         body.push(Statement::BoundAssume {

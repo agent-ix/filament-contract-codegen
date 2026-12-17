@@ -140,14 +140,12 @@ fn refuse_option_encoding(lowered: &LoweredV2Clause) -> UnsupportedObligation {
 }
 
 fn checked_expression_occurrence(
-    package: &CheckedPackageV2,
+    view: &ClauseGraphView<'_>,
     node: &CheckedNodeId,
 ) -> Option<CheckedOccurrence> {
-    let semantic = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|candidate| &candidate.node_id == node)?;
+    // ClauseGraphView builds and charges this ordered index before lowering. Reuse it here instead
+    // of scanning the full resolved graph a second time without traversal accounting.
+    let semantic = view.node(node)?;
     let mut occurrences = semantic
         .occurrences
         .iter()
@@ -1043,8 +1041,8 @@ fn read_state_postcondition(
                 }
                 inputs.push((input.name.clone(), source.ok_or_else(not_rendered)?));
             }
-            let occurrence = checked_expression_occurrence(view.package(), &precondition)
-                .ok_or_else(not_rendered)?;
+            let occurrence =
+                checked_expression_occurrence(view, &precondition).ok_or_else(not_rendered)?;
             requires.push(StateRequire {
                 precondition,
                 occurrence,
@@ -1096,8 +1094,8 @@ fn read_state_postcondition(
                 }
             })
         })?;
-        let occurrence = checked_expression_occurrence(view.package(), &precondition)
-            .ok_or_else(not_rendered)?;
+        let occurrence =
+            checked_expression_occurrence(view, &precondition).ok_or_else(not_rendered)?;
         requires.push(StateRequire {
             precondition,
             occurrence,
@@ -4607,6 +4605,73 @@ mod machine_integer_exact_agreement_tests {
         assert!(!false_completed.rust.contents.contains("assert!("));
         assert!(false_completed.rust.contents.contains("kani::cover!("));
         assert!(false_completed.has_valid_provenance());
+    }
+
+    #[test]
+    fn general_division_precondition_seals_its_undefined_locus() {
+        use crate::core::requirement::RequirementOccurrence;
+        use crate::kani::identity::V2ClauseObligationRecord;
+        use std::num::NonZeroU64;
+
+        let condition = "amount div amount >= 1";
+        let twin = native_twin::Twin::with_bounded_amount_condition(condition)
+            .with_amount_minimum(0)
+            .with_amount_maximum(5);
+        let point = filament_contract_model::ExecutionPoint::Post {
+            operation: filament_contract_model::ExecutionPointName::new("deposit")
+                .expect("operation name"),
+        };
+        let (package, clauses) =
+            twin.emitted_package_with_integer_division(&[("BalanceNeverDrops", point)]);
+        let [clause] = <[CheckedNodeId; 1]>::try_from(clauses)
+            .expect("one selected precondition with checked division");
+        let view = ClauseGraphView::new(&package);
+        let expected_locus = integer_division_locus(
+            &read_clause(&clause, &view)
+                .expect("the checked clause reads")
+                .term,
+        )
+        .expect("the checked division node is retained");
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: V2ClauseObligationRecord {
+                occurrence: RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Precondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let lowered = lower(
+            &view,
+            &clause,
+            ObligationKind::Precondition,
+            &claim,
+            IntegerRoute::General,
+            &crate::kani::tractability::TractabilityTable::empty(),
+            crate::generation_context::generation_context!(),
+            0,
+        )
+        .expect("the general oracle admits the checked division");
+        let request = KaniObligationRequest {
+            ceilings: crate::kani::identity::ProofCeilings {
+                memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+                wall_clock: std::time::Duration::from_secs(60),
+            },
+            items: &[],
+            unwind: crate::kani::abi::KaniUnwind::Explicit(3),
+        };
+        let harness = render_clause(&request, &lowered).expect("the general harness renders");
+        assert_eq!(harness.undefined_evaluation_markers().len(), 1);
+        assert_eq!(
+            harness.undefined_evaluation_markers()[0].locus,
+            expected_locus
+        );
+        assert!(harness.rust.contents.contains("undefined-evaluation:"));
+        assert!(harness.has_valid_provenance());
     }
 
     #[test]
