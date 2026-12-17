@@ -1,14 +1,16 @@
 //! Bounded execution and fail-closed interpretation of Verus results.
 
 use std::{
+    collections::{HashMap, HashSet},
     ffi::OsString,
-    fs::{self, OpenOptions},
-    io::Write,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
     num::{NonZeroU64, NonZeroUsize},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use filament_codegen_verus_gen::VerusArtifact;
 use filament_exact::Cancel;
 use filament_process_runner::process::{
@@ -47,6 +49,32 @@ struct ArtifactSource<'a> {
     source_sha256: &'a [u8; 32],
     function: &'a [String],
     generated_source: &'a str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum VerifyModuleSelection {
+    CrateRoot,
+    InlineModule(String),
+}
+
+impl VerifyModuleSelection {
+    fn from_function(function: &[String]) -> Option<Self> {
+        if function.len() < 2 {
+            return None;
+        }
+        Some(if function.len() == 2 {
+            Self::CrateRoot
+        } else {
+            Self::InlineModule(function[..function.len() - 2].join("::"))
+        })
+    }
+
+    fn result_scope(&self) -> &str {
+        match self {
+            Self::CrateRoot => "root",
+            Self::InlineModule(module) => module,
+        }
+    }
 }
 
 /// The exact command and tool identity are retained with every result.
@@ -133,17 +161,17 @@ fn run_source_with(
         return refused("caller wall-clock duration cannot be represented as a deadline");
     };
     let function = artifact.function;
-    if function.len() < 2 {
+    let Some(verify_module) = VerifyModuleSelection::from_function(function) else {
         return refused("generator artifact has an invalid Rust target");
-    }
-    let target = function.join("::");
-    let verify_module = if function.len() == 2 {
-        "root".to_owned()
-    } else {
-        function[..function.len() - 2].join("::")
     };
-    let Ok(source) = std::fs::read(artifact.source_path) else {
-        return refused("artifact original library source is unreadable or stale");
+    let target = function.join("::");
+    let source = match read_bounded_source(artifact.source_path) {
+        Ok(source) => source,
+        Err(reason) => {
+            return refused(format!(
+                "artifact original library source is stale: {reason}"
+            ))
+        }
     };
     let source_sha256: [u8; 32] = Sha256::digest(&source).into();
     if &source_sha256 != artifact.source_sha256 {
@@ -203,8 +231,13 @@ fn run_source_with(
     if version != SUPPORTED_VERUS_VERSION {
         return refused(format!("unsupported Verus version {version}"));
     }
-    let Ok(source_after_probe) = std::fs::read(artifact.source_path) else {
-        return refused("artifact source changed or disappeared during the version probe");
+    let source_after_probe = match read_bounded_source(artifact.source_path) {
+        Ok(source) => source,
+        Err(reason) => {
+            return refused(format!(
+                "artifact source changed or became unreadable during the version probe: {reason}"
+            ))
+        }
     };
     if <[u8; 32]>::from(Sha256::digest(&source_after_probe)) != *artifact.source_sha256 {
         return refused("artifact source changed during the version probe");
@@ -217,11 +250,12 @@ fn run_source_with(
         OsString::from("--num-threads"),
         OsString::from("1"),
     ];
-    if verify_module == "root" {
-        arguments.push(OsString::from("--verify-root"));
-    } else {
-        arguments.push(OsString::from("--verify-only-module"));
-        arguments.push(OsString::from(&verify_module));
+    match &verify_module {
+        VerifyModuleSelection::CrateRoot => arguments.push(OsString::from("--verify-root")),
+        VerifyModuleSelection::InlineModule(module) => {
+            arguments.push(OsString::from("--verify-only-module"));
+            arguments.push(OsString::from(module));
+        }
     }
     arguments.extend([
         OsString::from("--verify-function"),
@@ -244,7 +278,9 @@ fn run_source_with(
         cancel,
     );
     let outcome = match run {
-        Ok((Some(0), stdout, _stderr)) if recognized_success(&stdout, &verify_module, &target) => {
+        Ok((Some(0), stdout, _stderr))
+            if recognized_success(&stdout, verify_module.result_scope(), &target) =>
+        {
             VerusRunOutcome::Proved
         }
         Ok((Some(_), stdout, stderr)) => match failed_obligation(&stdout, &stderr) {
@@ -283,11 +319,66 @@ fn stage_artifact(contents: &[u8]) -> std::io::Result<tempfile::TempDir> {
     Ok(directory)
 }
 
+fn read_bounded_source(path: &Path) -> Result<Vec<u8>, &'static str> {
+    if !path.is_absolute() {
+        return Err("source path is not absolute");
+    }
+    let path_metadata =
+        fs::symlink_metadata(path).map_err(|_| "source metadata could not be read")?;
+    if !path_metadata.file_type().is_file() {
+        return Err("source is not a regular file");
+    }
+    if path_metadata.len() > MAX_GENERATED_SOURCE_BYTES as u64 {
+        return Err("source exceeds the generator byte limit");
+    }
+    let file = open_regular_source(path).map_err(|_| "source file could not be opened")?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "source metadata could not be read")?;
+    if !metadata.is_file() {
+        return Err("source is not a regular file");
+    }
+    if metadata.len() > MAX_GENERATED_SOURCE_BYTES as u64 {
+        return Err("source exceeds the generator byte limit");
+    }
+    let capacity = usize::try_from(metadata.len()).unwrap_or(MAX_GENERATED_SOURCE_BYTES);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take((MAX_GENERATED_SOURCE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "source bytes could not be read")?;
+    if bytes.len() > MAX_GENERATED_SOURCE_BYTES {
+        return Err("source exceeds the generator byte limit");
+    }
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn open_regular_source(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_regular_source(path: &Path) -> std::io::Result<File> {
+    File::open(path)
+}
+
 fn validate_user_source(source: &str) -> Result<(), String> {
     let parsed = syn::parse_file(source).map_err(|_| {
         "unsupported user source: Rust source does not parse as a closed file".to_owned()
     })?;
-    let mut audit = SourceAudit { refusal: None };
+    let mut collector = LocalSymbolCollector::default();
+    collector.visit_file(&parsed);
+    let mut audit = SourceAudit {
+        refusal: None,
+        symbols: collector.symbols,
+        modules: Vec::new(),
+        current_impl: None,
+    };
     audit.visit_file(&parsed);
     match audit.refusal {
         Some(reason) => Err(reason.to_owned()),
@@ -295,8 +386,194 @@ fn validate_user_source(source: &str) -> Result<(), String> {
     }
 }
 
+#[derive(Default)]
+struct LocalSymbols {
+    functions: HashMap<(Vec<String>, String), usize>,
+    methods: HashMap<(Vec<String>, String, String), usize>,
+    constructors: HashSet<(Vec<String>, String)>,
+}
+
+#[derive(Default)]
+struct LocalSymbolCollector {
+    symbols: LocalSymbols,
+    modules: Vec<String>,
+    current_impl: Option<String>,
+    function_depth: usize,
+}
+
+fn type_path_segments(ty: &syn::Type) -> Option<Vec<String>> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    (path.qself.is_none()).then(|| {
+        path.path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect()
+    })
+}
+
+impl LocalSymbolCollector {
+    fn add_function(&mut self, name: String) {
+        *self
+            .symbols
+            .functions
+            .entry((self.modules.clone(), name))
+            .or_default() += 1;
+    }
+
+    fn add_constructor(&mut self, name: String) {
+        self.symbols
+            .constructors
+            .insert((self.modules.clone(), name));
+    }
+}
+
+impl<'ast> Visit<'ast> for LocalSymbolCollector {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if let Some((_, items)) = &item.content {
+            self.modules.push(item.ident.to_string());
+            for item in items {
+                self.visit_item(item);
+            }
+            self.modules.pop();
+        }
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if self.function_depth == 0 && self.current_impl.is_none() {
+            self.add_function(item.sig.ident.to_string());
+        }
+        self.function_depth += 1;
+        syn::visit::visit_item_fn(self, item);
+        self.function_depth -= 1;
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if item.trait_.is_some() {
+            return;
+        }
+        let Some(type_name) =
+            type_path_segments(item.self_ty.as_ref()).and_then(|p| p.last().cloned())
+        else {
+            return;
+        };
+        let previous = self.current_impl.replace(type_name);
+        syn::visit::visit_item_impl(self, item);
+        self.current_impl = previous;
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        if self.function_depth == 0 {
+            if let Some(type_name) = &self.current_impl {
+                *self
+                    .symbols
+                    .methods
+                    .entry((
+                        self.modules.clone(),
+                        type_name.clone(),
+                        item.sig.ident.to_string(),
+                    ))
+                    .or_default() += 1;
+            }
+        }
+        self.function_depth += 1;
+        syn::visit::visit_impl_item_fn(self, item);
+        self.function_depth -= 1;
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        if matches!(item.fields, syn::Fields::Unnamed(_)) {
+            self.add_constructor(item.ident.to_string());
+        }
+        syn::visit::visit_item_struct(self, item);
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        for variant in &item.variants {
+            if matches!(variant.fields, syn::Fields::Unnamed(_)) {
+                let mut path = self.modules.clone();
+                path.push(item.ident.to_string());
+                path.push(variant.ident.to_string());
+                self.symbols.constructors.insert((path, String::new()));
+            }
+        }
+        syn::visit::visit_item_enum(self, item);
+    }
+}
+
 struct SourceAudit {
     refusal: Option<&'static str>,
+    symbols: LocalSymbols,
+    modules: Vec<String>,
+    current_impl: Option<String>,
+}
+
+impl SourceAudit {
+    fn callable_is_local(&self, path: &syn::Path) -> bool {
+        if path.segments.is_empty() {
+            return false;
+        }
+        let mut parts = path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect::<Vec<_>>();
+        if parts.first().is_some_and(|part| part == "Self") {
+            let Some(type_name) = &self.current_impl else {
+                return false;
+            };
+            parts[0] = type_name.clone();
+        }
+        let base = if parts.first().is_some_and(|part| part == "crate") {
+            parts.remove(0);
+            Vec::new()
+        } else if parts.first().is_some_and(|part| part == "self") {
+            parts.remove(0);
+            self.modules.clone()
+        } else if parts.first().is_some_and(|part| part == "super") {
+            parts.remove(0);
+            self.modules
+                .get(..self.modules.len().saturating_sub(1))
+                .unwrap_or_default()
+                .to_vec()
+        } else {
+            self.modules.clone()
+        };
+        if parts.is_empty() {
+            return false;
+        }
+        let mut path = base;
+        path.extend(parts);
+        let function_name = path.last().cloned().unwrap_or_default();
+        let function_owner = path[..path.len().saturating_sub(1)].to_vec();
+        let function_key = (function_owner.clone(), function_name.clone());
+        if self.symbols.functions.get(&function_key) == Some(&1)
+            || self.symbols.constructors.contains(&function_key)
+        {
+            return true;
+        }
+        let mut variant_owner = function_owner.clone();
+        if variant_owner.is_empty() {
+            variant_owner = self.modules.clone();
+        }
+        variant_owner.push(function_name.clone());
+        if self
+            .symbols
+            .constructors
+            .contains(&(variant_owner, String::new()))
+        {
+            return true;
+        }
+        if path.len() >= 2 {
+            let method_name = path.last().cloned().unwrap_or_default();
+            let type_name = path[path.len() - 2].clone();
+            let owner = path[..path.len() - 2].to_vec();
+            return self.symbols.methods.get(&(owner, type_name, method_name)) == Some(&1);
+        }
+        false
+    }
 }
 
 impl<'ast> Visit<'ast> for SourceAudit {
@@ -316,20 +593,50 @@ impl<'ast> Visit<'ast> for SourceAudit {
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        if let syn::Expr::Path(path) = call.func.as_ref() {
-            if path.qself.is_none() && path.path.segments.len() == 1 {
-                let name = path.path.segments[0].ident.to_string();
+        let target = match call.func.as_ref() {
+            syn::Expr::Path(path) if path.qself.is_none() => Some(&path.path),
+            _ => None,
+        };
+        if let Some(path) = target {
+            if self.callable_is_local(path) {
+                syn::visit::visit_expr_call(self, call);
+                return;
+            }
+            if path.segments.len() == 1 {
+                let name = path.segments[0].ident.to_string();
                 if name == "assume" {
                     self.refusal = Some("refused user assumption: assume call");
+                    syn::visit::visit_expr_call(self, call);
                     return;
                 }
                 if name == "admit" {
                     self.refusal = Some("refused user assumption: admit call");
+                    syn::visit::visit_expr_call(self, call);
                     return;
                 }
             }
         }
+        if self.refusal.is_none() {
+            self.refusal = Some("unsupported user source: callable target has no local owner");
+        }
         syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let is_self = matches!(call.receiver.as_ref(), syn::Expr::Path(path) if path.qself.is_none() && path.path.is_ident("self"));
+        let owned = is_self
+            && self.current_impl.as_ref().is_some_and(|type_name| {
+                self.symbols.methods.get(&(
+                    self.modules.clone(),
+                    type_name.clone(),
+                    call.method.to_string(),
+                )) == Some(&1)
+            });
+        if !owned && self.refusal.is_none() {
+            self.refusal =
+                Some("unsupported user source: method-call target has no established local owner");
+        }
+        syn::visit::visit_expr_method_call(self, call);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
@@ -350,10 +657,40 @@ impl<'ast> Visit<'ast> for SourceAudit {
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
         if item.content.is_none() && self.refusal.is_none() {
             self.refusal = Some("unsupported user source: out-of-line modules are not allowed");
         }
-        syn::visit::visit_item_mod(self, item);
+        if let Some((_, items)) = &item.content {
+            self.modules.push(item.ident.to_string());
+            for item in items {
+                self.visit_item(item);
+            }
+            self.modules.pop();
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if item.trait_.is_some() {
+            if self.refusal.is_none() {
+                self.refusal = Some("unsupported user source: trait implementations are outside the closed source boundary");
+            }
+            return;
+        }
+        let Some(type_name) =
+            type_path_segments(item.self_ty.as_ref()).and_then(|p| p.last().cloned())
+        else {
+            if self.refusal.is_none() {
+                self.refusal =
+                    Some("unsupported user source: implementation owner is not a local type path");
+            }
+            return;
+        };
+        let previous = self.current_impl.replace(type_name);
+        syn::visit::visit_item_impl(self, item);
+        self.current_impl = previous;
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
@@ -397,6 +734,7 @@ mod tests {
     use std::{
         fs,
         sync::atomic::{AtomicUsize, Ordering},
+        sync::OnceLock,
     };
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -468,7 +806,7 @@ abstraction A using v {
     }
 
     #[test]
-    #[trace("FR-059-AC-9", "TC-039")]
+    #[trace("FR-059-AC-9", "TC-072")]
     fn source_audit_refuses_each_assumption_form_and_closed_boundary_escape() {
         for (source, expected) in [
             ("fn f() { assume(true); }", "assume call"),
@@ -492,13 +830,15 @@ abstraction A using v {
             "extern crate verifier;",
             "extern \"C\" { fn hidden(); }",
             "other::assume_specification!();",
+            "fn f() { unowned_assumption(); }",
+            "fn f() { value.unknown_method(); }",
         ] {
             assert!(validate_user_source(source)
                 .unwrap_err()
                 .contains("unsupported user source"));
         }
         assert!(validate_user_source(
-            "// assume(true)\nconst TEXT: &str = \"admit()\"; mod helper { fn assume() {} } fn assume_value() {} fn f() { assume_value(); helper::assume(); }"
+            "// assume(true)\nconst TEXT: &str = \"admit()\"; mod helper { fn assume() {} fn calls() { assume(); } } fn assume() {} fn admit() {} fn assume_value() {} fn f() { assume(); admit(); assume_value(); helper::assume(); helper::calls(); }"
         )
         .is_ok());
     }
@@ -582,7 +922,123 @@ abstraction A using v {
     }
 
     #[test]
-    #[trace("FR-059-AC-9", "TC-039")]
+    #[trace("FR-059-AC-9", "TC-072")]
+    fn inline_module_named_root_uses_module_selection_not_crate_root() {
+        let (path, digest) =
+            fixture("mod root { struct Version; impl Version { fn attempt_update() {} } }\n");
+        let function = vec!["root".into(), "Version".into(), "attempt_update".into()];
+        let proof_args = std::cell::RefCell::new(None);
+        let result = run_source_with(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source:
+                    "mod root { struct Version; impl Version { fn attempt_update() {} } }",
+            },
+            limits(Duration::from_secs(10)),
+            Cancel::new(),
+            |_, args, _, _| {
+                if args == [OsString::from("--version")] {
+                    Ok((
+                        Some(0),
+                        format!("Version: {SUPPORTED_VERUS_VERSION}").into_bytes(),
+                        vec![],
+                    ))
+                } else {
+                    proof_args.replace(Some(args.clone()));
+                    Ok((Some(0), serde_json::json!({
+                        "verification-results": {"is-verifying-entire-crate": false, "verified": 1, "errors": 0},
+                        "func-details": {"lib::root::Version::attempt_update": {"obligation_proof_notes": [], "failed_proof_notes": []}}
+                    }).to_string().into_bytes(), vec![]))
+                }
+            },
+            Instant::now,
+        );
+        assert_eq!(result.outcome, VerusRunOutcome::Proved);
+        let args = proof_args.into_inner().unwrap();
+        assert!(args.windows(2).any(|w| w
+            == [
+                OsString::from("--verify-only-module"),
+                OsString::from("root")
+            ]));
+        assert!(!args.contains(&OsString::from("--verify-root")));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    #[trace("FR-059-AC-9", "TC-072")]
+    fn bounded_source_reads_refuse_oversized_initial_and_post_probe_files() {
+        let (path, digest) = fixture("fn f() {}\n");
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len((MAX_GENERATED_SOURCE_BYTES + 1) as u64)
+            .unwrap();
+        let function = vec!["root".into(), "f".into()];
+        let calls = std::cell::Cell::new(0);
+        let result = run_source_with(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: "fn f() {}",
+            },
+            limits(Duration::from_secs(1)),
+            Cancel::new(),
+            |_, _, _, _| {
+                calls.set(calls.get() + 1);
+                Err(VerusRunOutcome::MissingTool)
+            },
+            Instant::now,
+        );
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("byte limit"))
+        );
+        assert_eq!(calls.get(), 0);
+        let _ = fs::remove_file(path);
+
+        let (path, digest) = fixture("fn f() {}\n");
+        let calls = std::cell::Cell::new(0);
+        let result = run_source_with(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: "fn f() {}",
+            },
+            limits(Duration::from_secs(10)),
+            Cancel::new(),
+            |_, args, _, _| {
+                calls.set(calls.get() + 1);
+                assert_eq!(args, [OsString::from("--version")]);
+                OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_len((MAX_GENERATED_SOURCE_BYTES + 1) as u64)
+                    .unwrap();
+                Ok((
+                    Some(0),
+                    format!("Version: {SUPPORTED_VERUS_VERSION}").into_bytes(),
+                    vec![],
+                ))
+            },
+            Instant::now,
+        );
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("during the version probe") && reason.contains("byte limit"))
+        );
+        assert_eq!(calls.get(), 1);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    #[trace("FR-059-AC-9", "TC-072")]
     fn assumption_and_stale_source_refusals_precede_process_launch() {
         for (source, expected) in [
             ("fn f() { assume(true); }", "assume call"),
@@ -651,7 +1107,7 @@ abstraction A using v {
     }
 
     #[test]
-    #[trace("FR-059-AC-9", "TC-039")]
+    #[trace("FR-059-AC-9", "TC-072")]
     fn source_change_during_version_probe_prevents_proof_launch() {
         let (path, digest) = fixture("fn f() {}\n");
         let function = vec!["root".into(), "f".into()];
@@ -686,36 +1142,84 @@ abstraction A using v {
     }
 
     #[test]
+    #[trace("FR-059-AC-9", "TC-072")]
+    fn public_runner_refuses_checked_artifact_assumptions_and_unowned_calls() {
+        for (extra, expected) in [
+            ("fn untrusted() { assume(true); }", "assume call"),
+            ("fn untrusted() { admit(); }", "admit call"),
+            (
+                "#[verifier::external_body] fn untrusted() {}",
+                "verifier::external_body",
+            ),
+            (
+                "assume_specification! { fn untrusted() {} }",
+                "assume_specification macro",
+            ),
+            (
+                "fn untrusted() { unknown_assumption(); }",
+                "callable target has no local owner",
+            ),
+            (
+                "fn untrusted() { unknown::assume(true); }",
+                "callable target has no local owner",
+            ),
+            (
+                "fn untrusted(value: i64) { value.withdraw(); }",
+                "method-call target has no established local owner",
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let library = directory.path().join("lib.rs");
+            let source = implementation_with_extra(
+                "if self.number < 1000 { self.number += 1; true } else { false }",
+                extra,
+            );
+            let artifact = generate_artifact(&library, &source);
+            let result = run_verus(VerusRunRequest {
+                executable: directory.path().join("missing-verus"),
+                artifact: &artifact,
+                limits: limits(Duration::from_secs(1)),
+                cancel: Cancel::new(),
+            });
+            assert!(
+                matches!(
+                    result.outcome,
+                    VerusRunOutcome::Refused { reason } if reason.contains(expected)
+                ),
+                "{extra}: {result:?}"
+            );
+            assert!(result.record.is_none(), "{extra}: {result:?}");
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let library = directory.path().join("lib.rs");
+        let source =
+            implementation("if self.number < 1000 { self.number += 1; true } else { false }");
+        let artifact = generate_artifact(&library, &source);
+        fs::write(&library, "// changed after checked generation\n").unwrap();
+        let result = run_verus(VerusRunRequest {
+            executable: directory.path().join("missing-verus"),
+            artifact: &artifact,
+            limits: limits(Duration::from_secs(1)),
+            cancel: Cancel::new(),
+        });
+        assert!(matches!(
+            result.outcome,
+            VerusRunOutcome::Refused { reason } if reason.contains("stale")
+        ));
+        assert!(result.record.is_none());
+    }
+
+    #[test]
     #[ignore = "requires selected installed Verus executable via CODEGEN_TEST_VERUS"]
-    #[trace("FR-059-AC-9", "TC-039")]
+    #[trace("FR-059-AC-9", "TC-072")]
     fn real_verus_proves_checked_generator_artifact_from_private_staging() {
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().join("lib.rs");
-        fs::write(
+        let artifact = generate_artifact(
             &library,
-            implementation("if self.number < 1000 { self.number += 1; true } else { false }"),
-        )
-        .unwrap();
-        let package = checked_package();
-        let occurrence = occurrence(&package, "VersionAdvances");
-        let bindings = export_bindings(&package, std::slice::from_ref(&occurrence))
-            .pop()
-            .unwrap()
-            .expect("complete owner binding export");
-        let mut budget = Unlimited;
-        let artifact = generate_verus_operation_contract(
-            VerusGenerationRequest {
-                package: &package,
-                occurrence: &occurrence,
-                emission: VerusEmissionKind::Postcondition {
-                    bindings: &bindings,
-                },
-                requires: None,
-                library_root: &library,
-            },
-            &mut budget,
-        )
-        .expect("normal checked Verus generation");
+            &implementation("if self.number < 1000 { self.number += 1; true } else { false }"),
+        );
         let executable = std::env::var_os("CODEGEN_TEST_VERUS")
             .expect("CODEGEN_TEST_VERUS points to the selected absolute Verus executable");
         let result = run_verus(VerusRunRequest {
@@ -880,7 +1384,12 @@ abstraction A using v {
         (path, digest)
     }
 
-    fn checked_package() -> CheckedPackage {
+    fn checked_package() -> &'static CheckedPackage {
+        static PACKAGE: OnceLock<CheckedPackage> = OnceLock::new();
+        PACKAGE.get_or_init(checked_package_value)
+    }
+
+    fn checked_package_value() -> CheckedPackage {
         let source = format!(
             r#"language "ix:native" edition "1-draft";
 profile v = "filament.model.complete/v1";
@@ -943,10 +1452,37 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
         OccurrenceKey::new(clause.identity().clone(), clause.claim().clone())
     }
 
+    fn generate_artifact(library: &Path, source: &str) -> VerusArtifact {
+        fs::write(library, source).unwrap();
+        let package = checked_package();
+        let occurrence = occurrence(package, "VersionAdvances");
+        let bindings = export_bindings(package, std::slice::from_ref(&occurrence))
+            .pop()
+            .unwrap()
+            .expect("complete owner binding export");
+        generate_verus_operation_contract(
+            VerusGenerationRequest {
+                package,
+                occurrence: &occurrence,
+                emission: VerusEmissionKind::Postcondition {
+                    bindings: &bindings,
+                },
+                requires: None,
+                library_root: library,
+            },
+            &mut Unlimited,
+        )
+        .expect("normal checked Verus artifact generation")
+    }
+
     fn implementation(body: &str) -> String {
         format!(
             "pub mod store {{ pub struct Version {{ pub number: i64 }} pub static history: [Version; 0] = []; impl Version {{ pub fn attempt_update(&mut self) -> bool {{ {body} }} }} }} mod unrelated {{ pub fn attempt_update() -> bool {{ true }} }}"
         )
+    }
+
+    fn implementation_with_extra(body: &str, extra: &str) -> String {
+        format!("{}\n{extra}", implementation(body))
     }
 
     fn executable() -> PathBuf {
