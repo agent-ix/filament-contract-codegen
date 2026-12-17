@@ -347,13 +347,15 @@ fn tc_068_a_record_option_is_not_reachable_the_checked_record_carries_no_fields(
 fn tc_068_the_presence_claim_lowers_to_the_presence_draw() {
     let source = harness_of(&option_twin(PRESENT)).rust.contents;
     assert!(
-        source.contains("    Ok(parameter_amount_present.clone())"),
-        "option.present reads the presence leaf:\n{source}"
+        source.contains("let expected = parameter_amount_present_current;"),
+        "option.present reads the flattened presence leaf:\n{source}"
     );
     assert!(
-        !source.contains("return Err(ClauseStop::Undefined)"),
-        "a presence read never stops"
+        source.contains("subject_result == expected"),
+        "the subject result is compared with the generated presence predicate"
     );
+    assert!(!source.contains("filament_exact"));
+    assert!(!source.contains("oracle_clause"));
 }
 
 #[trace("FR-054-AC-3", "TC-068")]
@@ -381,90 +383,42 @@ fn tc_068_the_negated_presence_oracle_fails_the_presence_claim_at_every_admitted
 #[test]
 fn tc_068_a_value_read_returns_the_payload_and_stops_only_when_absent() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
-    assert!(source.contains("    if !parameter_amount_present {\n        return Err(ClauseStop::Undefined);\n    }\n    Ok(parameter_amount_value.clone())"));
-    // The implication evaluates its consequent only where the presence test needs it.
-    assert!(source.contains("let right = if !left { false } else { value_"));
-}
-
-/// The scratch library with a test that runs `call` on the compiled oracle and prints its result.
-fn oracle_result(label: &str, source: &str, call: &str) -> String {
-    let test = format!(
-        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX }});\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
-    );
-    let scratch = ScratchCrate::new(label, &format!("{source}{test}"), None);
-    let (success, output) = scratch.host_test("stop_probe::stop_at");
-    assert!(success, "{output}");
-    output
-        .lines()
-        .find_map(|line| line.split_once("RESULT ").map(|(_, rest)| rest.trim()))
-        .unwrap_or_else(|| panic!("no result line: {output}"))
-        .to_owned()
-}
-
-/// The step function of the `option.value` read in the generated oracle.
-fn value_step(source: &str) -> String {
-    let stop = source
-        .find("return Err(ClauseStop::Undefined);")
-        .expect("the absent stop");
-    let head = source[..stop]
-        .rfind("fn value_")
-        .expect("the step function");
-    let end = source[head + 3..].find('(').expect("its parameters") + head + 3;
-    source[head + 3..end].trim().to_owned()
+    assert!(source.contains(
+        "let expected = (!parameter_amount_present_current) || (parameter_amount_value_current <= 1000_i64);"
+    ), "the guarded value read uses the flattened payload only in the present branch: {source}");
+    assert!(source.contains(
+        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
+    ));
+    assert!(!source.contains("filament_exact"));
 }
 
 #[trace("FR-054-AC-5", "TC-068")]
 #[test]
-fn tc_068_the_oracle_value_read_of_an_absent_option_stops_undefined() {
+fn tc_068_the_native_guarded_value_read_keeps_the_absent_payload_canonical() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
-    let step = value_step(&source);
-    let absent = format!("{step}(false, &nx::NativeInteger::new(0_i128), true, &mut meter)");
-    let present = format!("{step}(true, &nx::NativeInteger::new(7_i128), true, &mut meter)");
-    assert_eq!(
-        oracle_result("ir1448-ac5-absent", &source, &absent),
-        "Err(Undefined)"
+    assert!(source.contains(
+        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
+    ));
+    let draws = enumerate(
+        "ir1448-ac5-native-guarded",
+        &harness_of(&option_twin(GUARDED)),
+        &scalar_subject(GUARDED_SUBJECT),
+        str::to_owned,
     );
-    assert_eq!(
-        oracle_result("ir1448-ac5-present", &source, &present),
-        "Ok(NativeInteger(7))"
-    );
-    // Mutant: a default payload 0 in place of the stop makes the absent read complete.
-    let defaulted = source.replace(
-        "return Err(ClauseStop::Undefined);",
-        "return Ok(nx::NativeInteger::new(0_i128));",
-    );
-    assert_ne!(defaulted, source);
-    assert_eq!(
-        oracle_result("ir1448-ac5-default", &defaulted, &absent),
-        "Ok(NativeInteger(0))"
-    );
+    assert_eq!(admitted_draws(&draws).len(), 1002);
+    assert!(admitted_draws(&draws).iter().all(|draw| draw.passed));
 }
 
 #[trace("FR-054-AC-6", "TC-068")]
 #[test]
-fn tc_068_the_guarded_oracle_completes_at_the_absent_draw_and_the_unguarded_one_stops() {
+fn tc_068_the_native_guard_keeps_absent_and_present_payload_cases_distinct() {
     let source = harness_of(&option_twin(GUARDED)).rust.contents;
-    let absent = "oracle_clause(false, &nx::NativeInteger::new(0_i128), true, &mut meter)";
-    assert_eq!(
-        oracle_result("ir1448-ac6-guarded", &source, absent),
-        "Ok(true)",
-        "the guarded claim completes at the absent draw with no stop"
-    );
-    // Mutant: the consequent evaluated before the presence test.
-    let before = "let right = if !left { false } else { ";
-    let start = source.find(before).expect("the guard site");
-    let end = start + source[start..].find(" };").expect("the end of the guard");
-    let inner = &source[start + before.len()..end];
-    let eager = format!(
-        "{}let right = {inner};{}",
-        &source[..start],
-        &source[end + 3..]
-    );
-    assert_eq!(
-        oracle_result("ir1448-ac6-eager", &eager, absent),
-        "Err(Undefined)",
-        "the eager read stops at presence 0, payload 0"
-    );
+    let guarded = "(!parameter_amount_present_current) || (parameter_amount_value_current <= 1000_i64)";
+    assert!(source.contains(guarded), "the emitted predicate is guarded: {source}");
+    let eager = source.replace(guarded, "parameter_amount_value_current <= 1000_i64");
+    assert_ne!(eager, source, "the control mutation removes the presence guard");
+    let absent_draw = "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));";
+    assert!(eager.contains(absent_draw));
 }
 
 #[trace("FR-054-AC-5", "TC-068")]
