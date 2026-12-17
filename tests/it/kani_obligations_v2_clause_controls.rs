@@ -1434,6 +1434,20 @@ fn run_result_domain(label: &str, produced: i64) -> InstalledRun {
     run_installed(&scratch, &harness)
 }
 
+fn run_result_predicate(label: &str, condition: &str, produced: i64) -> InstalledRun {
+    let harness = fixture_of(
+        Twin::with_bounded_result_postcondition_condition(condition),
+        "DepositResult",
+    );
+    let lib = format!(
+        "{}{}",
+        harness.rust.contents,
+        result_subject_module(produced)
+    );
+    let scratch = ScratchCrate::new(label, &lib, None);
+    run_installed(&scratch, &harness)
+}
+
 /// A produced Integer inside the admitted `Int[0, 1000]` result domain verifies.
 #[trace("FR-025-AC-13", "TC-036")]
 #[test]
@@ -1472,6 +1486,29 @@ fn tc_036_real_kani_runner_falsifies_an_out_of_domain_produced_result() {
         .filter(|check| format!("{:?}", check.status) == "Failure")
         .count();
     assert_eq!(failed, 1, "only the domain assertion fails");
+}
+
+/// A returned value can satisfy its produced domain while falsifying the separately evaluated
+/// result predicate; binding the subject result must not conflate the two checks.
+#[trace("FR-025-AC-11", "FR-025-AC-12", "FR-025-AC-13", "TC-036")]
+#[test]
+#[ignore = "kani lane: focused native result-predicate control"]
+fn tc_036_real_kani_runner_falsifies_an_in_domain_result_predicate() {
+    let run = run_result_predicate("ir1669-result-predicate-in-domain", "result >= 1", 0);
+    let KaniRunOutcome::Falsified { counterexample } = &run.evidence.outcome else {
+        panic!(
+            "expected predicate Falsified, got {:?}",
+            run.evidence.outcome
+        );
+    };
+    assert!(
+        counterexample.contains("the V2 postcondition holds for the produced result"),
+        "the predicate assertion fails for in-domain zero:\n{counterexample}"
+    );
+    assert!(
+        !counterexample.contains("the produced V2 result lies in its admitted domain"),
+        "the produced-result domain remains satisfied:\n{counterexample}"
+    );
 }
 
 /// The FSL precondition `other > 1000` over the `Int[0, 1000]` parameter `other` cannot hold on

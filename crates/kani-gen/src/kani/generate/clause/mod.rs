@@ -3290,10 +3290,21 @@ fn native_term(
                     let (expression, lower, upper, small) = value.clone_integer()?;
                     let operand_bounds = vec![(lower, upper)];
                     let expected = format!("(-{expression})");
-                    let Some((lower, upper)) = upper.checked_neg().zip(lower.checked_neg()) else {
+                    let Some((capacity_lower, capacity_upper)) =
+                        upper.checked_neg().zip(lower.checked_neg())
+                    else {
                         *overflow = Some(identity.clone());
                         return None;
                     };
+                    let (lower, upper) = result_bound.map_or(
+                        (capacity_lower, capacity_upper),
+                        |(minimum, maximum)| {
+                            (capacity_lower.max(minimum), capacity_upper.min(maximum))
+                        },
+                    );
+                    if lower > upper {
+                        return None;
+                    }
                     let small_expression =
                         if i64::try_from(lower).is_ok() && i64::try_from(upper).is_ok() {
                             small.as_ref().map(|value| format!("(-{value})"))
@@ -3323,7 +3334,7 @@ fn native_term(
                 ) => {
                     let (a, al, ah, a_small) = left.clone_integer()?;
                     let (b, bl, bh, b_small) = right.clone_integer()?;
-                    let (operator, operation, bounds) = match identity.as_str() {
+                    let (operator, operation, capacity) = match identity.as_str() {
                         "filament.op.integer.add" => {
                             let Some(bounds) = al.checked_add(bl).zip(ah.checked_add(bh)) else {
                                 *overflow = Some(identity.clone());
@@ -3356,6 +3367,12 @@ fn native_term(
                         }
                         _ => return None,
                     };
+                    let bounds = result_bound.map_or(capacity, |(minimum, maximum)| {
+                        (capacity.0.max(minimum), capacity.1.min(maximum))
+                    });
+                    if bounds.0 > bounds.1 {
+                        return None;
+                    }
                     let expected = format!("({a} {operator} {b})");
                     let small_expression =
                         if i64::try_from(bounds.0).is_ok() && i64::try_from(bounds.1).is_ok() {
@@ -3515,6 +3532,150 @@ mod machine_integer_exact_agreement_tests {
         let completed = (amount + 1) >= 0 && (amount + 1) <= 100;
         assert!(wide_predicate);
         assert!(!completed);
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn selected_multiply_uses_the_add_result_domain_intersection() {
+        let input = ClauseTerm::Input(ClauseInput {
+            side: ClauseInputSide::Parameter,
+            name: "amount".to_owned(),
+            declaring_node_id: None,
+            leaf: ClauseLeaf::Whole,
+            boolean: false,
+            lower: 0,
+            upper: 100,
+        });
+        let addition = ClauseTerm::Operation {
+            identity: "filament.op.integer.add".to_owned(),
+            arguments: vec![input, ClauseTerm::Integer("1".to_owned())],
+            result_bound: Some((0, 100)),
+        };
+        let multiply = ClauseTerm::Operation {
+            identity: "filament.op.integer.mul".to_owned(),
+            arguments: vec![addition, ClauseTerm::Integer("2".to_owned())],
+            result_bound: Some((0, 200)),
+        };
+        let mut arithmetic = Vec::new();
+        let NativeTerm::Integer {
+            expression,
+            lower,
+            upper,
+            ..
+        } = native_term(
+            &multiply,
+            &[NativeBinding::parameter("amount", "amount_current")],
+            &[],
+            &mut arithmetic,
+            &mut None,
+        )
+        .expect("the selected chain is representable")
+        else {
+            panic!("the selected multiply is integer-valued");
+        };
+        assert_eq!(
+            arithmetic[0].operand_bounds,
+            vec![(0, 100), (1, 1)],
+            "the Add retains its source operands"
+        );
+        assert_eq!(arithmetic[0].semantic_domain, Some((0, 100)));
+        assert_eq!(
+            arithmetic[1].operand_bounds,
+            vec![(1, 100), (2, 2)],
+            "Multiply consumes the intersection of Add capacity [1, 101] and result domain [0, 100]"
+        );
+        assert_eq!(arithmetic[1].semantic_domain, Some((0, 200)));
+        assert_eq!((lower, upper), (2, 200));
+        assert_eq!(
+            expression,
+            "((i128::from(amount_current) + 1_i128) * 2_i128)"
+        );
+    }
+
+    #[trace("FR-038-AC-4", "TC-025")]
+    #[test]
+    fn rendered_precondition_cover_requires_the_bounded_operation_to_complete() {
+        use crate::core::requirement::RequirementOccurrence;
+        use crate::kani::identity::V2ClauseObligationRecord;
+        use std::num::NonZeroU64;
+
+        let twin = native_twin::Twin::with_bounded_amount_condition(
+            "amount < 100 implies (amount + 1) > 100",
+        )
+        .with_amount_maximum(100);
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let view = ClauseGraphView::new(&package);
+        let claim = V2ClauseObligationClaim {
+            obligation: crate::kani::test_support::fixture_obligation(),
+            record: V2ClauseObligationRecord {
+                occurrence: RequirementOccurrence {
+                    node_id: clause.clone(),
+                    role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+                kind: ObligationKind::Precondition,
+                parameters: Vec::new(),
+                state_reads: Vec::new(),
+            },
+        };
+        let mut lowered = lower(
+            &view,
+            &clause,
+            ObligationKind::Precondition,
+            &claim,
+            IntegerRoute::Native,
+            &crate::kani::tractability::TractabilityTable::empty(),
+        )
+        .expect("the native precondition lowers");
+        lowered
+            .select_native_integer(&package)
+            .expect("the checked expression has a native selection");
+        let add = lowered
+            .arithmetic
+            .iter_mut()
+            .find(|probe| probe.operation == "Add")
+            .expect("the generated precondition has an Add probe");
+        // Synthetic checked result domain: capacity is [1, 101], but only [0, 100]
+        // completes. Exercise the actual renderer with that authenticated selection fact.
+        add.semantic_domain = Some((0, 100));
+        let ceilings = crate::kani::identity::ProofCeilings {
+            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+            wall_clock: std::time::Duration::from_secs(60),
+        };
+        let request = KaniObligationRequest {
+            ceilings,
+            items: &[],
+            subject_path: "crate::subject::check",
+            unwind: 3,
+        };
+        let rendered = render_clause(&request, &lowered).expect("the clause renders");
+        let source = &rendered.rust.contents;
+        let cover_start = source.find("kani::cover!").expect("the precondition cover");
+        let cover_end = source[cover_start..]
+            .find(';')
+            .map(|offset| cover_start + offset)
+            .expect("the cover terminator");
+        let cover = &source[cover_start..cover_end];
+        assert!(cover.contains("expected"), "{cover}");
+        assert!(
+            cover.contains("<= 100_i128"),
+            "the Add completion guard: {cover}"
+        );
+        assert!(cover.contains("amount_current"), "{cover}");
+
+        let mut omitted_guard = lowered;
+        omitted_guard.arithmetic.clear();
+        let mutant = render_clause(&request, &omitted_guard).expect("the mutant also renders");
+        let mutant_source = &mutant.rust.contents;
+        let mutant_start = mutant_source
+            .find("kani::cover!")
+            .expect("the mutant cover");
+        let mutant_end = mutant_source[mutant_start..]
+            .find(';')
+            .map(|offset| mutant_start + offset)
+            .expect("the mutant cover terminator");
+        let mutant_cover = &mutant_source[mutant_start..mutant_end];
+        assert!(!mutant_cover.contains("<= 100_i128"), "{mutant_cover}");
     }
 
     #[trace("FR-038-AC-4", "TC-025")]

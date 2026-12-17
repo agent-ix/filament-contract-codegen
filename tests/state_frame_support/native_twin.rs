@@ -1315,6 +1315,11 @@ impl Twin {
 
     /// FSL postcondition over a bounded operation result and no parameters.
     pub fn with_bounded_result_postcondition() -> Self {
+        Self::with_bounded_result_postcondition_condition("result >= 0")
+    }
+
+    /// FSL postcondition over a bounded operation result with a caller-selected predicate.
+    pub fn with_bounded_result_postcondition_condition(condition: &str) -> Self {
         let mut twin = Self::with_deposit_declaration(false, true);
         let mut domain: Value = serde_json::from_slice(&twin.domain).expect("domain document");
         let account = domain["types"]
@@ -1334,7 +1339,7 @@ impl Twin {
         let source = unit_source(&[CLAUSES[0]], 0);
         let changed = source.replace(
             "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }",
-            "post DepositResult using v on Bank::Account::deposit { result >= 0 }",
+            &format!("post DepositResult using v on Bank::Account::deposit {{ {condition} }}"),
         );
         assert_ne!(
             changed, source,

@@ -9,9 +9,9 @@
 #![allow(clippy::result_large_err)]
 
 use filament_contract_codegen::{
-    negotiate_kani_native_obligations, KaniObligationOutcome, KaniObligationRequest,
-    KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationItem, OptionNotLoweredReason,
-    UnsupportedObligation,
+    generate_v2_clause_native_oracle, negotiate_kani_native_obligations, KaniObligationOutcome,
+    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationItem,
+    OptionNotLoweredReason, UnsupportedObligation,
 };
 use ix_trace_rs::trace;
 
@@ -42,6 +42,18 @@ fn composite_twin(condition: &str) -> Twin {
 
 fn harness_of(twin: &Twin) -> KaniV2ClauseObligationHarness {
     negotiate_twin(twin).expect("the option clause lowers")
+}
+
+/// Keep direct generated-oracle option controls. The product Kani harness is native now, but
+/// AC-5/6/22 still require executable stop/short-circuit evidence from the checked oracle.
+fn direct_oracle_source(twin: &Twin) -> String {
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let oracle = generate_v2_clause_native_oracle(&package, &clause)
+        .expect("the selected native oracle generates");
+    format!(
+        "use filament_exact as nx;\nuse filament_semantic_value as rt;\n{}",
+        oracle.source
+    )
 }
 
 fn subject_of(parameters: &str, body: &str) -> String {
@@ -579,6 +591,84 @@ fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
 }
 
 // ---- kani lane (FR-054-AC-21) ----------------------------------------------------------------
+
+/// Execute a direct General/Exact oracle call in a compiled scratch crate.
+fn direct_oracle_result(label: &str, source: &str, call: &str) -> String {
+    let test = format!(
+        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX }});\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
+    );
+    let scratch = ScratchCrate::new(label, &format!("{source}{test}"), None);
+    let (success, output) = scratch.host_test("stop_probe::stop_at");
+    assert!(success, "{output}");
+    output
+        .lines()
+        .find_map(|line| line.split_once("RESULT ").map(|(_, rest)| rest.trim()))
+        .unwrap_or_else(|| panic!("no result line: {output}"))
+        .to_owned()
+}
+
+fn direct_value_step(source: &str) -> String {
+    let stop = source
+        .find("return Err(ClauseStop::Undefined);")
+        .expect("the absent stop");
+    let head = source[..stop]
+        .rfind("fn value_")
+        .expect("the value step function");
+    let end = source[head + 3..].find('(').expect("step parameters") + head + 3;
+    source[head + 3..end].trim().to_owned()
+}
+
+#[trace("FR-054-AC-5", "FR-054-AC-22", "TC-068")]
+#[test]
+fn tc_068_direct_oracle_value_read_stops_undefined_and_rejects_default_payload_mutant() {
+    let source = direct_oracle_source(&option_twin(GUARDED));
+    let step = direct_value_step(&source);
+    let absent = format!("{step}(false, &nx::NativeInteger::new(0_i128), true, &mut meter)");
+    let present = format!("{step}(true, &nx::NativeInteger::new(7_i128), true, &mut meter)");
+    assert_eq!(
+        direct_oracle_result("ir1669-ac5-direct-absent", &source, &absent),
+        "Err(Undefined)"
+    );
+    assert_eq!(
+        direct_oracle_result("ir1669-ac5-direct-present", &source, &present),
+        "Ok(NativeInteger(7))"
+    );
+    let defaulted = source.replace(
+        "return Err(ClauseStop::Undefined);",
+        "return Ok(nx::NativeInteger::new(0_i128));",
+    );
+    assert_ne!(defaulted, source);
+    assert_eq!(
+        direct_oracle_result("ir1669-ac5-direct-default-mutant", &defaulted, &absent),
+        "Ok(NativeInteger(0))"
+    );
+}
+
+#[trace("FR-054-AC-6", "FR-054-AC-22", "TC-068")]
+#[test]
+fn tc_068_direct_oracle_guarded_read_skips_absent_payload_and_eager_mutant_stops() {
+    let source = direct_oracle_source(&option_twin(GUARDED));
+    let absent = "oracle_clause(false, &nx::NativeInteger::new(0_i128), true, &mut meter)";
+    assert_eq!(
+        direct_oracle_result("ir1669-ac6-direct-guarded", &source, absent),
+        "Ok(true)",
+        "the guarded implication completes at the absent draw"
+    );
+    let before = "let right = if !left { false } else { ";
+    let start = source.find(before).expect("the implication guard");
+    let end = start + source[start..].find(" };").expect("the guard end");
+    let inner = &source[start + before.len()..end];
+    let eager = format!(
+        "{}let right = {inner};{}",
+        &source[..start],
+        &source[end + 3..]
+    );
+    assert_eq!(
+        direct_oracle_result("ir1669-ac6-direct-eager-mutant", &eager, absent),
+        "Err(Undefined)",
+        "the eager value read retains the Undefined stop"
+    );
+}
 
 fn assert_verified(label: &str, twin: &Twin, subject: &str) {
     let harness = harness_of(twin);
