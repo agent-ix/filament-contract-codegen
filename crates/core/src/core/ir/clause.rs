@@ -66,6 +66,9 @@ pub enum ClauseTerm {
         call_node_id: Option<CheckedNodeId>,
         /// The checked declaration identity, never a spelling-based lookup.
         function_node_id: CheckedNodeId,
+        /// The selected package identity for this declaration, from the direct dependency lock or
+        /// the current package for a local call.
+        function_package_id: String,
         /// The declared function name retained for source maps and refusal messages.
         function_name: String,
         /// Deterministic helper symbol scoped to this selected checked rule.
@@ -168,32 +171,45 @@ pub enum OptionShape {
 /// The payload shape of the option type `type_node`, or `None` when it is not an option type.
 #[implements("FR-054-AC-24")]
 pub fn option_shape(nodes: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> Option<OptionShape> {
-    let payload = option_payload(nodes, type_node)?;
-    let payload_kind = nodes.kind(payload);
+    option_shape_in(nodes.package(), nodes, type_node)
+}
+
+/// The payload shape of an option type in an exact admitted package.
+pub fn option_shape_in(
+    package: &CheckedPackageV2,
+    nodes: &ClauseGraphView<'_>,
+    type_node: &CheckedNodeId,
+) -> Option<OptionShape> {
+    let payload = option_payload_in(package, nodes, type_node)?;
+    let payload_kind = nodes.kind_in(package, payload);
     if payload_kind == Some(CheckedNodeKind::Model(ModelForm::TupleValueType)) {
-        if let Some(shape) = nodes.option_tuples.borrow().get(payload) {
-            return Some(shape.clone());
-        }
-        if nodes.direct {
-            return match nodes.read_option_tuple(
-                payload,
-                &mut DirectRead,
-                NativeJoinLocus {
-                    source: NativeJoinLocusSource::Package,
-                    form: "clause_option_tuple",
-                },
-            ) {
-                Ok(shape) => Some(shape),
-                Err(never) => match never {},
-            };
+        if std::ptr::eq(package, nodes.package()) {
+            if let Some(shape) = nodes.option_tuples.borrow().get(payload) {
+                return Some(shape.clone());
+            }
+            if nodes.direct {
+                return match nodes.read_option_tuple(
+                    payload,
+                    &mut DirectRead,
+                    NativeJoinLocus {
+                        source: NativeJoinLocusSource::Package,
+                        form: "clause_option_tuple",
+                    },
+                ) {
+                    Ok(shape) => Some(shape),
+                    Err(never) => match never {},
+                };
+            }
         }
         return Some(OptionShape::NotScalar("tuple_value_type".to_owned()));
     }
     if payload_kind == Some(CheckedNodeKind::Model(ModelForm::RecordValueType)) {
-        if let Some(shape) = nodes.option_records.borrow().get(payload) {
-            return Some(shape.clone());
+        if std::ptr::eq(package, nodes.package()) {
+            if let Some(shape) = nodes.option_records.borrow().get(payload) {
+                return Some(shape.clone());
+            }
         }
-        if nodes.direct {
+        if nodes.direct && std::ptr::eq(package, nodes.package()) {
             return match nodes.read_option_record(
                 payload,
                 &mut DirectRead,
@@ -211,7 +227,7 @@ pub fn option_shape(nodes: &ClauseGraphView<'_>, type_node: &CheckedNodeId) -> O
     let mut leaves = Vec::new();
     let mut unbounded = None;
     Some(finish_option_shape(
-        payload_leaves(nodes, payload, "", &mut leaves, &mut unbounded, 0),
+        payload_leaves(package, nodes, payload, "", &mut leaves, &mut unbounded, 0),
         leaves,
         unbounded,
     ))
@@ -222,10 +238,22 @@ pub fn option_payload<'a>(
     nodes: &ClauseGraphView<'a>,
     type_node: &CheckedNodeId,
 ) -> Option<&'a CheckedNodeId> {
-    if nodes.kind(type_node) != Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) {
+    option_payload_in(nodes.package(), nodes, type_node)
+}
+
+/// The payload node of an option type in an exact admitted package.
+pub fn option_payload_in<'a>(
+    package: &'a CheckedPackageV2,
+    nodes: &ClauseGraphView<'a>,
+    type_node: &CheckedNodeId,
+) -> Option<&'a CheckedNodeId> {
+    if nodes.kind_in(package, type_node)
+        != Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option))
+    {
         return None;
     }
-    let CheckedTerm::Aggregate { members, .. } = nodes.package().term(type_node)? else {
+    let owner = nodes.package_for_node(package, type_node)?;
+    let CheckedTerm::Aggregate { members, .. } = owner.term(type_node)? else {
         return None;
     };
     let [payload] = members.as_slice() else {
@@ -278,6 +306,7 @@ fn option_member_family(member: &CheckedMemberTypeView<'_>) -> &'static str {
 }
 
 fn payload_leaves(
+    package: &CheckedPackageV2,
     nodes: &ClauseGraphView<'_>,
     type_node: &CheckedNodeId,
     path: &str,
@@ -285,10 +314,12 @@ fn payload_leaves(
     unbounded: &mut Option<CheckedNodeId>,
     depth: usize,
 ) -> Result<(), OptionShape> {
-    let package = nodes.package();
-    let node = nodes.node(type_node).ok_or(OptionShape::Nested)?;
+    let owner = nodes
+        .package_for_node(package, type_node)
+        .ok_or(OptionShape::Nested)?;
+    let node = nodes.node_in(owner, type_node).ok_or(OptionShape::Nested)?;
     let family = || OptionShape::NotScalar(node.semantic_form.to_string());
-    match nodes.kind(type_node) {
+    match nodes.kind_in(package, type_node) {
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) => out.push(OptionLeaf {
             path: path.to_owned(),
             boolean: true,
@@ -301,7 +332,7 @@ fn payload_leaves(
             }
         }
         Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)) => {
-            let (lower, upper) = integer_bound(package, type_node).ok_or_else(family)?;
+            let (lower, upper) = integer_bound(owner, type_node).ok_or_else(family)?;
             out.push(OptionLeaf {
                 path: path.to_owned(),
                 boolean: false,
@@ -310,11 +341,11 @@ fn payload_leaves(
             });
         }
         Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) => {
-            return Err(OptionShape::Nested)
+            return Err(OptionShape::Nested);
         }
         Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Record)) if depth == 0 => {
             let CheckedTerm::Aggregate { members, .. } =
-                package.term(type_node).ok_or_else(family)?
+                owner.term(type_node).ok_or_else(family)?
             else {
                 return Err(family());
             };
@@ -323,7 +354,15 @@ fn payload_leaves(
                     return Err(family());
                 };
                 let leaf_type = reference(value).ok_or_else(family)?;
-                payload_leaves(nodes, leaf_type, name.as_ref(), out, unbounded, depth + 1)?;
+                payload_leaves(
+                    package,
+                    nodes,
+                    leaf_type,
+                    name.as_ref(),
+                    out,
+                    unbounded,
+                    depth + 1,
+                )?;
             }
         }
         _ => return Err(family()),
@@ -602,7 +641,7 @@ impl<'a> ClauseGraphView<'a> {
                 unsupported => {
                     return Ok(OptionShape::NotScalar(
                         option_member_family(&unsupported).to_owned(),
-                    ))
+                    ));
                 }
             };
             budget.charge(CheckedTraversalCharge::Storage {
@@ -719,8 +758,73 @@ impl<'a> ClauseGraphView<'a> {
         self.index.node(id)
     }
 
+    /// Resolve a node in the exact admitted package currently being lowered.
+    pub fn node_in(
+        &self,
+        package: &'a CheckedPackageV2,
+        id: &CheckedNodeId,
+    ) -> Option<&'a CheckedSemanticNodeV2> {
+        self.package_for_node(package, id)?.node(id)
+    }
+
     pub fn kind(&self, id: &CheckedNodeId) -> Option<CheckedNodeKind> {
         self.kinds.get(id).copied()
+    }
+
+    /// Resolve a node kind in the exact admitted package currently being lowered.
+    pub fn kind_in(
+        &self,
+        package: &'a CheckedPackageV2,
+        id: &CheckedNodeId,
+    ) -> Option<CheckedNodeKind> {
+        self.package_for_node(package, id)?.node_kind(id)
+    }
+
+    /// Resolve one dependency by the selected identity in this package's exact lock.
+    pub fn dependency(
+        &self,
+        package: &'a CheckedPackageV2,
+        identity: &str,
+    ) -> Option<&'a CheckedPackageV2> {
+        let mut selections = package
+            .lock()
+            .dependency_selections
+            .iter()
+            .filter(|selection| selection.identity.as_ref() == identity);
+        selections.next()?;
+        if selections.next().is_some() {
+            return None;
+        }
+        let mut dependencies = package
+            .direct_dependencies()
+            .filter(|dependency| dependency.name() == identity);
+        let dependency = dependencies.next()?;
+        dependencies.next().is_none().then_some(dependency)
+    }
+
+    /// Resolve a referenced identity through the current package's admitted dependency closure.
+    pub fn package_for_node(
+        &self,
+        package: &'a CheckedPackageV2,
+        id: &CheckedNodeId,
+    ) -> Option<&'a CheckedPackageV2> {
+        let mut pending = vec![package];
+        let mut visited = BTreeSet::new();
+        while let Some(candidate) = pending.pop() {
+            let address = std::ptr::from_ref(candidate);
+            if !visited.insert(address) {
+                continue;
+            }
+            if candidate.name() == id.package.as_ref() && candidate.node(id).is_some() {
+                return Some(candidate);
+            }
+            for selection in &candidate.lock().dependency_selections {
+                if let Some(dependency) = self.dependency(candidate, &selection.identity) {
+                    pending.push(dependency);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -930,7 +1034,7 @@ struct Reader<'a, 'view> {
     result_id: Option<CheckedNodeId>,
     allowed_parameters: BTreeSet<CheckedNodeId>,
     inputs: BTreeSet<ClauseInput>,
-    visiting: BTreeSet<CheckedNodeId>,
+    visiting: BTreeSet<(String, CheckedNodeId)>,
     visits: usize,
     /// The `let` binders in force, innermost last: the declared name and the binder's number.
     scopes: Vec<(String, usize)>,
@@ -940,7 +1044,7 @@ struct Reader<'a, 'view> {
 
 impl Reader<'_, '_> {
     fn node(&self, id: &CheckedNodeId) -> Option<&CheckedSemanticNodeV2> {
-        self.nodes.node(id)
+        self.nodes.node_in(self.package, id)
     }
 
     fn term(&mut self, value: &CheckedTerm, side: ClauseInputSide) -> Option<ClauseTerm> {
@@ -951,7 +1055,8 @@ impl Reader<'_, '_> {
         match value {
             CheckedTerm::Reference { target } => {
                 let id = target.clone();
-                if !self.visiting.insert(id.clone()) {
+                let visit_key = (self.package.name().to_owned(), id.clone());
+                if !self.visiting.insert(visit_key.clone()) {
                     return None;
                 }
                 let node = self.node(&id)?;
@@ -959,10 +1064,10 @@ impl Reader<'_, '_> {
                     let declared_value_parameter =
                         self.self_id.is_none() && self.allowed_parameters.contains(&id);
                     if let Some(binder) = self.binder(&id).filter(|_| !declared_value_parameter) {
-                        self.visiting.remove(&id);
+                        self.visiting.remove(&visit_key);
                         return Some(ClauseTerm::Binder { binder });
                     }
-                    let boolean = self.nodes.kind(&node.semantic_type)
+                    let boolean = self.nodes.kind_in(self.package, &node.semantic_type)
                         == Some(CheckedNodeKind::ScalarType(
                             filament_contract_model::ScalarTypeForm::Boolean,
                         ));
@@ -992,7 +1097,7 @@ impl Reader<'_, '_> {
                         upper: bound.1,
                     };
                     self.inputs.insert(input.clone());
-                    self.visiting.remove(&id);
+                    self.visiting.remove(&visit_key);
                     return Some(ClauseTerm::Input(input));
                 }
                 let body = self.package.term(&id)?.clone();
@@ -1000,7 +1105,7 @@ impl Reader<'_, '_> {
                 let previous = self.current_node_id.replace(id.clone());
                 let result = self.term_with_bound(&body, side, result_bound);
                 self.current_node_id = previous;
-                self.visiting.remove(&id);
+                self.visiting.remove(&visit_key);
                 result
             }
             _ => self.term_with_bound(value, side, None),
@@ -1008,11 +1113,7 @@ impl Reader<'_, '_> {
     }
 
     fn bound(&self, id: &CheckedNodeId) -> Option<(i128, i128)> {
-        let node = self.node(id)?;
-        if &*node.node_tag != "bounded_domain" || &*node.semantic_form != "integer_range" {
-            return None;
-        }
-        integer_bound(self.package, id)
+        function_bound(self.package, self.nodes, id)
     }
 
     fn term_with_bound(
@@ -1100,15 +1201,27 @@ impl Reader<'_, '_> {
                     }
                     CONTROL_CASE => self.case_term(args, side),
                     "filament.op.function.call" => {
-                        let [CheckedTerm::Reference {
-                            target: function_node_id,
-                        }, arguments @ ..] = args.as_slice()
-                        else {
+                        let [callee, arguments @ ..] = args.as_slice() else {
                             return None;
                         };
-                        let function_node = self.node(function_node_id)?;
+                        let (function_package, function_package_id, function_node_id) = match callee
+                        {
+                            CheckedTerm::Reference { target } => {
+                                (self.package, self.package.name().to_owned(), target)
+                            }
+                            CheckedTerm::DependencyReference { package, node } => {
+                                let dependency = self.nodes.dependency(self.package, package)?;
+                                if dependency.name() != node.package.as_ref() {
+                                    return None;
+                                }
+                                (dependency, package.to_string(), node)
+                            }
+                            _ => return None,
+                        };
+                        let function_node =
+                            self.nodes.node_in(function_package, function_node_id)?;
                         if !matches!(
-                            self.nodes.kind(function_node_id),
+                            self.nodes.kind_in(function_package, function_node_id),
                             Some(CheckedNodeKind::Function(
                                 FunctionForm::PureFunction | FunctionForm::Predicate
                             ))
@@ -1124,38 +1237,52 @@ impl Reader<'_, '_> {
                             .map(AsRef::as_ref)
                             .collect::<Vec<_>>()
                             .join("::");
-                        let helper_name =
-                            function_helper_name(&function_name, function_node_id.ordinal);
-                        let callable = self
-                            .package
+                        let helper_name = if std::ptr::eq(function_package, self.nodes.package()) {
+                            function_helper_name(&function_name, function_node_id.ordinal)
+                        } else {
+                            imported_function_helper_name(&function_package_id, function_node_id)
+                        };
+                        let callable = function_package
                             .source_callable(function_node_id, MAX_CONDITION_TERMS as u64)
                             .ok()?
                             .callable()?
                             .clone();
-                        let body =
-                            read_value_clause(&callable.body, self.nodes, &callable.parameters)?;
+                        let body = read_value_clause_in(
+                            &callable.body,
+                            function_package,
+                            self.nodes,
+                            &callable.parameters,
+                        )?;
                         let parameters = callable
                             .parameters
                             .iter()
                             .map(|parameter| {
-                                let name = self
-                                    .package
+                                let name = function_package
                                     .parameter_declaration(parameter)
                                     .ok()?
                                     .name
                                     .to_string();
-                                let parameter_node = self.node(parameter)?;
-                                let boolean = self.nodes.kind(&parameter_node.semantic_type)
+                                let parameter_node =
+                                    self.nodes.node_in(function_package, parameter)?;
+                                let boolean = self
+                                    .nodes
+                                    .kind_in(function_package, &parameter_node.semantic_type)
                                     == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
                                 let (lower, upper) = if boolean {
                                     (0, 1)
                                 } else {
-                                    self.bound(&parameter_node.semantic_type)?
+                                    function_bound(
+                                        function_package,
+                                        self.nodes,
+                                        &parameter_node.semantic_type,
+                                    )?
                                 };
                                 Some((name, boolean, lower, upper))
                             })
                             .collect::<Option<Vec<_>>>()?;
-                        let result_boolean = self.nodes.kind(&function_node.semantic_type)
+                        let result_boolean = self
+                            .nodes
+                            .kind_in(function_package, &function_node.semantic_type)
                             == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean));
                         let arguments = arguments
                             .iter()
@@ -1164,6 +1291,7 @@ impl Reader<'_, '_> {
                         Some(ClauseTerm::FunctionCall {
                             call_node_id: self.current_node_id.clone(),
                             function_node_id: function_node_id.clone(),
+                            function_package_id,
                             function_name,
                             helper_name,
                             parameters,
@@ -1244,7 +1372,9 @@ impl Reader<'_, '_> {
         {
             return None;
         }
-        let OptionShape::Leaves(leaves) = option_shape(self.nodes, &node.semantic_type)? else {
+        let OptionShape::Leaves(leaves) =
+            option_shape_in(self.package, self.nodes, &node.semantic_type)?
+        else {
             return None;
         };
         let declaration = self.package.parameter_declaration(&id).ok()?;
@@ -1424,9 +1554,12 @@ impl Reader<'_, '_> {
             let CheckedTerm::Aggregate { members: parts, .. } = value.as_ref() else {
                 return None;
             };
-            let [CheckedTerm::Aggregate {
-                members: binders, ..
-            }, body] = parts.as_slice()
+            let [
+                CheckedTerm::Aggregate {
+                    members: binders, ..
+                },
+                body,
+            ] = parts.as_slice()
             else {
                 return None;
             };
@@ -1508,9 +1641,10 @@ pub fn union_members(
     nodes: &ClauseGraphView<'_>,
     type_node: &CheckedNodeId,
 ) -> Option<Vec<(String, usize)>> {
-    let declaration = nodes.node(type_node)?;
-    if nodes.kind(type_node) == Some(CheckedNodeKind::Model(ModelForm::VariantType)) {
-        let body = package.model_variant_body(type_node)?;
+    let owner = nodes.package_for_node(package, type_node)?;
+    let declaration = nodes.node_in(owner, type_node)?;
+    if nodes.kind_in(owner, type_node) == Some(CheckedNodeKind::Model(ModelForm::VariantType)) {
+        let body = owner.model_variant_body(type_node)?;
         if body.family() != "union" {
             return None;
         }
@@ -1526,7 +1660,7 @@ pub fn union_members(
     if &*declaration.node_tag != "composite_type" || &*declaration.semantic_form != "union" {
         return None;
     }
-    let CheckedTerm::Aggregate { members, .. } = package.term(type_node)? else {
+    let CheckedTerm::Aggregate { members, .. } = owner.term(type_node)? else {
         return None;
     };
     members
@@ -1579,6 +1713,7 @@ pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<Cl
         .map(|term| reference(term).cloned())
         .collect::<Option<_>>()?;
     read_condition(
+        package,
         nodes,
         condition,
         Some(self_id),
@@ -1594,10 +1729,21 @@ pub fn read_value_clause(
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
 ) -> Option<ClauseCondition> {
+    read_value_clause_in(root, nodes.package(), nodes, parameters)
+}
+
+/// Read a Boolean body from a function's exact admitted package.
+pub fn read_value_clause_in(
+    root: &CheckedNodeId,
+    package: &CheckedPackageV2,
+    nodes: &ClauseGraphView<'_>,
+    parameters: &[CheckedNodeId],
+) -> Option<ClauseCondition> {
     let condition = CheckedTerm::Reference {
         target: root.clone(),
     };
     read_condition(
+        package,
         nodes,
         &condition,
         None,
@@ -1607,6 +1753,7 @@ pub fn read_value_clause(
 }
 
 fn read_condition(
+    package: &CheckedPackageV2,
     nodes: &ClauseGraphView<'_>,
     condition: &CheckedTerm,
     self_id: Option<CheckedNodeId>,
@@ -1614,7 +1761,7 @@ fn read_condition(
     allowed_parameters: BTreeSet<CheckedNodeId>,
 ) -> Option<ClauseCondition> {
     let mut reader = Reader {
-        package: nodes.package(),
+        package,
         nodes,
         self_id,
         result_id,
@@ -1634,6 +1781,19 @@ fn read_condition(
     })
 }
 
+fn function_bound(
+    package: &CheckedPackageV2,
+    nodes: &ClauseGraphView<'_>,
+    id: &CheckedNodeId,
+) -> Option<(i128, i128)> {
+    let owner = nodes.package_for_node(package, id)?;
+    let node = owner.node(id)?;
+    if &*node.node_tag != "bounded_domain" || &*node.semantic_form != "integer_range" {
+        return None;
+    }
+    integer_bound(owner, id)
+}
+
 fn function_helper_name(name: &str, ordinal: u64) -> String {
     let suffix = name
         .chars()
@@ -1646,6 +1806,15 @@ fn function_helper_name(name: &str, ordinal: u64) -> String {
         })
         .collect::<String>();
     format!("__fsl_function_{suffix}_{ordinal}")
+}
+
+fn imported_function_helper_name(package_id: &str, node_id: &CheckedNodeId) -> String {
+    let identity = format!("{package_id}:{node_id:?}");
+    let encoded = identity
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("__fsl_function_{encoded}")
 }
 
 #[cfg(any(test, feature = "test-support"))]

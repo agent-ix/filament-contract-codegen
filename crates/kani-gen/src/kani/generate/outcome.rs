@@ -319,6 +319,12 @@ pub enum V2ClauseFunctionRefusalReason {
     Recursive,
     /// The target is selected from an imported dependency package.
     Imported,
+    /// The imported package identity is absent from the current package's lock.
+    DependencyNotSelected,
+    /// The imported node is absent from the selected package or is not a callable function.
+    TargetNotAdmitted,
+    /// A signature-only function has no admitted body and therefore cannot be evaluated.
+    CallNotEvaluable,
 }
 
 /// Why an option read of a V2 clause has no harness (FR-054).
@@ -393,8 +399,8 @@ pub fn serialize_traversal_budget<S: Serializer>(
     error: &CheckedTraversalBudgetError,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use serde::ser::SerializeStruct;
     use CheckedTraversalBudgetError::{Cancelled, Exhausted, ReadStorageExhausted};
+    use serde::ser::SerializeStruct;
 
     let mut held = serializer.serialize_struct("CheckedTraversalBudgetError", 6)?;
     match error {
