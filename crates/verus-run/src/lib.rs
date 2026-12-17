@@ -6,6 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     num::{NonZeroU64, NonZeroUsize},
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -19,6 +20,7 @@ use filament_process_runner::process::{
 use ix_trace_rs::implements;
 #[cfg(test)]
 use ix_trace_rs::trace;
+use proc_macro2::{TokenStream, TokenTree};
 use sha2::{Digest, Sha256};
 use syn::visit::Visit;
 
@@ -238,9 +240,7 @@ fn run_source_with(
         .map(str::trim)
         .collect::<Vec<_>>();
     let version = match version_lines.as_slice() {
-        [version] if !version.is_empty() && !version.chars().any(char::is_whitespace) => {
-            (*version).to_owned()
-        }
+        [version] if recognized_verus_release(version) => (*version).to_owned(),
         _ => {
             return refused(format!(
                 "unrecognized Verus version response: stdout={:?}, stderr={:?}",
@@ -311,6 +311,8 @@ fn run_source_with(
             &stderr,
             verify_module.result_scope(),
             &target,
+            &lib,
+            artifact.generated_source,
         ),
         Err(outcome) => outcome,
     };
@@ -318,6 +320,25 @@ fn run_source_with(
         record: Some(record),
         outcome,
     }
+}
+
+fn recognized_verus_release(version: &str) -> bool {
+    let parts = version.split('.').collect::<Vec<_>>();
+    let ["0", year, month, day, revision] = parts.as_slice() else {
+        return false;
+    };
+    year.len() == 4
+        && year.chars().all(|character| character.is_ascii_digit())
+        && month.len() == 2
+        && month
+            .parse::<u8>()
+            .is_ok_and(|month| (1..=12).contains(&month))
+        && day.len() == 2
+        && day.parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
+        && revision.len() == 7
+        && revision
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
 }
 
 fn stage_artifact(contents: &[u8]) -> std::io::Result<tempfile::TempDir> {
@@ -1059,8 +1080,10 @@ abstraction A using v {
         serde_json::json!({
             "verification-results": {
                 "is-verifying-entire-crate": entire_crate,
+                "encountered-error": errors > 0,
+                "encountered-vir-error": false,
                 "verified": verified,
-                "errors": errors
+                "errors": errors,
             },
             "func-details": {
                 "lib::store::Version::attempt_update": {
@@ -1091,6 +1114,7 @@ abstraction A using v {
         serde_json::json!({
             "verification-results": {
                 "is-verifying-entire-crate": false,
+                "encountered-vir-error": false,
                 "verified": 0,
                 "errors": errors,
                 "encountered-error": encountered_error
@@ -1100,6 +1124,49 @@ abstraction A using v {
         })
         .to_string()
         .into_bytes()
+    }
+
+    fn run_completion_at_runner_seam(stdout: Vec<u8>, stderr: &str) -> VerusRunResult {
+        let original = "pub mod store { pub struct Version { pub number: i64 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }\n";
+        let generated = "use ::vstd::prelude::*;\n::vstd::prelude::verus! {\npub mod store {\n    pub struct Version { pub number: i64 }\n    impl Version {\n        pub fn attempt_update(&mut self) -> bool { true }\n    }\n}\n}\n";
+        let function = vec!["store".into(), "Version".into(), "attempt_update".into()];
+        let target_line = selected_function_lines(generated, "store::Version::attempt_update")
+            .map(|lines| *lines.start())
+            .unwrap_or(1);
+        let (path, digest) = fixture(original);
+        let generated = generated.to_owned();
+        let stderr = stderr.to_owned();
+        let start = Instant::now();
+        let result = run_source_with(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: &generated,
+            },
+            limits(Duration::from_secs(10)),
+            Cancel::new(),
+            move |_, args, _, _| {
+                if args == [OsString::from("--version")] {
+                    Ok((
+                        Some(0),
+                        format!("Verus\n  Version: {SUPPORTED_VERUS_VERSION}\n").into_bytes(),
+                        vec![],
+                    ))
+                } else {
+                    let staged_path = PathBuf::from(&args[0]);
+                    let stderr = stderr
+                        .replace("$STAGED", &staged_path.display().to_string())
+                        .replace("$LINE", &target_line.to_string())
+                        .into_bytes();
+                    Ok((Some(1), stdout.clone(), stderr))
+                }
+            },
+            || start,
+        );
+        fs::remove_file(path).unwrap();
+        result
     }
 
     #[test]
@@ -1646,6 +1713,121 @@ abstraction A using v {
     }
 
     #[test]
+    #[ignore = "requires selected installed Verus executable via CODEGEN_TEST_VERUS"]
+    #[trace("FR-059-AC-10", "TC-073")]
+    fn real_verus_failure_is_attributed_to_selected_function_location() {
+        let original = "pub mod store { pub struct Version { pub number: i64 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }\n";
+        let (path, digest) = fixture(original);
+        let generated = "use ::vstd::prelude::*;\n::vstd::prelude::verus! {\npub mod store {\n    pub struct Version { pub number: i64 }\n    impl Version {\n        pub fn attempt_update(&mut self) -> bool\n            ensures(false)\n        {\n            true\n        }\n    }\n}\n}\n";
+        let function = vec!["store".into(), "Version".into(), "attempt_update".into()];
+        let executable = std::env::var_os("CODEGEN_TEST_VERUS")
+            .expect("CODEGEN_TEST_VERUS points to the selected absolute Verus executable");
+        let result = run_source_with(
+            executable.into(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: generated,
+            },
+            limits(Duration::from_secs(30)),
+            Cancel::new(),
+            execute,
+            Instant::now,
+        );
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::ObligationFailed { .. }),
+            "{result:?}"
+        );
+        assert!(result.record.is_some());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires selected installed Verus executable via CODEGEN_TEST_VERUS"]
+    #[trace("FR-059-AC-10", "TC-073")]
+    fn real_verus_compiler_error_has_explicit_rustc_metadata() {
+        let original = "pub mod store { pub struct Version { pub number: i64 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }\n";
+        let (path, digest) = fixture(original);
+        let generated = "use ::vstd::prelude::*;\n::vstd::prelude::verus! {\npub mod store {\n    pub struct Version { pub number: i64 }\n    impl Version {\n        pub fn attempt_update(&mut self) -> bool {\n            let _: bool = 1;\n            true\n        }\n    }\n}\n}\n";
+        let function = vec!["store".into(), "Version".into(), "attempt_update".into()];
+        let executable = std::env::var_os("CODEGEN_TEST_VERUS")
+            .expect("CODEGEN_TEST_VERUS points to the selected absolute Verus executable");
+        let result = run_source_with(
+            executable.into(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: generated,
+            },
+            limits(Duration::from_secs(30)),
+            Cancel::new(),
+            execute,
+            Instant::now,
+        );
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::CompilationFailed { ref diagnostic } if diagnostic.starts_with("error[E0308]:")),
+            "{result:?}"
+        );
+        assert!(result.record.is_some());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires selected installed Verus executable via CODEGEN_TEST_VERUS"]
+    #[trace("FR-059-AC-10", "TC-073")]
+    fn real_verus_solver_limit_is_bound_to_selected_source_location() {
+        let generated = "use ::vstd::prelude::*;\n::vstd::prelude::verus! {\npub mod store {\n    pub fn attempt_update() -> bool {\n        assert(false);\n        true\n    }\n}\n}\n";
+        let staged = stage_artifact(generated.as_bytes()).unwrap();
+        let source_path = staged.path().join("lib.rs");
+        let function = "store::attempt_update";
+        let executable = std::env::var_os("CODEGEN_TEST_VERUS")
+            .expect("CODEGEN_TEST_VERUS points to the selected absolute Verus executable");
+        let arguments = vec![
+            source_path.clone().into_os_string(),
+            "--crate-type=lib".into(),
+            "--edition=2021".into(),
+            "--num-threads".into(),
+            "1".into(),
+            "--rlimit".into(),
+            "0.000001".into(),
+            "--verify-only-module".into(),
+            "store".into(),
+            "--verify-function".into(),
+            "attempt_update".into(),
+            "--output-json".into(),
+        ];
+        let (exit_code, stdout, stderr) = execute(
+            Path::new(&executable),
+            arguments,
+            limits(Duration::from_secs(30)),
+            Cancel::new(),
+        )
+        .expect("the pinned verifier process completes");
+        let outcome = classify_verification_completion(
+            exit_code,
+            &stdout,
+            &stderr,
+            "store",
+            function,
+            &source_path,
+            generated,
+        );
+        assert!(
+            matches!(
+                outcome,
+                VerusRunOutcome::Incomplete {
+                    cause: VerusIncompleteCause::SolverResourceLimit { .. }
+                }
+            ),
+            "stdout={:?}\nstderr={}\noutcome={outcome:?}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
+    }
+
+    #[test]
     #[trace("FR-059-AC-10", "TC-073")]
     fn version_mismatch_refuses_before_proof() {
         use std::cell::Cell;
@@ -1666,7 +1848,11 @@ abstraction A using v {
             Cancel::new(),
             |_, args, _, _| {
                 if args == [OsString::from("--version")] {
-                    Ok((Some(0), b"Version: 0.1900.01.01.wrong".to_vec(), vec![]))
+                    Ok((
+                        Some(0),
+                        b"Verus\n  Version: 0.2026.11.03.deadbee\n".to_vec(),
+                        vec![],
+                    ))
                 } else {
                     started_proof.set(true);
                     Ok((Some(0), output_json(1, 0, false), vec![]))
@@ -1678,7 +1864,7 @@ abstraction A using v {
             result.outcome,
             VerusRunOutcome::UnsupportedVersion {
                 expected_version: SUPPORTED_VERUS_VERSION.to_owned(),
-                observed_version: "0.1900.01.01.wrong".to_owned(),
+                observed_version: "0.2026.11.03.deadbee".to_owned(),
             }
         );
         assert!(result.record.is_none());
@@ -1687,72 +1873,112 @@ abstraction A using v {
 
     #[test]
     #[trace("FR-059-AC-10", "TC-073")]
-    fn completed_verus_results_keep_solver_compile_and_obligation_causes_distinct() {
-        let target = "store::Version::attempt_update";
-        let solver_json = completion_json(1, true, true);
-        let solver_diagnostic =
-            b"error: the postcondition of store::Version::attempt_update: resource limit (rlimit) exceeded";
-        assert_eq!(
-            classify_verification_completion(
-                Some(1),
-                &solver_json,
-                solver_diagnostic,
-                "store",
-                target,
-            ),
-            VerusRunOutcome::Incomplete {
-                cause: VerusIncompleteCause::SolverResourceLimit {
-                    diagnostic: String::from_utf8(solver_diagnostic.to_vec()).unwrap(),
-                },
-            }
+    fn unrecognized_version_token_refuses_before_proof() {
+        use std::cell::Cell;
+
+        let (path, digest) = fixture("fn identity() {}\n");
+        let function = vec!["root".into(), "identity".into()];
+        let started_proof = Cell::new(false);
+        let start = Instant::now();
+        let result = run_source_with(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: "fn identity() {}",
+            },
+            limits(Duration::from_secs(10)),
+            Cancel::new(),
+            |_, args, _, _| {
+                if args == [OsString::from("--version")] {
+                    Ok((Some(0), b"Version: nightly".to_vec(), vec![]))
+                } else {
+                    started_proof.set(true);
+                    Ok((Some(0), output_json(1, 0, false), vec![]))
+                }
+            },
+            || start,
         );
+        assert!(matches!(result.outcome, VerusRunOutcome::Refused { .. }));
+        assert!(result.record.is_none());
+        assert!(!started_proof.get());
+    }
+
+    #[test]
+    #[trace("FR-059-AC-10", "TC-073")]
+    fn completed_verus_results_keep_solver_compile_and_obligation_causes_distinct() {
+        let solver_json = completion_json(1, true, true);
+        let solver_diagnostic = "error: resource limit (rlimit) exceeded\n --> $STAGED:$LINE:20\n";
+        assert!(matches!(
+            run_completion_at_runner_seam(solver_json.clone(), solver_diagnostic).outcome,
+            VerusRunOutcome::Incomplete {
+                cause: VerusIncompleteCause::SolverResourceLimit { .. }
+            }
+        ));
 
         let obligation_json = completion_json(1, true, true);
-        assert_eq!(
-            classify_verification_completion(
-                Some(1),
-                &obligation_json,
-                b"error: postcondition not satisfied",
-                "store",
-                target
-            ),
-            VerusRunOutcome::ObligationFailed {
-                obligation: "error: postcondition not satisfied".to_owned(),
-            }
-        );
-
-        let compile_json = completion_json(0, true, false);
-        assert_eq!(
-            classify_verification_completion(
-                Some(1),
-                &compile_json,
-                b"error[E0423]: cannot find function in this scope",
-                "store",
-                target
-            ),
-            VerusRunOutcome::CompilationFailed {
-                diagnostic: "error[E0423]: cannot find function in this scope".to_owned(),
-            }
-        );
-
+        let crossed_diagnostic = "error: postcondition not satisfied\n --> $STAGED:$LINE:20\n\nerror: resource limit (rlimit) exceeded\n";
         assert!(matches!(
-            classify_verification_completion(
-                Some(1),
-                b"not json",
-                b"error: resource limit (rlimit) exceeded",
-                "store",
-                target
-            ),
+            run_completion_at_runner_seam(obligation_json.clone(), crossed_diagnostic).outcome,
+            VerusRunOutcome::ObligationFailed { obligation }
+                if obligation == "error: postcondition not satisfied"
+        ));
+
+        let missing_target = completion_json(1, true, false);
+        assert!(matches!(
+            run_completion_at_runner_seam(missing_target, solver_diagnostic).outcome,
             VerusRunOutcome::Refused { .. }
         ));
+
+        let mut malformed_target: serde_json::Value =
+            serde_json::from_slice(&obligation_json).unwrap();
+        malformed_target["func-details"]["lib::store::Version::attempt_update"]
+            ["failed_proof_notes"] = serde_json::json!("not an array");
         assert!(matches!(
-            classify_verification_completion(
-                Some(1),
-                &completion_json(1, true, true),
-                b"error: unrecognized verifier message",
-                "store",
-                target
-            ),
+            run_completion_at_runner_seam(
+                malformed_target.to_string().into_bytes(),
+                crossed_diagnostic
+            )
+            .outcome,
+            VerusRunOutcome::Refused { .. }
+        ));
+
+        let compile_json = completion_json(0, true, false);
+        let compiler_diagnostic = "error[E0308]: mismatched types\n --> $STAGED:5:20\n";
+        assert!(matches!(
+            run_completion_at_runner_seam(compile_json.clone(), compiler_diagnostic).outcome,
+            VerusRunOutcome::CompilationFailed { diagnostic }
+                if diagnostic == "error[E0308]: mismatched types"
+        ));
+
+        let generic_error = b"error: verifier rejected the input\n";
+        assert!(matches!(
+            run_completion_at_runner_seam(
+                compile_json.clone(),
+                std::str::from_utf8(generic_error).unwrap()
+            )
+            .outcome,
+            VerusRunOutcome::Refused { .. }
+        ));
+
+        let mut missing_version: serde_json::Value = serde_json::from_slice(&compile_json).unwrap();
+        missing_version.as_object_mut().unwrap().remove("verus");
+        assert!(matches!(
+            run_completion_at_runner_seam(
+                missing_version.to_string().into_bytes(),
+                compiler_diagnostic
+            )
+            .outcome,
+            VerusRunOutcome::Refused { .. }
+        ));
+
+        assert!(matches!(
+            run_completion_at_runner_seam(
+                compile_json,
+                "error: generic diagnostic without a Rust error code\n"
+            )
+            .outcome,
             VerusRunOutcome::Refused { .. }
         ));
     }
@@ -2099,6 +2325,8 @@ fn classify_verification_completion(
     stderr: &[u8],
     verify_module: &str,
     selected_function: &str,
+    staged_source_path: &Path,
+    generated_source: &str,
 ) -> VerusRunOutcome {
     if exit_code == Some(0) && recognized_success(stdout, verify_module, selected_function) {
         return VerusRunOutcome::Proved;
@@ -2109,26 +2337,37 @@ fn classify_verification_completion(
     };
     let result = &summary["verification-results"];
     if exit_code.is_some_and(|code| code != 0)
-        && result["errors"].as_u64().is_some_and(|errors| errors > 0)
-        && result["is-verifying-entire-crate"] == false
-        && summary["func-details"]
-            .as_object()
-            .is_some_and(|details| details.contains_key(&format!("lib::{selected_function}")))
+        && selected_proof_result(&summary, selected_function)
         && summary["verus"]["version"] == SUPPORTED_VERUS_VERSION
     {
-        if let Some(diagnostic) = solver_resource_limit_diagnostic(stderr) {
-            return VerusRunOutcome::Incomplete {
-                cause: VerusIncompleteCause::SolverResourceLimit { diagnostic },
-            };
-        }
-        if let Some(obligation) = failed_obligation(stdout, stderr) {
-            return VerusRunOutcome::ObligationFailed { obligation };
+        let target_lines = selected_function_lines(generated_source, selected_function);
+        if let Some(target_lines) = target_lines {
+            let diagnostics = selected_error_diagnostics(stderr, staged_source_path, &target_lines);
+            if let Some(diagnostic) = diagnostics
+                .iter()
+                .find(|diagnostic| solver_resource_limit_diagnostic(diagnostic).is_some())
+            {
+                return VerusRunOutcome::Incomplete {
+                    cause: VerusIncompleteCause::SolverResourceLimit {
+                        diagnostic: solver_resource_limit_diagnostic(diagnostic).unwrap(),
+                    },
+                };
+            }
+            if let Some(obligation) = diagnostics
+                .iter()
+                .find_map(|diagnostic| obligation_diagnostic(diagnostic))
+            {
+                return VerusRunOutcome::ObligationFailed { obligation };
+            }
         }
     }
 
     if exit_code.is_some_and(|code| code != 0)
         && result["encountered-error"] == true
+        && result["encountered-vir-error"] == false
         && result["errors"].as_u64() == Some(0)
+        && result["verified"].as_u64() == Some(0)
+        && result["is-verifying-entire-crate"] == false
         && summary["verus"]["version"] == SUPPORTED_VERUS_VERSION
     {
         if let Some(diagnostic) = compiler_diagnostic(stderr) {
@@ -2139,13 +2378,223 @@ fn classify_verification_completion(
     unrecognized_completion()
 }
 
-fn solver_resource_limit_diagnostic(stderr: &[u8]) -> Option<String> {
-    std::str::from_utf8(stderr)
-        .ok()?
+fn selected_proof_result(summary: &serde_json::Value, selected_function: &str) -> bool {
+    let results = &summary["verification-results"];
+    let qualified = format!("lib::{selected_function}");
+    let Some(target) = summary["func-details"].get(&qualified) else {
+        return false;
+    };
+    results["is-verifying-entire-crate"] == false
+        && results["encountered-error"] == true
+        && results["encountered-vir-error"] == false
+        && results["verified"].as_u64() == Some(0)
+        && results["errors"].as_u64().is_some_and(|errors| errors > 0)
+        && target["obligation_proof_notes"].as_array().is_some()
+        && target["failed_proof_notes"].as_array().is_some()
+}
+
+fn selected_function_lines(
+    generated_source: &str,
+    selected_function: &str,
+) -> Option<RangeInclusive<usize>> {
+    let target = selected_function.split("::").collect::<Vec<_>>();
+    let target = if target.first() == Some(&"root") {
+        target.get(1..)?
+    } else {
+        target.as_slice()
+    };
+    let function = *target.last()?;
+    let owners = &target[..target.len().checked_sub(1)?];
+    let tokens = generated_source.parse::<TokenStream>().ok()?;
+    let mut matches = Vec::new();
+    find_selected_function(tokens, &[], owners, function, &mut matches);
+    if matches.len() == 1 {
+        matches.pop()
+    } else {
+        None
+    }
+}
+
+fn find_selected_function(
+    tokens: TokenStream,
+    owner_path: &[String],
+    target_owners: &[&str],
+    target_function: &str,
+    matches: &mut Vec<RangeInclusive<usize>>,
+) {
+    let tokens = tokens.into_iter().collect::<Vec<_>>();
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Ident(ident) if ident == "mod" => {
+                let Some(TokenTree::Ident(name)) = tokens.get(index + 1) else {
+                    continue;
+                };
+                let Some(TokenTree::Group(body)) = tokens[index + 2..]
+                    .iter()
+                    .find(|token| matches!(token, TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Brace))
+                else {
+                    continue;
+                };
+                let name = name.to_string();
+                if target_owners.get(owner_path.len()).copied() == Some(name.as_str()) {
+                    let mut nested = owner_path.to_vec();
+                    nested.push(name);
+                    find_selected_function(
+                        body.stream(),
+                        &nested,
+                        target_owners,
+                        target_function,
+                        matches,
+                    );
+                }
+            }
+            TokenTree::Ident(ident) if ident == "impl" => {
+                let Some(body_index) = tokens[index + 1..].iter().position(|token| {
+                    matches!(token, TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Brace)
+                }).map(|offset| index + 1 + offset) else {
+                    continue;
+                };
+                let Some(TokenTree::Group(body)) = tokens.get(body_index) else {
+                    continue;
+                };
+                let impl_names = tokens[index + 1..body_index]
+                    .iter()
+                    .filter_map(|token| match token {
+                        TokenTree::Group(group)
+                            if group.delimiter() == proc_macro2::Delimiter::Brace =>
+                        {
+                            None
+                        }
+                        TokenTree::Ident(ident) => Some(ident.to_string()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if let [name] = impl_names.as_slice() {
+                    if target_owners.get(owner_path.len()).copied() == Some(name.as_str()) {
+                        let mut nested = owner_path.to_vec();
+                        nested.push(name.clone());
+                        find_selected_function(
+                            body.stream(),
+                            &nested,
+                            target_owners,
+                            target_function,
+                            matches,
+                        );
+                    }
+                }
+            }
+            TokenTree::Ident(ident) if ident == "fn" => {
+                let Some(TokenTree::Ident(name)) = tokens.get(index + 1) else {
+                    continue;
+                };
+                if owner_path
+                    .iter()
+                    .map(String::as_str)
+                    .eq(target_owners.iter().copied())
+                    && name == target_function
+                {
+                    if let Some(body) = tokens[index + 2..].iter().find_map(|token| match token {
+                        TokenTree::Group(group)
+                            if group.delimiter() == proc_macro2::Delimiter::Brace =>
+                        {
+                            Some(group)
+                        }
+                        _ => None,
+                    }) {
+                        let start = ident.span().start().line;
+                        let end = body.span().end().line.max(start);
+                        if start > 0 && end > 0 {
+                            matches.push(start..=end);
+                        }
+                    }
+                }
+            }
+            TokenTree::Group(group)
+                if group.delimiter() == proc_macro2::Delimiter::Brace
+                    && index > 0
+                    && matches!(&tokens[index - 1], TokenTree::Punct(punct) if punct.as_char() == '!')
+                    && tokens[..index.saturating_sub(1)].iter().rev().take(4).any(
+                        |token| matches!(token, TokenTree::Ident(name) if name == "verus"),
+                    ) =>
+            {
+                find_selected_function(
+                    group.stream(),
+                    owner_path,
+                    target_owners,
+                    target_function,
+                    matches,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn selected_error_diagnostics(
+    stderr: &[u8],
+    staged_source_path: &Path,
+    target_lines: &RangeInclusive<usize>,
+) -> Vec<String> {
+    let Ok(stderr) = std::str::from_utf8(stderr) else {
+        return Vec::new();
+    };
+    let mut blocks = Vec::new();
+    let mut current = None::<(String, bool)>;
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        let is_error = trimmed.starts_with("error:") || trimmed.starts_with("error[");
+        if is_error {
+            if let Some((text, selected)) = current.take() {
+                if selected {
+                    blocks.push(text);
+                }
+            }
+            current = Some((trimmed.to_owned(), false));
+        } else if let Some((text, selected)) = current.as_mut() {
+            text.push('\n');
+            text.push_str(line);
+            if let Some(line_number) = diagnostic_source_line(trimmed, staged_source_path) {
+                *selected |= target_lines.contains(&line_number);
+            }
+        }
+    }
+    if let Some((text, selected)) = current {
+        if selected {
+            blocks.push(text);
+        }
+    }
+    blocks
+}
+
+fn diagnostic_source_line(line: &str, expected_path: &Path) -> Option<usize> {
+    let location = line.strip_prefix("-->")?.trim();
+    let mut parts = location.rsplitn(3, ':');
+    let _column = parts.next()?.parse::<usize>().ok()?;
+    let line_number = parts.next()?.parse::<usize>().ok()?;
+    let path = parts.next()?;
+    (Path::new(path) == expected_path).then_some(line_number)
+}
+
+fn obligation_diagnostic(diagnostic: &str) -> Option<String> {
+    let line = diagnostic.lines().next()?.trim();
+    [
+        "assertion failed",
+        "precondition not satisfied",
+        "postcondition not satisfied",
+        "loop invariant",
+        "invariant not maintained",
+        "cannot prove",
+    ]
+    .iter()
+    .any(|recognized| line.contains(recognized))
+    .then(|| line.to_owned())
+}
+
+fn solver_resource_limit_diagnostic(diagnostic: &str) -> Option<String> {
+    let line = diagnostic
         .lines()
-        .map(str::trim)
-        .find(|line| line.contains("resource limit (rlimit) exceeded"))
-        .map(str::to_owned)
+        .find(|line| line.contains("resource limit (rlimit) exceeded"))?;
+    Some(line.trim().to_owned())
 }
 
 fn compiler_diagnostic(stderr: &[u8]) -> Option<String> {
@@ -2153,7 +2602,15 @@ fn compiler_diagnostic(stderr: &[u8]) -> Option<String> {
         .ok()?
         .lines()
         .map(str::trim)
-        .find(|line| line.starts_with("error[") || line.starts_with("error: "))
+        .find(|line| {
+            let Some(code) = line
+                .strip_prefix("error[E")
+                .and_then(|rest| rest.split_once("]:").map(|(code, _)| code))
+            else {
+                return false;
+            };
+            !code.is_empty() && code.chars().all(|character| character.is_ascii_digit())
+        })
         .map(str::to_owned)
 }
 
@@ -2170,30 +2627,6 @@ fn with_remaining_at(limits: RunLimits, deadline: Instant, now: Instant) -> RunL
         wall_clock: deadline.saturating_duration_since(now),
         ..limits
     }
-}
-
-fn failed_obligation(stdout: &[u8], stderr: &[u8]) -> Option<String> {
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(stdout),
-        String::from_utf8_lossy(stderr)
-    );
-    text.lines()
-        .map(str::trim)
-        .find(|line| {
-            line.starts_with("error:")
-                && [
-                    "assertion failed",
-                    "precondition not satisfied",
-                    "postcondition not satisfied",
-                    "loop invariant",
-                    "invariant not maintained",
-                    "cannot prove",
-                ]
-                .iter()
-                .any(|diagnostic| line.contains(diagnostic))
-        })
-        .map(str::to_owned)
 }
 
 fn refused(reason: impl Into<String>) -> VerusRunResult {
