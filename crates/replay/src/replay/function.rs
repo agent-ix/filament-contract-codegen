@@ -21,9 +21,11 @@ use fsl_foundation::node_wire::NodeWireError;
 use fsl_foundation::QualifiedName;
 use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::replay;
 use fsl_replay::{
-    decode_replay_request, replay, witness_entry_name, ReplayRefusal, ReplayRequestWire,
-    StateEnvironment, Witness, WitnessArmResult,
+    decode_replay_request, witness_entry_name, ReplayRefusal, ReplayRequestWire, StateEnvironment,
+    Witness, WitnessArmResult,
 };
 use fsl_replay_base::{
     bounds::ReplayLimits,
@@ -217,6 +219,7 @@ impl From<MalformedTranscript> for SpineReplayError {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn replay_with_intake(
     wire: ReplayRequestWire,
     replay_limits: ReplayLimits,
@@ -247,6 +250,7 @@ fn replay_with_intake(
 /// executor refuses the request.
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_falsification(
     harness: &str,
     check_text: &str,
@@ -294,10 +298,12 @@ pub fn render_witness<T: fmt::Display>(
 }
 
 /// What executes a built request: [`fsl_replay::replay()`], or a caller's wrapper around it.
+#[cfg(any(test, feature = "test-support"))]
 type Execute<'a> = &'a mut dyn FnMut(ReplayRequestWire) -> Result<ReplayResult, SpineReplayError>;
 
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
+#[cfg(any(test, feature = "test-support"))]
 fn replay_falsification_through(
     harness: &str,
     check_text: &str,
@@ -1064,7 +1070,7 @@ impl ReplayPackage {
     /// This uses the `Input` arm only to check the renderer's function result. It is not backend
     /// or counterexample evidence; corpus counterexamples must use
     /// [`replay_harness_counterexample`] and its `Witness` arm.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
     #[allow(clippy::result_large_err)]
     pub fn evaluate_boolean_function(
@@ -1113,6 +1119,7 @@ impl ReplayPackage {
     /// or the evaluation returns no Boolean.
     // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
     #[allow(clippy::result_large_err)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn evaluate_boolean_over(
         &self,
         arguments: Vec<WitnessValue>,
@@ -1663,6 +1670,7 @@ impl BoundedCorpusReplay for BoundedCorpusCase {
 /// implementation remains in this crate.
 #[allow(clippy::result_large_err)]
 #[implements("FR-024-AC-79")]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_bounded_corpus_case(
     artifacts: &BoundedCorpusArtifacts,
     harness_symbol: &crate::core::identity::HarnessSymbol,
@@ -1877,6 +1885,7 @@ impl<'a> From<ReplayVerdict> for ReplaySettlement<'a> {
 /// those are not verdicts on the evidence.
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_counterexample(
     identity: &KaniObligationIdentity,
     playback: &Playback<'_>,
@@ -1897,6 +1906,7 @@ pub fn replay_counterexample(
 /// [`SpineReplayError`] when the playback cannot be decoded or FSL refuses the replay request.
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_harness_counterexample(
     identity: &ReplayHarnessIdentity,
     playback: &Playback<'_>,
@@ -1912,6 +1922,7 @@ pub fn replay_harness_counterexample(
 /// request FSL receives in focused tests.
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_harness_counterexample_through(
     identity: &ReplayHarnessIdentity,
     playback: &Playback<'_>,
@@ -1989,6 +2000,7 @@ pub fn replay_harness_counterexample_through(
 /// As [`replay_counterexample`].
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_counterexample_through(
     identity: &KaniObligationIdentity,
     playback: &Playback<'_>,
@@ -2054,6 +2066,7 @@ pub fn replay_counterexample_through(
 /// a Boolean.
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_enum_witness(
     package: &ReplayPackage,
     declaration: &NodeKey,
@@ -2081,6 +2094,7 @@ pub fn replay_enum_witness(
 /// request, or the function result is not a Boolean.
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_float_witness(
     package: &ReplayPackage,
     witness: &crate::replay::scalar::FloatWitness,

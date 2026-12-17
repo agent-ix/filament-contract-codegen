@@ -49,6 +49,8 @@ pub struct FrameReplayRequest {
     pub envelope: WitnessEnvelope<FrameCounterexample>,
     /// The replay bounds selected by the proving run.
     pub replay_limits: ReplayLimits,
+    /// The frame harness fields that lacked a declared integer range.
+    pub unranged: Vec<crate::kani::identity::StateUnrangedField>,
 }
 
 impl FrameReplayRequest {
@@ -59,8 +61,9 @@ impl FrameReplayRequest {
         ReplayRequestWire,
         WitnessEnvelope<FrameCounterexample>,
         ReplayLimits,
+        Vec<crate::kani::identity::StateUnrangedField>,
     ) {
-        (self.wire, self.envelope, self.replay_limits)
+        (self.wire, self.envelope, self.replay_limits, self.unranged)
     }
 }
 

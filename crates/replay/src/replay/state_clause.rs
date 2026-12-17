@@ -36,6 +36,8 @@ use filament_semantic_value::catalog::InternalFault;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
 use fsl_foundation::{InvalidQualifiedName, QualifiedName};
 use fsl_model_intake::ModelPackageInput;
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::{derive_state_clause_witness, replay_state_clause, StateClauseReplayResult};
 use fsl_replay::{DerivationRefusal, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     identity::DeclaredDomain,
@@ -843,6 +845,36 @@ impl StateClauseReplay {
             envelope,
             replay_limits: self.replay_limits,
         })
+    }
+
+    /// Test-only executor retained for integration fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
+        let replay_limits = self.replay_limits;
+        self.replay_through(move |wire, envelope| {
+            let packages =
+                crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
+                    .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
+            replay_state_clause(wire, &packages, envelope, replay_limits)
+        })
+    }
+
+    /// Test-only executor injection retained for integration fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replay_through(
+        self,
+        executor: impl FnOnce(
+            ReplayRequestWire,
+            &WitnessEnvelope<StateClauseCounterexample>,
+        ) -> Result<StateClauseReplayResult, ReplayRefusal>,
+    ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
+        let preparation = self.prepare_e9()?;
+        let (wire, packages, envelope, limits) = preparation.derivation_parts();
+        let derived = derive_state_clause_witness(wire.clone(), packages, envelope, limits);
+        let request = preparation.with_derived_witness(derived)?;
+        let (wire, envelope, _) = request.into_parts();
+        executor(wire, &envelope)
+            .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
     }
 }
 

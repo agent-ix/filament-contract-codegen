@@ -23,6 +23,8 @@ use filament_exact::NodeKey;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::InvalidQualifiedName;
 use fsl_package::ObligationIdentity;
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::FrameReplayResult;
 use fsl_replay::{decode_replay_request, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     bounds::ReplayLimits,
@@ -962,6 +964,19 @@ impl FrameReplay {
             wire,
             envelope,
             replay_limits,
+            unranged,
+        })
+    }
+
+    /// Test-only executor retained for integration fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
+        let (wire, envelope, replay_limits, unranged) = self.prepare_e9()?.into_parts();
+        fsl_replay::replay_frame(wire, &envelope, replay_limits).map_err(|refusal| {
+            FrameReplayError::Refused {
+                refusal: Box::new(refusal),
+                unranged,
+            }
         })
     }
 }
