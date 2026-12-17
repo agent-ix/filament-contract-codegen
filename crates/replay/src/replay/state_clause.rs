@@ -477,10 +477,6 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
     }
 }
 
-/// A state-clause replay result, read as the settlement of a falsified run (FR-029-AC-16): a
-/// witness-arm agreement in the `violation` category is a reproduction, an inconclusive one is a
-/// disagreement with its cause, and anything else cannot be read as either.
-
 /// A state-clause counterexample ready to replay: FSL's request and the packet the envelope is
 /// reconstructed from.
 pub struct StateClauseReplay {

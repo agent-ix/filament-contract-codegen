@@ -7,7 +7,9 @@ use fsl_replay_base::{
     result::{ReplayResult, StateClauseCounterexample},
     witness::{FrameCounterexample, NoPayload, WitnessEnvelope},
 };
-use ix_trace_rs::{implements, trace};
+use ix_trace_rs::implements;
+#[cfg(test)]
+use ix_trace_rs::trace;
 
 use crate::kani::terminal::ReplaySettlement;
 
@@ -97,9 +99,9 @@ pub enum ReplayE9Result {
     /// The result of a function request, whose witness arm Codegen interprets as evidence.
     Function(ReplayResult),
     /// A frame result retaining FSL's checked claim and report.
-    Frame(FrameReplayResult),
+    Frame(Box<FrameReplayResult>),
     /// A state-clause result retaining FSL's checked claim and report.
-    StateClause(StateClauseReplayResult),
+    StateClause(Box<StateClauseReplayResult>),
 }
 
 /// Converts the executor result into the C-09 settlement paired with the original evidence.

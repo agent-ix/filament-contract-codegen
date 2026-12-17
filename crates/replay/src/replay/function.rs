@@ -337,6 +337,7 @@ fn replay_falsification_through(
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn falsification_witness(
     harness: &str,
     check_text: &str,
@@ -1808,9 +1809,6 @@ pub enum ReplayVerdict {
     /// The counterexample is not valid evidence.
     EvidenceFailure(EvidenceFailureCause),
 }
-
-/// A replay setup refusal, read as the settlement of a falsified run (FR-029): a fault is a
-/// fault, and every other refusal is a refusal on data carrying the code FSL's value supplies.
 
 impl<'a> From<&'a DependencyLockError> for ReplaySettlement<'a> {
     fn from(error: &'a DependencyLockError) -> Self {
