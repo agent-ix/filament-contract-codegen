@@ -54,6 +54,7 @@ fn wait_and_exec() -> io::Result<()> {
     drop(image);
     let mut socket = socket;
     socket.write_all(&[READY])?;
+    socket.write_all(&std::process::id().to_le_bytes())?;
     let mut token = [0];
     match socket.read_exact(&mut token) {
         Ok(()) if token == [GRANT] => drop(socket),

@@ -11,7 +11,7 @@ use ix_trace_rs::implements;
 
 use crate::{
     memory::{check_manager_stop, PreflightError},
-    scope_gate_wire::{GRANT, READY},
+    scope_gate_wire::{GRANT, READY, READY_MESSAGE_LEN},
 };
 
 pub(super) struct ScopeGate(UnixStream);
@@ -22,14 +22,38 @@ impl ScopeGate {
         mut self,
         cancel: &filament_exact::Cancel,
         deadline: Option<Instant>,
-        confirm: impl FnOnce() -> Result<T, PreflightError>,
+        confirm: impl FnOnce(u32) -> Result<T, PreflightError>,
     ) -> Result<T, PreflightError> {
         self.0.set_nonblocking(true).map_err(PreflightError::Host)?;
-        let mut token = [0];
+        let mut message = [0; READY_MESSAGE_LEN];
+        let mut received = 0;
         loop {
             check_manager_stop((cancel, deadline))?;
-            match self.0.read(&mut token) {
-                Ok(1) if token == [READY] => break,
+            match self.0.read(&mut message[received..]) {
+                Ok(count) if count > 0 => {
+                    received += count;
+                    if received == message.len() {
+                        if message[0] != READY {
+                            return Err(PreflightError::Host(io::Error::other(
+                                "memory scope waiter sent an invalid readiness message",
+                            )));
+                        }
+                        let waiter = u32::from_le_bytes(message[1..].try_into().map_err(|_| {
+                            PreflightError::Host(io::Error::other(
+                                "memory scope waiter sent an invalid process identity",
+                            ))
+                        })?);
+                        if waiter == 0 {
+                            return Err(PreflightError::Host(io::Error::other(
+                                "memory scope waiter sent an invalid process identity",
+                            )));
+                        }
+                        let scope = confirm(waiter)?;
+                        check_manager_stop((cancel, deadline))?;
+                        self.0.write_all(&[GRANT]).map_err(PreflightError::Host)?;
+                        return Ok(scope);
+                    }
+                }
                 Ok(_) => {
                     return Err(PreflightError::Host(io::Error::other(
                         "memory scope waiter exited or did not send readiness",
@@ -42,10 +66,6 @@ impl ScopeGate {
                 Err(error) => return Err(PreflightError::Host(error)),
             }
         }
-        let scope = confirm()?;
-        check_manager_stop((cancel, deadline))?;
-        self.0.write_all(&[GRANT]).map_err(PreflightError::Host)?;
-        Ok(scope)
     }
 }
 
@@ -210,7 +230,7 @@ mod tests {
         let (parent, mut waiter) = UnixStream::pair().unwrap();
         let cancel = Cancel::new();
         cancel.cancel(CancelCause::Requested);
-        let result = ScopeGate(parent).authorize(&cancel, deadline(), || {
+        let result = ScopeGate(parent).authorize(&cancel, deadline(), |_| {
             panic!("cancellation before READY must prevent policy confirmation")
         });
         assert!(matches!(
@@ -229,10 +249,12 @@ mod tests {
         let mut target = Command::new("/usr/bin/touch");
         target.arg(&marker);
         let (mut command, gate) = prepare(None, &target).unwrap();
-        let mut waiter = command.spawn().unwrap();
+        let mut launcher = command.spawn().unwrap();
+        let expected_waiter_pid = launcher.id();
         let cancel = Cancel::new();
-        let result = gate.authorize(&cancel, deadline(), || {
+        let result = gate.authorize(&cancel, deadline(), |waiter_pid| {
             // This closure runs only after the real waiter sends READY.
+            assert_eq!(waiter_pid, expected_waiter_pid);
             cancel.cancel(CancelCause::Requested);
             Ok(())
         });
@@ -242,7 +264,7 @@ mod tests {
                 CancelCause::Requested
             )))
         ));
-        assert!(!waiter.wait().unwrap().success());
+        assert!(!launcher.wait().unwrap().success());
         assert!(!marker.exists());
     }
 
@@ -257,9 +279,9 @@ mod tests {
         gate.0
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let mut token = [0];
-        gate.0.read_exact(&mut token).unwrap();
-        assert_eq!(token, [READY]);
+        let mut message = [0; READY_MESSAGE_LEN];
+        gate.0.read_exact(&mut message).unwrap();
+        assert_eq!(message[0], READY);
         drop(gate);
         assert!(!waiter.wait().unwrap().success());
         assert!(!marker.exists());
@@ -277,7 +299,7 @@ mod tests {
         ]);
         let (mut command, gate) = prepare(None, &target).unwrap();
         let child = command.stdout(Stdio::piped()).spawn().unwrap();
-        gate.authorize(&Cancel::new(), deadline(), || Ok(()))
+        gate.authorize(&Cancel::new(), deadline(), |_| Ok(()))
             .unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
@@ -289,7 +311,7 @@ mod tests {
             .env_remove("PATH");
         let (mut command, gate) = prepare(None, &target).unwrap();
         let child = command.stdout(Stdio::piped()).spawn().unwrap();
-        gate.authorize(&Cancel::new(), deadline(), || Ok(()))
+        gate.authorize(&Cancel::new(), deadline(), |_| Ok(()))
             .unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
@@ -308,7 +330,7 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        gate.authorize(&Cancel::new(), deadline(), || Ok(()))
+        gate.authorize(&Cancel::new(), deadline(), |_| Ok(()))
             .unwrap();
         child.stdin.take().unwrap().write_all(b"stdin").unwrap();
         let output = child.wait_with_output().unwrap();

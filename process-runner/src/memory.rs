@@ -41,7 +41,7 @@ pub(super) trait MemoryScopeControl: Debug + Send + Sync {
         &self,
         unit: &str,
         limit: u64,
-        launcher: u32,
+        waiter: u32,
         cancel: &filament_exact::Cancel,
         deadline: Option<Instant>,
     ) -> Result<MemoryScope, PreflightError>;
@@ -89,11 +89,11 @@ impl MemoryScopeControl for SystemMemoryScopeControl {
         &self,
         unit: &str,
         limit: u64,
-        launcher: u32,
+        waiter: u32,
         cancel: &filament_exact::Cancel,
         deadline: Option<Instant>,
     ) -> Result<MemoryScope, PreflightError> {
-        confirm_memory_scope(unit, limit, launcher, cancel, deadline)
+        confirm_memory_scope(unit, limit, waiter, cancel, deadline)
     }
 
     fn settle(
@@ -343,7 +343,7 @@ impl MemoryScope {
 fn confirm_memory_scope(
     unit: &str,
     limit: u64,
-    launcher: u32,
+    waiter: u32,
     cancel: &filament_exact::Cancel,
     deadline: Option<Instant>,
 ) -> Result<MemoryScope, PreflightError> {
@@ -356,14 +356,14 @@ fn confirm_memory_scope(
         ]),
         Some((cancel, deadline)),
     )?;
-    confirm_memory_scope_output(unit, limit, launcher, Path::new("/sys/fs/cgroup"), &output)
+    confirm_memory_scope_output(unit, limit, waiter, Path::new("/sys/fs/cgroup"), &output)
 }
 
 #[implements("FR-028-AC-21", "FR-045-AC-3")]
 fn confirm_memory_scope_output(
     unit: &str,
     limit: u64,
-    launcher: u32,
+    waiter: u32,
     cgroup_mount: &Path,
     output: &std::process::Output,
 ) -> Result<MemoryScope, PreflightError> {
@@ -433,13 +433,13 @@ fn confirm_memory_scope_output(
     }
     if !read("cgroup.procs")?
         .lines()
-        .any(|line| line.trim().parse() == Ok(launcher))
+        .any(|line| line.trim().parse() == Ok(waiter))
         || !read("cgroup.events")?
             .lines()
             .any(|line| line.trim() == "populated 1")
     {
         return Err(PreflightError::Host(io::Error::other(
-            "memory scope waiter is not in the confirmed cgroup",
+            "readiness waiter is not in the confirmed cgroup",
         )));
     }
     Ok(MemoryScope {
@@ -927,9 +927,9 @@ mod tests {
 
             let cancel = filament_exact::Cancel::new();
             let deadline = Some(Instant::now() + Duration::from_secs(5));
-            let result = gate.authorize(&cancel, deadline, || {
+            let result = gate.authorize(&cancel, deadline, |waiter| {
                 confirm_memory_scope_output(
-                    "wrong.scope", limit, child.id(), &root,
+                    "wrong.scope", limit, waiter, &root,
                         &std::process::Output {
                             status: ExitStatus::from_raw(0),
                             stdout: format!(
@@ -963,11 +963,11 @@ mod tests {
             let mut child = command.spawn().unwrap();
             let cancel = filament_exact::Cancel::new();
             let deadline = Instant::now() + Duration::from_secs(5);
-            let result = gate.authorize(&cancel, Some(deadline), || {
+            let result = gate.authorize(&cancel, Some(deadline), |waiter| {
                 confirm_memory_scope_output(
                     "removed.scope",
                     64 * 1024 * 1024,
-                    child.id(),
+                    waiter,
                     Path::new("/sys/fs/cgroup"),
                     &std::process::Output {
                         status,
