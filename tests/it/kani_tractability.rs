@@ -1198,7 +1198,7 @@ fn tc_070_shipped_division_rows_preserve_every_measured_verified_shape() {
         }
         if id != "filament.op.integer.mod" {
             for bits in [32, 64] {
-                assert!(
+                assert_eq!(
                     table.decide(&features_on(
                         IntegerRoute::Native,
                         vec![op_division(
