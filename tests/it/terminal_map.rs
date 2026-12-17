@@ -1612,9 +1612,6 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
             R::UnwindBoundExhausted => {
                 repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
             }
-            R::MemoryExhausted => {
-                repeated_terminal(|| Incomplete(IncompleteCause::ResourceExhausted))
-            }
             R::NoVerdict | R::MissingCoverSummary | R::WitnessDisagreed => {
                 repeated_terminal(|| Failed)
             }
