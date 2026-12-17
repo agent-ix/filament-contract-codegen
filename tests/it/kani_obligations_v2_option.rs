@@ -50,10 +50,7 @@ fn direct_oracle_source(twin: &Twin) -> String {
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let oracle = generate_v2_clause_native_oracle(&package, &clause)
         .expect("the selected native oracle generates");
-    format!(
-        "use filament_exact as nx;\nuse filament_semantic_value as rt;\n{}",
-        oracle.source
-    )
+    oracle.source
 }
 
 fn subject_of(parameters: &str, body: &str) -> String {
