@@ -32,7 +32,9 @@ fn visit(
     helpers: &mut FunctionHelpers,
 ) -> Option<NativeTerm> {
     match term {
-        ClauseTerm::IntegerDivision { .. } => None,
+        ClauseTerm::IntegerDivision { .. }
+        | ClauseTerm::DecimalInput { .. }
+        | ClauseTerm::DecimalOperation { .. } => None,
         ClauseTerm::FunctionCall {
             call_node_id,
             function_node_id,

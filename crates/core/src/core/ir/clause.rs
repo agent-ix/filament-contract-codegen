@@ -16,6 +16,7 @@ use filament_contract_model::{
     CheckedTraversalFootprint, CompositeTypeForm, FunctionForm, LiteralKind, ModelForm,
     NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
 };
+use filament_exact::DecimalType;
 use ix_trace_rs::implements;
 
 pub const MAX_CONDITION_TERMS: usize = 256;
@@ -55,6 +56,12 @@ pub enum ClauseTerm {
     Boolean(bool),
     Integer(String),
     Input(ClauseInput),
+    /// A Decimal operand retains its checked coefficient and scale bounds. It is deliberately
+    /// distinct from `Input`, whose values are mathematical integers.
+    DecimalInput {
+        input: ClauseInput,
+        member_type: CheckedMemberType,
+    },
     /// A member of an exact selected enum, as an input or a declared constant.
     Enum {
         /// The selected checked enum declaration.
@@ -66,6 +73,12 @@ pub enum ClauseTerm {
         identity: String,
         arguments: Vec<ClauseTerm>,
         result_bound: Option<(i128, i128)>,
+    },
+    /// A Decimal-producing operation retains the checked result type for exact evaluation.
+    DecimalOperation {
+        identity: String,
+        arguments: Vec<ClauseTerm>,
+        target: DecimalType,
     },
     /// A checked, same-package function or predicate call embedded in a rule clause.
     FunctionCall {
@@ -379,6 +392,31 @@ pub fn decimal_bound(package: &CheckedPackageV2, id: &CheckedNodeId) -> Option<(
         decimal.lower().to_string().parse().ok()?,
         decimal.upper().to_string().parse().ok()?,
     ))
+}
+
+/// The checked member view of a `decimal_range` node, including its scale bounds.
+pub fn decimal_member_type(
+    package: &CheckedPackageV2,
+    id: &CheckedNodeId,
+) -> Option<CheckedMemberType> {
+    let CheckedTerm::Aggregate { members, .. } = package.term(id)? else {
+        return None;
+    };
+    let decimal = super::scalar_bounds::read_decimal_range(members)?;
+    Some(CheckedMemberType::DecimalRange {
+        coefficient_min: decimal.lower().to_string().parse().ok()?,
+        coefficient_max: decimal.upper().to_string().parse().ok()?,
+        scale_min: i128::from(decimal.min_scale()),
+        scale_max: i128::from(decimal.max_scale()),
+    })
+}
+
+/// The complete checked type of a `decimal_range` node.
+pub fn decimal_type(package: &CheckedPackageV2, id: &CheckedNodeId) -> Option<DecimalType> {
+    let CheckedTerm::Aggregate { members, .. } = package.term(id)? else {
+        return None;
+    };
+    super::scalar_bounds::read_decimal_range(members)
 }
 
 /// Control identities the clause readers lower.
@@ -998,10 +1036,21 @@ impl Reader<'_, '_> {
                     let enumeration = self.enums.get(&node.semantic_type).map(|enumeration| {
                         (node.semantic_type.clone(), enumeration.variants().count())
                     });
+                    let decimal = decimal_member_type(self.package, &node.semantic_type);
                     let bound = if let Some((_, count)) = &enumeration {
                         (0, i128::try_from(*count).ok()?.checked_sub(1)?)
                     } else if boolean {
                         (0, 1)
+                    } else if let Some(decimal) = &decimal {
+                        let CheckedMemberType::DecimalRange {
+                            coefficient_min,
+                            coefficient_max,
+                            ..
+                        } = decimal
+                        else {
+                            return None;
+                        };
+                        (*coefficient_min, *coefficient_max)
                     } else {
                         self.bound(&node.semantic_type)?
                     };
@@ -1032,6 +1081,8 @@ impl Reader<'_, '_> {
                             declaration,
                             rank: ClauseEnumRank::Input(input),
                         }
+                    } else if let Some(member_type) = decimal {
+                        ClauseTerm::DecimalInput { input, member_type }
                     } else {
                         ClauseTerm::Input(input)
                     });
@@ -1274,11 +1325,19 @@ impl Reader<'_, '_> {
                             .iter()
                             .map(|arg| self.term(arg, side))
                             .collect::<Option<Vec<_>>>()?;
-                        Some(ClauseTerm::Operation {
-                            identity: identity.to_owned(),
-                            arguments,
-                            result_bound,
-                        })
+                        if let Some(target) = decimal_type(self.package, result_type) {
+                            Some(ClauseTerm::DecimalOperation {
+                                identity: identity.to_owned(),
+                                arguments,
+                                target,
+                            })
+                        } else {
+                            Some(ClauseTerm::Operation {
+                                identity: identity.to_owned(),
+                                arguments,
+                                result_bound,
+                            })
+                        }
                     }
                 }
             }
@@ -1548,14 +1607,20 @@ impl Reader<'_, '_> {
         }
         let fields = self.package.model_object_fields(declaration).ok()?;
         let field = fields.field(name)?;
-        let (boolean, lower, upper, enumeration) = match field.member_type()? {
-            CheckedMemberType::Boolean => (true, 0, 1, None),
-            CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper, None),
+        let (boolean, lower, upper, enumeration, decimal) = match field.member_type()? {
+            CheckedMemberType::Boolean => (true, 0, 1, None, None),
+            CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper, None, None),
             CheckedMemberType::DecimalRange {
                 coefficient_min,
                 coefficient_max,
                 ..
-            } => (false, *coefficient_min, *coefficient_max, None),
+            } => (
+                false,
+                *coefficient_min,
+                *coefficient_max,
+                None,
+                field.member_type().cloned(),
+            ),
             CheckedMemberType::Variant(declaration) => (
                 false,
                 0,
@@ -1563,6 +1628,7 @@ impl Reader<'_, '_> {
                     .ok()?
                     .checked_sub(1)?,
                 Some(declaration.clone()),
+                None,
             ),
             _ => return None,
         };
@@ -1576,12 +1642,13 @@ impl Reader<'_, '_> {
             upper,
         };
         self.inputs.insert(input.clone());
-        Some(match enumeration {
-            Some(declaration) => ClauseTerm::Enum {
+        Some(match (enumeration, decimal) {
+            (_, Some(member_type)) => ClauseTerm::DecimalInput { input, member_type },
+            (Some(declaration), _) => ClauseTerm::Enum {
                 declaration,
                 rank: ClauseEnumRank::Input(input),
             },
-            None => ClauseTerm::Input(input),
+            (None, None) => ClauseTerm::Input(input),
         })
     }
 

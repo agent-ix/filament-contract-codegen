@@ -10,8 +10,9 @@ use crate::{
         canonical::{content_digest, preimage_value},
         ir::checked_term::reference,
         ir::clause::{
-            integer_bound, read_value_clause, read_value_clause_with_enums, union_members,
-            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
+            decimal_bound, decimal_member_type, integer_bound, read_value_clause,
+            read_value_clause_with_enums, union_members, ClauseGraphView, ClauseInput,
+            ClauseInputSide, ClauseLeaf, ClauseTerm,
         },
         requirement::RequirementOccurrence,
     },
@@ -433,6 +434,8 @@ fn parameter_input(
         ))
     {
         integer_bound(package, type_id).ok_or_else(refused)?
+    } else if let Some(bounds) = decimal_bound(package, type_id) {
+        bounds
     } else {
         let members = union_members(package, view, type_id)
             .filter(|members| members.iter().all(|(_, arity)| *arity == 0))
@@ -770,6 +773,13 @@ fn typed_value_parameters(
             CheckedMemberType::Boolean
         } else if let Some((lower, upper)) = integer_bound(package, parameter_type) {
             CheckedMemberType::IntRange { lower, upper }
+        } else if view.kind(parameter_type)
+            == Some(CheckedNodeKind::BoundedDomain(
+                BoundedDomainForm::DecimalRange,
+            ))
+        {
+            decimal_member_type(package, parameter_type)
+                .ok_or(TypedValueViewRefusal::KindNotLowered)?
         } else {
             return Err(TypedValueViewRefusal::KindNotLowered);
         };
