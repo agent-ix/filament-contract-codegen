@@ -1502,7 +1502,7 @@ fn tc_036_real_kani_runner_falsifies_an_in_domain_result_predicate() {
         );
     };
     assert!(
-        counterexample.contains("the V2 postcondition holds for the produced result"),
+        counterexample.contains("the produced V2 result agrees with the machine-integer clause"),
         "the predicate assertion fails for in-domain zero:\n{counterexample}"
     );
     assert!(
