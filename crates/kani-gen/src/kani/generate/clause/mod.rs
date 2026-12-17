@@ -304,7 +304,11 @@ fn lower_with_census<'a>(
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
         node_id: clause.clone(),
     };
-    match unsupported_checked_clause_operator(view, clause) {
+    match unsupported_checked_clause_operator_for_route(
+        view,
+        clause,
+        matches!(route, IntegerRoute::General),
+    ) {
         Some(ClauseRefusal::Operator {
             operation_identity,
             node: operator_node_id,
@@ -1661,6 +1665,14 @@ fn unsupported_checked_clause_operator(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,
 ) -> Option<ClauseRefusal> {
+    unsupported_checked_clause_operator_for_route(view, clause, false)
+}
+
+fn unsupported_checked_clause_operator_for_route(
+    view: &ClauseGraphView<'_>,
+    clause: &CheckedNodeId,
+    allow_general_division: bool,
+) -> Option<ClauseRefusal> {
     let [declared, _, condition] = application(
         view.package().term(clause)?,
         ApplicationOperator::StateClause,
@@ -1995,7 +2007,8 @@ fn unsupported_condition_operator<'a>(
                     }
                 }
                 if !supported_clause_operator(identity)
-                    && !(current.value_clause && matches!(identity, "filament.op.integer.div"))
+                    && !((current.value_clause || allow_general_division)
+                        && matches!(identity, "filament.op.integer.div"))
                     && identity != "filament.op.numeric.narrow"
                 {
                     return Some(ClauseRefusal::Operator {
