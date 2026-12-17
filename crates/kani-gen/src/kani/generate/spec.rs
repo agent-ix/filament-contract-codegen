@@ -237,6 +237,23 @@ pub(super) struct Cover {
     pub(super) message: String,
 }
 
+fn operation_cover(
+    operation: &CollectionOperationSpec,
+    reachability: &str,
+) -> Result<Cover, HarnessSpecError> {
+    Ok(Cover {
+        condition: ExprText::new(format!(
+            "matches!(outcome, ClauseEvaluation::Completed(true)){reachability}"
+        ))?,
+        message: if operation.postcondition {
+            "a state satisfying the operation preconditions reaches its postcondition"
+        } else {
+            "the selected precondition is satisfiable in its admitted domain"
+        }
+        .to_owned(),
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CollectionQuantifier {
     ForAll,
@@ -372,10 +389,7 @@ pub(super) enum HarnessShape {
         body: Vec<Statement>,
     },
     Collection(CollectionSpec),
-    CollectionOperation {
-        collection: CollectionSpec,
-        operation: Box<CollectionOperationSpec>,
-    },
+    CollectionOperation(Box<CollectionOperationSpec>),
     Frame(FrameSpec),
     Constrained {
         identity: Box<crate::kani::identity::constrained::ConstrainedMethodIdentity>,
@@ -754,23 +768,49 @@ impl HarnessSpec {
         mut self,
         operation: CollectionOperationSpec,
     ) -> Result<Self, HarnessSpecError> {
-        let HarnessShape::Collection(collection) = self.shape else {
+        if !matches!(self.shape, HarnessShape::Collection(_)) {
             return Err(HarnessSpecError::InvalidDomain);
-        };
-        self.cover = Cover {
-            condition: ExprText::new("matches!(outcome, ClauseEvaluation::Completed(true))")?,
-            message: if operation.postcondition {
-                "a state satisfying the operation preconditions reaches its postcondition"
-            } else {
-                "the selected precondition is satisfiable in its admitted domain"
-            }
-            .to_owned(),
-        };
-        self.shape = HarnessShape::CollectionOperation {
-            collection,
-            operation: Box::new(operation),
-        };
+        }
+        self.cover = operation_cover(&operation, "")?;
+        self.shape = HarnessShape::CollectionOperation(Box::new(operation));
         Ok(self)
+    }
+
+    pub(super) fn new_collection_operation(
+        path: HarnessPath,
+        operation: CollectionOperationSpec,
+        unwind: impl Into<KaniUnwind>,
+        solver: KaniSolver,
+    ) -> Result<Self, HarnessSpecError> {
+        let unwind = unwind.into();
+        if !unwind.is_valid(MAX_OBLIGATION_UNWIND) {
+            return Err(HarnessSpecError::InvalidUnwind(
+                unwind.explicit_bound().unwrap_or(0),
+            ));
+        }
+        let maximums = operation
+            .identity
+            .fields
+            .iter()
+            .filter_map(|field| match field.bounds {
+                super::super::identity::SymbolicBounds::Sequence { maximum_length, .. } => {
+                    Some(format!(" && {}_len == {maximum_length}", field.slot))
+                }
+                _ => None,
+            })
+            .collect::<String>();
+        let cover = operation_cover(&operation, &maximums)?;
+        let options = adapter_options(&path.to_string(), unwind, solver, false);
+        let witness_options = witness_options(&path.to_string(), unwind, solver, false);
+        Ok(Self {
+            path,
+            shape: HarnessShape::CollectionOperation(Box::new(operation)),
+            cover,
+            unwind,
+            solver,
+            options,
+            witness_options,
+        })
     }
     pub(super) fn shape(&self) -> &HarnessShape {
         &self.shape

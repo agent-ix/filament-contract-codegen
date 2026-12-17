@@ -2127,13 +2127,13 @@ fn assert_collection_precondition_equivalence(fixture: &Emitted, cases: &[([i64;
         .expect("collection identity");
     assert_eq!(
         (
-            marker.collection.minimum_length,
-            marker.collection.maximum_length
+            marker.collection.as_ref().unwrap().minimum_length,
+            marker.collection.as_ref().unwrap().maximum_length
         ),
         (2, 3)
     );
     assert_eq!(
-        marker.collection.collection_kind,
+        marker.collection.as_ref().unwrap().collection_kind,
         CollectionKindIdentity::OrderedSet
     );
 
@@ -2303,6 +2303,8 @@ fn collection_precondition_generated_oracle_agrees_with_native_clause_evaluation
             .as_ref()
             .expect("wide collection identity")
             .collection
+            .as_ref()
+            .unwrap()
             .element,
         CollectionElementIdentity::Integer {
             minimum: i64::MIN,
@@ -2443,9 +2445,9 @@ fn precondition_collection_source_is_admitted() {
         .collection_precondition
         .as_ref()
         .expect("typed collection precondition identity");
-    assert_eq!(marker.collection.function_id, clause);
+    assert_eq!(marker.collection.as_ref().unwrap().function_id, clause);
     assert_eq!(
-        marker.collection.collection_kind,
+        marker.collection.as_ref().unwrap().collection_kind,
         CollectionKindIdentity::OrderedSet
     );
     assert!(harness
@@ -2528,6 +2530,8 @@ fn precondition_collection_source_controls_quantifier_element_and_census() {
             .as_ref()
             .unwrap()
             .collection
+            .as_ref()
+            .unwrap()
             .quantifier_operation,
         "filament.op.collection.exists"
     );
@@ -2544,6 +2548,8 @@ fn precondition_collection_source_controls_quantifier_element_and_census() {
             .as_ref()
             .unwrap()
             .collection
+            .as_ref()
+            .unwrap()
             .element,
         CollectionElementIdentity::Boolean
     );
