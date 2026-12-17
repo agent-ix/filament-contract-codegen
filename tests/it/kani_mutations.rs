@@ -15,8 +15,9 @@ static NEXT_SANDBOX: AtomicU64 = AtomicU64::new(0);
 
 /// The stand-in runner receives the owning proof as its last argument and judges it by name:
 /// `ok` rejects the injected defect, `survive` verifies it, `silent` exits non-zero without the
-/// rejection marker (a compile error), `hang` never finishes. It also requires that the mutant
-/// replacement reached the scratch copy it runs in.
+/// rejection marker (a compile error), `diagnostic` prints a prefixed marker from a failing
+/// diagnostic, and `hang` never finishes. It also requires that the mutant replacement reached
+/// the scratch copy it runs in.
 const RUNNER: &str = r##"#!/usr/bin/env bash
 proof="${@: -1}"
 [ -n "$RUNNER_LOG" ] && echo "$proof" >> "$RUNNER_LOG"
@@ -26,6 +27,7 @@ case "$proof" in
   *ok*) echo 'VERIFICATION:- FAILED'; exit 101 ;;
   *survive*) echo 'VERIFICATION:- SUCCESSFUL'; exit 0 ;;
   *silent*) echo 'error[E0425]: cannot find value'; exit 101 ;;
+  *diagnostic*) echo 'running 1 test'; cat "$DIAGNOSTIC_FILE"; echo 'test result: FAILED. 0 passed; 1 failed'; exit 101 ;;
   *zero*) echo 'running 0 tests'; echo 'test result: ok. 0 passed'; exit 0 ;;
   *embed*) echo 'running 1 test'; echo "panicked: ProofNotVerified { tail: \"CBMC failed\nVERIFICATION:- FAILED\" } VERIFICATION:- FAILED"; echo 'test result: FAILED. 0 passed; 1 failed'; exit 101 ;;
   *ranbuild*) echo 'running 1 test'; echo "panicked at x: error[E0308] could not compile"; exit 101 ;;
@@ -107,6 +109,7 @@ impl Sandbox {
             .env("PATH", path)
             .env("RUNNER_LOG", self.root.join("invocations"))
             .env("RUNNER_PID", self.root.join("pid"))
+            .env("DIAGNOSTIC_FILE", self.root.join("diagnostic.txt"))
             .current_dir(&self.root)
             .output()
             .expect("run the target")
@@ -597,6 +600,46 @@ fn every_owning_proof_is_an_ignored_lane_test_that_prints_the_verdict_on_failure
             "{proof} has no bare expect on the proof"
         );
     }
+}
+
+#[trace("FR-055-AC-5", "TC-069")]
+#[test]
+fn marker_inside_a_prefixed_failing_diagnostic_never_earns_mutation_credit() {
+    const MARKER: &str = "VERIFICATION:- FAILED";
+
+    let sandbox = Sandbox::new();
+    sandbox.declare(&[
+        ("ORIGINAL", "m::diagnostic_1"),
+        ("OTHER", "m::diagnostic_2"),
+        ("fn a", "m::diagnostic_3"),
+    ]);
+    let diagnostic = crate::integer_division_harness::prefix_kani_diagnostic(
+        "Kani stdout",
+        "CBMC failed\nVERIFICATION:- FAILED",
+    );
+    assert!(
+        diagnostic.contains("  | VERIFICATION:- FAILED"),
+        "{diagnostic}"
+    );
+    assert!(
+        !diagnostic.lines().any(|line| line.trim_end() == MARKER),
+        "a diagnostic line must not equal the gate marker: {diagnostic}"
+    );
+    fs::write(sandbox.root.join("diagnostic.txt"), diagnostic).expect("diagnostic output");
+
+    let output = sandbox.run(30, 120, true);
+    let text = out(&output);
+    assert_eq!(output.status.code(), Some(1), "{}{}", text, err(&output));
+    assert!(
+        text.contains("total=3 pass=0 fail=3 malformed=0 unavailable=0"),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .filter(|line| line.contains("outcome="))
+            .all(|line| line.ends_with("outcome=fail")),
+        "{text}"
+    );
 }
 
 #[trace("FR-055-AC-5", "TC-069")]

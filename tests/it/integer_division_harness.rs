@@ -29,6 +29,17 @@ pub(crate) fn role(profile: DivisionProfile) -> DefinitionRole {
     }
 }
 
+/// Prefixes every captured Kani diagnostic line so it cannot be mistaken for the mutation
+/// gate's standalone rejection marker. The original diagnostic text remains readable.
+pub(crate) fn prefix_kani_diagnostic(label: &str, text: &str) -> String {
+    let lines = text
+        .split('\n')
+        .map(|line| format!("  | {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{label}:\n{lines}")
+}
+
 /// `x div y`, `x rem y` and `x mod y` behind a `y != 0` guard: FSL refuses a source divisor it
 /// cannot prove nonzero, and the guard proves it while the operands keep their declared ranges.
 fn guarded(expression: &str) -> String {
@@ -2089,20 +2100,26 @@ fn expect_native_verified(shape: &Shape, name: &str) {
     assert_eq!(
         evidence.outcome,
         filament_contract_codegen::KaniRunOutcome::Verified,
-        "{name}: the healthy native harness verifies; exit status {:?}; Kani stdout:\n{}; Kani stderr:\n{}",
+        "{name}: the healthy native harness verifies; exit status {:?}\n{}\n{}",
         evidence.exit_code,
-        evidence
-            .diagnostics
-            .as_ref()
-            .map_or("<no NoVerdict diagnostics>", |diagnostics| {
-                diagnostics.stdout.text.as_str()
-            }),
-        evidence
-            .diagnostics
-            .as_ref()
-            .map_or("<no NoVerdict diagnostics>", |diagnostics| {
-                diagnostics.stderr.text.as_str()
-            }),
+        prefix_kani_diagnostic(
+            "Kani stdout",
+            evidence
+                .diagnostics
+                .as_ref()
+                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                    diagnostics.stdout.text.as_str()
+                }),
+        ),
+        prefix_kani_diagnostic(
+            "Kani stderr",
+            evidence
+                .diagnostics
+                .as_ref()
+                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                    diagnostics.stderr.text.as_str()
+                }),
+        ),
     );
 }
 
@@ -2117,20 +2134,26 @@ fn assert_native_generator_mutant_falsified(shape: &Shape, name: &str) {
         assert_eq!(
             evidence.outcome,
             filament_contract_codegen::KaniRunOutcome::Verified,
-            "{name}: Kani must verify the healthy harness and reject only a falsified mutant; exit status {:?}; Kani stdout:\n{}; Kani stderr:\n{}",
+            "{name}: Kani must verify the healthy harness and reject only a falsified mutant; exit status {:?}\n{}\n{}",
             evidence.exit_code,
-            evidence
-                .diagnostics
-                .as_ref()
-                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
-                    diagnostics.stdout.text.as_str()
-                }),
-            evidence
-                .diagnostics
-                .as_ref()
-                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
-                    diagnostics.stderr.text.as_str()
-                }),
+            prefix_kani_diagnostic(
+                "Kani stdout",
+                evidence
+                    .diagnostics
+                    .as_ref()
+                    .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                        diagnostics.stdout.text.as_str()
+                    }),
+            ),
+            prefix_kani_diagnostic(
+                "Kani stderr",
+                evidence
+                    .diagnostics
+                    .as_ref()
+                    .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                        diagnostics.stderr.text.as_str()
+                    }),
+            ),
         );
         return;
     };
@@ -2467,20 +2490,26 @@ fn expect_native_mutants_falsified(
     assert_eq!(
         healthy.outcome,
         filament_contract_codegen::KaniRunOutcome::Verified,
-        "the healthy mutant fixture verifies before it is mutated; exit status {:?}; Kani stdout:\n{}; Kani stderr:\n{}",
+        "the healthy mutant fixture verifies before it is mutated; exit status {:?}\n{}\n{}",
         healthy.exit_code,
-        healthy
-            .diagnostics
-            .as_ref()
-            .map_or("<no NoVerdict diagnostics>", |diagnostics| {
-                diagnostics.stdout.text.as_str()
-            }),
-        healthy
-            .diagnostics
-            .as_ref()
-            .map_or("<no NoVerdict diagnostics>", |diagnostics| {
-                diagnostics.stderr.text.as_str()
-            }),
+        prefix_kani_diagnostic(
+            "Kani stdout",
+            healthy
+                .diagnostics
+                .as_ref()
+                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                    diagnostics.stdout.text.as_str()
+                }),
+        ),
+        prefix_kani_diagnostic(
+            "Kani stderr",
+            healthy
+                .diagnostics
+                .as_ref()
+                .map_or("<no NoVerdict diagnostics>", |diagnostics| {
+                    diagnostics.stderr.text.as_str()
+                }),
+        ),
     );
     for (name, mutated) in native_kani_mutants(harness, operation, profile) {
         if !wanted.contains(&name.as_str()) {
