@@ -1068,7 +1068,7 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
 
 /// Function replay authenticates the generated item's complete identity, including members the
 /// earlier scalar identity did not carry.
-#[trace("FR-024-AC-79", "TC-026")]
+#[trace("FR-016-AC-5", "TC-026")]
 #[test]
 fn ir1106_function_replay_rejects_crossed_full_generated_identity() {
     let identity = spine_identity();
