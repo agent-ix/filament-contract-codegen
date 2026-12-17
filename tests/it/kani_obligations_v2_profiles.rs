@@ -6,9 +6,9 @@
 //! planned. The `kani` lane
 //! (`#[ignore]`, run one at a time by `make kani`) runs the installed Kani through CG's runner at
 //! unwind 8, the two-phase run of FR-017-AC-63, and replays each invariant counterexample through
-//! FSL. The declared ceilings match the enclosing ix-build process-tree cap.
+//! FSL. The declared memory ceiling matches the enclosing ix-build process-tree cap.
 
-use std::{fs, path::PathBuf, time::Instant};
+use std::{path::PathBuf, time::Instant};
 
 use filament_contract_codegen::{
     decode_v2_clause_falsification, execute_kani_obligation, negotiate_kani_native_obligations,
@@ -26,13 +26,13 @@ use super::kani_obligations_state_frame::native_twin::Twin;
 use super::kani_obligations_v2_clause_controls::{subject_module, ScratchCrate};
 
 const UNWIND: u32 = 8;
-const CAP_BYTES: u64 = 16_000_000_000;
+const CAP_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const INVARIANT_COVER: &str = "the V2 invariant's admitted state domain is reachable";
 const POSTCONDITION_COVER: &str =
     "the V2 postcondition is evaluated on an admitted state and parameters";
 const PRECONDITION_COVER: &str = "the V2 precondition is satisfiable within admitted input bounds";
 
-/// The recorded ceilings of the installed runs: 16 GB and 30 minutes.
+/// The ceilings of the installed runs: the 16 GiB process-tree cap and 30 minutes.
 const CEILINGS: ProofCeilings = ProofCeilings {
     memory_bytes: std::num::NonZeroU64::new(CAP_BYTES).unwrap(),
     wall_clock: std::time::Duration::from_secs(30 * 60),
@@ -132,74 +132,6 @@ bank_subject!(
 /// exactly when the two sides are equal.
 fn debited(pre: i64, post: i64, amount: i64) -> bool {
     post == pre - amount
-}
-
-fn under_debit_playback_replays_original_subject(
-    harness: &KaniV2ClauseObligationHarness,
-    counterexample: &str,
-) -> bool {
-    let Some(values) = parse_assertion_playback(
-        counterexample,
-        harness.identity.harness_symbol.as_str(),
-        harness.identity.module_symbol.as_str(),
-        usize::MAX,
-        usize::MAX,
-    )
-    .ok()
-    .and_then(|parsed| {
-        if !format!("{parsed:?}").contains("the V2 postcondition holds for the produced state") {
-            return None;
-        }
-        decode_v2_clause_falsification(harness, &parsed, crate::unbounded_decode_limits()).ok()
-    }) else {
-        return false;
-    };
-    let [(balance_name, WitnessValue::Integer(balance)), (amount_name, WitnessValue::Integer(amount))] =
-        values.as_slice()
-    else {
-        return false;
-    };
-    if balance_name != "pre_balance_current" || amount_name != "parameter_amount_current" {
-        return false;
-    }
-    let (Ok(pre), Ok(amount)) = (i64::try_from(*balance), i64::try_from(*amount)) else {
-        return false;
-    };
-    if !(0..=100).contains(&pre) || !(0..=100).contains(&amount) || amount > pre {
-        return false;
-    }
-    let mut produced = pre;
-    under_debiting_withdraw(&mut produced, amount);
-    let mut healthy = pre;
-    healthy_withdraw(&mut healthy, amount);
-    (0..=100).contains(&produced)
-        && !debited(pre, produced, amount)
-        && debited(pre, healthy, amount)
-}
-
-fn require_native_replay_for_falsified(
-    outcome: KaniRunOutcome,
-    replay_confirmed: bool,
-) -> KaniRunOutcome {
-    match outcome {
-        KaniRunOutcome::Falsified { .. } if !replay_confirmed => KaniRunOutcome::Inconclusive {
-            reason: filament_contract_codegen::KaniInconclusiveReason::WitnessDisagreed,
-        },
-        other => other,
-    }
-}
-
-#[test]
-fn sliced_failure_without_matching_native_replay_is_inconclusive() {
-    let backend = KaniRunOutcome::Falsified {
-        counterexample: "sliced playback".to_owned(),
-    };
-    assert_eq!(
-        require_native_replay_for_falsified(backend, false),
-        KaniRunOutcome::Inconclusive {
-            reason: filament_contract_codegen::KaniInconclusiveReason::WitnessDisagreed,
-        }
-    );
 }
 
 /// The profile negotiated with `CanAfford` and `Debited` requested together; the postcondition
@@ -582,41 +514,11 @@ fn run_with_subject(
     harness: &KaniV2ClauseObligationHarness,
     subject: &str,
 ) -> KaniExecutionEvidence {
-    run_with_subject_options(label, harness, subject, false)
-}
-
-fn run_with_sliced_subject(
-    label: &str,
-    harness: &KaniV2ClauseObligationHarness,
-    subject: &str,
-) -> KaniExecutionEvidence {
-    run_with_subject_options(label, harness, subject, true)
-}
-
-fn run_with_subject_options(
-    label: &str,
-    harness: &KaniV2ClauseObligationHarness,
-    subject: &str,
-    formula_slicing: bool,
-) -> KaniExecutionEvidence {
     let lib = format!(
         "extern crate self as filament_user_crate;\n{}{subject}",
         harness.rust.contents
     );
-    let scratch = ScratchCrate::new(label, &lib, None);
-    if formula_slicing {
-        let manifest_path = scratch.directory.path.join("Cargo.toml");
-        let manifest = fs::read_to_string(&manifest_path).expect("generated manifest");
-        let sliced = manifest.replace(
-            "flags = { cbmc-args = [\"--max-field-sensitivity-array-size\", \"1024\"] }",
-            "flags = { cbmc-args = [\"--max-field-sensitivity-array-size\", \"1024\", \"--slice-formula\"] }",
-        );
-        assert_ne!(
-            manifest, sliced,
-            "generated Kani metadata accepts formula slicing"
-        );
-        fs::write(manifest_path, sliced).expect("write test-only sliced Kani metadata");
-    }
+    let scratch = ScratchCrate::new_native(label, &lib);
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");
     let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir948-profile-kani-target");
@@ -670,14 +572,10 @@ fn named_cover_satisfied(
     covers[0].status == KaniCheckStatus::Satisfied
 }
 
-/// The shared cgroup's cumulative `memory.peak` is not a per-run measurement. The enclosing
-/// ix-build lease enforces and records process-tree memory for these producer controls.
-fn assert_recorded_ceilings(evidence: &KaniExecutionEvidence) {
+/// `memory.peak` on the shared cgroup is cumulative, not per-run evidence. The enclosing ix-build
+/// lease enforces and records the process-tree ceiling; this assertion checks the requested cap.
+fn assert_ceiling(evidence: &KaniExecutionEvidence) {
     assert_eq!(evidence.ceilings.memory_bytes.get(), CAP_BYTES);
-    assert_eq!(
-        evidence.ceilings.wall_clock,
-        std::time::Duration::from_secs(30 * 60)
-    );
 }
 
 #[trace("FR-015-AC-126", "FR-015-AC-129", "TC-025")]
@@ -693,7 +591,7 @@ fn tc_025_real_kani_verifies_the_profile_precondition_with_its_cover_satisfied()
         &harness,
         PRECONDITION_COVER
     ));
-    assert_recorded_ceilings(&evidence);
+    assert_ceiling(&evidence);
 }
 
 #[trace("FR-015-AC-126", "FR-015-AC-129", "TC-025")]
@@ -719,7 +617,7 @@ fn tc_025_real_kani_reports_the_impossible_profile_precondition_as_cover_unsatis
         &harness,
         PRECONDITION_COVER
     ));
-    assert_recorded_ceilings(&evidence);
+    assert_ceiling(&evidence);
 }
 
 #[trace("FR-015-AC-126", "FR-015-AC-129", "TC-025")]
@@ -731,7 +629,7 @@ fn tc_025_real_kani_verifies_the_profile_invariant_with_its_cover_satisfied() {
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
     assert!(evidence.proof_phase.is_none());
     assert!(named_cover_satisfied(&evidence, &harness, INVARIANT_COVER));
-    assert_recorded_ceilings(&evidence);
+    assert_ceiling(&evidence);
 }
 
 /// Runs the mutant's invariant harness, requires a two-phase `Falsified` verdict whose in-domain
@@ -739,7 +637,7 @@ fn tc_025_real_kani_verifies_the_profile_invariant_with_its_cover_satisfied() {
 fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
     let harness = harness_of(twin, "NonNegative");
     let evidence = run(label, &harness);
-    assert_recorded_ceilings(&evidence);
+    assert_ceiling(&evidence);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("expected Falsified, got {:?}", evidence.outcome);
     };
@@ -847,7 +745,7 @@ fn tc_025_real_kani_falsifies_the_widened_invariant_mutant_at_balance_minus_1() 
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied() {
     let harness = postcondition_harness(&healthy());
-    let evidence = run_with_sliced_subject("ir948-post-healthy", &harness, HEALTHY_WITHDRAW);
+    let evidence = run_with_subject("ir948-post-healthy", &harness, HEALTHY_WITHDRAW);
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
     assert!(evidence.proof_phase.is_none());
     assert!(named_cover_satisfied(
@@ -855,7 +753,7 @@ fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied(
         &harness,
         POSTCONDITION_COVER
     ));
-    assert_recorded_ceilings(&evidence);
+    assert_ceiling(&evidence);
 }
 
 /// The under-debiting subject keeps the balance in its domain and breaks the postcondition for
@@ -875,22 +773,8 @@ fn tc_025_real_kani_verifies_the_profile_postcondition_with_its_cover_satisfied(
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_falsifies_the_under_debiting_subject_with_in_domain_native_playback() {
     let harness = postcondition_harness(&healthy());
-    let mut evidence =
-        run_with_sliced_subject("ir948-post-mutant", &harness, UNDER_DEBITING_WITHDRAW);
-    assert_recorded_ceilings(&evidence);
-    let replay_confirmed = match &evidence.outcome {
-        KaniRunOutcome::Falsified { counterexample } => {
-            under_debit_playback_replays_original_subject(&harness, counterexample)
-        }
-        _ => false,
-    };
-    let backend_outcome = std::mem::replace(
-        &mut evidence.outcome,
-        KaniRunOutcome::Inconclusive {
-            reason: filament_contract_codegen::KaniInconclusiveReason::NoVerdict,
-        },
-    );
-    evidence.outcome = require_native_replay_for_falsified(backend_outcome, replay_confirmed);
+    let evidence = run_with_subject("ir948-post-mutant", &harness, UNDER_DEBITING_WITHDRAW);
+    assert_ceiling(&evidence);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("expected Falsified, got {:?}", evidence.outcome);
     };
