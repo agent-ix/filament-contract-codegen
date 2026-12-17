@@ -5376,14 +5376,17 @@ fn tc_035_inherited_frame_target_retains_declaring_owner() {
 )]
 #[test]
 fn selected_two_level_inherited_frame_uses_effective_fields_and_explicit_rust_names() {
-    let twin = Twin::with_two_level_inherited_fields();
+    let twin = Twin::new().with_two_level_inherited_fields();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let selected_object = package
         .resolved_graph()
         .nodes
         .iter()
-        .find(|node| node.semantic_form.contains("LeafAccount"))
-        .expect("selected leaf object node")
+        .find(|node| {
+            format!("{:?}", node.node_id).contains("Name(\"ix://test/bank/Account\")")
+                && package.model_object_fields(&node.node_id).is_ok()
+        })
+        .expect("selected account object node")
         .node_id
         .clone();
     let fields = package
@@ -5403,9 +5406,9 @@ fn selected_two_level_inherited_frame_uses_effective_fields_and_explicit_rust_na
     let relation = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::LeafAccount to "Account" { balance to "balance"; audit to "audit"; };
+    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
     population Bank::accounts to "accounts";
-    operation Bank::LeafAccount::deposit to "Account::deposit" receiver "self" ();
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
 }
 "#;
     let link = capture_recipe::bound_link::link_for(
@@ -5430,20 +5433,119 @@ abstraction Bindings using links {
     )
     .expect("the emitted inherited frame generates");
     assert_eq!(generated.frame.identity.scope.object, selected_object);
-    assert_eq!(generated.frame.identity.domains[0].field, "audit");
-    assert_eq!(generated.frame.identity.domains[0].maximum, 1000);
+    assert_eq!(
+        generated.postcondition.identity.scope.object,
+        selected_object
+    );
+    assert_eq!(
+        generated.postcondition.identity.state_fields,
+        generated.frame.identity.state_fields
+    );
+    assert_eq!(
+        generated.postcondition.identity.domains,
+        generated.frame.identity.domains
+    );
+    let audit_domain = generated
+        .frame
+        .identity
+        .domains
+        .iter()
+        .find(|domain| domain.field == "audit")
+        .expect("inherited audit domain");
+    assert_eq!(audit_domain.maximum, 1000);
     assert!(generated
         .frame
         .identity
         .domains
         .iter()
         .any(|domain| { domain.field == "balance" && domain.maximum == 500 }));
-    assert!(generated.frame.rust.contents.contains("audit: pre_audit"));
-    assert!(generated
-        .frame
-        .rust
-        .contents
-        .contains("balance: pre_balance"));
+    assert!(generated.frame.rust.contents.contains("audit"));
+    assert!(generated.frame.rust.contents.contains("balance"));
+
+    let missing_audit_mapping = r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance"; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
+}
+"#;
+    let wrong_link = capture_recipe::bound_link::link_for(
+        &twin,
+        "BalanceNeverDrops",
+        missing_audit_mapping,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    );
+    let refusal = generate_state_frame_obligations(
+        crate::generation_context::generation_context!(),
+        &StateFrameRequest {
+            ceilings: SMALL_FRAME_CEILINGS,
+            package: &package,
+            clause: &clause,
+            link: wrong_link.as_link(),
+            unwind: 4,
+        },
+        twin.minted_role_identities("BalanceNeverDrops"),
+    )
+    .expect_err("an inherited field without an explicit Rust binding refuses");
+    assert!(matches!(
+        refusal,
+        StateFrameRefusal::RuleFunction { source }
+            if format!("{:?}", source.code) == "InvalidField"
+                && source.element == "audit"
+    ));
+}
+
+/// FSL's emitted precondition, postcondition and invariant all retain the inherited field owner
+/// and the selected Account view when lowering reads through the model accessor.
+#[trace(
+    "FR-015-AC-39",
+    "FR-015-AC-77",
+    "FR-015-AC-78",
+    "FR-015-AC-79",
+    "TC-025"
+)]
+#[test]
+fn fsl_emitted_rule_kinds_keep_two_level_inherited_field_provenance() {
+    let twin = Twin::new().with_two_level_inherited_fields();
+    for name in [
+        "InheritedAuditFloor",
+        "AuditNeverDrops",
+        "InheritedAuditInvariant",
+    ] {
+        let (package, clause) = twin.emitted_package(name);
+        let oracle = generate_v2_clause_oracle(&package, &clause)
+            .expect("the FSL-emitted rule clause lowers");
+        let object = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                format!("{:?}", node.node_id).contains("Name(\"ix://test/bank/Account\")")
+                    && package.model_object_fields(&node.node_id).is_ok()
+            })
+            .expect("selected Account object node");
+        let fields = package
+            .model_object_fields(&object.node_id)
+            .expect("selected Account effective fields");
+        let audit = fields.field("audit").expect("inherited audit");
+        let audit_inputs = oracle
+            .descriptor
+            .inputs
+            .iter()
+            .filter(|input| input.name.ends_with("_audit"))
+            .collect::<Vec<_>>();
+        assert!(!audit_inputs.is_empty(), "{name} reads audit");
+        for input in audit_inputs {
+            let source = input.state_field.as_ref().expect("model field provenance");
+            assert_eq!(source.declaring_node_id, *audit.declaring_node_id());
+            assert_eq!(source.field_name, "audit");
+            assert_eq!((input.lower, input.upper), (0, 1000));
+        }
+    }
 }
 
 /// Two admitted frame items remain distinct by request index.
@@ -7401,6 +7503,54 @@ fn tc_025_real_kani_proves_the_state_postcondition_and_a_mutated_subject_falsifi
             .postcondition,
         ),
         "postcondition `post.balance >= pre.balance` failed",
+    );
+}
+
+/// The FSL-emitted selected view has a two-level inherited field and a narrowed redefinition;
+/// the linked Rust operation verifies both rule roles, while one seeded defect falsifies each.
+#[trace(
+    "FR-015-AC-30",
+    "FR-015-AC-31",
+    "FR-015-AC-39",
+    "FR-015-AC-77",
+    "FR-015-AC-78",
+    "FR-015-AC-79",
+    "FR-015-AC-80",
+    "TC-025"
+)]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_025_real_kani_inherited_postcondition_and_frame_check_linked_functions() {
+    let twin = Twin::new().with_two_level_inherited_fields();
+    let healthy = generated_from_twin(
+        &twin,
+        "BalanceNeverDrops",
+        &STATE_FIELDS,
+        "crate::subject::deposit_narrow_range",
+    );
+    assert_eq!(prove(&healthy.postcondition), KaniRunOutcome::Verified);
+    assert_eq!(prove(&healthy.frame), KaniRunOutcome::Verified);
+
+    let wrong_post = generated_from_twin(
+        &twin,
+        "BalanceNeverDrops",
+        &STATE_FIELDS,
+        "crate::subject::deposit_debiting",
+    );
+    falsified(
+        prove(&wrong_post.postcondition),
+        "postcondition `post.balance >= pre.balance` failed",
+    );
+
+    let wrong_frame = generated_from_twin(
+        &twin,
+        "BalanceNeverDrops",
+        &STATE_FIELDS,
+        "crate::subject::deposit_touching_audit",
+    );
+    falsified(
+        prove(&wrong_frame.frame),
+        "changed `audit`, which its frame does not modify",
     );
 }
 

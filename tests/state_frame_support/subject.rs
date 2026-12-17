@@ -83,6 +83,13 @@ pub fn deposit(account: &mut Account) {
     }
 }
 
+/// Credits one unit without exceeding the narrowed model range used by the inheritance control.
+pub fn deposit_narrow_range(account: &mut Account) {
+    if account.balance < 500 {
+        account.balance += 1;
+    }
+}
+
 /// Seeded defect: also rewrites `audit`, which the frame does not grant, at every valuation the
 /// operation credits, the all-zero one among them.
 pub fn deposit_touching_audit(account: &mut Account) {

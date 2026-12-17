@@ -458,18 +458,36 @@ impl Twin {
         twin
     }
 
-    /// The selected `LeafAccount` inherits `audit` across two levels and narrows `balance` on
-    /// `ChildAccount`; the frame and clauses keep the selected leaf as their receiver view.
-    pub fn with_two_level_inherited_fields() -> Self {
-        let mut twin = Self::with_inherited_account();
-        let mut domain: Value = serde_json::from_slice(&twin.domain).expect("domain document");
+    /// `Account` inherits `audit` across two levels and redefines `balance` with a narrower type;
+    /// the selected receiver view remains `Account`.
+    pub fn with_two_level_inherited_fields(mut self) -> Self {
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let types = domain["types"].as_array_mut().expect("types");
-        let base = types
+        let account_index = types
             .iter()
-            .find(|ty| ty["identity"] == account_type())
-            .expect("base account")
-            .clone();
-        let child_identity = format!("ix://{PACKAGE}/ChildAccount");
+            .position(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let mut account = types[account_index].clone();
+        let base_identity = format!("ix://{PACKAGE}/BaseAccount");
+        let middle_identity = format!("ix://{PACKAGE}/MiddleAccount");
+        let mut base = account.clone();
+        base["identity"] = json!(base_identity);
+        base["displayName"] = json!("BaseAccount");
+        base["origin"] = generated(&base_identity);
+        base["operations"] = json!([]);
+        base["supertypes"] = json!([]);
+        for field in base["fields"].as_array_mut().expect("base fields") {
+            let name = field["name"].as_str().expect("field name").to_owned();
+            let identity = format!("{base_identity}/{name}");
+            field["identity"] = json!(identity);
+            field["origin"] = generated(&identity);
+        }
+        let mut middle = account.clone();
+        middle["identity"] = json!(middle_identity);
+        middle["displayName"] = json!("MiddleAccount");
+        middle["origin"] = generated(&middle_identity);
+        middle["supertypes"] = json!([base_identity]);
+        middle["operations"] = json!([]);
         let narrow_range = format!("ix://{PACKAGE}/narrow_balance_range");
         let mut range = types
             .iter()
@@ -489,28 +507,33 @@ impl Twin {
         }
         types.push(range);
 
-        let mut narrowed_balance = field(&child_identity, "balance");
+        let mut narrowed_balance = field(&middle_identity, "balance");
         narrowed_balance["typeRef"] = json!(narrow_range);
-        types
-            .iter_mut()
-            .find(|ty| ty["identity"] == child_identity)
-            .expect("child account")["fields"] = json!([narrowed_balance]);
-
-        let leaf_identity = format!("ix://{PACKAGE}/LeafAccount");
-        let mut leaf = base;
-        leaf["identity"] = json!(leaf_identity);
-        leaf["displayName"] = json!(leaf_identity);
-        leaf["origin"] = generated(&leaf_identity);
-        leaf["supertypes"] = json!([child_identity]);
-        leaf["fields"] = json!([]);
-        leaf["operations"] = json!([]);
-        types.push(leaf);
-        twin.domain = domain.to_string().into_bytes();
-        twin.unit = String::from_utf8(twin.unit)
-            .expect("native unit")
-            .replace("Bank::Account", "Bank::LeafAccount")
-            .into_bytes();
-        twin
+        narrowed_balance["redefines"] = json!(format!("{base_identity}/balance"));
+        middle["fields"] = json!([narrowed_balance]);
+        account["supertypes"] = json!([middle_identity]);
+        account["fields"] = json!([]);
+        for operation in account["operations"].as_array_mut().expect("operations") {
+            for modification in operation["frame"]["modifies"]
+                .as_array_mut()
+                .expect("frame modifications")
+            {
+                if modification.as_str() == Some(&format!("{}/balance", account_type())) {
+                    *modification = json!(format!("{middle_identity}/balance"));
+                }
+            }
+        }
+        types[account_index] = account;
+        types.push(base);
+        types.push(middle);
+        self.domain = domain.to_string().into_bytes();
+        let unit = String::from_utf8(self.unit).expect("native unit");
+        self.unit = format!(
+            "{unit}pre InheritedAuditFloor using v on Bank::Account::deposit {{ self.audit >= 0 }}\n\
+             invariant InheritedAuditInvariant using v on Bank::Account at current {{ self.audit >= 0 }}\n"
+        )
+        .into_bytes();
+        self
     }
 
     /// The same bank with a second model object, `Vault`, that declares its own `balance` typed
