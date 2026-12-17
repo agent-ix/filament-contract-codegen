@@ -417,6 +417,12 @@ fn classify_process_outcome(
             exit_code: None,
             signal: None,
         }),
+        ProcessOutcome::TimedOut
+        | ProcessOutcome::MemoryLimitExceeded
+        | ProcessOutcome::OutputOverLimit { .. }
+        | ProcessOutcome::Cancelled { .. } => {
+            unreachable!("phase stop outcomes were already classified")
+        }
     }
 }
 
