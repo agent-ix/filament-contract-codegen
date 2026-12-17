@@ -10533,10 +10533,10 @@ impl Account {
                 r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    type Bank::Account to "Account" { balance to "balance" means Int[-10, 10]; audit to "audit"; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
-    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount");
+    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount") result means Int[-10, 10];;
 }
 "#,
                 &user.path,
