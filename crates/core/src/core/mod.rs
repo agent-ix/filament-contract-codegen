@@ -17,6 +17,8 @@ pub mod contract_package;
 pub mod diagnostic;
 // Identity newtypes of a generated harness.
 pub mod identity;
+// Native expressions shared by lowering and Exact agreement proofs.
+pub mod machine;
 // The one typed access layer for admitted V2 clause conditions.
 pub mod ir;
 // Bounded readable name components, unique names and symbol derivation.

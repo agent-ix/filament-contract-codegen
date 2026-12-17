@@ -42,3 +42,19 @@ pub const CONTROLS: &[(&str, &str)] = &[
     ("numeric.convert", "bad_convert"),
     ("numeric.narrow", "bad_narrow"),
 ];
+
+/// Agreement proof for composing an already proved equality prefix with one
+/// additional field. These proof selectors do not admit a production operator
+/// row by themselves; callers must still prove every field type they emit.
+#[allow(
+    dead_code,
+    reason = "operator-level evidence does not enable composite equality"
+)]
+pub const COMPOSITE_EQUALITY_STEP: &str = "composite_eq_step";
+
+/// Deliberately wrong form for the composite equality step proof.
+#[allow(
+    dead_code,
+    reason = "operator-level evidence does not enable composite equality"
+)]
+pub const COMPOSITE_EQUALITY_STEP_CONTROL: &str = "composite_eq_step_drop_last";
