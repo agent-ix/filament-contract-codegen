@@ -171,7 +171,7 @@ pub(super) fn lower(
     }
     Ok(CollectionOperationConditionIdentity::Expression {
         node_id: body.clone(),
-        expression: format!("boolean(&({}))", value.rust),
+        expression: format!("boolean(&retained({}))", value.rust),
         maximum_iterations: planner.maximum_iterations,
         value_slots: planner.value_slots,
     })
@@ -550,12 +550,12 @@ impl Planner<'_, '_> {
             }
             ("size", [source]) => {
                 let source = self.term(id, source, state)?.rust;
-                Ok(format!("size_value(&({source}))"))
+                Ok(format!("size_value(&retained({source}))"))
             }
             ("index", [source, position]) => {
                 let source = self.term(id, source, state)?;
                 let position = self.term(id, position, state)?.rust;
-                Ok(format!("collection(&({})).elements().get(usize::try_from(integer(&({position})).to_u64()?).ok()?)?.clone()", source.rust))
+                Ok(format!("collection(&retained({})).elements().get(usize::try_from(integer(&retained({position})).to_u64()?).ok()?)?.clone()", source.rust))
             }
             ("seq", [low, high, binder]) => {
                 self.scan(id, operator, layout)?;
@@ -563,7 +563,7 @@ impl Planner<'_, '_> {
                 let high = self.term(id, high, state)?;
                 let (binding, body) = self.binder(id, binder, Layout::Integer(None), state)?;
                 Ok(format!(
-                    "range_value({}, integer(&({})), integer(&({})), |{binding}| Some({}))?",
+                    "range_value({}, integer(&retained({})), integer(&retained({})), |{binding}| Some({}))?",
                     ty()?,
                     low.rust,
                     high.rust,
@@ -731,27 +731,47 @@ impl Planner<'_, '_> {
         args: &[CheckedTerm],
         state: &str,
     ) -> Lowering<String> {
-        let values = args
+        let plans = args
             .iter()
             .map(|term| self.term(id, term, state))
             .collect::<Lowering<Vec<_>>>()?;
-        let values = values
+        let values = plans
             .iter()
             .map(|plan| plan.rust.as_str())
             .collect::<Vec<_>>();
         let boolean = |expression| format!("filament_exact::Value::Boolean({expression})");
         let integer = |left, method, right| {
-            format!("as_integer_value(integer(&({left})).{method}(integer(&({right}))))")
+            format!("as_integer_value(integer(&retained({left})).{method}(integer(&retained({right}))))")
         };
         let compare = |left, operator, right| {
-            boolean(format!("integer(&({left})) {operator} integer(&({right}))"))
+            boolean(format!(
+                "integer(&retained({left})) {operator} integer(&retained({right}))"
+            ))
         };
         let equal = |left, operator, right| {
             boolean(format!(
-                "({operator}structural_equal(&({left}), &({right})))"
+                "({operator}structural_equal(&retained({left}), &retained({right})))"
             ))
         };
         Ok(match (identity, values.as_slice()) {
+            (
+                "filament.op.integer.eq" | "filament.op.numeric.eq" | "filament.op.structural.eq",
+                [a, b],
+            ) if plans
+                .iter()
+                .all(|plan| matches!(plan.layout, Layout::Integer(_))) =>
+            {
+                compare(a, "==", b)
+            }
+            (
+                "filament.op.integer.ne" | "filament.op.numeric.ne" | "filament.op.structural.ne",
+                [a, b],
+            ) if plans
+                .iter()
+                .all(|plan| matches!(plan.layout, Layout::Integer(_))) =>
+            {
+                compare(a, "!=", b)
+            }
             ("filament.op.boolean.not", [value]) => boolean(format!("!boolean(&({value}))")),
             ("filament.op.boolean.and", [a, b]) => {
                 boolean(format!("boolean(&({a})) && boolean(&({b}))"))
