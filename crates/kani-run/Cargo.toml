@@ -29,6 +29,7 @@ syn = { version = "2.0.119", features = ["full", "visit"] }
 filament-codegen-core = { path = "../core" }
 filament-codegen-kani-gen = { path = "../kani-gen" }
 filament-codegen-oracle = { path = "../oracle" }
+filament-codegen-user-source = { path = "../user-source" }
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "8414e7dc96b94bd46938c0ce7bde45a8f4c0cd02" }
 filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "212ba64f3a48521347e781b8c9394747525b30f5" }
 thiserror = "2"

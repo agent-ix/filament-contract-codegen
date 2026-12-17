@@ -15,10 +15,10 @@ use std::{
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
 
-pub use tree::{verify_files, PrivateTree};
+pub use tree::{PrivateTree, verify_files};
 
 use manifest::LibraryPackage;
-use tree::{walk, Entry, MAX_BYTES};
+use tree::{Entry, MAX_BYTES, walk};
 
 /// The stable reason staging or checking a snapshot failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,7 +165,7 @@ impl UserSourceSnapshot {
                     &lock_path,
                     "cannot read copied lock",
                     error,
-                ))
+                ));
             }
         };
         tree.seal()?;

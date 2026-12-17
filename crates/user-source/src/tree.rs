@@ -3,6 +3,7 @@
 
 use std::{
     env,
+    ffi::OsStr,
     fs::{self, File, Permissions},
     io::{self, Read},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
@@ -11,7 +12,7 @@ use std::{
 
 use ix_trace_rs::implements;
 use rustix::{
-    fs::{fstat, open, openat, statat, AtFlags, Dir, FileType, Mode, OFlags},
+    fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, open, openat, statat},
     io::Errno,
 };
 use tempfile::{Builder, TempDir};
@@ -86,7 +87,7 @@ impl Drop for PrivateTree {
 pub fn verify_files(root: &Path, expected: &[(String, Vec<u8>)]) -> Result<(), SnapshotError> {
     let mut paths: std::collections::BTreeMap<_, _> = expected
         .iter()
-        .map(|(path, bytes)| (Path::new(path), bytes))
+        .map(|(path, bytes)| (OsStr::new(path), bytes))
         .collect();
     let changed = |path: &Path| {
         SnapshotError::new(
@@ -100,7 +101,9 @@ pub fn verify_files(root: &Path, expected: &[(String, Vec<u8>)]) -> Result<(), S
     }
     walk(root, false, |path, entry| {
         if let Entry::File(file) = entry {
-            let bytes = paths.remove(path).ok_or_else(|| changed(path))?;
+            let bytes = paths
+                .remove(path.as_os_str())
+                .ok_or_else(|| changed(path))?;
             let mut actual = Vec::new();
             file.take(bytes.len() as u64 + 1)
                 .read_to_end(&mut actual)
@@ -112,7 +115,7 @@ pub fn verify_files(root: &Path, expected: &[(String, Vec<u8>)]) -> Result<(), S
         Ok(())
     })?;
     if let Some((missing, _)) = paths.first_key_value() {
-        return Err(changed(missing));
+        return Err(changed(Path::new(missing)));
     }
     Ok(())
 }

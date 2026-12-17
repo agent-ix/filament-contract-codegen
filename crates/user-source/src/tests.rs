@@ -3,7 +3,7 @@
 use std::{
     fs,
     os::unix::{
-        fs::{symlink, PermissionsExt},
+        fs::{PermissionsExt, symlink},
         net::UnixListener,
     },
     path::Path,
@@ -12,7 +12,7 @@ use std::{
 use ix_trace_rs::trace;
 use tempfile::TempDir;
 
-use crate::{tree::MAX_BYTES, SnapshotCode, UserSourceSnapshot};
+use crate::{SnapshotCode, UserSourceSnapshot, tree::MAX_BYTES};
 
 const MANIFEST: &str = "[package]\nname = 'user-package'\nversion = '0.1.0'\nedition = '2024'\n\
                        [lib]\nname = 'different_lib'\npath = 'implementation/root.rs'\n";

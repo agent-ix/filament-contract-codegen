@@ -1,13 +1,8 @@
 //! Paired proof and native execution of one retained routed scalar artifact (FR-017).
 
-use std::{
-    fmt, fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
-};
+use std::{fmt, fs, io, path::Path, process::Command, time::Instant};
 
+use filament_codegen_user_source::{PrivateTree, SnapshotCode, SnapshotError, verify_files};
 use filament_exact::Cancel;
 use filament_exact::{
     ChargePoint, Incomplete, Integer, IntegerInterval, LimitKind, Outcome, Refusal, ScalarLimits,
@@ -38,7 +33,6 @@ use crate::{
     oracle::scalar::EXACT_SCALAR_CRATE_NAME,
 };
 
-static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
 const LOCKED_DEPENDENCIES: [(&str, &str); 2] = [
     (
         "filament-contract-runtime",
@@ -456,7 +450,7 @@ pub fn execute_with_cleanup(
     remove: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<KaniScalarNativeReceipt, KaniScalarNativeError> {
     validate_request(request)?;
-    let snapshot = PrivateSnapshot::create()?;
+    let snapshot = create_snapshot()?;
     let package = stage_package(request, snapshot.path())?;
     write_observer(
         &request.harness.identity.oracle_symbol,
@@ -468,7 +462,7 @@ pub fn execute_with_cleanup(
     generate_lockfile(request, &snapshot.path().join("observer"))?;
     verify_staged_locks(snapshot.path())?;
     let entries = capture_entries(&package, snapshot.path())?;
-    seal_snapshot(snapshot.path())?;
+    snapshot.seal().map_err(snapshot_io)?;
     ensure_snapshot_matches(snapshot.path(), &entries)?;
     let proof_target = request.target_directory.join("kani-scalar-proof");
     let evidence = execute_kani_obligation_library(&KaniExecutionRequest {
@@ -1246,72 +1240,14 @@ fn lock_field<'a>(entry: &'a str, key: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 
-struct PrivateSnapshot(PathBuf);
-
-impl PrivateSnapshot {
-    fn create() -> Result<Self, KaniScalarNativeError> {
-        let base = std::env::temp_dir();
-        let path = base.join(format!(
-            "cg-kani-scalar-{}-{}",
-            std::process::id(),
-            NEXT_SNAPSHOT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).map_err(KaniScalarNativeError::Snapshot)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
-                .map_err(KaniScalarNativeError::Snapshot)?;
-        }
-        fs::create_dir_all(path.join("src/bin")).map_err(KaniScalarNativeError::Snapshot)?;
-        Ok(Self(path))
-    }
-    fn path(&self) -> &Path {
-        &self.0
-    }
+fn create_snapshot() -> Result<PrivateTree, KaniScalarNativeError> {
+    let snapshot = PrivateTree::create().map_err(snapshot_io)?;
+    fs::create_dir_all(snapshot.path().join("src/bin")).map_err(KaniScalarNativeError::Snapshot)?;
+    Ok(snapshot)
 }
 
-impl PrivateSnapshot {
-    fn cleanup(&self) -> std::io::Result<()> {
-        self.cleanup_with(|path| fs::remove_dir_all(path))
-    }
-
-    fn cleanup_with(
-        &self,
-        remove: impl FnOnce(&Path) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
-        fn unseal(path: &Path) {
-            if let Ok(entries) = fs::read_dir(path) {
-                for entry in entries.flatten() {
-                    let child = entry.path();
-                    if child.is_dir() {
-                        unseal(&child);
-                    }
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = fs::set_permissions(
-                            &child,
-                            fs::Permissions::from_mode(if child.is_dir() { 0o700 } else { 0o600 }),
-                        );
-                    }
-                }
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-            }
-        }
-        unseal(&self.0);
-        remove(&self.0)
-    }
-}
-
-impl Drop for PrivateSnapshot {
-    fn drop(&mut self) {
-        let _ = self.cleanup();
-    }
+fn snapshot_io(error: SnapshotError) -> KaniScalarNativeError {
+    KaniScalarNativeError::Snapshot(io::Error::other(error))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), KaniScalarNativeError> {
@@ -1322,86 +1258,17 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), KaniScalarNativeError>
     Ok(())
 }
 
-fn snapshot_files(
-    root: &Path,
-) -> Result<std::collections::BTreeSet<String>, KaniScalarNativeError> {
-    fn visit(
-        root: &Path,
-        directory: &Path,
-        output: &mut Vec<String>,
-    ) -> Result<(), KaniScalarNativeError> {
-        for entry in fs::read_dir(directory).map_err(KaniScalarNativeError::Snapshot)? {
-            let entry = entry.map_err(KaniScalarNativeError::Snapshot)?;
-            let path = entry.path();
-            let file_type = entry.file_type().map_err(KaniScalarNativeError::Snapshot)?;
-            if file_type.is_dir() {
-                visit(root, &path, output)?;
-            } else if file_type.is_file() {
-                let relative = path
-                    .strip_prefix(root)
-                    .map_err(|_| KaniScalarNativeError::SnapshotChanged)?;
-                output.push(relative.to_string_lossy().replace('\\', "/"));
-            } else {
-                return Err(KaniScalarNativeError::SnapshotChanged);
-            }
-        }
-        Ok(())
-    }
-    let mut paths = Vec::new();
-    visit(root, root, &mut paths)?;
-    Ok(paths.into_iter().collect())
-}
-
+#[implements("FR-017-AC-48")]
 fn ensure_snapshot_matches(
     root: &Path,
     expected: &[(String, Vec<u8>)],
 ) -> Result<(), KaniScalarNativeError> {
-    for (path, contents) in expected {
-        let actual = fs::read(root.join(path)).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                KaniScalarNativeError::SnapshotChanged
-            } else {
-                KaniScalarNativeError::Snapshot(error)
-            }
-        })?;
-        if actual != *contents {
-            return Err(KaniScalarNativeError::SnapshotChanged);
+    verify_files(root, expected).map_err(|error| match error.code {
+        SnapshotCode::Changed | SnapshotCode::UnsafeEntry | SnapshotCode::Limit => {
+            KaniScalarNativeError::SnapshotChanged
         }
-    }
-    let expected_paths = expected
-        .iter()
-        .map(|(path, _)| path.clone())
-        .collect::<std::collections::BTreeSet<_>>();
-    if snapshot_files(root)? != expected_paths {
-        return Err(KaniScalarNativeError::SnapshotChanged);
-    }
-    Ok(())
-}
-
-fn seal_snapshot(root: &Path) -> Result<(), KaniScalarNativeError> {
-    fn seal(path: &Path) -> Result<(), KaniScalarNativeError> {
-        for entry in fs::read_dir(path).map_err(KaniScalarNativeError::Snapshot)? {
-            let child = entry.map_err(KaniScalarNativeError::Snapshot)?.path();
-            if child.is_dir() {
-                seal(&child)?;
-            } else {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&child, fs::Permissions::from_mode(0o444))
-                        .map_err(KaniScalarNativeError::Snapshot)?;
-                }
-            }
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o555))
-                .map_err(KaniScalarNativeError::Snapshot)?;
-        }
-        Ok(())
-    }
-    seal(root)
+        _ => snapshot_io(error),
+    })
 }
 
 /// The actual native result and the exact staged package paths and bytes that produced it.
@@ -1416,7 +1283,7 @@ pub fn observe_staged_native_for_test(
     request: &KaniScalarNativeRequest<'_>,
 ) -> Result<StagedNativeObservation, KaniScalarNativeError> {
     validate_request(request)?;
-    let snapshot = PrivateSnapshot::create()?;
+    let snapshot = create_snapshot()?;
     let package = stage_package(request, snapshot.path())?;
     write_observer(
         &request.harness.identity.oracle_symbol,
@@ -1428,7 +1295,7 @@ pub fn observe_staged_native_for_test(
     generate_lockfile(request, &snapshot.path().join("observer"))?;
     verify_staged_locks(snapshot.path())?;
     let entries = capture_entries(&package, snapshot.path())?;
-    seal_snapshot(snapshot.path())?;
+    snapshot.seal().map_err(snapshot_io)?;
     ensure_snapshot_matches(snapshot.path(), &entries)?;
     let (native, _meter) = execute_native(request, snapshot.path())?;
     ensure_snapshot_matches(snapshot.path(), &entries)?;
@@ -1441,7 +1308,7 @@ pub fn observe_staged_native_for_test(
 pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     use std::process::Command;
     validate_request(request).unwrap();
-    let snapshot = PrivateSnapshot::create().unwrap();
+    let snapshot = create_snapshot().unwrap();
     let root = snapshot.path();
     let staged = stage_package(request, root).unwrap();
     write_observer(
@@ -1471,7 +1338,7 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
             artifact.contents.as_bytes()
         );
     }
-    seal_snapshot(root).unwrap();
+    snapshot.seal().unwrap();
     let run = |directory: &Path, arguments: &[String]| {
         let qualification_cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         eprintln!(
@@ -1555,7 +1422,7 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     );
 
     // An independent negative package changes only the dev feature and resolves its own locks.
-    let negative = PrivateSnapshot::create().unwrap();
+    let negative = create_snapshot().unwrap();
     stage_package(request, negative.path()).unwrap();
     write_observer(
         &request.harness.identity.oracle_symbol,
@@ -1626,7 +1493,7 @@ mod tests {
     #[trace("FR-015-AC-125")]
     #[test]
     fn native_observer_preserves_native_operands_result_and_admission_stop() {
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         fs::create_dir_all(snapshot.path().join("src/bin")).unwrap();
         fs::create_dir_all(snapshot.path().join("observer")).unwrap();
         write_observer(
@@ -1716,7 +1583,7 @@ mod tests {
     )]
     #[test]
     fn tc_027_staged_native_observer_compiles_with_locked_kernel_and_charge_log() {
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         let root = snapshot.path();
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(
@@ -1876,15 +1743,18 @@ mod tests {
                 );
             }
         }
-        let before = snapshot_files(root)
-            .unwrap()
-            .into_iter()
-            .map(|path| {
-                let bytes = fs::read(root.join(&path)).unwrap();
-                (path, bytes)
-            })
-            .collect::<Vec<_>>();
-        seal_snapshot(root).unwrap();
+        let before = [
+            "Cargo.lock",
+            "Cargo.toml",
+            "observer/Cargo.lock",
+            "observer/Cargo.toml",
+            "src/bin/ir791_native.rs",
+            "src/lib.rs",
+        ]
+        .into_iter()
+        .map(|path| (path.to_owned(), fs::read(root.join(path)).unwrap()))
+        .collect::<Vec<_>>();
+        snapshot.seal().unwrap();
         ensure_snapshot_matches(root, &before).unwrap();
         run(
             root,
@@ -1905,15 +1775,21 @@ mod tests {
     #[test]
     fn tc_027_changed_staged_bytes_and_unexpected_files_refuse_snapshot() {
         let root = crate::core::test_support::discover_scratch("scalar-snapshot-control");
-        fs::write(root.join("source.rs"), b"original").unwrap();
-        let expected = vec![("source.rs".to_owned(), b"original".to_vec())];
+        let source = root.join("src/source.rs");
+        write_private(&source, b"original").unwrap();
+        let expected = vec![("src/source.rs".to_owned(), b"original".to_vec())];
         assert!(ensure_snapshot_matches(&root, &expected).is_ok());
-        fs::write(root.join("source.rs"), b"changed").unwrap();
+        let alternate_spelling = vec![("src//source.rs".to_owned(), b"original".to_vec())];
+        assert!(matches!(
+            ensure_snapshot_matches(&root, &alternate_spelling),
+            Err(KaniScalarNativeError::SnapshotChanged)
+        ));
+        fs::write(&source, b"changed").unwrap();
         assert!(matches!(
             ensure_snapshot_matches(&root, &expected),
             Err(KaniScalarNativeError::SnapshotChanged)
         ));
-        fs::write(root.join("source.rs"), b"original").unwrap();
+        fs::write(&source, b"original").unwrap();
         fs::write(root.join("unmeasured.rs"), b"extra").unwrap();
         assert!(matches!(
             ensure_snapshot_matches(&root, &expected),
@@ -1925,7 +1801,7 @@ mod tests {
     #[trace("FR-017-AC-29", "FR-017-AC-46", "FR-017-AC-48")]
     #[test]
     fn every_retained_staged_path_and_byte_is_checked_without_a_digest() {
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         let entries = literal_entries();
         for (name, bytes) in &entries {
             write_private(&snapshot.path().join(name), bytes).unwrap();
@@ -2085,7 +1961,7 @@ mod tests {
     #[trace("FR-017-AC-46", "FR-017-AC-48")]
     #[test]
     fn owned_measurement_survives_explicit_cleanup_and_reports_invalid_utf8() {
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         let entries = literal_entries();
         for (path, bytes) in &entries {
             write_private(&snapshot.path().join(path), bytes).unwrap();
@@ -2105,7 +1981,7 @@ mod tests {
             .collect::<Vec<_>>();
         let captured = capture_entries(&supplied, snapshot.path()).unwrap();
         assert_eq!(captured, entries);
-        seal_snapshot(snapshot.path()).unwrap();
+        snapshot.seal().unwrap();
         let failure = snapshot
             .cleanup_with(|_| Err(std::io::Error::other("forced removal failure")))
             .unwrap_err();
@@ -2123,7 +1999,7 @@ mod tests {
             "observer/Cargo.toml",
             "src/bin/ir791_native.rs",
         ] {
-            let snapshot = PrivateSnapshot::create().unwrap();
+            let snapshot = create_snapshot().unwrap();
             for (name, bytes) in &entries {
                 write_private(&snapshot.path().join(name), bytes).unwrap();
             }
@@ -2135,7 +2011,7 @@ mod tests {
             assert_eq!(error.code(), "snapshot_io");
             assert_eq!(error.class(), KaniScalarNativeErrorClass::EnvironmentFault);
         }
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         for (path, bytes) in &entries {
             write_private(&snapshot.path().join(path), bytes).unwrap();
         }
@@ -2150,7 +2026,7 @@ mod tests {
     #[trace("FR-017-AC-42", "FR-017-AC-44", "FR-017-AC-62", "TC-027")]
     #[test]
     fn staged_locks_match_owning_repositories_and_versions() {
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         let root = snapshot.path();
         fs::create_dir(root.join("observer")).unwrap();
         let runtime = "[[package]]\nname = \"filament-contract-runtime\"\nversion = \"0.1.0\"\nsource = \"git+https://github.com/agent-ix/filament-contract-runtime?branch=main#";
@@ -2661,7 +2537,7 @@ mod tests {
     #[trace("FR-017-AC-46")]
     #[test]
     fn regression_non_utf8_lock_is_a_snapshot_io_fault() {
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         fs::write(snapshot.path().join("Cargo.lock"), [0xff]).unwrap();
         let error = verify_staged_locks(snapshot.path()).unwrap_err();
         assert!(
@@ -2698,7 +2574,7 @@ mod tests {
     fn companion_staging_retains_every_original_artifact_and_one_canonical_adapter() {
         let (harness, artifacts) =
             crate::kani::test_support::scalar_source_fixture(std::time::Duration::from_secs(600));
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         let cancel = Cancel::new();
         let installation = crate::kani::run::tool::KaniInstallation::new("cargo-kani");
         let limits = unequal_limits();
@@ -2803,7 +2679,7 @@ mod tests {
             fs::remove_file(snapshot.path().join(extra)).unwrap();
         }
         ensure_snapshot_matches(snapshot.path(), &entries).unwrap();
-        seal_snapshot(snapshot.path()).unwrap();
+        snapshot.seal().unwrap();
         ensure_snapshot_matches(snapshot.path(), &entries).unwrap();
         snapshot.cleanup().unwrap();
         assert!(!snapshot.path().exists());
@@ -2844,7 +2720,7 @@ mod tests {
     #[trace("FR-017-AC-29", "FR-017-AC-53", "TC-027")]
     #[test]
     fn snapshot_rejects_same_bytes_replaced_by_a_symlink() {
-        let snapshot = PrivateSnapshot::create().unwrap();
+        let snapshot = create_snapshot().unwrap();
         let root = snapshot.path();
         write_private(&root.join("original"), b"bytes").unwrap();
         std::os::unix::fs::symlink(root.join("original"), root.join("linked")).unwrap();
