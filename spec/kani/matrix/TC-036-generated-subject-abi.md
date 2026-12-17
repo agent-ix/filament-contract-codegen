@@ -160,6 +160,7 @@ yield no harness.
     declaration, ordered member list and index bounds `0..member_count`; a valid index replays as the member
     at that declared position, and each out-of-range, missing, duplicate or foreign binding refuses with a
     typed reason and no replay (FR-025-AC-19, PARTIAL, IR-1447: linked i64 union drawing and B playback are exercised. The separate malformed-playback fixture matrix remains open).
+20. PARTIAL (IR-1677). For each direct enum input position of FR-015-AC-181, construct the Rust subject argument from the selected rank and map, then observe each produced enum result or selected direct field through the same map. Use an asymmetric declaration where FSL declaration order, exported map order and Rust source order differ. A changed mapping, invalid rank and missing or foreign binding refuse or falsify at their typed boundary; a swapped adapter fails; the exact retained view rejects replay against an equal declaration and rank bounds with a different map. No result draw or range assumption is present (FR-025-AC-20).
 
 ## Status
 

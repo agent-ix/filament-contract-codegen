@@ -1344,6 +1344,28 @@ impl Twin {
         self.with_variant_amount(None)
     }
 
+    /// A linked postcondition equating its enum result to its enum parameter.
+    pub fn with_enum_amount_result() -> Self {
+        let mut twin =
+            Self::with_bounded_amount_implication_condition("result = amount").with_enum_amount();
+        let mut document: Value = serde_json::from_slice(&twin.domain).expect("domain document");
+        let account = document["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .unwrap();
+        let deposit = account["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|operation| operation["name"] == "deposit")
+            .unwrap();
+        deposit["returns"]["typeRef"] = deposit["params"][0]["typeRef"].clone();
+        twin.domain = document.to_string().into_bytes();
+        twin
+    }
+
     /// Reverse the model declaration order of the Account fields.
     pub fn with_reversed_account_fields(mut self) -> Self {
         let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
@@ -2324,6 +2346,10 @@ impl Twin {
         &self,
         clause: &str,
     ) -> (CheckedPackageV2, CheckedNodeId) {
+        self.with_variant_audit().emitted_package(clause)
+    }
+
+    pub fn with_variant_audit(&self) -> Self {
         let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let mut variant = construct("variant_type", "filament.meaning.model.variant-type/v1");
         variant["construct"]["shape"] = json!("enumeration");
@@ -2357,14 +2383,13 @@ impl Twin {
             })
         }));
         let domain = document.to_string().into_bytes();
-        let twin = Self {
+        Self {
             unit: self.unit.clone(),
             domain,
             identity: self.identity,
             replay_unit: None,
             replay_clocks: Default::default(),
-        };
-        twin.emitted_package(clause)
+        }
     }
 
     fn emitted_package_with_model(

@@ -120,10 +120,11 @@ fn lower(
         operation: operation.name().to_owned(),
         result,
         parameters,
+        enum_fields: Default::default(),
     };
     let linked = {
         let mut budget = context.traversal();
-        super::link::LinkedClause::bind(package, &signature, &mut budget, |facts| {
+        super::link::LinkedClause::bind(package, &signature, &mut budget, |facts, _| {
             entry.link.resolve_for_operation(
                 package,
                 entry.operation,
@@ -164,6 +165,7 @@ fn lower(
     };
     for (position, parameter) in signature.parameters.iter().enumerate() {
         let (minimum, maximum) = match parameter.scalar {
+            MachineScalar::Enum(ref domain) => domain.rank_bounds(),
             MachineScalar::Integer { minimum, maximum } => (minimum, maximum),
             MachineScalar::Boolean => (0, 1),
             MachineScalar::Aggregate { .. } => continue,
@@ -199,6 +201,7 @@ fn lower(
             .find(|(_, parameter)| parameter.name == name)?;
         let identifier = format!("preservation_argument_{position}");
         match parameter.scalar {
+            MachineScalar::Enum(_) => Some(identifier),
             MachineScalar::Integer { .. } => Some(identifier),
             MachineScalar::Boolean => Some(format!("({identifier} != 0)")),
             MachineScalar::Aggregate { .. } | MachineScalar::Option { .. } => None,

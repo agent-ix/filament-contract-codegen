@@ -1841,6 +1841,7 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         occurrence: &claim.record.occurrence,
         name,
         kind: CheckedRuleKind::Frame,
+        typed_values: &[],
     }
     .with_inputs(CheckedRuleInputs::Frame {
         obligation: &obligation,
@@ -6794,8 +6795,7 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
 #[test]
 fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
     use filament_contract_codegen::{
-        CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, EnumValueView, EnumVariantMapping,
-        SelectedCheckedRule, TypedValueKind, TypedValueSelection, TypedValueSlot, TypedValueView,
+        CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, SelectedCheckedRule,
         TypedValueViewRefusal,
     };
 
@@ -6813,48 +6813,7 @@ fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
     let (package, clause) = twin.emitted_package_with_unread_variant_audit("BalanceNeverDrops");
     let claim = crate::common::v2_claim::claim_for(&package, &clause);
     let site = twin.operation_site("deposit").expect("linked frame site");
-    let object = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|node| node.semantic_form.as_ref() == "object_type")
-        .expect("object declaration");
-    let fields = package.model_object_fields(&object.node_id).unwrap();
-    let field = fields.field("audit").unwrap();
-    let Some(CheckedMemberType::Variant(declaration)) = field.member_type() else {
-        panic!("the fixture must expose its selected enum type");
-    };
-    let owner = crate::common::v2_claim::resolved_key(&package, declaration);
-    let members = ["Clear", "Flagged"]
-        .map(|name| filament_exact::VariantId::new(owner.clone(), name).unwrap());
-    let views = [TypedValueView {
-        selection: TypedValueSelection {
-            package: filament_contract_model::ContractSourceV1 {
-                name: package.name().into(),
-                lock: package.lock().clone(),
-            },
-            occurrence: claim.record.occurrence.clone(),
-            slot: TypedValueSlot::Field {
-                declaration: field.declaring_node_id().clone(),
-                name: field.name().to_owned(),
-            },
-        },
-        kind: TypedValueKind::Enum(EnumValueView {
-            declaration: declaration.clone(),
-            ordered: false,
-            members: members.to_vec(),
-            mappings: vec![
-                EnumVariantMapping {
-                    member: members[1].clone(),
-                    rust_variant: "Tripped".to_owned(),
-                },
-                EnumVariantMapping {
-                    member: members[0].clone(),
-                    rust_variant: "Empty".to_owned(),
-                },
-            ],
-        }),
-    }];
+    let views = [variant_audit_view(&package, &claim.record.occurrence)];
     let generate = |typed_values| {
         let item = SelectedCheckedRule {
             package: &package,
@@ -6916,6 +6875,131 @@ fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
         "{:?}",
         missing.records()
     );
+}
+
+#[trace("FR-015-AC-181")]
+#[test]
+fn linked_record_compares_pre_and_observed_enum_field() {
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
+        SelectedCheckedRule, TypedValueSlot, V2ClauseRead,
+    };
+
+    let twin = Twin::with_balance_condition("self.audit = pre(self.audit)").with_variant_audit();
+    let user = out_of_line_user_crate();
+    fs::write(
+        user.path.join("src/lib.rs"),
+        "pub mod account; pub enum Audit { Tripped = 22, Empty = 3 }",
+    )
+    .unwrap();
+    fs::write(user.path.join("src/account.rs"),
+        "pub struct Account { pub balance: i64, pub audit: super::Audit }\nimpl Account { pub fn deposit(&mut self) { self.balance += 1; } }",
+    ).unwrap();
+    let name = "BalanceNeverDrops";
+    let (package, clause) = twin.emitted_package(name);
+    let link = out_of_line_link(&twin, &user.path);
+    let mut claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let views = [variant_audit_view(&package, &claim.record.occurrence)];
+    let TypedValueSlot::Field {
+        declaration,
+        name: field,
+    } = &views[0].selection.slot
+    else {
+        panic!("the fixture selects the model audit field");
+    };
+    claim.record.state_reads = vec![V2ClauseRead {
+        declaring_node_id: declaration.clone(),
+        field_name: field.clone(),
+        minimum: 0,
+        maximum: 1,
+        element: None,
+    }];
+    let item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name,
+        kind: CheckedRuleKind::Record,
+        typed_values: &views,
+    }
+    .with_inputs(CheckedRuleInputs::Record(CheckedClauseInputs {
+        claim: &claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: 4,
+        },
+    )
+    .expect("checked linked record");
+    let Some(CheckedRuleHarness::Record(harness)) = outcome.checked_rule_harness(0) else {
+        panic!("expected linked enum field: {:?}", outcome.records());
+    };
+    assert_eq!(harness.identity.typed_values.len(), 1);
+    let source = &harness.rust.contents;
+    assert_eq!(source.matches("kani::any()").count(), 2, "{source}");
+    assert_eq!(source.matches("Account::deposit").count(), 1, "{source}");
+    assert!(source.contains("compare_native_enum"), "{source}");
+    assert!(source.contains("Audit :: Empty => 0"), "{source}");
+    assert!(
+        source.contains("0 => :: filament_user_crate :: Audit :: Empty"),
+        "{source}"
+    );
+}
+
+fn variant_audit_view(
+    package: &CheckedPackageV2,
+    occurrence: &filament_contract_codegen::RequirementOccurrence,
+) -> filament_contract_codegen::TypedValueView {
+    use filament_contract_codegen::{
+        EnumValueView, EnumVariantMapping, TypedValueKind, TypedValueSelection, TypedValueSlot,
+        TypedValueView,
+    };
+    let object = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "object_type")
+        .expect("object declaration");
+    let fields = package.model_object_fields(&object.node_id).unwrap();
+    let field = fields.field("audit").unwrap();
+    let Some(CheckedMemberType::Variant(declaration)) = field.member_type() else {
+        panic!("the fixture must expose its selected enum type");
+    };
+    let owner = crate::common::v2_claim::resolved_key(package, declaration);
+    let members = ["Clear", "Flagged"]
+        .map(|name| filament_exact::VariantId::new(owner.clone(), name).unwrap());
+    TypedValueView {
+        selection: TypedValueSelection {
+            package: filament_contract_model::ContractSourceV1 {
+                name: package.name().into(),
+                lock: package.lock().clone(),
+            },
+            occurrence: occurrence.clone(),
+            slot: TypedValueSlot::Field {
+                declaration: field.declaring_node_id().clone(),
+                name: field.name().to_owned(),
+            },
+        },
+        kind: TypedValueKind::Enum(EnumValueView {
+            declaration: declaration.clone(),
+            ordered: false,
+            members: members.to_vec(),
+            mappings: vec![
+                EnumVariantMapping {
+                    member: members[1].clone(),
+                    rust_variant: "Tripped".to_owned(),
+                },
+                EnumVariantMapping {
+                    member: members[0].clone(),
+                    rust_variant: "Empty".to_owned(),
+                },
+            ],
+        }),
+    }
 }
 
 #[trace("FR-015-AC-181")]
@@ -7086,6 +7170,124 @@ impl Account {
         twin.try_typed_frame_replay(&invocation, &run, &wrong_view),
         Err(FrameReplayError::TypedValueIdentityMismatch)
     ));
+}
+
+#[trace("FR-015-AC-181")]
+#[test]
+fn linked_condition_compares_enum_parameter_and_observed_result() {
+    use filament_contract_codegen::kani::generate::frame::ClauseShape;
+    use filament_contract_codegen::{
+        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, EnumValueView,
+        EnumVariantMapping, SelectedCheckedRule, TypedValueKind, TypedValueSelection,
+        TypedValueSlot, TypedValueView, V2ClauseParameter,
+    };
+
+    let twin = Twin::with_enum_amount_result();
+    let user = out_of_line_user_crate();
+    fs::write(
+        user.path.join("src/lib.rs"),
+        r#"
+pub enum Priority { Pale = 3, Warm = 29, Deep = 7 }
+pub struct Account { pub balance: i64, pub audit: i64 }
+impl Account {
+    pub fn deposit_by_amount_result(&mut self, amount: Priority) -> Priority { amount }
+}
+"#,
+    )
+    .unwrap();
+    let mut link = amount_link(&twin, "deposit_by_amount_result");
+    link.user_crate = user.path.clone();
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let graph = filament_contract_codegen::core::ir::clause::ClauseGraphView::new(&package);
+    let scope = ClauseShape::read(&graph, &clause).unwrap().scope;
+    let operations = package.model_operations(&scope.object, 16_384).unwrap();
+    let operation = operations
+        .operations()
+        .iter()
+        .find(|operation| operation.name() == "deposit")
+        .unwrap();
+    let Some(CheckedMemberType::Variant(declaration)) = operation.parameters()[0].member_type()
+    else {
+        panic!("the fixture must select an enum parameter");
+    };
+    let owner = crate::common::v2_claim::resolved_key(&package, declaration);
+    let members =
+        ["A", "B", "C"].map(|name| filament_exact::VariantId::new(owner.clone(), name).unwrap());
+    let mut claim = crate::common::v2_claim::claim_for(&package, &clause);
+    claim.record.parameters = vec![V2ClauseParameter {
+        name: "amount".to_owned(),
+        minimum: 0,
+        maximum: 2,
+    }];
+    let views = [
+        TypedValueSlot::Parameter {
+            operation: scope.frame.clone(),
+            position: 0,
+            name: "amount".to_owned(),
+        },
+        TypedValueSlot::Result {
+            operation: scope.frame,
+        },
+    ]
+    .map(|slot| TypedValueView {
+        selection: TypedValueSelection {
+            package: filament_contract_model::ContractSourceV1 {
+                name: package.name().into(),
+                lock: package.lock().clone(),
+            },
+            occurrence: claim.record.occurrence.clone(),
+            slot,
+        },
+        kind: TypedValueKind::Enum(EnumValueView {
+            declaration: declaration.clone(),
+            ordered: false,
+            members: members.to_vec(),
+            mappings: [(2, "Pale"), (0, "Warm"), (1, "Deep")]
+                .into_iter()
+                .map(|(index, variant)| EnumVariantMapping {
+                    member: members[index].clone(),
+                    rust_variant: variant.to_owned(),
+                })
+                .collect(),
+        }),
+    });
+    let item = SelectedCheckedRule {
+        package: &package,
+        occurrence: &claim.record.occurrence,
+        name: "BalanceNeverDrops",
+        kind: CheckedRuleKind::Condition,
+        typed_values: &views,
+    }
+    .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
+        claim: &claim,
+        link: Some(link.as_link()),
+        dependencies: None,
+    }));
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings(),
+            items: &[item],
+            unwind: 4,
+        },
+    )
+    .expect("checked linked condition");
+    let Some(CheckedRuleHarness::Condition(harness)) = outcome.checked_rule_harness(0) else {
+        panic!(
+            "expected linked enum postcondition: {:?}",
+            outcome.records()
+        );
+    };
+    assert_eq!(harness.identity.typed_values.len(), 2);
+    let source = &harness.rust.contents;
+    assert_eq!(source.matches("kani::any()").count(), 3, "{source}");
+    assert_eq!(
+        source.matches("deposit_by_amount_result").count(),
+        1,
+        "{source}"
+    );
+    assert!(source.contains("compare_native_enum"), "{source}");
+    assert!(source.contains("subject_result: i64"), "{source}");
 }
 
 /// The playback is decoded against the harness's draw order, not the order of its ranges or its

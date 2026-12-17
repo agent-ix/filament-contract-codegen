@@ -1288,6 +1288,7 @@ fn classify<'a>(
             route,
             decider,
             ClauseGenerator::Existing,
+            &[],
             context,
             index,
         )?,
@@ -1386,7 +1387,10 @@ fn dispatch_checked_rule<'a>(
             Err(reason) => return Ok(refuse_typed_value(rule, reason)),
         }
     };
-    if typed_values
+    if !matches!(
+        rule.kind,
+        CheckedRuleKind::Condition | CheckedRuleKind::Record
+    ) && typed_values
         .iter()
         .any(|value| matches!(value.kind(), AdmittedTypedValueKind::Enum(_)))
     {
@@ -1430,7 +1434,15 @@ fn dispatch_checked_rule<'a>(
             };
             let lookup = checked_lookup(checked_lookups, rule.package, context, index)?;
             let mut state = lower_checked_rule(
-                rule, inputs, request, lookup, route, decider, context, index,
+                rule,
+                inputs,
+                request,
+                lookup,
+                route,
+                decider,
+                &typed_values,
+                context,
+                index,
             )?;
             let mut source_map = vec![source.clone()];
             if rule.kind == CheckedRuleKind::Invariant {
@@ -1722,6 +1734,7 @@ fn lower_checked_rule<'a>(
     lookup: &mut CheckedLookup<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
+    typed_values: &[AdmittedTypedValue],
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
@@ -1746,7 +1759,15 @@ fn lower_checked_rule<'a>(
                 return Ok(refuse_checked_rule(rule));
             }
             classify_v2_clause(
-                lookup, clause, inputs, route, decider, generator, context, index,
+                lookup,
+                clause,
+                inputs,
+                route,
+                decider,
+                generator,
+                typed_values,
+                context,
+                index,
             )
         };
     match inputs {
@@ -2002,6 +2023,7 @@ fn lower_invariant_checked_rule<'a>(
         route,
         decider,
         ClauseGenerator::Condition,
+        &[],
         context,
         index,
     )?;
@@ -2312,6 +2334,7 @@ fn classify_v2_clause<'a>(
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
     generator: ClauseGenerator,
+    typed_values: &[AdmittedTypedValue],
     context: &mut GenerationContext<'_>,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
@@ -2391,8 +2414,17 @@ fn classify_v2_clause<'a>(
                 ClauseGenerator::Existing
                 | ClauseGenerator::Condition
                 | ClauseGenerator::Record => {
-                    let lowered =
-                        lower_v2_clause(view, clause, kind, claim, route, decider, context, index);
+                    let lowered = lower_v2_clause(
+                        view,
+                        clause,
+                        kind,
+                        claim,
+                        typed_values,
+                        route,
+                        decider,
+                        context,
+                        index,
+                    );
                     let lowered = match lowered {
                         Err(ClauseLoweringError::Stopped(stop)) => {
                             return Err(KaniObligationError::Stopped(stop));

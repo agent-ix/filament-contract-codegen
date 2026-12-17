@@ -95,6 +95,25 @@ impl RuleFunctionLink<'_> {
         occurrence: &RequirementOccurrence,
         facts: &RangeFacts,
     ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_occurrence(occurrence)?;
+        self.resolve_for_clause(package, &occurrence.node_id, facts)
+    }
+
+    pub(super) fn resolve_for_occurrence_with_enums(
+        self,
+        package: &CheckedPackageV2,
+        occurrence: &RequirementOccurrence,
+        facts: &RangeFacts,
+        enums: &EnumAbiFacts,
+    ) -> Result<ResolvedFunction, ResolveError> {
+        if enums == &EnumAbiFacts::default() {
+            return self.resolve_for_occurrence(package, occurrence, facts);
+        }
+        self.check_occurrence(occurrence)?;
+        self.resolve_for_clause_with_enums(package, &occurrence.node_id, facts, enums)
+    }
+
+    fn check_occurrence(self, occurrence: &RequirementOccurrence) -> Result<(), ResolveError> {
         let origin = self.bound.item.origin();
         if origin.ordinal() != occurrence.ordinal
             || origin.role().as_str() != occurrence.role.as_wire()
@@ -104,7 +123,7 @@ impl RuleFunctionLink<'_> {
                 self.bound.item.to_string(),
             ));
         }
-        self.resolve_for_clause(package, &occurrence.node_id, facts)
+        Ok(())
     }
 
     /// Resolve an operation link against its checked frame node and the invariant's context.
