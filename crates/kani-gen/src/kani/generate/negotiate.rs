@@ -109,7 +109,7 @@ use crate::{
     },
     kani::generate::clause::{
         lower as lower_v2_clause, render_clause_with_context as render_v2_clause_with_context,
-        LoweredV2Clause,
+        ClauseLoweringError, LoweredV2Clause,
     },
     kani::generate::collection::{
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
@@ -1557,13 +1557,14 @@ fn classify_v2_clause<'a>(
                 ClauseGenerator::Existing
                 | ClauseGenerator::Condition
                 | ClauseGenerator::Record => {
-                    let lowered = lower_v2_clause(view, clause, kind, claim, route, decider);
+                    let lowered =
+                        lower_v2_clause(view, clause, kind, claim, route, decider, context, index);
                     context
                         .work(index, "lower Kani clause", 0)
                         .map_err(KaniObligationError::Stopped)?;
                     match lowered {
                         Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
-                        Err(reason)
+                        Err(ClauseLoweringError::Refused(reason))
                             if matches!(generator, ClauseGenerator::Existing) && !native =>
                         {
                             match lower_collection_operation(
@@ -1579,7 +1580,10 @@ fn classify_v2_clause<'a>(
                                 }
                             }
                         }
-                        Err(reason) => Outcome::Unsupported(reason),
+                        Err(ClauseLoweringError::Refused(reason)) => Outcome::Unsupported(reason),
+                        Err(ClauseLoweringError::Stopped(stop)) => {
+                            return Err(KaniObligationError::Stopped(stop))
+                        }
                     }
                 }
             },

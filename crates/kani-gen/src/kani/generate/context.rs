@@ -2,9 +2,9 @@
 
 use super::outcome::{KaniObligationError, UnsupportedObligation};
 use filament_contract_model::{
-    CheckedNativeTraversalBudget, CheckedTraversalBudget, CheckedTraversalBudgetError,
-    CheckedTraversalCharge, CheckedTraversalFootprint, NativeJoinBudget, NativeJoinLocus,
-    NativeJoinLocusSource,
+    CheckedModelOperations, CheckedNativeTraversalBudget, CheckedNodeId, CheckedOperationReadError,
+    CheckedPackageV2, CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalCharge,
+    CheckedTraversalFootprint, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
 use filament_exact::Cancel;
 
@@ -65,6 +65,31 @@ impl<'a> GenerationContext<'a> {
             source: NativeJoinLocusSource::PreparationOutput(index),
             form,
         }
+    }
+
+    /// Admit the result of the pinned SDK's synchronous operation census.
+    ///
+    /// Its work allowance is the caller's remaining work. The SDK reports the
+    /// total attempted work and exposes no partial census, so the ledger admits
+    /// the read as one charge. Cancellation is checked at both SDK boundaries.
+    pub(super) fn model_operations<'p>(
+        &mut self,
+        index: usize,
+        package: &'p CheckedPackageV2,
+        object: &CheckedNodeId,
+    ) -> Result<
+        Result<CheckedModelOperations<'p>, CheckedOperationReadError>,
+        CheckedTraversalBudgetError,
+    > {
+        let form = "read Kani clause model operations";
+        self.work(index, form, 0)?;
+        let remaining = self.budget.work_limit() - self.budget.consumed().work;
+        let census = package.model_operations(object, remaining);
+        let work = census
+            .as_ref()
+            .map_or_else(|refusal| refusal.work, CheckedModelOperations::work);
+        self.work(index, form, work.into())?;
+        Ok(census)
     }
 
     pub(super) fn render<T>(
