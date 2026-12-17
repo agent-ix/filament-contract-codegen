@@ -288,6 +288,62 @@ fn postcondition(outcome: KaniObligationOutcome) -> KaniV2ClauseObligationHarnes
         .unwrap_or_else(|| panic!("one collection postcondition harness: {records:?}"))
 }
 
+const FLAT_COLLECTION_CLAUSES: &[(&str, &str)] = &[
+    ("size", "result = size(self.z_items)"),
+    (
+        "index",
+        "if size(self.z_items) >= 1 then result = self.z_items[0] else result = 0",
+    ),
+    ("seq", "result = size(seq(i in 0 .. 1: i))"),
+    ("contains", "contains(self.z_items, result) or result = 0"),
+    ("count", "result = count(i in self.z_items where i >= 1)"),
+    (
+        "only",
+        "if size(self.z_items) = 1 then result = only(i in self.z_items: i) else result = 0",
+    ),
+    ("sum.integer", "result = sum(i in self.z_items: i)"),
+    ("map", "result = size(map(i in self.z_items: i + 1))"),
+    (
+        "filter",
+        "result = size(filter(i in self.z_items where i >= 1))",
+    ),
+    ("remove_one", "result = size(removeOne(self.z_items, 1))"),
+];
+
+fn result_document() -> Value {
+    let mut doc = document();
+    doc["types"][1]["operations"][0]["returns"] = json!({
+        "typeRef": SMALL, "nullable": false,
+        "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}
+    });
+    doc
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-181", "FR-015-AC-184")]
+fn linked_bounded_collection_expressions_generate_from_fsl() {
+    let document = result_document();
+    for &(name, body) in FLAT_COLLECTION_CLAUSES {
+        let package = fixture_with_body(&document, "", body);
+        let ids = clauses(&package);
+        let harness = postcondition(negotiate(&package, &ids));
+        let context = harness.identity.collection_operation.as_ref().expect(name);
+        assert!(context.quantifier_id.is_none(), "{name}");
+        assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
+        assert!(!harness
+            .identity
+            .options
+            .iter()
+            .any(|option| option == "--no-unwinding-checks"));
+    }
+    let package = fixture_with_body(&document, "", "result = size(seq(i in 0 .. 6: i))");
+    let outcome = negotiate_with_request(&package, &clauses(&package), false, 7);
+    assert!(matches!(outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported { reason: UnsupportedObligation::CollectionClaimNotRendered {
+            reason: filament_contract_codegen::CollectionUnsupportedReason::UnwindBelowCollectionBound { required: 8, supplied: 7 }, ..
+        }}));
+}
+
 #[test]
 #[trace(
     "TC-025",

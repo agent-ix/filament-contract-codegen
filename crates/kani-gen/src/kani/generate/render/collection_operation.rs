@@ -3,7 +3,7 @@
 
 use super::super::{
     outcome::UnsupportedObligation,
-    spec::{CollectionOperationSpec, CollectionRustType, CollectionSpec, HarnessSpec},
+    spec::{CollectionOperationSpec, CollectionRustType, HarnessSpec},
 };
 use crate::{
     core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES},
@@ -179,6 +179,9 @@ fn condition_expression(
         CollectionOperationConditionIdentity::Scalar { expression } => {
             Some(expression.as_str().to_owned())
         }
+        CollectionOperationConditionIdentity::Expression { expression, .. } => {
+            Some(expression.to_owned())
+        }
         CollectionOperationConditionIdentity::Quantifier {
             field,
             operation,
@@ -192,11 +195,7 @@ fn condition_expression(
     }
 }
 
-fn emit(
-    spec: &HarnessSpec,
-    _selected: &CollectionSpec,
-    operation: &CollectionOperationSpec,
-) -> Option<String> {
+fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<String> {
     let path = spec.path();
     let mut source = format!("// SPDX-License-Identifier: MIT OR Apache-2.0\n#[cfg(kani)]\nmod {} {{\nuse super::*;\n#[derive(Clone)]\nstruct CgObjectState {{\n", path.module);
     for field in &operation.identity.fields {
@@ -207,6 +206,18 @@ fn emit(
         collection_schema(&mut source, field)?;
     }
     source.push_str("fn structural_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::planned_equality(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted collection equality must complete\") } }\n");
+    let uses_expressions = |condition: &CollectionOperationConditionIdentity| {
+        matches!(
+            condition,
+            CollectionOperationConditionIdentity::Expression { .. }
+        )
+    };
+    if std::iter::once(&operation.identity.condition)
+        .chain(&operation.identity.precondition_bodies)
+        .any(uses_expressions)
+    {
+        source.push_str(include_str!("collection_operation/expressions.rs"));
+    }
     let mut oracle_parameters = vec![
         "state: &CgObjectState".to_owned(),
         "pre: &CgObjectState".to_owned(),
@@ -235,9 +246,14 @@ fn emit(
     };
     writeln!(source, "#[allow(dead_code)] enum ClauseEvaluation {{ Completed(bool), Undefined, Refused, Incomplete }}\nfn oracle_clause({}) -> ClauseEvaluation {{", oracle_parameters.join(", ")).ok()?;
     let claim = condition_expression(&operation.identity.condition, "state")?;
+    let evaluation = if uses_expressions(&operation.identity.condition) {
+        format!("match (|| Some({claim}))() {{ Some(value) => ClauseEvaluation::Completed(value), None => ClauseEvaluation::Undefined }}")
+    } else {
+        format!("let claim = {claim};\nClauseEvaluation::Completed(claim)")
+    };
     writeln!(
         source,
-        "let claim = {claim};\nClauseEvaluation::Completed(claim)\n}}\n#[kani::proof]\nfn {}() {{",
+        "{evaluation}\n}}\n#[kani::proof]\nfn {}() {{",
         path.harness
     )
     .ok()?;
@@ -258,8 +274,16 @@ fn emit(
     source.push_str("};\n");
     if operation.postcondition {
         for condition in &operation.identity.precondition_bodies {
-            let condition = condition_expression(condition, "pre")?;
-            writeln!(source, "kani::assume({condition});").ok()?;
+            let expression = condition_expression(condition, "pre")?;
+            if uses_expressions(condition) {
+                writeln!(
+                    source,
+                    "kani::assume((|| Some({expression}))() == Some(true));"
+                )
+                .ok()?;
+            } else {
+                writeln!(source, "kani::assume({expression});").ok()?;
+            }
         }
         let method = operation.method.as_ref()?;
         let initializers = operation
@@ -360,10 +384,9 @@ fn emit(
 
 pub(super) fn render(
     spec: &HarnessSpec,
-    selected: &CollectionSpec,
     operation: &CollectionOperationSpec,
 ) -> Result<Artifact, UnsupportedObligation> {
-    let source = emit(spec, selected, operation).ok_or(UnsupportedObligation::RenderFailed)?;
+    let source = emit(spec, operation).ok_or(UnsupportedObligation::RenderFailed)?;
     if source.len() > MAX_GENERATED_SOURCE_BYTES {
         return Err(UnsupportedObligation::ResourceLimitExceeded {
             bytes: source.len(),

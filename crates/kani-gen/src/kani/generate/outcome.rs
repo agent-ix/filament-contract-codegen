@@ -1123,6 +1123,13 @@ pub enum GraphPopulationRefusal {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionUnsupportedReason {
+    /// A checked collection expression has no exact renderer for its operand shape.
+    ExpressionNotSupported {
+        /// The operation or checked node form at which lowering stopped.
+        operation: String,
+        /// The exact node that could not be lowered.
+        node_id: CheckedNodeId,
+    },
     /// The function, quantifier, projection, or binder shape is not a supported closed form.
     UnsupportedClaimShape,
     /// Two distinct complete collection identities produced the same bounded Rust/Kani symbols.
