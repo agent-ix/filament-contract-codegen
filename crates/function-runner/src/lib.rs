@@ -10,6 +10,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as FmtWrite,
     fs,
     io::{self, Read},
     num::{NonZeroU64, NonZeroUsize},
