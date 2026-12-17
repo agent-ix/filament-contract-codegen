@@ -14,13 +14,13 @@ use crate::kani::terminal::ReplaySettlement;
 /// A validated function replay request ready for Driver's E-9 replay call.
 pub struct FunctionReplayRequest {
     /// The exact request admitted and built by Codegen.
-    wire: ReplayRequestWire,
+    pub(crate) wire: ReplayRequestWire,
     /// The normalized package context used to admit the request's model documents.
-    model_packages: ModelPackageInput,
+    pub(crate) model_packages: ModelPackageInput,
     /// The replay bounds selected by the proving run.
-    replay_limits: ReplayLimits,
+    pub(crate) replay_limits: ReplayLimits,
     /// The typed witness envelope that Codegen validated against the request.
-    envelope: WitnessEnvelope<NoPayload>,
+    pub(crate) envelope: WitnessEnvelope<NoPayload>,
 }
 
 impl FunctionReplayRequest {
@@ -45,13 +45,13 @@ impl FunctionReplayRequest {
 /// A validated frame request ready for Driver's E-9 replay call.
 pub struct FrameReplayRequest {
     /// The exact request admitted and built by Codegen.
-    wire: ReplayRequestWire,
+    pub(crate) wire: ReplayRequestWire,
     /// The typed witness envelope tied to the selected frame claim.
-    envelope: WitnessEnvelope<FrameCounterexample>,
+    pub(crate) envelope: WitnessEnvelope<FrameCounterexample>,
     /// The replay bounds selected by the proving run.
-    replay_limits: ReplayLimits,
+    pub(crate) replay_limits: ReplayLimits,
     /// The frame harness fields that lacked a declared integer range.
-    unranged: Vec<crate::kani::identity::StateUnrangedField>,
+    pub(crate) unranged: Vec<crate::kani::identity::StateUnrangedField>,
 }
 
 impl FrameReplayRequest {
@@ -71,11 +71,11 @@ impl FrameReplayRequest {
 /// A validated state-clause request ready for Driver's E-9 replay call.
 pub struct StateClauseReplayRequest {
     /// The exact request admitted and built by Codegen.
-    wire: ReplayRequestWire,
+    pub(crate) wire: ReplayRequestWire,
     /// The typed witness envelope tied to the selected clause claim.
-    envelope: WitnessEnvelope<StateClauseCounterexample>,
+    pub(crate) envelope: WitnessEnvelope<StateClauseCounterexample>,
     /// The replay bounds selected by the proving run.
-    replay_limits: ReplayLimits,
+    pub(crate) replay_limits: ReplayLimits,
 }
 
 impl StateClauseReplayRequest {
