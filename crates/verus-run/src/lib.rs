@@ -1073,7 +1073,7 @@ abstraction A using v {
             );
             assert!(matches!(
                 result.outcome,
-                VerusRunOutcome::Refused { reason } if reason.contains(expected)
+                VerusRunOutcome::Refused { ref reason } if reason.contains(expected)
             ));
             assert_eq!(calls.get(), 0);
             let _ = fs::remove_file(path);
