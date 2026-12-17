@@ -570,6 +570,7 @@ struct ResultAbi {
 }
 
 impl ResultAbi {
+    #[implements("FR-017-AC-76")]
     fn new(success: Option<&str>, error: Option<&str>) -> Result<Self, FunctionRunError> {
         let success = success.unwrap_or("()");
         if success != "()" && !scalar_type(success) {
@@ -599,6 +600,7 @@ impl ResultAbi {
         )
     }
 
+    #[implements("FR-017-AC-76")]
     fn matches(&self, result: &NamedConcreteValue) -> bool {
         if result.name != "result" || result.rust_type != self.rust_type() {
             return false;
@@ -1781,6 +1783,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[trace("FR-017-AC-75", "FR-017-AC-76")]
     #[test]
     fn confined_runner_preserves_result_payload_and_changed_state() {
         let user_source = fixture_snapshot();
@@ -1833,6 +1836,7 @@ mod tests {
         }
     }
 
+    #[trace("FR-017-AC-76")]
     #[test]
     fn result_payload_type_is_validated_before_launch() {
         let user_source = fixture_snapshot();
@@ -1853,6 +1857,7 @@ mod tests {
         assert!(matches!(refuse, Err(FunctionRunError::Refused { name, .. }) if name == "u8"));
     }
 
+    #[trace("FR-017-AC-76")]
     #[test]
     fn result_record_refuses_a_wrong_payload_kind_or_width() {
         let path = result_path("result-wrong-payload");
