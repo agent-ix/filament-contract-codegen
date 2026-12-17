@@ -4257,6 +4257,51 @@ mod tests {
         );
     }
 
+    #[trace("TC-030", "FR-019-AC-55")]
+    #[test]
+    fn value_clause_zero_budget_stops_without_building_a_function_graph() {
+        use crate::kani::generate::context::GenerationContext;
+        use crate::oracle::function::take_function_preflight_graph_visits;
+        use crate::routed::capability::negotiate_backend_provider_with_context;
+        use filament_contract_model::{
+            CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
+        };
+
+        let package = admitted_source(VALUE_CLAUSE_SOURCE);
+        let (root, occurrences) = value_clause_root(&package);
+        let claim = occurrences
+            .iter()
+            .find(|seen| seen.role == CheckedOccurrenceRole::Claim)
+            .unwrap();
+        let envelope = value_clause_envelope([value_clause(
+            &package,
+            &root,
+            claim.role.clone(),
+            claim.ordinal,
+        )]);
+        let _ = take_function_preflight_graph_visits();
+        let mut budget = NativeJoinBudget::new(0, 0);
+        let result = negotiate_backend_provider_with_context(
+            &mut GenerationContext::new(&mut budget, &filament_exact::Cancel::new()),
+            &envelope,
+        );
+        assert_eq!(
+            take_function_preflight_graph_visits(),
+            0,
+            "value-clause identity must use the admitted term lookup"
+        );
+        assert!(
+            matches!(
+                result,
+                Err(EnvelopeRefusal::ValueClausePreflightStopped {
+                    stop: CheckedTraversalBudgetError::Exhausted { locus, paid, .. }
+                }) if locus.source == NativeJoinLocusSource::PreparationOutput(0)
+                    && paid.work == 0 && paid.storage == 0
+            ),
+            "{result:?}"
+        );
+    }
+
     /// The same node is a clause at its `declaration`/`claim` occurrence and a scalar-operation
     /// claim at its `expression` occurrence: the occurrence selects the form. As a value clause
     /// the expression occurrence is refused, and as a `V2ScalarClaim` the body root keeps its

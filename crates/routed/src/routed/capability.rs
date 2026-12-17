@@ -518,10 +518,7 @@ impl KaniForm {
             } => KaniFormIdentity {
                 family: KaniFormFamily::Clause,
                 form: KaniFormName::V2ValueClause,
-                operation_identity: lookups
-                    .checked_node(package, node_id)
-                    .and_then(|_| checked_operation_identity(package, node_id))
-                    .map(str::to_owned),
+                operation_identity: checked_operation_identity(package, node_id).map(str::to_owned),
                 role: None,
                 state_frame_role: None,
             },
