@@ -95,7 +95,7 @@ fn fixture_with_invariant_table(
         &fsl_replay::RequestClocks::default(),
         &ClauseName(Identifier::new("CollectionReady").unwrap()),
     )
-    .expect("FSL emits the authored operation clauses");
+    .unwrap_or_else(|error| panic!("FSL emits {body}: {error:?}"));
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     evidence
@@ -113,7 +113,7 @@ fn fixture_with_invariant_table(
     };
     match CheckedPackageV2::read(&package, CheckedPackageReadLimits::bounded(), &evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => *package,
-        other => panic!("strict reader must admit FSL emission: {other:?}"),
+        other => panic!("strict reader must admit FSL emission for {body}: {other:?}"),
     }
 }
 
@@ -189,7 +189,11 @@ fn linked_collection_fixture(
     let mut doc = document();
     let method = if result {
         doc["types"][1]["operations"][0]["returns"] = json!({"typeRef":SMALL,"nullable":false,"multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}});
-        "step_result"
+        if alternate {
+            "wrong_result"
+        } else {
+            "step_result"
+        }
     } else if alternate {
         "alternate"
     } else {
@@ -286,6 +290,449 @@ fn postcondition(outcome: KaniObligationOutcome) -> KaniV2ClauseObligationHarnes
             harness.identity.kind == filament_contract_codegen::ObligationKind::Postcondition
         })
         .unwrap_or_else(|| panic!("one collection postcondition harness: {records:?}"))
+}
+
+const FLAT_COLLECTION_CLAUSES: &[(&str, &str)] = &[
+    ("size", "convert<Integer>(result) = size(self.z_items)"),
+    (
+        "index",
+        "if size(self.z_items) >= 1 then convert<Integer>(result) = convert<Integer>(self.z_items[0]) else convert<Integer>(result) = 0",
+    ),
+    (
+        "seq",
+        "convert<Integer>(result) = size(seq(i in 0 .. 1: i))",
+    ),
+    ("contains", "contains(self.z_items, result) or convert<Integer>(result) = 0"),
+    (
+        "count",
+        "convert<Integer>(result) = count<Total>(i in self.z_items: i >= 1)",
+    ),
+    (
+        "sum.integer",
+        "convert<Integer>(result) = sum<Total>(i in self.z_items: i)",
+    ),
+    (
+        "map",
+        "convert<Integer>(result) = size(map(i in self.z_items: i + 1))",
+    ),
+    (
+        "filter",
+        "convert<Integer>(result) = size(filter(i in self.z_items: i >= 1))",
+    ),
+    (
+        "remove_one",
+        "convert<Integer>(result) = size(removeOne(self.z_items, limit))",
+    ),
+    ("fold", "convert<Integer>(result) = fold<Total>(acc, i in self.z_items: acc + i, identity: 0)"),
+    ("reduce", "let source: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in source: acc + i)"),
+];
+
+const UNORDERED_COLLECTION_CLAUSES: &[(&str, &str)] = &[
+    (
+        "set",
+        "let items: Set<Integer>[0,3] = set[1,2,2] in convert<Integer>(result) = size(items)",
+    ),
+    (
+        "bag",
+        "let items: Bag<Integer>[0,3] = bag[1,1] in convert<Integer>(result) = size(items)",
+    ),
+];
+
+const NESTED_COLLECTION_CLAUSES: &[(&str, &str)] = &[
+    ("flatten", "let rows: Sequence<Sequence<Integer>[0,2]>[0,3] = sequence[sequence[1], sequence[1]] in convert<Integer>(result) = size(flatten(rows))"),
+    ("flat_map", "convert<Integer>(result) = size(flatMap(i in seq(index in 0 .. 1: index): seq(index in i .. i: index)))"),
+    ("nested_quantifier", "let rows: Sequence<Sequence<Integer>[0,2]>[0,3] = sequence[sequence[1], sequence[1]] in if forall(row in rows: exists(item in row: item = 1)) then convert<Integer>(result) = size(flatten(rows)) else convert<Integer>(result) = 0"),
+];
+
+const NUMERIC_COLLECTION_TYPES: &str = "\
+type RIn = Rational[1,1;1,1];
+type R = Rational[0,2;1,1];
+type DIn = Decimal[10,10;1,1;exact];
+type D = Decimal[0,20;0,1;exact];
+type F32 = Float32[nearest-even];
+type F64 = Float64[nearest-even];
+dimension Length;
+unit m : Length = rational(1,1);
+type LengthValue = Quantity<m>;
+type CarriedLength = Quantity<m, Int[0,4]>;";
+
+const NUMERIC_COLLECTION_CLAUSES: &[(&str, &str)] = &[
+    ("rational", "let s: Sequence<RIn>[0,2] = sequence[rational(1,1), rational(1,1)] in if sum<R>(i in s: i) = rational(2,1) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("decimal", "let s: Sequence<DIn>[0,2] = sequence[1.0, 1.0] in if sum<D>(i in s: i) = 2.0 then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("float32", "let s: Sequence<F32>[0,2] = sequence[float32(bits:0x3f800000), float32(bits:0x3f800000)] in if filament::value::ieee::numericEqual(sum<F32>(i in s: i), float32(bits:0x40000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("float64", "let s: Sequence<F64>[0,2] = sequence[float64(bits:0x3ff0000000000000), float64(bits:0x3ff0000000000000)] in if filament::value::ieee::numericEqual(sum<F64>(i in s: i), float64(bits:0x4000000000000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("quantity", "let s: Sequence<LengthValue>[0,2] = sequence[1 m, 1 m] in if sum<LengthValue>(i in s: i) = 2 m then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
+    ("carried_quantity", "let s: Sequence<CarriedLength>[1,1] = sequence[convert<CarriedLength>(2 m)] in let total: CarriedLength = sum<CarriedLength>(i in s: i) in let witness: Sequence<CarriedLength>[2,2] = sequence[total,total] in convert<Integer>(result) = size(witness)"),
+];
+
+#[test]
+#[trace("TC-025", "FR-015-AC-186")]
+fn linked_numeric_collection_sums_generate_from_fsl() {
+    let document = result_document();
+    for &(kind, body) in NUMERIC_COLLECTION_CLAUSES {
+        let package = fixture_with_body(&document, NUMERIC_COLLECTION_TYPES, body);
+        let harness = postcondition(negotiate(&package, &clauses(&package)));
+        let executable = Executable::compile(&harness);
+        let output = executable.run_at_cover("3,0,1,2,1,2,2,1", "0,1,2");
+        assert!(
+            output.status.success(),
+            "{kind}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+fn result_document() -> Value {
+    let mut doc = document();
+    doc["types"][1]["operations"][0]["returns"] = json!({
+        "typeRef": SMALL, "nullable": false,
+        "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}
+    });
+    doc
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-186", "FR-015-AC-187", "FR-015-AC-184")]
+fn linked_bounded_collection_expressions_generate_from_fsl() {
+    let document = result_document();
+    for &(name, body) in FLAT_COLLECTION_CLAUSES
+        .iter()
+        .chain(UNORDERED_COLLECTION_CLAUSES)
+    {
+        let package = fixture_with_body(&document, "type Total = Integer;", body);
+        let ids = clauses(&package);
+        let outcome = negotiate(&package, &ids);
+        if matches!(name, "contains" | "count") {
+            assert!(
+                matches!(
+                    &outcome.records()[0].disposition,
+                    ObligationDisposition::Unsupported {
+                        reason: UnsupportedObligation::CollectionClaimNotRendered {
+                            reason: filament_contract_codegen::CollectionUnsupportedReason::MissingOperationAgreementProof {
+                                operation,
+                                proof,
+                            },
+                            ..
+                        }
+                    } if operation == format!("filament.op.collection.{name}").as_str() && proof.contains("IR-1696 whole-operation Exact")
+                ),
+                "{name} must name its missing Exact agreement: {:?}",
+                outcome.records()
+            );
+            assert!(outcome.checked_rule_harness(0).is_none());
+            continue;
+        }
+        assert!(
+            outcome.records().iter().all(|record| matches!(
+                record.disposition,
+                ObligationDisposition::Supported { .. }
+            )),
+            "{name}: {:?}",
+            outcome.records()
+        );
+        let harness = postcondition(outcome);
+        let context = harness.identity.collection_operation.as_ref().expect(name);
+        assert!(context.quantifier_id.is_none(), "{name}");
+        if name == "remove_one" {
+            assert!(harness.rust.contents.contains("fn membership_equal("));
+            assert!(harness
+                .rust
+                .contents
+                .contains("filament_exact::member_equal(left, right"));
+            assert!(harness
+                .rust
+                .contents
+                .contains("!removed && membership_equal(probe, value)"));
+        }
+        if name == "seq" {
+            let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
+                expression,
+                ..
+            } = &context.condition
+            else {
+                panic!("the admitted range must lower as a linked expression");
+            };
+            assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
+            assert!(!expression.contains("range_value"), "{expression}");
+            assert!(harness
+                .rust
+                .contents
+                .contains("let field_0_occurrences = match field_0_len"));
+            assert!(harness
+                .rust
+                .contents
+                .contains("field_0_len <= 2 || field_0_items[2] != field_0_items[1]"));
+        }
+        assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
+        assert!(!harness
+            .identity
+            .options
+            .iter()
+            .any(|option| option == "--no-unwinding-checks"));
+    }
+    let package = fixture_with_body(
+        &document,
+        "",
+        "convert<Integer>(result) = size(seq(i in 0 .. 6: i))",
+    );
+    let outcome = negotiate_with_request(&package, &clauses(&package), false, 7);
+    assert!(matches!(outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported { reason: UnsupportedObligation::CollectionClaimNotRendered {
+            reason: filament_contract_codegen::CollectionUnsupportedReason::UnwindBelowCollectionBound { required: 8, supplied: 7 }, ..
+        }}));
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-186", "FR-015-AC-185")]
+fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserves_float_bits() {
+    let body = "let s: Sequence<Integer>[1,1] = sequence[1] in if contains(s, 2) then convert<Integer>(result) = 0 else convert<Integer>(result) = 2";
+    let package = fixture_with_body(&result_document(), "", body);
+    let outcome = negotiate(&package, &clauses(&package));
+    assert!(matches!(
+        &outcome.records()[0].disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::CollectionClaimNotRendered {
+                reason: filament_contract_codegen::CollectionUnsupportedReason::MissingOperationAgreementProof {
+                    operation,
+                    proof,
+                },
+                ..
+            }
+        } if operation == "filament.op.collection.contains"
+            && proof.contains("IR-1696 whole-operation Exact membership agreement")
+    ));
+    assert!(outcome.checked_rule_harness(0).is_none());
+
+    use filament_exact::{
+        from_admitted, member_equal, planned_equality, CardinalityBound, CollectionKind,
+        CollectionType, FloatType, IeeeValue, IeeeWidth, Meter, Outcome, RoundingMode,
+        ScalarLimits, Value, ValueType,
+    };
+    let ty = CollectionType::new(
+        CollectionKind::Sequence,
+        ValueType::Float(FloatType::new(
+            IeeeWidth::Binary32,
+            RoundingMode::NearestEven,
+        )),
+        Some(CardinalityBound::new(1, 1).unwrap()),
+    );
+    let Value::Collection(source) =
+        from_admitted(ty, vec![Value::Float(IeeeValue::binary32(0x0000_0000))])
+    else {
+        panic!("the admitted source is a collection")
+    };
+    let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
+    let limits = ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+        projection_bytes: u64::MAX,
+    };
+    assert!(matches!(
+        member_equal(&probe, &source.elements()[0], &mut Meter::new(limits)),
+        Outcome::Completed(false)
+    ));
+    assert!(matches!(
+        planned_equality(&probe, &source.elements()[0], &mut Meter::new(limits)),
+        Outcome::Completed(true)
+    ));
+}
+
+#[test]
+#[ignore = "kani lane: run through ix-build with installed Kani"]
+#[trace("TC-025", "FR-015-AC-186", "FR-015-AC-185")]
+fn linked_collection_expressions_verify_and_falsify_user_results() {
+    verify_linked_collection_controls(&[
+        (
+            "range",
+            "convert<Integer>(result) = size(seq(i in 0 .. 1: i))",
+        ),
+        (
+            "sequence_literal",
+            "let s: Sequence<Integer>[0,3] = sequence[1,2] in convert<Integer>(result) = size(s)",
+        ),
+        (
+            "ordered_set_literal",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,1,2] in convert<Integer>(result) = size(s)",
+        ),
+        ("index", "let s: Sequence<Integer>[1,3] = sequence[2,3] in convert<Integer>(result) = s[0]"),
+        (
+            "sum",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[0,2] in convert<Integer>(result) = sum<Total>(i in s: i)",
+        ),
+        (
+            "fold",
+            "let s: Sequence<Integer>[0,3] = sequence[1,1] in convert<Integer>(result) = fold<Total>(acc, i in s: acc + i, identity: 0)",
+        ),
+        (
+            "reduce",
+            "let s: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in s: acc + i)",
+        ),
+        (
+            "map",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,2] in convert<Integer>(result) = size(map(i in s: i + 1))",
+        ),
+        (
+            "filter",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[1,2,3] in convert<Integer>(result) = size(filter(i in s: i >= 2))",
+        ),
+        (
+            "drop_first",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[0,1,2] in convert<Integer>(result) = size(dropFirst(s))",
+        ),
+        (
+            "remove_one",
+            "let s: OrderedSet<Integer>[0,3] = orderedSet[0,1,2] in convert<Integer>(result) = size(removeOne(s, 0))",
+        ),
+        (
+            "convert",
+            "let s: Sequence<Integer>[0,3] = sequence[0,2] in convert<Integer>(result) = size(convert<OrderedSet<Integer>[0,3]>(s))",
+        ),
+    ]);
+}
+
+#[test]
+#[ignore = "kani lane: run through ix-build with installed Kani"]
+#[trace("TC-025", "FR-015-AC-187", "FR-015-AC-185")]
+fn linked_unordered_collection_expressions_verify_and_falsify_user_results() {
+    verify_linked_collection_controls(UNORDERED_COLLECTION_CLAUSES);
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-185")]
+fn linked_nested_collection_expressions_are_refused() {
+    use filament_contract_codegen::CollectionUnsupportedReason::ExpressionNotSupported;
+
+    let document = result_document();
+    for &(name, body) in NESTED_COLLECTION_CLAUSES {
+        let package = fixture_with_body(&document, "", body);
+        let outcome = negotiate(&package, &clauses(&package));
+        assert!(
+            matches!(
+                outcome.records()[0].disposition,
+                ObligationDisposition::Unsupported {
+                    reason: UnsupportedObligation::CollectionClaimNotRendered {
+                        reason: ExpressionNotSupported { .. },
+                        ..
+                    }
+                }
+            ),
+            "{name}: {:?}",
+            outcome.records()
+        );
+        assert!(outcome.checked_rule_harness(0).is_none(), "{name}");
+    }
+}
+
+fn verify_linked_collection_controls(cases: &[(&str, &str)]) {
+    use filament_contract_codegen::kani::run::user_source::{
+        execute_kani_user_proof, KaniUserProofRequest,
+    };
+    use filament_contract_codegen::{KaniExecutableHarness, KaniInstallation, KaniRunOutcome};
+    let installation = KaniInstallation::discover().expect("installed Kani");
+    let manifest = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/it/kani_collection_user_crate/Cargo.toml"
+    ));
+    let document = result_document();
+    let mut failures = Vec::new();
+    for &(name, body) in cases {
+        let package = fixture_with_body(&document, "type Total = Integer;", body);
+        for wrong in [false, true] {
+            let ids = clauses(&package);
+            let unwind = 8;
+            let harness = postcondition(negotiate_with_request(&package, &ids, wrong, unwind));
+            assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
+            let evidence = execute_kani_user_proof(&KaniUserProofRequest {
+                manifest_path: manifest,
+                harness: KaniExecutableHarness::V2Clause(&harness),
+                installation: &installation,
+                cancel: &filament_exact::Cancel::new(),
+                home_directory: None,
+            })
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let verdict = &evidence.execution.outcome;
+            eprintln!("{name} wrong={wrong} unwind={unwind}: {verdict:?}");
+            if !matches!(
+                (wrong, verdict),
+                (false, KaniRunOutcome::Verified) | (true, KaniRunOutcome::Falsified { .. })
+            ) {
+                failures.push(format!("{name} wrong={wrong}: {evidence:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-187")]
+fn linked_unordered_collections_execute_authored_conditions() {
+    let document = result_document();
+    for &(name, body) in UNORDERED_COLLECTION_CLAUSES {
+        let package = fixture_with_body(&document, "", body);
+        let harness = postcondition(negotiate(&package, &clauses(&package)));
+        let executable = Executable::compile(&harness);
+        let healthy = executable.run_at_cover("3,0,1,2,1,2,2,1", "0,1,2");
+        assert!(
+            healthy.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&healthy.stderr)
+        );
+        let wrong = executable.run("wrong-result", "3,0,1,2,1,2,2,1", "0,1,2");
+        assert!(
+            !wrong.status.success()
+                && String::from_utf8_lossy(&wrong.stderr)
+                    .contains("the produced state satisfies the authored collection postcondition"),
+            "{name}: {}",
+            String::from_utf8_lossy(&wrong.stderr)
+        );
+    }
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-187")]
+fn linked_unordered_state_fields_preserve_kind_and_occurrences() {
+    for (kind, unique, draws, canonical_order) in [
+        (
+            CollectionKindIdentity::Set,
+            true,
+            "3,2,0,1,1,2,2,1",
+            "0,1,2",
+        ),
+        (
+            CollectionKindIdentity::Bag,
+            false,
+            "3,1,0,1,1,2,2,1",
+            "0,1,1",
+        ),
+    ] {
+        let mut document = result_document();
+        let multiplicity = &mut document["types"][1]["fields"][0]["multiplicity"];
+        multiplicity["ordered"] = json!(false);
+        multiplicity["unique"] = json!(unique);
+        let package = fixture_with_body(
+            &document,
+            "",
+            "convert<Integer>(result) = size(filter(i in self.z_items: i >= 1))",
+        );
+        let harness = postcondition(negotiate(&package, &clauses(&package)));
+        let context = harness.identity.collection_operation.as_ref().unwrap();
+        assert_eq!(context.fields[0].collection_kind, Some(kind));
+        let executable = Executable::compile(&harness);
+        let healthy = executable.run_at_cover(draws, canonical_order);
+        assert!(
+            healthy.status.success(),
+            "{kind:?}: {}",
+            String::from_utf8_lossy(&healthy.stderr)
+        );
+    }
 }
 
 #[test]
@@ -417,12 +864,23 @@ struct Executable {
 
 impl Executable {
     fn compile(harness: &KaniV2ClauseObligationHarness) -> Self {
+        Self::compile_with_remove_one_control(harness, false)
+    }
+
+    fn compile_for_remove_one_signed_zero(harness: &KaniV2ClauseObligationHarness) -> Self {
+        Self::compile_with_remove_one_control(harness, true)
+    }
+
+    fn compile_with_remove_one_control(
+        harness: &KaniV2ClauseObligationHarness,
+        expose_remove_one: bool,
+    ) -> Self {
         use std::{fs, process::Command};
         let scratch =
             crate::scratch_crate::TemporaryDirectory::new("ir1091-whole-object-execution");
         // Only proof-driver attributes are removed. The generated domain construction,
         // subject invocation, schema authorities and assertions execute without alteration.
-        let generated = harness
+        let mut generated = harness
             .rust
             .contents
             .replace("#[cfg(kani)]", "")
@@ -431,6 +889,25 @@ impl Executable {
                 &format!("fn {}()", harness.identity.harness_symbol),
                 &format!("pub(super) fn {}()", harness.identity.harness_symbol),
             );
+        if expose_remove_one {
+            let private = "fn structural_equal(left: &filament_exact::Value";
+            assert!(
+                generated.contains(private),
+                "the linked expression emits structural_equal"
+            );
+            generated = generated.replacen(
+                private,
+                "pub(super) fn structural_equal(left: &filament_exact::Value",
+                1,
+            );
+            let private = "fn remove_value(ty: CollectionType";
+            assert!(
+                generated.contains(private),
+                "the linked expression emits remove_value"
+            );
+            generated =
+                generated.replacen(private, "pub(super) fn remove_value(ty: CollectionType", 1);
+        }
         let driver = r#"
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
 static DRAWS: Mutex<std::collections::VecDeque<i64>> = Mutex::new(std::collections::VecDeque::new());
@@ -504,7 +981,7 @@ fn step(&mut self, limit: i64, enabled: bool) {
             if action == "collection-kind" { ty = filament_exact::CollectionType::new(filament_exact::CollectionKind::Sequence, ty.element().clone(), ty.bound()); }
             *items = filament_exact::from_admitted(ty, values);
         }
-        "healthy" | "result-domain" => {},
+        "healthy" | "result-domain" | "wrong-result" => {},
         _ => panic!("unknown subject action"),
     }
 }
@@ -515,7 +992,7 @@ fn step(&mut self, limit: i64, enabled: bool) {
             let (ty, value) = match result.domain {
                 filament_contract_codegen::CollectionElementIdentity::Boolean => ("bool", "true"),
                 filament_contract_codegen::CollectionElementIdentity::Integer { .. } => {
-                    ("i64", "if action == \"result-domain\" { 99 } else { 2 }")
+                    ("i64", "match action.as_str() { \"result-domain\" => 99, \"wrong-result\" => 1, _ => 2 }")
                 }
             };
             let subject = subject.replace(
@@ -529,7 +1006,36 @@ fn step(&mut self, limit: i64, enabled: bool) {
         } else {
             subject.to_owned()
         };
-        let main = format!("\nfn main() {{ let draws = std::env::args().nth(2).unwrap().split(',').map(|part| part.parse::<i64>().unwrap()).collect(); kani::seed(draws); {}::{}(); kani::finish(); }}", harness.identity.module_symbol, harness.identity.harness_symbol);
+        let signed_zero_control = if expose_remove_one {
+            format!(
+                r#"
+if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
+    use filament_exact::{{CardinalityBound, CollectionKind, CollectionType, FloatType, IeeeValue, IeeeWidth, RoundingMode, Value, ValueType}};
+    let ty = CollectionType::new(
+        CollectionKind::Sequence,
+        ValueType::Float(FloatType::new(IeeeWidth::Binary32, RoundingMode::NearestEven)),
+        Some(CardinalityBound::new(0, 3).unwrap()),
+    );
+    let source = filament_exact::from_admitted(
+        ty.clone(),
+        vec![Value::Float(IeeeValue::binary32(0x0000_0000))],
+    );
+    let Value::Collection(source_collection) = &source else {{ panic!("source is a collection") }};
+    let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
+    assert!({}::structural_equal(&probe, &source_collection.elements()[0]), "signed zeros distinguish the two relations");
+    let removed = {}::remove_value(ty, &source, &probe).expect("linked remove_one returns an admitted sequence");
+    let Value::Collection(removed) = removed else {{ panic!("remove_one returns a collection") }};
+    assert_eq!(removed.elements().len(), 1, "opposite-signed zero remains after membership removal");
+    assert!(matches!(removed.elements()[0], Value::Float(value) if value.bits() == 0x0000_0000));
+    return;
+}}
+"#,
+                harness.identity.module_symbol, harness.identity.module_symbol
+            )
+        } else {
+            String::new()
+        };
+        let main = format!("\nfn main() {{ let draws = std::env::args().nth(2).unwrap_or_default().split(',').filter(|part| !part.is_empty()).map(|part| part.parse::<i64>().unwrap()).collect(); kani::seed(draws); {signed_zero_control} {}::{}(); kani::finish(); }}", harness.identity.module_symbol, harness.identity.harness_symbol);
         fs::write(
             scratch.path.join("main.rs"),
             format!("extern crate self as filament_user_crate;\n{subject}\n{generated}\n{main}"),
@@ -579,6 +1085,37 @@ fn step(&mut self, limit: i64, enabled: bool) {
             .output()
             .unwrap()
     }
+
+    fn run_at_cover(&self, draws: &str, expected_order: &str) -> std::process::Output {
+        std::process::Command::new("timeout")
+            .arg("30s")
+            .arg(self.scratch.path.join("operation"))
+            .args(["healthy", draws, expected_order, "cover"])
+            .output()
+            .unwrap()
+    }
+}
+
+#[test]
+#[trace("TC-025", "FR-015-AC-186")]
+fn linked_remove_one_preserves_opposite_signed_zero() {
+    let package = fixture_with_body(
+        &result_document(),
+        "",
+        "convert<Integer>(result) = size(removeOne(self.z_items, limit))",
+    );
+    let harness = postcondition(negotiate(&package, &clauses(&package)));
+    assert!(harness
+        .rust
+        .contents
+        .contains("membership_equal(probe, value)"));
+    let executable = Executable::compile_for_remove_one_signed_zero(&harness);
+    let output = executable.run("signed-zero-remove-one", "", "");
+    assert!(
+        output.status.success(),
+        "generated linked remove_one must retain +0.0 when probing with -0.0: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -1129,12 +1666,7 @@ fn postcondition_nonvacuity_accepts_intermediate_lengths_selected_by_sibling_pre
         2
     );
     let executable = Executable::compile(&harness);
-    let output = std::process::Command::new("timeout")
-        .arg("30s")
-        .arg(executable.scratch.path.join("operation"))
-        .args(["healthy", "1,1,0,1,2,2,1", "1", "cover"])
-        .output()
-        .unwrap();
+    let output = executable.run_at_cover("1,1,0,1,2,2,1", "1");
     assert!(
         output.status.success(),
         "only length1 satisfies both sibling preconditions; it must witness the real cover: {}",

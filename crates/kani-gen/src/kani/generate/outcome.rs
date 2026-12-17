@@ -19,6 +19,7 @@ use super::{
     rule_function::RuleFunctionLink,
 };
 
+use crate::kani::abi::KaniUnwind;
 use crate::{
     core::contract_package::ContractDriverResultSelection,
     core::identity::HarnessSymbol,
@@ -31,7 +32,6 @@ use crate::{
     oracle::claim::{ClaimMap, UpstreamBlocker},
     oracle::scalar::{ClaimDerivationRefusal, ExactScalarClaim, ExactScalarRefusal},
 };
-use crate::kani::abi::KaniUnwind;
 
 /// Largest number of items one request may negotiate.
 pub const MAX_OBLIGATION_ITEMS: usize = 256;
@@ -319,6 +319,12 @@ pub enum V2ClauseFunctionRefusalReason {
     Recursive,
     /// The target is selected from an imported dependency package.
     Imported,
+    /// The imported package identity is absent from the current package's lock.
+    DependencyNotSelected,
+    /// The imported node is absent from the selected package or is not a callable function.
+    TargetNotAdmitted,
+    /// A signature-only function has no admitted body and therefore cannot be evaluated.
+    CallNotEvaluable,
 }
 
 /// Why an option read of a V2 clause has no harness (FR-054).
@@ -393,8 +399,8 @@ pub fn serialize_traversal_budget<S: Serializer>(
     error: &CheckedTraversalBudgetError,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use serde::ser::SerializeStruct;
     use CheckedTraversalBudgetError::{Cancelled, Exhausted, ReadStorageExhausted};
+    use serde::ser::SerializeStruct;
 
     let mut held = serializer.serialize_struct("CheckedTraversalBudgetError", 6)?;
     match error {
@@ -614,6 +620,9 @@ pub enum UnsupportedObligation {
     V2ClauseOperatorNotSupported {
         /// Selected clause node.
         node_id: CheckedNodeId,
+        /// Exact owning node of the first unsupported operator when the checked walk retains it.
+        /// This can belong to an admitted dependency package for an expanded function call.
+        operator_node_id: Option<CheckedNodeId>,
         /// Exact checked operator identity found in the clause body.
         operation_identity: String,
     },
@@ -1122,6 +1131,20 @@ pub enum GraphPopulationRefusal {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionUnsupportedReason {
+    /// A checked collection expression has no exact renderer for its operand shape.
+    ExpressionNotSupported {
+        /// The operation or checked node form at which lowering stopped.
+        operation: String,
+        /// The exact node that could not be lowered.
+        node_id: CheckedNodeId,
+    },
+    /// A machine collection operation has no Exact agreement row for this admitted domain.
+    MissingOperationAgreementProof {
+        /// The checked operation whose machine implementation cannot be selected.
+        operation: String,
+        /// The Exact-to-machine agreement obligation that remains unproved.
+        proof: String,
+    },
     /// The function, quantifier, projection, or binder shape is not a supported closed form.
     UnsupportedClaimShape,
     /// Two distinct complete collection identities produced the same bounded Rust/Kani symbols.

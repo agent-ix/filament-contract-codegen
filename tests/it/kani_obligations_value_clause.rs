@@ -270,7 +270,7 @@ fn value_clause_nonliteral_narrowing_refuses_the_checked_operator() {
         matches!(
             &outcome.records()[0].disposition,
             ObligationDisposition::Unsupported {
-                reason: UnsupportedObligation::V2ClauseOperatorNotSupported { node_id, operation_identity }
+                reason: UnsupportedObligation::V2ClauseOperatorNotSupported { node_id, operation_identity, .. }
             } if node_id == &input.occurrence.node_id && operation_identity == "filament.op.numeric.narrow"
         ),
         "{:?}",
