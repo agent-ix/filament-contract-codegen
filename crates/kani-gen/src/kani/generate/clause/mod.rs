@@ -2519,6 +2519,51 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
     }
 }
 
+fn premise_stop_conditions(outcome: &str, native: bool) -> Vec<(&'static str, String)> {
+    if native {
+        return [
+            (
+                "meter_or_storage",
+                format!("matches!(&{outcome}, Err(ClauseStop::Incomplete))"),
+            ),
+            (
+                "capacity",
+                format!("matches!(&{outcome}, Err(ClauseStop::IntegerOutOfDomain))"),
+            ),
+            (
+                "refusal",
+                format!("matches!(&{outcome}, Err(ClauseStop::Refused))"),
+            ),
+            (
+                "internal_fault",
+                format!("matches!(&{outcome}, Err(ClauseStop::Oracle | ClauseStop::InvalidConstant))"),
+            ),
+        ]
+        .into_iter()
+        .collect();
+    }
+    [
+        (
+            "meter_or_storage",
+            format!("matches!(&{outcome}, Ok(rt::Outcome::Incomplete(_)) | Err(ClauseStop::Runtime(rt::Outcome::Incomplete(_))))"),
+        ),
+        (
+            "capacity",
+            format!("matches!(&{outcome}, Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ .. })))"),
+        ),
+        (
+            "refusal",
+            format!("matches!(&{outcome}, Ok(rt::Outcome::Refused(reason)) if !matches!(reason, rt::Refusal::IntegerOutOfDomain {{ .. }}))"),
+        ),
+        (
+            "internal_fault",
+            format!("matches!(&{outcome}, Err(ClauseStop::Oracle(_) | ClauseStop::InvalidConstant))"),
+        ),
+    ]
+    .into_iter()
+    .collect()
+}
+
 #[implements("FR-038-AC-4")]
 pub(super) fn render_clause_with_context(
     context: &mut super::context::GenerationContext<'_>,
@@ -2659,15 +2704,30 @@ pub(in crate::kani::generate) fn render_clause(
         if invariant {
             append_checked_expectation(&mut body, &lowered.arithmetic, &expected)?;
         } else {
-            // A precondition is a cover-only harness. Use the operation completion predicate to
-            // gate evaluation of the expectation itself. Keeping it in the right-hand side of
-            // the short-circuiting conjunction prevents a later i128 operation from being
-            // evaluated at an input where an earlier operation did not complete.
-            let mut discarded_assertions = Vec::new();
+            // Keep the cover's short-circuiting completion guard, and make each evaluable probe
+            // decisive for the precondition's own totality check. Undefined option reads refute
+            // definedness; generated intermediate-domain failures are stop markers.
+            let mut precondition_checks = Vec::new();
             native_completion_prefix = Some(append_arithmetic_probes(
-                &mut discarded_assertions,
+                &mut precondition_checks,
                 &lowered.arithmetic,
             )?);
+            for probe in &lowered.arithmetic {
+                if probe.operation != DEFINED_PROBE {
+                    continue;
+                }
+                let condition = format!("!({}) || ({})", probe.guard, probe.expected);
+                let (marker, detail) = if probe.operation_identity == OPTION_VALUE {
+                    ("undefined-evaluation", "the V2 precondition reads an absent option")
+                } else {
+                    ("kani-inconclusive-stop:refusal", "a V2 precondition range check stopped")
+                };
+                precondition_checks.push(Statement::Assert {
+                    condition: expression(condition)?,
+                    message: format!("{marker}: {detail} ({})", probe.operation_identity),
+                });
+            }
+            body.extend(precondition_checks);
             native_precondition_expression = Some(expected);
         }
         if invariant {
@@ -2696,23 +2756,19 @@ pub(in crate::kani::generate) fn render_clause(
             args: oracle_arguments,
         });
         if !direct_boolean && kind == ObligationKind::Precondition {
-            let (undefined, stopped) = if lowered.native_integer {
-                (
-                    "matches!(&outcome, Err(ClauseStop::Undefined))",
-                    "matches!(&outcome, Err(ClauseStop::Incomplete | ClauseStop::IntegerOutOfDomain | ClauseStop::Refused | ClauseStop::Oracle | ClauseStop::InvalidConstant))",
-                )
+            let undefined = if lowered.native_integer {
+                "matches!(&outcome, Err(ClauseStop::Undefined))"
             } else {
-                (
-                    "matches!(&outcome, Ok(rt::Outcome::Undefined(_)))",
-                    "matches!(&outcome, Err(_) | Ok(rt::Outcome::Refused(_)) | Ok(rt::Outcome::Incomplete(_)))",
-                )
+                "matches!(&outcome, Ok(rt::Outcome::Undefined(_)))"
             };
-            body.push(Statement::Assert {
-                condition: ExprText::new(format!("!({stopped})"))?,
-                message:
-                    "kani-inconclusive-stop:premise-stopped: V2 precondition evaluation stopped"
-                        .to_owned(),
-            });
+            for (cause, stopped) in premise_stop_conditions("outcome", lowered.native_integer) {
+                body.push(Statement::Assert {
+                    condition: ExprText::new(format!("!({stopped})"))?,
+                    message: format!(
+                        "kani-inconclusive-stop:{cause}: V2 precondition evaluation stopped"
+                    ),
+                });
+            }
             body.push(Statement::Assert {
                 condition: ExprText::new(format!("!({undefined})"))?,
                 message: "undefined-evaluation: the V2 precondition is undefined".to_owned(),
@@ -2778,6 +2834,7 @@ pub(in crate::kani::generate) fn render_clause(
     }
     let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_id));
     let covers = vec![cover];
+    let assumption_list = super::spec::assumption_list(&body);
     let spec = if lowered.native_integer {
         HarnessSpec::new_without_oracle(
             label,
@@ -2845,7 +2902,8 @@ pub(in crate::kani::generate) fn render_clause(
         lowered.obligation.clone(),
         rust,
         record,
-    ))
+    )
+    .with_assumption_list(assumption_list))
 }
 
 fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation> {
@@ -3444,24 +3502,15 @@ fn render_state_postcondition(
                     false,
                 ));
                 if !direct {
-                    let undefined = if oracle.native_integer_selection.is_some() {
-                        format!("matches!(&{outcome}, Err(ClauseStop::Undefined))")
-                    } else {
-                        format!("matches!(&{outcome}, Ok(rt::Outcome::Undefined(_)))")
-                    };
-                    let completed = format!(
-                        "matches!(&{outcome}, {})",
-                        outcome_pattern(
-                            oracle.native_integer_selection.is_some(),
-                            OutcomeKind::Completed
-                        )
-                    );
-                    body.push(Statement::Assert {
-                        condition: expression(format!("({completed}) || ({undefined})"))?,
-                        message: format!(
-                            "kani-inconclusive-stop:premise-stopped: precondition premise {index} stopped"
-                        ),
-                    });
+                    let native = oracle.native_integer_selection.is_some();
+                    for (cause, stopped) in premise_stop_conditions(&outcome, native) {
+                        body.push(Statement::Assert {
+                            condition: expression(format!("!({stopped})"))?,
+                            message: format!(
+                                "kani-inconclusive-stop:{cause}: precondition premise {index} stopped"
+                            ),
+                        });
+                    }
                 }
                 body.push(Statement::Assume {
                     condition: expression(if direct {

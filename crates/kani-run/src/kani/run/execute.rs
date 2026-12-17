@@ -794,8 +794,8 @@ fn require_in_crate(
 
 fn require_stop_assertions_in_crate(
     request: &KaniExecutionRequest<'_>,
-) -> Result<Vec<u32>, KaniExecutionRefusal> {
-    let markers = request.harness.stop_assertion_lines();
+) -> Result<Vec<crate::kani::identity::KaniPremiseStopMarker>, KaniExecutionRefusal> {
+    let markers = request.harness.stop_assertion_markers();
     if markers.is_empty() {
         return Ok(Vec::new());
     }
@@ -818,17 +818,20 @@ fn require_stop_assertions_in_crate(
         });
     }
     let mut mapped = Vec::with_capacity(markers.len());
-    for line in markers {
-        let source_line = usize::try_from(line.saturating_sub(1))
+    for marker in markers {
+        let source_line = usize::try_from(marker.line.saturating_sub(1))
             .ok()
             .and_then(|index| source.lines().nth(index));
         if !source_line.is_some_and(|line| line.contains("kani-inconclusive-stop:")) {
             return Ok(Vec::new());
         }
-        let Some(line) = generated_line_in_library(&library, source, *line) else {
+        let Some(line) = generated_line_in_library(&library, source, marker.line) else {
             return Ok(Vec::new());
         };
-        mapped.push(line);
+        mapped.push(crate::kani::identity::KaniPremiseStopMarker {
+            line,
+            cause: marker.cause,
+        });
     }
     Ok(mapped)
 }
@@ -1308,6 +1311,9 @@ fn conclude_witness(
         KaniRunOutcome::Inconclusive {
             reason: KaniInconclusiveReason::FailedWithoutCounterexample,
         } => same_failures || matches!(witness.failure_cause, Some(KaniFailureCause::OutOfMemory)),
+        KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::PremiseStopped { .. },
+        } => same_failures,
         KaniRunOutcome::Cancelled { .. }
         | KaniRunOutcome::Inconclusive {
             reason:
@@ -1352,7 +1358,7 @@ fn run_single(
     request: &KaniExecutionRequest<'_>,
     library_only: bool,
     totality_line: Option<u32>,
-    stop_assertion_lines: &[u32],
+    stop_assertion_lines: &[crate::kani::identity::KaniPremiseStopMarker],
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
     let proof = run_phase_single(
         request,
@@ -1377,7 +1383,7 @@ fn run_phase_single(
     phase: Phase,
     library_only: bool,
     totality_line: Option<u32>,
-    stop_assertion_lines: &[u32],
+    stop_assertion_lines: &[crate::kani::identity::KaniPremiseStopMarker],
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
     let report_path = fresh_report_path(request.target_directory);
     remove_stale_report(&report_path)?;
@@ -1428,7 +1434,7 @@ fn finish_single(
     outcome: LaunchOutcome,
     report: Option<Vec<u8>>,
     totality_line: Option<u32>,
-    stop_assertion_lines: &[u32],
+    stop_assertion_lines: &[crate::kani::identity::KaniPremiseStopMarker],
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
     let harness = request.harness.view();
     let preservation = request
@@ -1760,7 +1766,7 @@ fn run_group(
     group: &[(usize, &KaniExecutionRequest<'_>)],
     phase: Phase,
     totality_lines: &[Option<u32>],
-    stop_assertion_line_sets: &[Vec<u32>],
+    stop_assertion_line_sets: &[Vec<crate::kani::identity::KaniPremiseStopMarker>],
 ) -> Result<Vec<KaniExecutionEvidence>, KaniExecutionRefusal> {
     let (Some((_, first)), Some(count)) = (group.first(), NonZeroUsize::new(group.len())) else {
         return Ok(Vec::new());
@@ -2246,7 +2252,7 @@ fn launch_evidence_with_preservation(
     report: Option<&[u8]>,
     kind: Option<ObligationKind>,
     preservation: Option<(&str, &str)>,
-    stop_assertion_lines: &[u32],
+    stop_assertion_lines: &[crate::kani::identity::KaniPremiseStopMarker],
 ) -> Result<(ClassifiedRun, Option<i32>, Option<CapturedStreams>), KaniExecutionRefusal> {
     let stopped = |reason| {
         (

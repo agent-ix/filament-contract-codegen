@@ -23,7 +23,8 @@ use crate::kani::{
     },
     identity::{
         InvariantPreservationInput, InvariantPreservationLink, InvariantPreservationObject,
-        InvariantPreservationOperation, ObligationKind, ScalarIntegerRepresentation,
+        InvariantPreservationOperation, KaniAssumption, ObligationKind,
+        ScalarIntegerRepresentation,
     },
 };
 
@@ -288,7 +289,7 @@ fn lower(
             condition: expression(format!("({completed}) && ({expectation})"))?,
         });
     }
-    if let Some((node, _occurrence)) = clauses.constraint {
+    if let Some((node, occurrence)) = clauses.constraint {
         let (completed, expectation, stop_checks) = predicate(node, false, "linked_state")?;
         body.extend(stop_checks);
         let undefined_assertion = format!(
@@ -318,18 +319,32 @@ fn lower(
                 message: undefined_assertion.clone(),
             });
         }
-        body.push(Statement::Assume {
+        body.push(Statement::BoundAssume {
             condition: completion_guard,
+            assumption: KaniAssumption::StateConstraint {
+                selector: occurrence.clone(),
+            },
         });
         if let Some(guard) = other_completion_guard {
-            body.push(Statement::Assume { condition: guard });
+            body.push(Statement::BoundAssume {
+                condition: guard,
+                assumption: KaniAssumption::StateConstraint {
+                    selector: occurrence.clone(),
+                },
+            });
         }
-        body.push(Statement::Assume {
+        body.push(Statement::BoundAssume {
             condition: expression(expectation)?,
+            assumption: KaniAssumption::StateConstraint {
+                selector: occurrence.clone(),
+            },
         });
         if let Some((_, other_expectation, _)) = other_predicate {
-            body.push(Statement::Assume {
+            body.push(Statement::BoundAssume {
                 condition: expression(other_expectation)?,
+                assumption: KaniAssumption::StateConstraint {
+                    selector: occurrence.clone(),
+                },
             });
         }
     }
@@ -668,6 +683,7 @@ pub(super) fn render(
             rust,
             record,
         )
+        .with_assumption_list(super::super::spec::assumption_list(&preservation.body))
         .with_preservation_link(InvariantPreservationLink {
             resolved: std::sync::Arc::clone(&linked.resolved),
             inputs: preservation.playback_inputs.clone(),

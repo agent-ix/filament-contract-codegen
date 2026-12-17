@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::kani::{
     identity::{
-        ObligationKind,
+        KaniPremiseStopCause, KaniPremiseStopMarker, ObligationKind,
         refinement::{ProofSubject, RefinementClass, RefinementSummary},
     },
     output::{
@@ -58,7 +58,10 @@ pub enum KaniInconclusiveReason {
     /// result is taken.
     WitnessDisagreed,
     /// A generated V2 premise stopped instead of completing or being undefined.
-    PremiseStopped,
+    PremiseStopped {
+        /// Typed cause retained at the failed generated check's source line.
+        cause: KaniPremiseStopCause,
+    },
 }
 
 /// The backend-reported outcome of one run.
@@ -187,7 +190,7 @@ pub fn classify_kani_run_with_stop_lines(
     report: Option<&[u8]>,
     playback: Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
-    stop_assertion_lines: &[u32],
+    stop_assertion_markers: &[KaniPremiseStopMarker],
 ) -> Result<ClassifiedRun, KaniReportRefusal> {
     let Some(report) = report else {
         return if exited_successfully {
@@ -206,7 +209,7 @@ pub fn classify_kani_run_with_stop_lines(
         &report,
         || playback,
         kind,
-        stop_assertion_lines,
+        stop_assertion_markers,
     );
     Ok(classified(outcome, report, kind))
 }
@@ -237,7 +240,7 @@ pub fn classify_member_with_stop_lines(
     member: &KaniMemberReport,
     playback: impl FnOnce() -> Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
-    stop_assertion_lines: &[u32],
+    stop_assertion_markers: &[KaniPremiseStopMarker],
 ) -> ClassifiedRun {
     let report = member.report.clone();
     let outcome = if member.timed_out
@@ -251,7 +254,7 @@ pub fn classify_member_with_stop_lines(
             &report,
             playback,
             kind,
-            stop_assertion_lines,
+            stop_assertion_markers,
         )
     };
     classified(outcome, report, kind)
@@ -285,7 +288,7 @@ fn classify_report(
     report: &KaniHarnessReport,
     playback: impl FnOnce() -> Option<CounterexamplePlayback>,
     kind: Option<ObligationKind>,
-    stop_assertion_lines: &[u32],
+    stop_assertion_markers: &[KaniPremiseStopMarker],
 ) -> KaniRunOutcome {
     match report.status {
         KaniHarnessStatus::Success if exited_successfully => classify_success(report, kind),
@@ -293,8 +296,10 @@ fn classify_report(
         KaniHarnessStatus::Failure if report.failed_unwinding() => {
             inconclusive(KaniInconclusiveReason::UnwindBoundExhausted)
         }
-        KaniHarnessStatus::Failure if report.failed_stop_assertion(stop_assertion_lines) => {
-            inconclusive(KaniInconclusiveReason::PremiseStopped)
+        KaniHarnessStatus::Failure
+            if let Some(cause) = report.failed_stop_assertion(stop_assertion_markers) =>
+        {
+            inconclusive(KaniInconclusiveReason::PremiseStopped { cause })
         }
         KaniHarnessStatus::Failure => match report.failed_property().then(playback).flatten() {
             Some(counterexample) => KaniRunOutcome::Falsified {
@@ -397,22 +402,35 @@ mod synthetic {
     fn a_failed_generated_stop_check_is_inconclusive_only_at_its_sealed_line() {
         let failed = report("Failure", &[("Failure", "assertion")]);
         let playback = select_counterexample(ASSERTION_PLAYBACK, None);
-        let stopped = super::classify_kani_run_with_stop_lines(
-            false,
-            Some(&failed),
-            playback.clone(),
-            Some(ObligationKind::Precondition),
-            &[10],
-        )
-        .expect("the stop report is readable");
-        assert_eq!(
-            stopped.outcome,
-            KaniRunOutcome::Inconclusive {
-                reason: KaniInconclusiveReason::PremiseStopped
-            }
-        );
+        for cause in [
+            KaniPremiseStopCause::MeterOrStorage,
+            KaniPremiseStopCause::Capacity,
+            KaniPremiseStopCause::Refusal,
+            KaniPremiseStopCause::InternalFault,
+        ] {
+            let stopped = super::classify_kani_run_with_stop_lines(
+                false,
+                Some(&failed),
+                playback.clone(),
+                Some(ObligationKind::Precondition),
+                &[KaniPremiseStopMarker { line: 10, cause }],
+            )
+            .expect("the stop report is readable");
+            assert_eq!(
+                stopped.outcome,
+                KaniRunOutcome::Inconclusive {
+                    reason: KaniInconclusiveReason::PremiseStopped { cause }
+                }
+            );
+        }
 
-        for marker in [&[][..], &[11][..]] {
+        for marker in [
+            &[][..],
+            &[KaniPremiseStopMarker {
+                line: 11,
+                cause: KaniPremiseStopCause::Refusal,
+            }][..],
+        ] {
             let ordinary = super::classify_kani_run_with_stop_lines(
                 false,
                 Some(&failed),

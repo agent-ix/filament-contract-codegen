@@ -17,6 +17,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use crate::kani::identity::{KaniPremiseStopCause, KaniPremiseStopMarker};
 
 #[cfg(test)]
 use crate::implements_deserialize;
@@ -640,15 +641,24 @@ impl KaniHarnessReport {
     }
 
     /// Whether a failed property is located at a generator-owned premise-stop assertion.
-    pub fn failed_stop_assertion(&self, lines: &[u32]) -> bool {
-        self.checks.iter().any(|check| {
-            matches!(check.class, KaniCheckClass::Other(_))
+    pub fn failed_stop_assertion(
+        &self,
+        markers: &[KaniPremiseStopMarker],
+    ) -> Option<KaniPremiseStopCause> {
+        self.checks.iter().find_map(|check| {
+            if matches!(check.class, KaniCheckClass::Other(_))
                 && check.status == KaniCheckStatus::Failure
                 && check.location.file != UNKNOWN_LOCATION
-                && check
-                    .location
-                    .line
-                    .is_some_and(|line| lines.contains(&line))
+            {
+                check.location.line.and_then(|line| {
+                    markers
+                        .iter()
+                        .find(|marker| marker.line == line)
+                        .map(|marker| marker.cause)
+                })
+            } else {
+                None
+            }
         })
     }
 

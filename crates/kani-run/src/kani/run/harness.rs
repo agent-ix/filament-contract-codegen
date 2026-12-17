@@ -98,9 +98,9 @@ pub(super) struct HarnessView<'a> {
 }
 
 impl<'a> KaniExecutableHarness<'a> {
-    pub(super) fn stop_assertion_lines(self) -> &'a [u32] {
+    pub(super) fn stop_assertion_markers(self) -> &'a [crate::kani::identity::KaniPremiseStopMarker] {
         match self {
-            Self::V2Clause(harness) => harness.stop_assertion_lines(),
+            Self::V2Clause(harness) => harness.stop_assertion_markers(),
             Self::Constrained(_)
             | Self::Contract(_)
             | Self::Scalar(_)
