@@ -1191,8 +1191,6 @@ fn tc_025_a_let_of_an_option_parameter_is_a_control_refusal_not_an_option_refusa
 
 // ---- kani lane ---------------------------------------------------------------------------
 
-use filament_contract_codegen::KaniRunOutcome;
-
 use super::kani_obligations_v2_clause_controls::{
     assert_two_phase_falsified, run_installed, subject_module, ScratchCrate, RESULT_CHECK,
 };
@@ -1289,10 +1287,44 @@ const MUTUALLY_RECURSIVE_PREDICATES: &str = concat!(
 );
 
 fn recursive_function_harness() -> KaniV2ClauseObligationHarness {
+    recursive_function_harness_with_unwind(3)
+}
+
+fn recursive_function_harness_with_unwind(unwind: u32) -> KaniV2ClauseObligationHarness {
     let twin = Twin::with_bounded_other_precondition_condition("countdown(3)")
         .with_model_profile_declaration(RECURSIVE_PREDICATE_SMALL);
     let (package, clause) = twin.emitted_package("OtherBelowLimit");
-    negotiate_package(&package, &clause).expect("bounded recursion lowers with its exact bound")
+    let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &claim,
+        link: None,
+        dependencies: None,
+    };
+    let outcome = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: ceilings(),
+            items: &[item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
+        },
+    )
+    .expect("bounded recursion lowers with its exact bound");
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        records,
+        ..
+    } = outcome
+    else {
+        panic!("bounded recursion is emitted");
+    };
+    assert_eq!(records.len(), 1);
+    assert_eq!(v2_clause_harnesses.len(), 1);
+    v2_clause_harnesses
+        .into_iter()
+        .next()
+        .expect("the one generated clause harness")
 }
 
 fn function_call_harness(condition: &str, declaration: &str) -> KaniV2ClauseObligationHarness {
@@ -2134,26 +2166,7 @@ fn tc_1456_bounded_recursive_function_verifies_through_kani() {
 #[trace("FR-015-AC-190", "TC-025")]
 #[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
 fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
-    let harness = recursive_function_harness();
-    let mut identity = harness.identity.clone();
-    let under_unwind = 2;
-    identity.unwind =
-        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(under_unwind);
-    let set_unwind_option = |options: &mut Vec<String>| {
-        let index = options
-            .windows(2)
-            .position(|pair| pair[0] == "--unwind")
-            .expect("the generated harness has an explicit unwind option");
-        options[index + 1] = under_unwind.to_string();
-    };
-    set_unwind_option(&mut identity.options);
-    set_unwind_option(&mut identity.witness_options);
-    let under_unwound = KaniV2ClauseObligationHarness::generated(
-        identity,
-        harness.obligation.clone(),
-        harness.rust.clone(),
-        harness.record.clone(),
-    );
+    let under_unwound = recursive_function_harness_with_unwind(2);
     let scratch = ScratchCrate::new_native(
         "ir1456-recursive-under-unwound",
         &under_unwound.rust.contents,
