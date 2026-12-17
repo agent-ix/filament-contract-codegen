@@ -6,8 +6,9 @@ use std::{ffi::OsString, num::NonZeroUsize, time::Duration};
 use filament_checked::model::observation::Observation;
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    ProcessLimits, ProcessOutcome, ProcessRequest, run_bounded_process,
+    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest,
 };
+use ix_trace_rs::trace;
 
 use super::*;
 use crate::lower::{Rule, Rules};
@@ -508,10 +509,8 @@ fn real_verus_proves_unit_withdrawal_and_rejects_body_and_translation_mutants() 
     );
     let wrong_parameter_source = &wrong_parameter.rust().contents;
     let (requires, ensures) = wrong_parameter_source.split_once("ensures ").unwrap();
-    assert!(
-        requires
-            .contains("(amount as ::vstd::prelude::int) <= (::vstd::prelude::old(self).balance")
-    );
+    assert!(requires
+        .contains("(amount as ::vstd::prelude::int) <= (::vstd::prelude::old(self).balance"));
     assert!(ensures.contains("- 0int"));
     assert_eq!(
         verify(directory.path(), wrong_parameter_source, "withdraw"),
