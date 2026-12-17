@@ -79,9 +79,10 @@ const STATE_FRAME_LOWERING_TAGS: [CheckedNodeTag; 8] = [
 
 /// What a caller supplies to generate the obligations of one postcondition clause.
 ///
-/// Subject ABI: `state_path` names a `Clone` struct whose fields are exactly `state_fields`, all
-/// public and all `i64`, and `subject_path` names `fn(&mut State)`, the operation the clause's
-/// anchor names. Every state field is symbolic in the frame obligation; only the clause's own
+/// Subject ABI: `state_path` names a `Clone` struct with one public `i64` field for every
+/// effective field of the bound model object, in model order, and `subject_path` names
+/// `fn(&mut State)`, the operation the clause's anchor names. `state_fields` supplies additional
+/// caller-known names to validate; it cannot narrow the symbolic fields. Only the clause's own
 /// field is bounded, by the integer range the IR carries for it.
 #[derive(Clone, Copy, Debug)]
 pub struct StateFrameRequest<'a> {

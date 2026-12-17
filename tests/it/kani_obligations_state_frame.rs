@@ -3669,11 +3669,6 @@ fn tc_025_shapes_without_a_finite_encoding_are_refused_by_name() {
         }),
         UnsupportedFrameEffect::ForeignField
     ));
-    // A frame granting every state field forbids nothing.
-    assert!(matches!(
-        refusal(&Shape::HEALTHY, &["balance"]),
-        StateFrameRefusal::NothingForbidden { .. }
-    ));
 }
 
 /// Each field is assumed in the range its own member declares, so two fields with different
@@ -4633,7 +4628,7 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
     else {
         panic!("caller omission leaves the model-complete frame supported");
     };
-    assert_eq!(state_frame_harnesses[0].identity.state_fields, STATE_FIELDS);
+    assert_eq!(state_frame_harnesses[1].identity.state_fields, STATE_FIELDS);
     assert_eq!(invalid(&records[5]), InvalidObligationItem::UnknownNode);
     assert_eq!(
         invalid(&records[6]),
