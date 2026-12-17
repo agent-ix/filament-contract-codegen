@@ -5072,7 +5072,21 @@ mod control_expectation_tests {
     fn a_case_expectation_matches_the_member_index_in_declaration_order() {
         let term = ClauseTerm::Case {
             scrutinee: input("kind", 2),
-            arms: vec![integer("1"), integer("2"), integer("0")],
+            payloads: vec![Vec::new(), Vec::new(), Vec::new()],
+            arms: vec![
+                ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: integer("1"),
+                },
+                ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: integer("2"),
+                },
+                ClauseCaseArm {
+                    binders: Vec::new(),
+                    body: integer("0"),
+                },
+            ],
         };
         let value = native_term(
             &term,
