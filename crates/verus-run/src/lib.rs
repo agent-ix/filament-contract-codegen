@@ -1073,6 +1073,31 @@ abstraction A using v {
         .into_bytes()
     }
 
+    fn completion_json(errors: u64, encountered_error: bool, include_target: bool) -> Vec<u8> {
+        let mut details = serde_json::Map::new();
+        if include_target {
+            details.insert(
+                "lib::store::Version::attempt_update".into(),
+                serde_json::json!({
+                    "obligation_proof_notes": [],
+                    "failed_proof_notes": []
+                }),
+            );
+        }
+        serde_json::json!({
+            "verification-results": {
+                "is-verifying-entire-crate": false,
+                "verified": 0,
+                "errors": errors,
+                "encountered-error": encountered_error
+            },
+            "func-details": details,
+            "verus": {"version": SUPPORTED_VERUS_VERSION}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
     #[test]
     fn caller_deadline_is_shared_across_probe_and_proof() {
         use std::cell::Cell;
@@ -1419,7 +1444,7 @@ abstraction A using v {
     }
 
     #[test]
-    #[trace("FR-059-AC-9", "TC-072")]
+    #[trace("FR-059-AC-9", "TC-072", "FR-059-AC-10", "TC-073")]
     fn public_runner_resolves_local_calls_and_rejects_shadowed_targets() {
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().join("lib.rs");
@@ -1617,6 +1642,7 @@ abstraction A using v {
     }
 
     #[test]
+    #[trace("FR-059-AC-10", "TC-073")]
     fn version_mismatch_refuses_before_proof() {
         use std::cell::Cell;
 
@@ -1644,10 +1670,77 @@ abstraction A using v {
             },
             || start,
         );
-        assert!(
-            matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("unsupported Verus version"))
+        assert_eq!(
+            result.outcome,
+            VerusRunOutcome::UnsupportedVersion {
+                expected_version: SUPPORTED_VERUS_VERSION.to_owned(),
+                observed_version: "0.1900.01.01.wrong".to_owned(),
+            }
         );
+        assert!(result.record.is_none());
         assert!(!started_proof.get());
+    }
+
+    #[test]
+    #[trace("FR-059-AC-10", "TC-073")]
+    fn completed_verus_results_keep_solver_compile_and_obligation_causes_distinct() {
+        let target = "store::Version::attempt_update";
+        let solver_json = completion_json(1, true, true);
+        let solver_diagnostic =
+            b"error: the postcondition of store::Version::attempt_update: resource limit (rlimit) exceeded";
+        assert_eq!(
+            classify_verification_completion(Some(1), &solver_json, solver_diagnostic, target),
+            VerusRunOutcome::Incomplete {
+                cause: VerusIncompleteCause::SolverResourceLimit {
+                    diagnostic: String::from_utf8(solver_diagnostic.to_vec()).unwrap(),
+                },
+            }
+        );
+
+        let obligation_json = completion_json(1, true, true);
+        assert_eq!(
+            classify_verification_completion(
+                Some(1),
+                &obligation_json,
+                b"error: postcondition not satisfied",
+                target
+            ),
+            VerusRunOutcome::ObligationFailed {
+                obligation: "error: postcondition not satisfied".to_owned(),
+            }
+        );
+
+        let compile_json = completion_json(0, true, false);
+        assert_eq!(
+            classify_verification_completion(
+                Some(1),
+                &compile_json,
+                b"error[E0423]: cannot find function in this scope",
+                target
+            ),
+            VerusRunOutcome::CompilationFailed {
+                diagnostic: "error[E0423]: cannot find function in this scope".to_owned(),
+            }
+        );
+
+        assert!(matches!(
+            classify_verification_completion(
+                Some(1),
+                b"not json",
+                b"error: resource limit (rlimit) exceeded",
+                target
+            ),
+            VerusRunOutcome::Refused { .. }
+        ));
+        assert!(matches!(
+            classify_verification_completion(
+                Some(1),
+                &completion_json(1, true, true),
+                b"error: unrecognized verifier message",
+                target
+            ),
+            VerusRunOutcome::Refused { .. }
+        ));
     }
 
     #[test]
@@ -1680,8 +1773,18 @@ abstraction A using v {
     }
 
     #[test]
+    #[trace("FR-059-AC-10", "TC-073")]
     fn process_stops_preserve_cancel_and_resource_causes() {
         use filament_process_runner::launch::CaptureStream;
+
+        assert_eq!(
+            map_process_stop(ProcessOutcome::MissingTool).unwrap(),
+            VerusRunOutcome::MissingTool
+        );
+        assert_eq!(
+            map_process_stop(ProcessOutcome::TimedOut).unwrap(),
+            VerusRunOutcome::TimedOut
+        );
 
         let source = filament_exact::CancelCause::Requested;
         assert_eq!(
@@ -2041,8 +2144,9 @@ fn compiler_diagnostic(stderr: &[u8]) -> Option<String> {
 
 fn unrecognized_completion() -> VerusRunOutcome {
     VerusRunOutcome::Refused {
-        reason: "Verus completion did not match a recognized proof, compiler, or solver-limit result"
-            .into(),
+        reason:
+            "Verus completion did not match a recognized proof, compiler, or solver-limit result"
+                .into(),
     }
 }
 
