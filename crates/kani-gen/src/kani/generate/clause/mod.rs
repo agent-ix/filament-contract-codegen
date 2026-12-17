@@ -4415,12 +4415,31 @@ mod machine_integer_exact_agreement_tests {
         condition: &str,
         adjust: impl FnOnce(&mut LoweredV2Clause),
     ) -> String {
+        rendered_native_precondition_harness(condition, adjust)
+            .rust
+            .contents
+    }
+
+    fn rendered_native_precondition_harness(
+        condition: &str,
+        adjust: impl FnOnce(&mut LoweredV2Clause),
+    ) -> crate::kani::identity::KaniV2ClauseObligationHarness {
+        rendered_native_precondition_harness_with_bounds(condition, 0, 100, adjust)
+    }
+
+    fn rendered_native_precondition_harness_with_bounds(
+        condition: &str,
+        minimum: i64,
+        maximum: i64,
+        adjust: impl FnOnce(&mut LoweredV2Clause),
+    ) -> crate::kani::identity::KaniV2ClauseObligationHarness {
         use crate::core::requirement::RequirementOccurrence;
         use crate::kani::identity::V2ClauseObligationRecord;
         use std::num::NonZeroU64;
 
-        let twin =
-            native_twin::Twin::with_bounded_amount_condition(condition).with_amount_maximum(100);
+        let twin = native_twin::Twin::with_bounded_amount_condition(condition)
+            .with_amount_minimum(minimum)
+            .with_amount_maximum(maximum);
         let (package, clause) = twin.emitted_package("BalanceNeverDrops");
         let view = ClauseGraphView::new(&package);
         let claim = V2ClauseObligationClaim {
@@ -4461,10 +4480,45 @@ mod machine_integer_exact_agreement_tests {
             items: &[],
             unwind: crate::kani::abi::KaniUnwind::Explicit(3),
         };
-        render_clause(&request, &lowered)
-            .expect("the clause renders")
+        render_clause(&request, &lowered).expect("the clause renders")
+    }
+
+    #[trace("FR-485-AC-1", "TC-025")]
+    #[test]
+    fn division_undefined_refutes_the_own_precondition_and_retains_its_checked_locus() {
+        let partial = rendered_native_precondition_harness_with_bounds(
+            "10 / amount > 1",
+            0,
+            5,
+            |_| {},
+        );
+        let source = &partial.rust.contents;
+        assert!(source.contains("amount >= 0_i64 && amount <= 5_i64"));
+        assert!(source.contains("oracle_clause"));
+        assert!(source.contains("undefined-evaluation:"));
+        assert!(!source.contains("let expected = native_expectation"));
+        assert_eq!(partial.undefined_evaluation_markers().len(), 1);
+        let marker = &partial.undefined_evaluation_markers()[0];
+        let assertion = source
+            .lines()
+            .nth(usize::try_from(marker.line - 1).expect("line index"))
+            .expect("marker line exists");
+        assert!(assertion.contains("undefined-evaluation:"));
+        assert!(!marker.locus.path.is_empty());
+        assert!(partial.has_valid_provenance());
+
+        let total = rendered_native_precondition_harness_with_bounds(
+            "10 / amount > 1",
+            1,
+            5,
+            |_| {},
+        );
+        assert!(total.rust.contents.contains("amount >= 1_i64 && amount <= 5_i64"));
+        assert!(total
             .rust
             .contents
+            .contains("the V2 precondition is satisfiable within admitted input bounds"));
+        assert!(total.has_valid_provenance());
     }
 
     #[trace("FR-038-AC-4", "TC-025")]
