@@ -1,20 +1,20 @@
 //! Validated, private harness descriptions (FR-015).
 
-use super::outcome::{MAX_OBLIGATION_UNWIND, UnsupportedObligation};
+use super::outcome::{UnsupportedObligation, MAX_OBLIGATION_UNWIND};
 use crate::kani::identity::{KaniAssumption, KaniAssumptionList};
 use crate::oracle::clause::V2ClauseOracle;
 use crate::{
     core::identity::HarnessPath,
-    kani::abi::{KaniPrimitiveType, KaniSolver, KaniUnwind, adapter_options, witness_options},
+    kani::abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver, KaniUnwind},
     kani::identity::{CollectionIfBranch, CollectionKindIdentity, CollectionPredicateIdentity},
 };
 use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 use syn::{
-    Expr, Pat, Token,
     ext::IdentExt,
     parse::{Parse, ParseStream},
     visit::{self, Visit},
+    Expr, Pat, Token,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -213,7 +213,7 @@ pub(super) enum Statement {
         ty: KaniPrimitiveType,
         domain: (i128, i128),
         condition: ExprText,
-        assumption: KaniAssumption,
+        assumption: Option<KaniAssumption>,
     },
     Assume {
         condition: ExprText,
@@ -264,8 +264,14 @@ pub(super) fn assumption_list(
         for statement in body {
             match statement {
                 Statement::BoundInput { assumption, .. }
-                | Statement::BoundConditionalInput { assumption, .. }
                 | Statement::BoundAssume { assumption, .. } => entries.push(assumption.clone()),
+                Statement::BoundConditionalInput {
+                    assumption: Some(assumption),
+                    ..
+                } => entries.push(assumption.clone()),
+                Statement::BoundConditionalInput {
+                    assumption: None, ..
+                } => {}
                 Statement::ConditionalProbe { body, .. } => collect(body, entries)?,
                 Statement::Input {
                     ty: KaniPrimitiveType::Boolean,
@@ -1022,7 +1028,7 @@ mod tests {
                 ty: KaniPrimitiveType::I64,
                 domain: (1, 5),
                 condition: expression("present"),
-                assumption: optional_range.clone(),
+                assumption: Some(optional_range.clone()),
             },
         ];
         assert_eq!(
@@ -1030,12 +1036,10 @@ mod tests {
             KaniAssumptionList::Entries(vec![range, invariant, optional_range])
         );
         assert!(assumption_list(&[input("unattributed")]).is_err());
-        assert!(
-            assumption_list(&[Statement::Assume {
-                condition: expression("true"),
-            }])
-            .is_err()
-        );
+        assert!(assumption_list(&[Statement::Assume {
+            condition: expression("true"),
+        }])
+        .is_err());
     }
     fn construct_with_oracle(
         body: Vec<Statement>,
@@ -1339,14 +1343,12 @@ mod tests {
             ),
             HarnessSpecError::ForgetUnbound("x".into())
         );
-        assert!(
-            construct(
-                vec![input("x"), call(), Statement::Forget("x".into())],
-                vec![cover()],
-                1
-            )
-            .is_ok()
-        );
+        assert!(construct(
+            vec![input("x"), call(), Statement::Forget("x".into())],
+            vec![cover()],
+            1
+        )
+        .is_ok());
     }
 
     #[trace("FR-015-AC-112", "TC-025")]

@@ -290,14 +290,18 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
         panic!("the native option result parameter emits a harness");
     };
     let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one native option result harness; got {}", v2_clause_harnesses.len());
+        panic!(
+            "one native option result harness; got {}",
+            v2_clause_harnesses.len()
+        );
     };
     let source = &harness.rust.contents;
     assert!(source.contains("parameter_amount_present_current: bool = kani::any()"));
     assert!(source.contains("parameter_amount_value_current: i64 = kani::any()"));
     assert!(source.contains("::filament_user_crate::Account::check_option(&mut linked_state"));
-    assert!(source
-        .contains("parameter_amount_present_current.then_some(parameter_amount_value_current)"));
+    assert!(source.contains(
+        "parameter_amount_present_current.then_some(((parameter_amount_present_current as i64) * parameter_amount_value_current))"
+    ));
     assert!(source.contains("!parameter_amount_present_current"));
     assert!(!source.contains("filament_exact"));
     assert!(!source.contains("nx::NativeInteger"));
@@ -329,14 +333,17 @@ mod kani {
 }
 "#;
 
-/// Every draw of the scalar option over `-2..=1003`, once, each run through the unchanged harness
-/// body: whether the harness's own assumptions admit it and whether the whole body then passes.
+/// Every absent draw and each present payload over `-2..=1003`, each run through the unchanged
+/// harness body: whether the harness's own assumptions admit it and whether the body passes.
 const SCALAR_ENUMERATION: &str = r#"
     #[test]
     fn enumerate_option_domain() {
         std::panic::set_hook(Box::new(|_| {}));
-        for present in [false, true] {
-            for value in -2..=1003_i64 {
+        for (present, values) in [
+            (false, vec![0_i64]),
+            (true, (-2..=1003_i64).collect::<Vec<_>>()),
+        ] {
+            for value in values {
                 let outcome = std::panic::catch_unwind(|| {
                     crate::kani::concrete_playback_run(
                         vec![vec![0; 8], vec![0; 8], vec![u8::from(present)], value.to_le_bytes().to_vec()],
@@ -412,9 +419,6 @@ fn admitted_draws(draws: &[Draw]) -> Vec<&Draw> {
     draws.iter().filter(|draw| draw.admitted).collect()
 }
 
-const ABSENT_RULE: &str =
-    "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));";
-
 #[trace("FR-054-AC-2", "TC-068")]
 #[test]
 fn tc_068_the_abstract_domain_of_an_int_option_is_exactly_1002_draws() {
@@ -445,18 +449,11 @@ fn tc_068_the_abstract_domain_of_an_int_option_is_exactly_1002_draws() {
         "the healthy subject passes every admitted draw"
     );
 
-    // Mutant: an unconstrained absent payload admits the absent draw at payload 1 as well.
-    let free_absent = enumerate("ir1448-ac2-free-absent", &harness, &subject, |source| {
-        assert_eq!(source.matches(ABSENT_RULE).count(), 1);
-        source.replace(ABSENT_RULE, "")
-    });
-    let absent_payloads = admitted_draws(&free_absent)
-        .iter()
-        .filter(|draw| !draw.present)
-        .map(|draw| draw.value)
-        .collect::<Vec<_>>();
-    assert!(absent_payloads.contains(&1), "{absent_payloads:?}");
-    assert!(absent_payloads.len() > 1);
+    let source = &harness.rust.contents;
+    assert!(source.contains(
+        "parameter_amount_present_current.then_some(((parameter_amount_present_current as i64) * parameter_amount_value_current))"
+    ));
+    assert!(!source.contains("kani::assume(parameter_amount_present_current ||"));
 
     // Mutant: a widened present bound admits payload 1001.
     let widened = enumerate("ir1448-ac2-widened", &harness, &subject, |source| {
@@ -788,9 +785,7 @@ fn tc_068_a_guarded_value_read_uses_the_flattened_payload_only_when_present() {
     assert!(source.contains(
         "! parameter_amount_present_current || (i128 :: from (parameter_amount_value_current) <= 1000_i128)"
     ), "the guarded value read uses the flattened payload only in the present branch: {source}");
-    assert!(source.contains(
-        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
-    ));
+    assert!(!source.contains("kani::assume(parameter_amount_present_current ||"));
     assert!(!source.contains("filament_exact"));
 }
 
@@ -798,9 +793,7 @@ fn tc_068_a_guarded_value_read_uses_the_flattened_payload_only_when_present() {
 #[test]
 fn tc_068_the_native_guarded_value_read_keeps_the_absent_payload_canonical() {
     let source = harness_of(&linked_option_twin(GUARDED)).rust.contents;
-    assert!(source.contains(
-        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));"
-    ));
+    assert!(!source.contains("kani::assume(parameter_amount_present_current ||"));
     let draws = enumerate(
         "ir1448-ac5-native-guarded",
         &harness_of(&linked_option_twin(GUARDED)),
@@ -825,9 +818,7 @@ fn tc_068_the_native_guard_keeps_absent_and_present_payload_cases_distinct() {
         eager, source,
         "the control mutation removes the presence guard"
     );
-    let absent_draw =
-        "kani::assume(parameter_amount_present_current || (parameter_amount_value_current == 0));";
-    assert!(eager.contains(absent_draw));
+    assert!(!eager.contains("kani::assume(parameter_amount_present_current ||"));
 }
 
 #[trace("FR-054-AC-5", "TC-068")]

@@ -15,16 +15,16 @@ use ix_trace_rs::implements;
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
 use super::union::{self, NominalUnion};
 use super::{
-    Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause, MachineScalar,
-    ResultPostcondition, ScalarObligationArgument, StateRead, Statement, UnsupportedObligation,
-    V2ClauseObligationClaim, V2ClauseStateField, binding, expression,
+    binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
+    MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
+    UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
 };
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
     generate::rule_function::{
-        RuleFunctionLink, check_declaring_object, check_receiver_object, crate_path, fits_width,
-        link_error,
+        check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
+        RuleFunctionLink,
     },
     identity::{InvariantPreservationInput, KaniAssumption, ObligationKind},
 };
@@ -713,19 +713,22 @@ impl LinkedClause {
         });
         for leaf in payload {
             match leaf.domain {
-                crate::kani::identity::SymbolicBounds::Boolean => body.push(Statement::Input {
-                    name: leaf.draw.clone(),
-                    ty: KaniPrimitiveType::Boolean,
-                    domain: (0, 1),
-                    then: Vec::new(),
-                }),
+                crate::kani::identity::SymbolicBounds::Boolean => {
+                    body.push(Statement::BoundConditionalInput {
+                        name: leaf.draw.clone(),
+                        ty: KaniPrimitiveType::Boolean,
+                        domain: (0, 1),
+                        condition: expression(presence.clone())?,
+                        assumption: None,
+                    })
+                }
                 crate::kani::identity::SymbolicBounds::Integer { minimum, maximum } => {
                     body.push(Statement::BoundConditionalInput {
                         name: leaf.draw.clone(),
                         ty: KaniPrimitiveType::I64,
                         domain: (i128::from(minimum), i128::from(maximum)),
                         condition: expression(presence.clone())?,
-                        assumption: KaniAssumption::EffectiveRange {
+                        assumption: Some(KaniAssumption::EffectiveRange {
                             operation_identity: self.resolved.function.model_operation.clone(),
                             parameter_ordinal: Some(u32::try_from(position).map_err(|_| {
                                 UnsupportedObligation::TypeInvariant {
@@ -737,7 +740,7 @@ impl LinkedClause {
                             member_path: leaf.path.split('.').map(str::to_owned).collect(),
                             lower: minimum,
                             upper: maximum,
-                        },
+                        }),
                     });
                     arguments.push(ScalarObligationArgument {
                         identifier: leaf.draw.clone(),
@@ -1198,14 +1201,24 @@ impl LinkedClause {
                     .map(|field| {
                         let draw = format!("parameter_{model}_value_{}_current", field.model);
                         let value = field.width.map_or_else(
-                            || draw.clone(),
-                            |width| cast_argument(draw.clone(), &format!("i{width}")),
+                            || {
+                                canonical_option_value(
+                                    &format!("parameter_{model}_present_current"),
+                                    &draw,
+                                    "bool",
+                                )
+                            },
+                            |width| {
+                                let ty = format!("i{width}");
+                                let draw = cast_argument(draw, &ty);
+                                canonical_option_value(
+                                    &format!("parameter_{model}_present_current"),
+                                    &draw,
+                                    &ty,
+                                )
+                            },
                         );
-                        let absent = if field.width.is_some() { "0" } else { "false" };
-                        format!(
-                            "{}: if parameter_{model}_present_current {{ {value} }} else {{ {absent} }}",
-                            field.rust
-                        )
+                        format!("{}: {value}", field.rust)
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -1225,13 +1238,17 @@ impl LinkedClause {
                     .map(|(position, ty)| {
                         let draw = format!("parameter_{model}_value_{position}_current");
                         if *ty == "bool" {
-                            format!(
-                                "if parameter_{model}_present_current {{ {draw} }} else {{ false }}"
+                            canonical_option_value(
+                                &format!("parameter_{model}_present_current"),
+                                &draw,
+                                ty,
                             )
                         } else {
-                            format!(
-                                "if parameter_{model}_present_current {{ {} }} else {{ 0 }}",
-                                cast_argument(draw, ty)
+                            let draw = cast_argument(draw, ty);
+                            canonical_option_value(
+                                &format!("parameter_{model}_present_current"),
+                                &draw,
+                                ty,
                             )
                         }
                     })
@@ -1252,8 +1269,13 @@ impl LinkedClause {
                 .and_then(|tail| tail.strip_suffix('>'))
             {
                 let value = cast_argument(format!("parameter_{model}_value_current"), payload);
+                let value = canonical_option_value(
+                    &format!("parameter_{model}_present_current"),
+                    &value,
+                    payload,
+                );
                 arguments.push(format!(
-                    "parameter_{model}_present_current.then_some(if parameter_{model}_present_current {{ {value} }} else {{ 0 }})"
+                    "parameter_{model}_present_current.then_some({value})"
                 ));
                 continue;
             }
@@ -1293,6 +1315,14 @@ impl LinkedClause {
             }
         }
         Ok(())
+    }
+}
+
+fn canonical_option_value(presence: &str, payload: &str, rust_type: &str) -> String {
+    if rust_type == "bool" {
+        format!("({presence} && {payload})")
+    } else {
+        format!("(({presence} as {rust_type}) * {payload})")
     }
 }
 
@@ -1384,6 +1414,18 @@ mod linked_state_rebinding_tests {
                 ..
             } if operation_identity == "checked.withdraw" && member_path == ["amount", "minor"]
         ));
+    }
+
+    #[test]
+    fn option_payloads_canonicalize_absence_without_a_predicate_assumption() {
+        assert_eq!(
+            super::canonical_option_value("present", "payload", "i64"),
+            "((present as i64) * payload)"
+        );
+        assert_eq!(
+            super::canonical_option_value("present", "flag", "bool"),
+            "(present && flag)"
+        );
     }
 }
 
