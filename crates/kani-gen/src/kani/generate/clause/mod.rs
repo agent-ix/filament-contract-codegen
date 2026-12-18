@@ -234,9 +234,15 @@ fn checked_state_clause_context(
     else {
         return None;
     };
-    (operation.state_clause_kind().ok().flatten() == Some(kind))
-        .then(|| arguments.get(1).and_then(reference).cloned())
-        .flatten()
+    if operation.state_clause_kind().ok().flatten() != Some(kind) {
+        return None;
+    }
+    let anchor = arguments.get(1).and_then(reference)?;
+    let Some(CheckedTerm::OperationAnchorBody(body)) = package.term(anchor) else {
+        return None;
+    };
+    let [context, _, _] = bound_members(&body.members, ["context", "operation", "frame"])?;
+    reference(context).cloned()
 }
 
 fn bound_parameter_input(
