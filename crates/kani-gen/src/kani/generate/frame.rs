@@ -1209,6 +1209,13 @@ fn signed_width_bounds(width: u32) -> (i64, i64) {
     }
 }
 
+fn effective_width_range(minimum: i64, maximum: i64, width: u32) -> Option<(i64, i64)> {
+    let (cast_minimum, cast_maximum) = signed_width_bounds(width);
+    let minimum = minimum.max(cast_minimum);
+    let maximum = maximum.min(cast_maximum);
+    (minimum <= maximum).then_some((minimum, maximum))
+}
+
 impl ModelStateField {
     fn new(name: &str, range: FieldRange) -> Result<Self, StateFrameRefusal> {
         if !is_identifier(name) {
@@ -1544,14 +1551,10 @@ fn render(
                 .ok_or_else(|| StateFrameRefusal::UnknownStateField {
                     field: domain.field.clone(),
                 })?;
-            let (minimum, maximum) = signed_width_bounds(width);
-            let minimum = domain.minimum.max(minimum);
-            let maximum = domain.maximum.min(maximum);
-            if minimum > maximum {
-                return Err(StateFrameRefusal::RuleFunction {
+            let (minimum, maximum) = effective_width_range(domain.minimum, domain.maximum, width)
+                .ok_or_else(|| StateFrameRefusal::RuleFunction {
                     source: link_error(ResolveCode::InvalidDomain, &domain.field),
-                });
-            }
+                })?;
             Ok(StateFieldDomain {
                 field: domain.field.clone(),
                 minimum,
@@ -1741,6 +1744,13 @@ pub fn postcondition_check_text(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    fn state_range_is_intersected_with_the_rust_cast_width() {
+        assert_eq!(effective_width_range(-300, 300, 8), Some((-128, 127)));
+        assert_eq!(effective_width_range(-100, 100, 8), Some((-100, 100)));
+        assert_eq!(effective_width_range(200, 300, 8), None);
+    }
 
     fn test_scope() -> StateFrameScope {
         let node = |name: &str| CheckedNodeId {
