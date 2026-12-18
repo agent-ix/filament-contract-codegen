@@ -73,6 +73,9 @@ pub(super) fn helpers(
     for (index, step) in plan.iter().enumerate() {
         let range = match &step.term {
             StepTerm::Boolean(_) => None,
+            // The primary clause renderer emits this as an owner-carrying typed stop; it has no
+            // completed integer interval to admit into the kernel plan.
+            StepTerm::RecursionBound { .. } => None,
             StepTerm::Integer(value) => {
                 let value = value.parse::<i128>().map_err(|_| {
                     refusal(
@@ -252,21 +255,41 @@ pub(super) fn helpers(
                         let (native, native_source, parameters, payloads) = match operator {
                             IntegerOperator::Negate => (
                                 NativeIntegerOperation::Negate { operand: left },
-                                format!("nx::NativeIntegerOperation::Negate {{ operand: {left_source} }}"),
+                                format!(
+                                    "nx::NativeIntegerOperation::Negate {{ operand: {left_source} }}"
+                                ),
                                 "operand: &nx::NativeInteger",
                                 "nx::NativeIntegerOperands::Unary { operand: *operand }",
                             ),
                             operator => {
                                 let right = operand(1)?;
                                 let (native, variant) = match operator {
-                                    IntegerOperator::Add => (NativeIntegerOperation::Add { left, right }, "Add"),
-                                    IntegerOperator::Subtract => (NativeIntegerOperation::Subtract { left, right }, "Subtract"),
-                                    IntegerOperator::Multiply => (NativeIntegerOperation::Multiply { left, right }, "Multiply"),
-                                    _ => return Err(refusal(plan, node_id, index, NativeClauseCapabilityReason::UnsupportedOperation)),
+                                    IntegerOperator::Add => {
+                                        (NativeIntegerOperation::Add { left, right }, "Add")
+                                    }
+                                    IntegerOperator::Subtract => (
+                                        NativeIntegerOperation::Subtract { left, right },
+                                        "Subtract",
+                                    ),
+                                    IntegerOperator::Multiply => (
+                                        NativeIntegerOperation::Multiply { left, right },
+                                        "Multiply",
+                                    ),
+                                    _ => {
+                                        return Err(refusal(
+                                            plan,
+                                            node_id,
+                                            index,
+                                            NativeClauseCapabilityReason::UnsupportedOperation,
+                                        ));
+                                    }
                                 };
                                 (
                                     native,
-                                    format!("nx::NativeIntegerOperation::{variant} {{ left: {left_source}, right: {} }}", interval_source(right)),
+                                    format!(
+                                        "nx::NativeIntegerOperation::{variant} {{ left: {left_source}, right: {} }}",
+                                        interval_source(right)
+                                    ),
                                     "left: &nx::NativeInteger, right: &nx::NativeInteger",
                                     "nx::NativeIntegerOperands::Binary { left: *left, right: *right }",
                                 )
@@ -331,7 +354,7 @@ pub(super) fn helpers(
                             node_id,
                             index,
                             NativeClauseCapabilityReason::UnsupportedOperation,
-                        ))
+                        ));
                     }
                 }
             }
@@ -375,8 +398,8 @@ fn completed_interval(
 mod tests {
     use super::*;
     use filament_exact::{
-        evaluate_native_integer_arithmetic, Meter, NativeInteger, NativeIntegerOperands, Outcome,
-        Refusal, ScalarLimits,
+        Meter, NativeInteger, NativeIntegerOperands, Outcome, Refusal, ScalarLimits,
+        evaluate_native_integer_arithmetic,
     };
     use ix_trace_rs::trace;
 
@@ -467,14 +490,16 @@ mod tests {
     #[test]
     fn a_fitting_semantic_result_or_zero_product_cannot_repair_multiply_capacity() {
         let wide = interval(i128::from(i32::MAX) + 1, i128::from(i32::MAX) + 1);
-        assert!(NativeIntegerPlan::new(
-            NativeIntegerOperation::Multiply {
-                left: wide,
-                right: interval(0, 0),
-            },
-            Some(interval(0, 0))
-        )
-        .is_err());
+        assert!(
+            NativeIntegerPlan::new(
+                NativeIntegerOperation::Multiply {
+                    left: wide,
+                    right: interval(0, 0),
+                },
+                Some(interval(0, 0))
+            )
+            .is_err()
+        );
         // A wholly disjoint semantic result has no completed population. Keeping
         // the full conservative image avoids manufacturing a native capability.
         assert_eq!(completed_interval(wide, Some(interval(0, 0))), wide);

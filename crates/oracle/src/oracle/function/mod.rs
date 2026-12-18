@@ -95,6 +95,7 @@
 //! agreement claim; filament-integration IR-842 owns that cross-repository boundary.
 
 use crate::core::artifact::{Artifact, MAX_ARTIFACT_BYTES, MAX_GENERATED_SOURCE_BYTES};
+pub mod application_support;
 mod kani_descriptor;
 pub mod kani_harness;
 pub mod owner_path;
@@ -106,7 +107,7 @@ use crate::core::contract_package::{
 use crate::core::ir::checked_term::aggregate_members;
 use crate::core::ir::frame::application_identity;
 use crate::core::naming::{bounded_readable_component, unique_names};
-use crate::core::profile::function_oracle_crate_manifest;
+use crate::core::profile::{function_oracle_crate_manifest, local_codegen_dependency_source};
 use crate::oracle::checked_graph::{CheckedGraph, GraphBody};
 use crate::oracle::claim::{ClaimDisposition, ClaimMap, OracleGenerationError, UpstreamBlocker};
 use crate::oracle::equality::EqualityOperatorKind;
@@ -3465,9 +3466,16 @@ pub fn generate_exact_function_oracles(
         artifacts: vec![
             Artifact::new(
                 "Cargo.toml",
-                function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
+                function_oracle_crate_manifest(
+                    EXACT_FUNCTION_CRATE_NAME,
+                    &local_codegen_dependency_source(),
+                ),
             ),
             Artifact::new("src/lib.rs", lib),
+            Artifact::new(
+                "src/application_support.rs",
+                include_str!("application_support.rs"),
+            ),
             Artifact::new("claim-map.json", map_text),
             Artifact::new("location-map.json", location_text),
         ],

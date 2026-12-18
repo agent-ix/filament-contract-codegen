@@ -188,6 +188,7 @@ pub(super) fn lower(
         native_integer: true,
         native_expectation: Some(expectation),
         function_helpers: helpers.rendered_source(),
+        function_unwind: helpers.recursion_unwind,
         arithmetic,
         argument_groups: Vec::new(),
         result_union: None,

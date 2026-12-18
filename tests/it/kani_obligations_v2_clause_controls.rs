@@ -7,7 +7,9 @@
 //! `amount_current = 999` playback and the enumeration-record checks. The `kani` lane
 //! (`#[ignore]`, run one at a time by `make kani`, whose `kani_obligations` filter this module's
 //! name matches) runs the installed controls through CG's runner, the two-phase run of
-//! FR-017-AC-63.
+//! FR-017-AC-63. The installed AC-119 selectors stage the operation function from its FSL-authored
+//! checked node, check its Exact lock offline, and link the generated subject crate into the clause
+//! harness; they do not use the older handwritten subject stand-in.
 //!
 //! The owner mutants are made in isolated copies of the locked `filament-exact` and
 //! `filament-contract-runtime` checkouts under the scratch directory; the shared checkouts are never
@@ -20,13 +22,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use filament_contract_codegen::{
-    execute_kani_concrete_playback, execute_kani_obligation, negotiate_kani_native_obligations,
-    KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
-    KaniInconclusiveReason, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
-    KaniRunOutcome, KaniV2ClauseObligationHarness, MemoryObservation, MemoryUnit, ObligationItem,
-    PeakMemorySource, PeakReading, ProofCeilings,
+use filament_contract_codegen::oracle::function::kani_harness::{
+    KaniBodyResources, KaniFunctionSource, KaniReaderEvidence, KaniSourceUnit,
 };
+use filament_contract_codegen::{
+    execute_kani_concrete_playback, execute_kani_obligation, generate_kani_function_harness,
+    negotiate_kani_native_obligations, KaniConcretePlayback, KaniConcretePlaybackOutcome,
+    KaniExecutionRequest, KaniFunctionRequest, KaniInconclusiveReason, KaniInstallation,
+    KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
+    MemoryObservation, MemoryUnit, ObligationItem, PeakMemorySource, PeakReading, ProofCeilings,
+};
+use filament_contract_model::{
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
+    OperationBody,
+};
+use fsl_replay_base::bounds::ReplayLimits;
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
@@ -50,6 +60,15 @@ const INSTALLED_CEILINGS: ProofCeilings = ProofCeilings {
     wall_clock: Duration::from_secs(30 * 60),
 };
 
+/// The reviewed AC-119 Titan lane: 16 GB is the request's decimal byte amount.
+const FUNCTION_PIPELINE_CEILINGS: ProofCeilings = ProofCeilings {
+    memory_bytes: std::num::NonZeroU64::new(16_000_000_000).unwrap(),
+    wall_clock: Duration::from_secs(180),
+};
+
+const AMOUNT_FUNCTION_SOURCE: &str =
+    "body DepositBody using v on Bank::Account::deposit(amount) { amount < 1000 implies amount + 1 <= 1000 }\n";
+
 /// The host stand-in for the `kani` crate. `any` yields the bytes `concrete_playback_run`
 /// queued, `assume(false)` panics so that it fails its value, and `cover!` does nothing.
 pub(crate) const HOST_KANI: &str = r#"
@@ -63,6 +82,7 @@ mod kani {
     pub fn any<T: Arbitrary>() -> T {
         QUEUE.with(|queue| T::from_bytes(&queue.borrow_mut().remove(0)))
     }
+    pub fn assert(condition: bool, message: &str) { assert!(condition, "{message}"); }
     pub fn assume(condition: bool) { assert!(condition, "kani::assume failed"); }
     pub fn concrete_playback_run(values: Vec<Vec<u8>>, proof: fn()) {
         QUEUE.with(|queue| *queue.borrow_mut() = values);
@@ -170,6 +190,23 @@ fn fixture() -> KaniV2ClauseObligationHarness {
     fixture_with_link(twin, "BalanceNeverDrops")
 }
 
+fn fixture_with_ceilings(ceilings: ProofCeilings) -> KaniV2ClauseObligationHarness {
+    let twin = Twin::with_bounded_amount_implication_condition(IR917_MIXED_CONDITION);
+    fixture_with_relation_and_ceilings(
+        twin,
+        "BalanceNeverDrops",
+        ceilings,
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means Int[0, 1000]);
+}
+"#,
+    )
+}
+
 fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
     let (package, clause) = twin.emitted_package(clause_name);
     let item = ObligationItem::V2Clause {
@@ -200,14 +237,35 @@ fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
 }
 
 fn fixture_with_link(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
-    let relation = r#"
+    fixture_with_link_and_ceilings(twin, clause_name, INSTALLED_CEILINGS)
+}
+
+fn fixture_with_link_and_ceilings(
+    twin: Twin,
+    clause_name: &str,
+    ceilings: ProofCeilings,
+) -> KaniV2ClauseObligationHarness {
+    fixture_with_relation_and_ceilings(
+        twin,
+        clause_name,
+        ceilings,
+        r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
     type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
 }
-"#;
+"#,
+    )
+}
+
+fn fixture_with_relation_and_ceilings(
+    twin: Twin,
+    clause_name: &str,
+    ceilings: ProofCeilings,
+    relation: &str,
+) -> KaniV2ClauseObligationHarness {
     let link = super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
         &twin,
         clause_name,
@@ -228,7 +286,7 @@ abstraction Bindings using links {
     let outcome = negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {
-            ceilings: INSTALLED_CEILINGS,
+            ceilings,
             items: &[item],
             unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
         },
@@ -299,6 +357,39 @@ impl Account {
     }
 }
 "#
+}
+
+fn linked_account_module_with_factory() -> String {
+    r#"
+extern crate self as filament_user_crate;
+pub struct Account { pub balance: i64, pub audit: i64 }
+impl Account {
+    pub fn deposit_by_amount_result(&mut self, amount: i64) -> bool {
+        self.balance = self.balance.saturating_add(amount).min(1000);
+        #[cfg(kani)] {
+            use filament_exact::{LimitKind, Meter, Outcome, ScalarLimits, Value};
+            let limits = ScalarLimits {
+                integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,
+                result_units: u64::MAX, projection_bytes: u64::MAX,
+            };
+            let mut meter = Meter::new(limits);
+            let result = ir1548_function_oracle::subject::apply(amount, &mut meter)
+                .expect("the checked operation BodyFactory applies");
+            assert!(meter.consumed(LimitKind::WorkUnits) > 0, "the caller meter funds the body");
+            match result {
+                Outcome::Completed(Value::Boolean(value)) => value,
+                other => panic!("the checked operation returns a typed Boolean Value: {other:?}"),
+            }
+        }
+        #[cfg(not(kani))] {
+            crate::subject::check(amount)
+        }
+    }
+}
+"#
+    .to_owned()
 }
 
 pub(crate) fn subject_module(body: &str) -> String {
@@ -402,6 +493,7 @@ fn copy_directory(from: &Path, to: &Path) {
 /// isolated, mutated owner checkout.
 pub(crate) struct ScratchCrate {
     pub(crate) directory: TemporaryDirectory,
+    _generated_function_oracle: Option<TemporaryDirectory>,
 }
 
 impl ScratchCrate {
@@ -422,7 +514,10 @@ impl ScratchCrate {
         .expect("write the native scratch build script");
         fs::write(directory.path.join("src/lib.rs"), lib).expect("write the native scratch source");
         resolve_seeded_lock(&directory.path);
-        Self { directory }
+        Self {
+            directory,
+            _generated_function_oracle: None,
+        }
     }
 
     pub(crate) fn new(label: &str, lib: &str, owner: Option<&OwnerMutation>) -> Self {
@@ -473,7 +568,10 @@ impl ScratchCrate {
                 mutation.package
             );
         }
-        Self { directory }
+        Self {
+            directory,
+            _generated_function_oracle: None,
+        }
     }
 
     /// `cargo test` of this crate on the host, returning its stdout.
@@ -870,6 +968,118 @@ fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the
 
 // ---- kani lane ---------------------------------------------------------------------------
 
+#[trace("FR-015-AC-119", "FR-015-AC-151", "FR-021-AC-44", "TC-025")]
+#[test]
+fn the_fsl_authored_operation_subject_stages_with_an_offline_locked_function_oracle() {
+    let (stage, package) = stage_function_oracle("ir1548-function-oracle-stage", false);
+    assert_eq!(package, "filament-exact-function-oracles");
+    let subject = fs::read_to_string(stage.path.join("src/subject.rs"))
+        .expect("the generated subject source was staged");
+    assert!(
+        subject.contains(
+            "implies_short_circuit((amount < 1000_i64), || ((amount + 1_i64) <= 1000_i64))"
+        ),
+        "the staged subject is rendered from the selected operation function: {subject}"
+    );
+    let lib = fs::read_to_string(stage.path.join("src/lib.rs")).unwrap();
+    assert!(lib.contains("#[path = \"subject.rs\"]\npub mod subject;"));
+    assert!(lib.contains("pub mod body_deposit"), "{lib}");
+    assert!(lib.contains("kani_factory_deposit()"), "{lib}");
+    assert!(lib.contains("impl BodyFactory for Factory"), "{lib}");
+    assert!(
+        lib.contains("exact::Integer::from(1000_i128)"),
+        "bounded integer descriptor constants use the native constructor under Kani: {lib}"
+    );
+    assert!(
+        !lib.contains("\"1000\".parse::<exact::Integer>()"),
+        "the generated descriptor does not emit a runtime decimal parser for 1000: {lib}"
+    );
+    assert!(subject.contains("pub fn check(amount: i64) -> bool"));
+    assert!(subject.contains("pub fn apply(amount: i64, meter: &mut Meter)"));
+    assert!(subject.contains("factory.begin()"));
+    assert!(subject.contains("meter)?"));
+    assert!(
+        !subject.contains("pub mod subject"),
+        "the path module must expose check directly: {subject}"
+    );
+    let manifest = fs::read_to_string(stage.path.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("filament-contract-codegen = { path ="));
+    assert!(stage.path.join("Cargo.lock").is_file());
+    run_function_oracle_body_factory_probe(&stage);
+}
+
+fn run_function_oracle_body_factory_probe(stage: &TemporaryDirectory) {
+    let library = stage.path.join("src/lib.rs");
+    let mut source = fs::read_to_string(&library).expect("generated function-oracle library");
+    source.push_str(HOST_KANI);
+    source.push_str(
+        r#"
+#[cfg(kani)]
+#[test]
+fn kani_probe() {
+    use filament_exact::{LimitKind, Meter, Outcome, ScalarLimits, Value};
+    let limits = ScalarLimits {
+        integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,
+        result_units: u64::MAX, projection_bytes: u64::MAX,
+    };
+    let mut caller_meter = Meter::new(limits);
+    let outcome = subject::apply(999, &mut caller_meter).expect("BodyFactory application");
+    assert!(matches!(outcome, Outcome::Completed(Value::Boolean(true))), "{outcome:?}");
+    assert!(caller_meter.consumed(LimitKind::WorkUnits) > 0, "the shared caller meter funds the body");
+}
+"#,
+    );
+    fs::write(&library, source).expect("append the BodyFactory application probe");
+
+    let build = lock_agreement_build();
+    let compiled = Command::new(env!("CARGO"))
+        .args([
+            "rustc",
+            "--lib",
+            "--profile",
+            "test",
+            "--locked",
+            "--offline",
+            "--message-format=json",
+            "--",
+            "--cfg",
+            "kani",
+            "--check-cfg",
+            "cfg(kani)",
+        ])
+        .env("CARGO_TARGET_DIR", agreement_target())
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .current_dir(&stage.path)
+        .output()
+        .expect("compile the emitted BodyFactory under the Kani configuration");
+    assert!(
+        compiled.status.success(),
+        "the emitted BodyFactory compiles with cfg(kani):\n{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let executable = String::from_utf8_lossy(&compiled.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .filter(|message| message["profile"]["test"] == true)
+        .find_map(|message| message["executable"].as_str().map(str::to_owned))
+        .expect("the BodyFactory probe test executable");
+    let run = Command::new(executable)
+        .args(["--nocapture", "--test-threads=1", "kani_probe"])
+        .output()
+        .expect("run the emitted BodyFactory probe");
+    drop(build);
+    assert!(
+        run.status.success(),
+        "the BodyFactory returns a typed Value and charges the caller meter:\n{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 fn kani_crate(
     label: &str,
     owner: Option<&OwnerMutation>,
@@ -883,6 +1093,202 @@ fn kani_crate(
         linked_account_module()
     );
     (ScratchCrate::new(label, &lib, owner), harness)
+}
+
+fn generate_amount_function_harness() -> filament_contract_codegen::KaniFunctionHarness {
+    let twin = Twin::with_bounded_amount_implication()
+        .with_model_profile_declaration(AMOUNT_FUNCTION_SOURCE);
+    let package_bytes = serde_json::to_vec(&twin.emitted_wire("BalanceNeverDrops"))
+        .expect("serialize the FSL-authored checked package");
+    let reader_evidence = KaniReaderEvidence {
+        domain_packages: vec![("test/bank".to_owned(), twin.model_document().to_vec())],
+        supported_features: vec!["filament.value.complete/v1".to_owned()],
+        ..KaniReaderEvidence::default()
+    };
+    let mut strict_evidence = CheckedPackageEvidence::new();
+    strict_evidence
+        .insert_domain_package_document("test/bank", twin.model_document().to_vec())
+        .expect("the selected domain package is valid evidence");
+    strict_evidence.support_feature("filament.value.complete/v1");
+    let package = match CheckedPackageV2::read(
+        &package_bytes,
+        CheckedPackageReadLimits::bounded(),
+        &strict_evidence,
+    ) {
+        CheckedPackageV2ReadResult::Admitted(package) => package,
+        other => panic!("the FSL-authored operation package is admitted: {other:?}"),
+    };
+    let row = package
+        .operation_body_rows()
+        .expect("the emitted package carries operation bodies")
+        .iter()
+        .find(|row| &*row.operation == "deposit")
+        .expect("the authored deposit operation has one body");
+    let OperationBody::Function { node } = &row.body else {
+        panic!(
+            "the authored deposit body is a checked function node: {:?}",
+            row.body
+        );
+    };
+    let function = node.clone();
+    let request = KaniFunctionRequest {
+        package_bytes,
+        read_limits: CheckedPackageReadLimits::bounded(),
+        evidence: reader_evidence,
+        source: KaniFunctionSource {
+            unit: KaniSourceUnit {
+                authority: "agent-ix".to_owned(),
+                identity: twin.source_identity().to_owned(),
+                path: twin.source_identity().to_owned(),
+                bytes: twin.source_unit().to_vec(),
+            },
+            packages: vec![twin.model_document().to_vec()],
+            dependencies: Vec::new(),
+            limits: Default::default(),
+            replay_input_bytes: ReplayLimits::default().input_bytes,
+            body_resources: KaniBodyResources::default(),
+        },
+        function: function.clone(),
+    };
+    generate_kani_function_harness(&request).unwrap_or_else(|error| {
+        panic!(
+            "the FSL-authored operation function generates: {error:?}; package={} function={function:?}",
+            package.name()
+        )
+    })
+}
+
+fn stage_function_oracle(label: &str, subject_mutant: bool) -> (TemporaryDirectory, String) {
+    let harness = generate_amount_function_harness();
+    let directory = TemporaryDirectory::new(label);
+    for artifact in &harness.artifacts {
+        let path = directory.path.join(&artifact.path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create generated artifact directory");
+        }
+        let contents = if subject_mutant && artifact.path == "src/lib.rs" {
+            assert_eq!(
+                artifact
+                    .contents
+                    .matches("let one = exact::Integer::from(1_i64);")
+                    .count(),
+                1,
+                "the generated BodyFactory contains one increment literal"
+            );
+            artifact.contents.replacen(
+                "let one = exact::Integer::from(1_i64);",
+                "let one = exact::Integer::from(2_i64);",
+                1,
+            )
+        } else {
+            artifact.contents.clone()
+        };
+        fs::write(path, contents.as_bytes()).expect("stage generated artifact");
+    }
+
+    // This local proof pins the generated crate to its exact caller workspace path. Published
+    // callers provide their lock-resolved Codegen source/revision to the manifest builder.
+    let manifest_path = directory.path.join("Cargo.toml");
+    let manifest = fs::read_to_string(&manifest_path).expect("generated crate manifest");
+    let lock = filament_contract_codegen::core::profile::seed_exact_lockfile(
+        None,
+        &manifest,
+        Some("filament-contract-codegen"),
+    )
+    .expect("seed one Exact lock through Codegen's shared seeder");
+    fs::write(directory.path.join("Cargo.lock"), lock).expect("write seeded lock");
+
+    let canonicalize = Command::new(env!("CARGO"))
+        .args(["metadata", "--offline", "--format-version", "1"])
+        .current_dir(&directory.path)
+        .output()
+        .expect("canonicalize staged generated-crate lock offline");
+    assert!(
+        canonicalize.status.success(),
+        "offline metadata canonicalization failed: {}",
+        String::from_utf8_lossy(&canonicalize.stderr)
+    );
+    let verify = Command::new(env!("CARGO"))
+        .args(["metadata", "--offline", "--locked", "--format-version", "1"])
+        .current_dir(&directory.path)
+        .output()
+        .expect("check staged generated-crate lock offline and locked");
+    assert!(
+        verify.status.success(),
+        "offline locked metadata failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    (
+        directory,
+        filament_contract_codegen::EXACT_FUNCTION_CRATE_NAME.to_owned(),
+    )
+}
+
+fn generated_kani_crate(
+    label: &str,
+    owner: Option<&OwnerMutation>,
+    subject_mutant: bool,
+) -> (ScratchCrate, KaniV2ClauseObligationHarness) {
+    let harness = fixture_with_ceilings(FUNCTION_PIPELINE_CEILINGS);
+    let (stage, package) =
+        stage_function_oracle(&format!("{label}-function-oracle"), subject_mutant);
+    let lib = format!(
+        "{}#[cfg(not(kani))]\npub mod subject {{ pub use ir1548_function_oracle::subject::check; }}\n{}",
+        harness.rust.contents,
+        linked_account_module_with_factory()
+    );
+    let scratch = ScratchCrate::new(label, &lib, owner);
+    let manifest_path = scratch.directory.path.join("Cargo.toml");
+    let manifest = fs::read_to_string(&manifest_path).expect("scratch harness manifest");
+    let manifest = manifest.replacen(
+        "[dependencies]\n",
+        &format!(
+            "[dependencies]\nir1548_function_oracle = {{ package = \"{package}\", path = \"{}\" }}\n",
+            stage.path.display()
+        ),
+        1,
+    );
+    fs::write(&manifest_path, manifest).expect("link the generated function oracle crate");
+    resolve_seeded_lock(&scratch.directory.path);
+    let mut scratch = scratch;
+    scratch._generated_function_oracle = Some(stage);
+    (scratch, harness)
+}
+
+#[trace("FR-015-AC-119", "FR-015-AC-151", "TC-025")]
+#[test]
+fn the_pipeline_subject_links_bounded_receiver_and_parameter_views() {
+    let (scratch, _) = generated_kani_crate("ir1548-linked-value-views", None, false);
+    let manifest = fs::read_to_string(scratch.directory.path.join("Cargo.toml"))
+        .expect("the Kani subject fixture manifest is staged");
+    assert!(
+        manifest.contains("ir1548_function_oracle = {"),
+        "{manifest}"
+    );
+    assert!(scratch.directory.path.join("Cargo.lock").is_file());
+    let lib = fs::read_to_string(scratch.directory.path.join("src/lib.rs"))
+        .expect("the consumer crate imports the generated subject");
+    assert!(
+        lib.contains("ir1548_function_oracle::subject::apply(amount, &mut meter)"),
+        "the proof consumer applies the generated BodyFactory with its caller meter: {lib}"
+    );
+
+    let build = lock_agreement_build();
+    let output = Command::new(env!("CARGO"))
+        .args(["check", "--locked", "--offline", "-j4"])
+        .env("CARGO_TARGET_DIR", agreement_target())
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .current_dir(&scratch.directory.path)
+        .output()
+        .expect("compile the generated consumer and function-oracle crate");
+    drop(build);
+    assert!(
+        output.status.success(),
+        "generated subject module path must compile: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 pub(crate) struct InstalledRun {
@@ -1054,11 +1460,17 @@ pub(crate) fn assert_two_phase_structure<'a>(
 pub(crate) const RESULT_CHECK: &str =
     "the produced V2 Boolean result agrees with the independent checked condition";
 
-#[trace("FR-015-AC-151", "FR-015-AC-126", "FR-017-AC-63", "TC-025")]
+#[trace(
+    "FR-015-AC-119",
+    "FR-015-AC-151",
+    "FR-015-AC-126",
+    "FR-017-AC-63",
+    "TC-025"
+)]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_runner_verifies_the_healthy_clause() {
-    let (scratch, harness) = kani_crate("ir1509-kani-healthy", None, HEALTHY_SUBJECT);
+    let (scratch, harness) = generated_kani_crate("ir1548-kani-healthy", None, false);
     let run = run_installed(&scratch, &harness);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
     assert!(
@@ -1075,50 +1487,55 @@ fn tc_025_real_kani_runner_verifies_the_healthy_clause() {
     );
 }
 
-#[trace("FR-015-AC-151", "FR-017-AC-63", "TC-025")]
+#[trace("FR-015-AC-119", "FR-015-AC-151", "FR-017-AC-63", "TC-025")]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_runner_falsifies_the_exact_999_subject_mutant_at_999() {
-    let (scratch, harness) = kani_crate(
-        "ir1509-kani-plus-two",
-        None,
-        "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)",
-    );
+    let (scratch, harness) = generated_kani_crate("ir1548-kani-plus-two", None, true);
     let run = run_installed(&scratch, &harness);
     let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
     assert_eq!(values, vec![999]);
 }
 
-#[trace("FR-015-AC-151", "FR-015-AC-41", "FR-017-AC-63", "TC-025")]
+#[trace(
+    "FR-015-AC-119",
+    "FR-015-AC-151",
+    "FR-015-AC-41",
+    "FR-017-AC-63",
+    "TC-025"
+)]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_runner_falsifies_the_plus_one_kernel_mutant_by_the_arithmetic_probe() {
-    let (scratch, harness) = kani_crate(
-        "ir1509-kani-kernel-plus-one",
-        Some(&PLUS_ONE),
-        HEALTHY_SUBJECT,
-    );
+    let (scratch, harness) =
+        generated_kani_crate("ir1548-kani-kernel-plus-one", Some(&PLUS_ONE), false);
     let run = run_installed(&scratch, &harness);
     let values = assert_two_phase_falsified(&run, &harness, ARITHMETIC_MESSAGE);
     assert!(values.iter().all(|value| *value < 1000), "{values:?}");
 }
 
-#[trace("FR-015-AC-151", "FR-015-AC-41", "FR-017-AC-63", "TC-025")]
+#[trace(
+    "FR-015-AC-119",
+    "FR-015-AC-151",
+    "FR-015-AC-41",
+    "FR-017-AC-63",
+    "TC-025"
+)]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_runner_falsifies_the_left_only_kernel_mutant_by_the_arithmetic_probe() {
     let (scratch, harness) =
-        kani_crate("ir1509-kani-kernel-left", Some(&LEFT_ONLY), HEALTHY_SUBJECT);
+        generated_kani_crate("ir1548-kani-kernel-left", Some(&LEFT_ONLY), false);
     let run = run_installed(&scratch, &harness);
     let values = assert_two_phase_falsified(&run, &harness, ARITHMETIC_MESSAGE);
     assert!(values.iter().all(|value| *value < 1000), "{values:?}");
 }
 
-#[trace("FR-015-AC-151", "FR-015-AC-119", "FR-017-AC-63", "TC-025")]
+#[trace("FR-015-AC-119", "FR-015-AC-151", "FR-017-AC-63", "TC-025")]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_runner_falsifies_the_helper_mutant_by_the_produced_result_comparison() {
-    let (scratch, harness) = kani_crate("ir1509-kani-helper", Some(&HELPER_FALSE), HEALTHY_SUBJECT);
+    let (scratch, harness) = generated_kani_crate("ir1548-kani-helper", Some(&HELPER_FALSE), false);
     let run = run_installed(&scratch, &harness);
     let _ = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
 }

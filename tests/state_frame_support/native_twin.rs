@@ -431,6 +431,21 @@ fn document(bytes: &[u8]) -> ProvidedDocument {
 }
 
 impl Twin {
+    /// The retained FSL unit bytes used by emitted-package fixtures.
+    pub fn source_unit(&self) -> &[u8] {
+        &self.unit
+    }
+
+    /// The selected model document retained by emitted-package fixtures.
+    pub fn model_document(&self) -> &[u8] {
+        &self.domain
+    }
+
+    /// The source and package identity used to compile this twin.
+    pub fn source_identity(&self) -> &'static str {
+        self.identity
+    }
+
     /// Builds the twin.
     pub fn new() -> Self {
         Self::build(&model::GRANTED, &CLAUSES, 0)
@@ -1663,7 +1678,10 @@ impl Twin {
             .expect("account type");
         let mut enabled = field(&account_type(), "enabled");
         enabled["typeRef"] = json!("ix://filament/native/Boolean");
-        account["fields"].as_array_mut().expect("fields").push(enabled);
+        account["fields"]
+            .as_array_mut()
+            .expect("fields")
+            .push(enabled);
         self.domain = domain.to_string().into_bytes();
         self
     }
@@ -2680,7 +2698,10 @@ impl Twin {
             "post BalanceNeverDrops using v on Bank::Account::deposit { result = amount }",
             "pre EnumAndBoolean using v on Bank::Account::deposit { amount = Bank::Kind::A and enabled }",
         );
-        assert_ne!(changed, source, "the enum/Boolean precondition replaces the postcondition");
+        assert_ne!(
+            changed, source,
+            "the enum/Boolean precondition replaces the postcondition"
+        );
         self.unit = changed.into_bytes();
         self
     }
@@ -2724,7 +2745,10 @@ impl Twin {
             "post BalanceNeverDrops using v on Bank::Account::deposit { result = amount }",
             "post BalanceNeverDrops using v on Bank::Account::deposit { result = ((case amount { A: true; B: false; C: true; }) and other = Bank::OtherKind::A) }",
         );
-        assert_ne!(changed, source, "the mixed enum/union condition replaces the postcondition");
+        assert_ne!(
+            changed, source,
+            "the mixed enum/union condition replaces the postcondition"
+        );
         self.unit = changed.into_bytes();
         self
     }

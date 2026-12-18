@@ -2856,16 +2856,17 @@ fn tc_031_ac14_manifest_and_source_shape() {
         );
     }
     assert!(!manifest.contains("filament-contract-runtime"));
-    assert!(
-        !manifest.contains("branch =")
-            || manifest
-                .lines()
-                .filter(|line| line.contains("branch ="))
-                .all(|line| line.starts_with("filament-contract-codegen = "))
-    );
+    assert!(!manifest.contains("filament-contract-codegen"));
+    assert!(!manifest.contains("branch ="));
     assert!(manifest.contains("unsafe_code = \"forbid\""));
 
     let lib = contents(&oracles, "src/lib.rs");
+    assert!(lib.contains("mod application_support;"));
+    assert!(!lib.contains("filament_contract_codegen"));
+    assert_eq!(
+        contents(&oracles, "src/application_support.rs"),
+        include_str!("../../crates/oracle/src/oracle/function/application_support.rs")
+    );
     assert!(lib.contains("exact::evaluate_integer_arithmetic("));
     assert!(lib.contains("checked.evaluate(environment, left, right, meter)"));
     assert!(lib.contains("apply_checked_function("));

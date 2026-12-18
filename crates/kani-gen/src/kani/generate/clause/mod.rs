@@ -40,10 +40,11 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            option_payload, option_payload_in, option_shape, read_clause, union_members,
-            union_payload_scalar, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide,
-            ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape, CONTROL_CASE, CONTROL_IF, CONTROL_LET,
-            MAX_CONDITION_TERMS, OPTION_PRESENT, OPTION_VALUE,
+            CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
+            ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
+            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_payload_in, option_shape,
+            read_clause, union_members,
+            union_payload_scalar,
         },
     },
     kani::{
@@ -89,6 +90,7 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     argument_groups: Vec<V2ClauseArgumentGroup>,
     result_union: Option<V2ClauseArgumentGroup>,
     function_helpers: String,
+    function_unwind: Option<u32>,
     arithmetic: Vec<ArithmeticProbe>,
     symbolic_name: Option<String>,
     result_postcondition: Option<ResultPostcondition>,
@@ -683,7 +685,20 @@ fn lower_with_census<'a>(
         }
         None
     };
-    let oracle = generate_v2_clause_oracle_with_view(clause, view).map_err(|_| refusal())?;
+    let oracle =
+        generate_v2_clause_oracle_with_view(clause, view).map_err(
+            |refusal_kind| match refusal_kind {
+                crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
+                    function_name,
+                    ..
+                } => UnsupportedObligation::V2ClauseFunctionNotSupported {
+                    node_id: clause.clone(),
+                    function_name,
+                    reason: V2ClauseFunctionRefusalReason::Recursive,
+                },
+                _ => refusal(),
+            },
+        )?;
     // An option operand is drawn as a presence and its payload leaves only for a Boolean-result
     // postcondition (FR-054); a precondition, invariant or state postcondition reading one is
     // not rendered.
@@ -916,6 +931,7 @@ fn lower_with_census<'a>(
         argument_groups,
         result_union,
         function_helpers: function_helpers.rendered_source(),
+        function_unwind: None,
         arithmetic,
         symbolic_name,
         result_postcondition,
@@ -1815,7 +1831,9 @@ fn case_parameters(term: &ClauseTerm) -> BTreeSet<&str> {
                 arguments, body, ..
             } => {
                 pending.extend(arguments);
-                pending.push(body);
+                if let Some(body) = body {
+                    pending.push(body);
+                }
             }
             ClauseTerm::Let { value, body, .. } => pending.extend([value.as_ref(), body.as_ref()]),
             ClauseTerm::If {
@@ -1988,6 +2006,7 @@ struct FunctionTarget<'a> {
     function_name: String,
     body: CheckedNodeId,
     parameters: Vec<CheckedNodeId>,
+    recursion: Option<crate::core::ir::clause::FunctionRecursion>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -2317,10 +2336,12 @@ fn unsupported_condition_operator<'a>(
                                     ..
                                 })
                             ),
-                            [CheckedTerm::Literal {
-                                value_kind: LiteralKind::Integer,
-                                ..
-                            }] => true,
+                            [
+                                CheckedTerm::Literal {
+                                    value_kind: LiteralKind::Integer,
+                                    ..
+                                },
+                            ] => true,
                             _ => false,
                         };
                     if !view.integer_conversion_in(current.package, arguments, result_type)
@@ -2412,6 +2433,7 @@ fn unsupported_condition_operator<'a>(
                         view,
                         current.package,
                         &current.package_identity,
+                        view.package().name(),
                         arguments,
                     ) {
                         Ok(target) => target,
@@ -2423,11 +2445,60 @@ fn unsupported_condition_operator<'a>(
                         }
                     };
                     let function_identity = (target.package_id.clone(), target.node_id.clone());
-                    if current.functions.contains(&function_identity) {
-                        return Some(ClauseRefusal::Function {
-                            function_name: target.function_name,
-                            reason: V2ClauseFunctionRefusalReason::Recursive,
+                    if target.recursion.is_some() {
+                        // A recursive function may be nested below ordinary helpers, but only
+                        // the active recursive declaration may make a direct self-call. Inspect
+                        // the exact active declaration identities so `wrapper -> countdown`
+                        // remains admissible while `countdown -> helper -> countdown` and
+                        // nested or mutual recursion remain typed refusals.
+                        let active_recursive = current.functions.iter().rev().find(|(package, id)| {
+                            package == view.package().name()
+                                && matches!(
+                                    view.kind_in_exact(view.package(), id),
+                                    Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
+                                )
                         });
+                        if active_recursive.is_some_and(|active| {
+                            active != &function_identity
+                                || current.functions.last() != Some(&function_identity)
+                        }) {
+                            return Some(ClauseRefusal::Function {
+                                function_name: target.function_name,
+                                reason: V2ClauseFunctionRefusalReason::Recursive,
+                            });
+                        }
+                    }
+                    if current.functions.contains(&function_identity) {
+                        let direct_self_call = current.functions.last() == Some(&function_identity)
+                            && current.package_identity == target.package_id
+                            && target.recursion.is_some_and(|recursion| {
+                                recursive_argument_strictly_decreases(
+                                    current.package,
+                                    &target.parameters,
+                                    arguments,
+                                    recursion,
+                                )
+                            });
+                        if !direct_self_call {
+                            return Some(ClauseRefusal::Function {
+                                function_name: target.function_name,
+                                reason: V2ClauseFunctionRefusalReason::Recursive,
+                            });
+                        }
+                        // The recursive edge is admitted only after checking its exact decrease
+                        // shape. Its arguments still pass through ordinary operator admission.
+                        for argument in arguments.iter().skip(1).rev() {
+                            push_term(
+                                argument,
+                                None,
+                                current.package,
+                                &current.package_identity,
+                                &current.parameters,
+                                current.value_clause,
+                                &current.functions,
+                            );
+                        }
+                        continue;
                     }
                     let mut functions = current.functions.clone();
                     functions.push(function_identity);
@@ -2587,7 +2658,13 @@ fn function_call_refusal(
     view: &ClauseGraphView<'_>,
     arguments: &[CheckedTerm],
 ) -> Option<ClauseRefusal> {
-    resolve_function_target(view, view.package(), view.package().name(), arguments)
+    resolve_function_target(
+        view,
+        view.package(),
+        view.package().name(),
+        view.package().name(),
+        arguments,
+    )
         .err()
         .map(|refusal| ClauseRefusal::Function {
             function_name: refusal.0,
@@ -2605,10 +2682,12 @@ fn require_evaluable_function(
     ))
 }
 
+#[implements("FR-015-AC-190")]
 fn resolve_function_target<'a>(
     view: &ClauseGraphView<'a>,
     caller: &'a CheckedPackageV2,
     caller_package_id: &str,
+    root_package_id: &str,
     arguments: &[CheckedTerm],
 ) -> Result<FunctionTarget<'a>, (String, V2ClauseFunctionRefusalReason)> {
     let target_name = |node: &CheckedNodeId| {
@@ -2665,23 +2744,59 @@ fn resolve_function_target<'a>(
                 .join("::")
         })
         .unwrap_or_else(|| target_name(node_id));
-    match view.kind_in_exact(package, node_id) {
-        Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
-            if function_node.recursion_group.is_some() =>
-        {
-            return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
-        }
-        Some(CheckedNodeKind::Function(FunctionForm::PureFunction | FunctionForm::Predicate))
-            if function_node.recursion_group.is_none() => {}
-        Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction)) => {
-            return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
-        }
-        _ => {
-            return Err((
-                function_name,
-                V2ClauseFunctionRefusalReason::TargetNotAdmitted,
-            ));
-        }
+    let recursion =
+        match view.kind_in_exact(package, node_id) {
+            Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
+                if function_node.recursion_group.is_some() =>
+            {
+                if package_id != root_package_id {
+                    return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+                }
+                let callable = package
+                    .source_callable(node_id, MAX_CONDITION_TERMS as u64)
+                    .ok()
+                    .and_then(|read| read.callable().cloned())
+                    .ok_or_else(|| {
+                        (
+                            function_name.clone(),
+                            V2ClauseFunctionRefusalReason::CallNotEvaluable,
+                        )
+                    })?;
+                Some(
+                    crate::core::ir::clause::function_recursion_measure(
+                        package,
+                        view,
+                        node_id,
+                        &callable.parameters,
+                    )
+                    .ok_or_else(|| {
+                        (
+                            function_name.clone(),
+                            V2ClauseFunctionRefusalReason::Recursive,
+                        )
+                    })?,
+                )
+            }
+            Some(CheckedNodeKind::Function(
+                FunctionForm::PureFunction | FunctionForm::Predicate,
+            )) if function_node.recursion_group.is_none() => None,
+            Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction)) => {
+                return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+            }
+            _ => {
+                return Err((
+                    function_name,
+                    V2ClauseFunctionRefusalReason::TargetNotAdmitted,
+                ));
+            }
+        };
+    if recursion.is_some_and(|recursion| {
+        recursion
+            .maximum
+            .checked_add(1)
+            .is_none_or(|bound| bound > crate::kani::generate::outcome::MAX_OBLIGATION_UNWIND)
+    }) {
+        return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
     }
     let callable = package
         .source_callable(node_id, MAX_CONDITION_TERMS as u64)
@@ -2695,12 +2810,123 @@ fn resolve_function_target<'a>(
         function_name,
         body: callable.body,
         parameters: callable.parameters,
+        recursion,
     })
+}
+
+#[implements("FR-015-AC-190")]
+fn recursive_argument_strictly_decreases(
+    package: &CheckedPackageV2,
+    parameters: &[CheckedNodeId],
+    call_arguments: &[CheckedTerm],
+    recursion: crate::core::ir::clause::FunctionRecursion,
+) -> bool {
+    let Some(parameter) = parameters.get(recursion.measure_parameter) else {
+        return false;
+    };
+    let Some(argument) = call_arguments.get(recursion.measure_parameter + 1) else {
+        return false;
+    };
+    // The checked reader wraps function arguments in their declared numeric type. Follow only
+    // checked references and the two admitted integer conversions; the arithmetic shape itself
+    // remains the exact `parameter - positive integer literal` form.
+    let mut expression = argument;
+    let mut visited = BTreeSet::new();
+    loop {
+        match expression {
+            CheckedTerm::Reference { target } => {
+                if !visited.insert(target.clone()) {
+                    return false;
+                }
+                let Some(term) = package.term(target) else {
+                    return false;
+                };
+                expression = term;
+            }
+            CheckedTerm::Application {
+                operation,
+                arguments,
+                ..
+            } if matches!(
+                operation.identity(),
+                Some("filament.op.numeric.convert" | "filament.op.numeric.narrow")
+            ) => {
+                let [inner] = arguments.as_slice() else {
+                    return false;
+                };
+                expression = inner;
+            }
+            _ => break,
+        }
+    }
+    let CheckedTerm::Application {
+        operation,
+        arguments,
+        ..
+    } = expression
+    else {
+        return false;
+    };
+    if operation.identity() != Some("filament.op.integer.sub") {
+        return false;
+    }
+    let [left, right] = arguments.as_slice() else {
+        return false;
+    };
+    // Compare the checked parameter identity before looking up a referenced node. Parameter
+    // nodes have declaration bodies of their own; dereferencing one would replace the call's
+    // direct parameter reference with that declaration aggregate and lose the proof.
+    if !matches!(left, CheckedTerm::Reference { target } if target == parameter) {
+        return false;
+    }
+    let right = match right {
+        CheckedTerm::Reference { target } => package.term(target).unwrap_or(right),
+        _ => right,
+    };
+    literal(right, LiteralKind::Integer)
+        .and_then(|spelling| spelling.parse::<i128>().ok())
+        .is_some_and(|amount| amount > 0)
 }
 
 #[cfg(test)]
 mod function_call_refusal_tests {
     use super::*;
+
+    fn recursive_call_arguments<'a>(
+        package: &'a CheckedPackageV2,
+        term: &'a CheckedTerm,
+        function_id: &CheckedNodeId,
+        visited: &mut BTreeSet<CheckedNodeId>,
+    ) -> Option<&'a [CheckedTerm]> {
+        match term {
+            CheckedTerm::Reference { target } if visited.insert(target.clone()) => {
+                package
+                    .term(target)
+                    .and_then(|term| recursive_call_arguments(package, term, function_id, visited))
+            }
+            CheckedTerm::Application {
+                operation,
+                arguments,
+                ..
+            } => {
+                if operation.identity() == Some("filament.op.function.call")
+                    && matches!(arguments.first(), Some(CheckedTerm::Reference { target }) if target == function_id)
+                {
+                    return Some(arguments);
+                }
+                arguments.iter().find_map(|argument| {
+                    recursive_call_arguments(package, argument, function_id, visited)
+                })
+            }
+            CheckedTerm::Aggregate { members, .. } => members.iter().find_map(|member| {
+                recursive_call_arguments(package, member, function_id, visited)
+            }),
+            CheckedTerm::Binding { value, .. } => {
+                recursive_call_arguments(package, value, function_id, visited)
+            }
+            _ => None,
+        }
+    }
 
     #[test]
     fn signature_only_callee_is_typed_as_not_evaluable() {
@@ -2736,6 +2962,71 @@ mod function_call_refusal_tests {
                 function_name,
                 reason: V2ClauseFunctionRefusalReason::DependencyNotSelected,
             }) if function_name == "same"
+        ));
+    }
+
+    #[ix_trace_rs::trace("FR-015-AC-190", "TC-025")]
+    #[test]
+    fn recursion_edge_requires_the_exact_parameter_then_positive_literal_subtraction() {
+        let (package, _) = native_twin::Twin::with_bounded_other_precondition_condition(
+            "countdown(3)",
+        )
+        .with_model_profile_declaration(
+            "function countdown using v(x: Int[0, 3]): Boolean pure decreases(x) { if x = 0 then true else countdown(x - 1) }\n",
+        )
+        .emitted_package("OtherBelowLimit");
+        let function = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                node.declaration.as_ref().is_some_and(|declaration| {
+                    declaration
+                        .qualified_name
+                        .iter()
+                        .map(AsRef::as_ref)
+                        .eq(["countdown"])
+                })
+            })
+            .expect("the checked recursive declaration");
+        let callable = package
+            .source_callable(&function.node_id, MAX_CONDITION_TERMS as u64)
+            .ok()
+            .and_then(|read| read.callable().cloned())
+            .expect("the source-owned recursive function");
+        let recursion = crate::core::ir::clause::function_recursion_measure(
+            &package,
+            &ClauseGraphView::new(&package),
+            &function.node_id,
+            &callable.parameters,
+        )
+        .expect("the checked finite decreases parameter");
+        let body = package
+            .term(&callable.body)
+            .expect("the checked function body");
+        let arguments = recursive_call_arguments(
+            &package,
+            body,
+            &function.node_id,
+            &mut BTreeSet::new(),
+        )
+        .expect("the checked self-call with ordered arguments");
+        assert!(recursive_argument_strictly_decreases(
+            &package,
+            &callable.parameters,
+            arguments,
+            recursion,
+        ));
+
+        let mut nondecreasing = arguments.to_vec();
+        nondecreasing[recursion.measure_parameter + 1] = CheckedTerm::Reference {
+            target: callable.parameters[recursion.measure_parameter].clone(),
+        };
+        assert!(!recursive_argument_strictly_decreases(
+            &package,
+            &callable.parameters,
+            &nondecreasing,
+            recursion,
         ));
     }
 }
@@ -3034,15 +3325,34 @@ impl LoweredV2Clause {
                 )
             })?);
             self.function_helpers = helpers.rendered_source();
+            self.function_unwind = helpers.recursion_unwind;
             self.arithmetic = arithmetic;
         }
-        let oracle = generate_v2_clause_native_oracle_with_view(&self.node_id, view)
-            .map_err(|refusal| UnsupportedObligation::NativeV2ClauseCapability { refusal })?;
+        let oracle =
+            generate_v2_clause_native_oracle_with_view(&self.node_id, view).map_err(|refusal| {
+                match refusal {
+                    crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
+                        function_name,
+                        ..
+                    } => UnsupportedObligation::V2ClauseFunctionNotSupported {
+                        node_id: self.node_id.clone(),
+                        function_name,
+                        reason: V2ClauseFunctionRefusalReason::Recursive,
+                    },
+                    refusal => UnsupportedObligation::NativeV2ClauseCapability { refusal },
+                }
+            })?;
         let selection = oracle
             .native_integer_selection
             .as_ref()
             .ok_or(UnsupportedObligation::RenderFailed)?;
-        bind_native_arithmetic_probes(&mut self.arithmetic, selection)?;
+        // Arithmetic inside a recursive helper is checked at each helper invocation using its
+        // formal parameter bounds. The oracle has a finite inline expansion of that body, so its
+        // operation decisions repeat once per level and are not a one-to-one list of source
+        // probes. Clause-local arithmetic still uses the ordinary positional binding below.
+        if self.function_unwind.is_none() || !self.arithmetic.is_empty() {
+            bind_native_arithmetic_probes(&mut self.arithmetic, selection)?;
+        }
         self.oracle = oracle;
         self.native_integer = true;
         Ok(())
@@ -3427,17 +3737,25 @@ pub(in crate::kani::generate) fn render_clause(
     let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_id));
     let covers = vec![cover];
     let spec = if lowered.native_integer {
+        let unwind = lowered
+            .function_unwind
+            .map(crate::kani::abi::KaniUnwind::Explicit)
+            .unwrap_or(request.unwind);
         HarnessSpec::new_without_oracle(
             label,
             path,
             ProofKind::Proof,
             body,
             covers,
-            request.unwind,
+            unwind,
             KaniSolver::Cadical,
         )?
         .with_harness_helpers(lowered.function_helpers.clone())
     } else {
+        let unwind = lowered
+            .function_unwind
+            .map(crate::kani::abi::KaniUnwind::Explicit)
+            .unwrap_or(request.unwind);
         HarnessSpec::new(
             label,
             path,
@@ -3445,7 +3763,7 @@ pub(in crate::kani::generate) fn render_clause(
             ProofKind::Proof,
             body,
             covers,
-            request.unwind,
+            unwind,
             KaniSolver::Cadical,
         )?
     };
@@ -4628,6 +4946,7 @@ enum NativeTerm {
 struct FunctionHelpers {
     source: BTreeMap<(String, CheckedNodeId), (String, String)>,
     integer_bounds: BTreeMap<(String, CheckedNodeId), (i128, i128)>,
+    recursion_unwind: Option<u32>,
 }
 
 impl FunctionHelpers {

@@ -25,6 +25,12 @@ const COMPOSITE: &str = concat!(
     "function add using v(holder: Holder, left: Int[0, 9], right: Int[0, 9]): Integer pure { left + right }\n",
 );
 
+const AMOUNT_IMPLICATION: &str = concat!(
+    "language \"ix:native\" edition \"1-draft\";\n",
+    "profile v = \"filament.value.complete/v1\";\n",
+    "function deposit using v(amount: Int[0, 1000]): Boolean pure { amount < 1000 implies amount + 1 <= 1000 }\n",
+);
+
 const CALLS: &str = concat!(
     "language \"ix:native\" edition \"1-draft\";\n",
     "profile v = \"filament.value.complete/v1\";\n",
@@ -500,6 +506,49 @@ fn an_unsupported_body_is_its_own_typed_refusal() {
             reason: KaniUnsupportedReason::BodyShape
         })
     ));
+}
+
+#[trace(
+    "FR-015-AC-119",
+    "FR-015-AC-151",
+    "FR-021-AC-45",
+    "FR-021-AC-46",
+    "TC-025"
+)]
+#[test]
+fn the_admitted_amount_implication_renders_subject_and_exact_function_oracle() {
+    let fixture = Fixture::new(AMOUNT_IMPLICATION);
+    let harness = fixture
+        .generate("deposit")
+        .expect("the selected function generates");
+    let library = library(&harness);
+    assert!(library.contains("pub mod body_deposit"), "{library}");
+    assert!(library.contains("pub mod subject"), "{library}");
+    assert!(library.contains("kani_factory_deposit"), "{library}");
+    let subject = harness
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.path == "src/subject.rs")
+        .expect("the checked subject source is staged");
+    assert!(
+        subject.contents.contains(
+            "implies_short_circuit((amount < 1000_i64), || ((amount + 1_i64) <= 1000_i64))"
+        ),
+        "{}",
+        subject.contents
+    );
+    let oracle = library
+        .split("pub mod body_deposit")
+        .nth(1)
+        .expect("generated body module")
+        .split("/// Apply this generated body")
+        .next()
+        .expect("oracle body section");
+    assert!(
+        oracle.contains("exact::evaluate_integer_arithmetic"),
+        "{oracle}"
+    );
+    assert!(oracle.contains("exact::order_numbers"), "{oracle}");
 }
 
 /// IR-264: a composite equality needs a record-level equivalence proof; the

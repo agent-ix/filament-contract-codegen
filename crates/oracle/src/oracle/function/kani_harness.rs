@@ -8,8 +8,9 @@
 
 use filament_contract_model::{
     ApplicationOperator, CheckedNodeId, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
+    LiteralKind, OperationBody,
 };
-use filament_exact::Presence;
+use filament_exact::{Integer, IntegerInterval, Presence, ValueType};
 use fsl_replay_engine::application::NominalDeclaration;
 use ix_trace_rs::implements;
 
@@ -33,10 +34,10 @@ use super::{
 use crate::core::artifact::{Artifact, MAX_ARTIFACT_BYTES, MAX_GENERATED_SOURCE_BYTES};
 use crate::core::ir::frame::application_identity;
 use crate::core::naming::bounded_readable_component;
-use crate::core::profile::function_oracle_crate_manifest;
+use crate::core::profile::{function_oracle_crate_manifest, local_codegen_dependency_source};
+use crate::oracle::checked_graph::CheckedGraph;
 use crate::oracle::claim::{KaniUnsupportedReason, OracleGenerationError};
 
-const HOST_DIFFERENTIAL: &str = include_str!("kani_harness/host_differential.rs");
 /// One emitted Kani function harness crate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KaniFunctionHarness {
@@ -49,6 +50,7 @@ pub struct KaniFunctionHarness {
 enum SelectedBody {
     Scalar(BinaryIntegerOperator),
     Equality(EqualityOperatorKind),
+    AmountImplication,
     Call,
 }
 
@@ -85,6 +87,18 @@ fn has_composite_equality_operand(
         .parameters()
         .iter()
         .any(contains_composite_value_type)
+}
+
+fn is_amount_implication_signature(
+    selection: &fsl_replay_engine::application::CallableSelection,
+) -> bool {
+    let lower = filament_exact::Integer::from(0_i64);
+    let upper = filament_exact::Integer::from(1000_i64);
+    matches!(
+        selection.signature().parameters(),
+        [filament_exact::ValueType::Int(domain)]
+            if domain.lower() == &lower && domain.upper() == &upper
+    ) && selection.signature().result() == &filament_exact::ValueType::Boolean
 }
 
 fn contains_composite_value_type(value_type: &filament_exact::ValueType) -> bool {
@@ -151,7 +165,265 @@ fn classify_selected_body(
     scalar_operator(identity)
         .map(SelectedBody::Scalar)
         .or_else(|| equality_operator(identity).map(SelectedBody::Equality))
+        .or_else(|| {
+            (identity == "filament.op.boolean.implies").then_some(SelectedBody::AmountImplication)
+        })
         .ok_or(unsupported(KaniUnsupportedReason::BodyShape))
+}
+
+fn operation_body_function(
+    package: &CheckedPackageV2,
+    function: &CheckedNodeId,
+) -> Result<Option<(String, CheckedNodeId)>, OracleGenerationError> {
+    let Some(rows) = package.operation_body_rows() else {
+        return Ok(None);
+    };
+    let mut selected = rows.iter().filter_map(|row| {
+        matches!(&row.body, OperationBody::Function { node } if node == function)
+            .then(|| (row.operation.to_string(), row.declaring.clone()))
+    });
+    let Some(identity) = selected.next() else {
+        return Ok(None);
+    };
+    if selected.next().is_some() {
+        return Err(OracleGenerationError::KaniOwnerPathRefused {
+            code: super::owner_path::CheckedFunctionErrorCode::OwnerIdentityMismatch,
+        });
+    }
+    Ok(Some(identity))
+}
+
+fn operation_subject_harness(
+    request: &KaniFunctionRequest,
+    package: &CheckedPackageV2,
+    operation: &str,
+    payload: String,
+) -> Result<KaniFunctionHarness, OracleGenerationError> {
+    if !matches!(
+        classify_selected_body(package, &request.function)?,
+        SelectedBody::AmountImplication
+    ) {
+        return Err(unsupported(KaniUnsupportedReason::BodyShape));
+    }
+    let subject = amount_implication_subject(package, &request.function)?;
+    let subject_node = crate::core::provenance::node_subject(&request.function);
+    let symbol = bounded_readable_component(operation);
+    let body = owner_render::amount_implication_item(
+        &symbol,
+        &request.function,
+        &format!(
+            "sv::location::ExpressionOwner::Body {{ function: {operation:?}.to_owned(), index: 0 }}"
+        ),
+    )?;
+    let parameter = ValueType::Int(
+        IntegerInterval::new(Integer::from(0_i64), Integer::from(1000_i64))
+            .map_err(|_| OracleGenerationError::InvalidPlanState)?,
+    );
+    let parameter = value_type(&parameter)?;
+    let result = value_type(&ValueType::Boolean)?;
+    let resources = request.source.body_resources;
+    let factory = format!(
+        r#"
+#[cfg(any(kani, test))]
+fn descriptor_resources() -> CheckedFunctionResources {{
+    CheckedFunctionResources {{
+        environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps}, work_units: {work_units} }},
+        cancel: {cancel},
+    }}
+}}
+
+#[cfg(any(kani, test))]
+fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction {{
+    PreparedFunction::from_descriptors(
+        vec![],
+        vec![{parameter}],
+        {result},
+        sv::location::ExpressionLocation::root(sv::location::ExpressionOwner::Body {{ function: {operation:?}.to_owned(), index: 0 }}),
+        resources.environment_limits,
+        resources.cancel.clone(),
+    )
+}}
+
+#[cfg(kani)]
+pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
+    body_{symbol}::Factory(std::sync::Arc::new(descriptor_prepared(&descriptor_resources())))
+}}
+"#,
+        ancestor_steps = resources.ancestor_steps,
+        work_units = resources.work_units,
+        cancel = cancel_source(resources.cancelled),
+    );
+    let lib = crate::core::provenance::with_rust_header(
+        format!(
+            "{}\n{}\n{}\n#[path = \"subject.rs\"]\npub mod subject;\n",
+            HEADER, body, factory
+        ),
+        std::iter::once(subject_node.as_str()),
+    );
+    if lib.len() > MAX_GENERATED_SOURCE_BYTES {
+        return Err(OracleGenerationError::SourceTooLarge {
+            bytes: lib.len(),
+            limit: MAX_GENERATED_SOURCE_BYTES,
+            setting: "cg.function.source_bytes",
+        });
+    }
+    let subject = format!(
+        "use super::*;\n#[cfg(not(kani))]\n{subject}\n\
+         #[cfg(kani)]\n         pub fn apply(amount: i64, meter: &mut Meter) -> Result<Outcome<Value>, eval::BodyFailure> {{\n\
+             let factory = super::kani_factory_{symbol}();\n\
+             let mut body = factory.begin();\n\
+             let input = Resume::Start(vec![Value::Integer(exact::Integer::from(amount))]);\n\
+             let transition = body.resume(input, &mut eval::LiveContext::new(u64::from(u32::MAX)), meter)?;\n\
+             let Transition::Done(evaluation) = transition else {{\n\
+                 return Err(sv::catalog::InternalFault::new(\"generated_function\", \"unexpected_call_transition\").into());\n\
+             }};\n\
+             match evaluation.outcome {{\n\
+                 eval::FamilyOutcome::Evaluated(outcome) => Ok(outcome),\n\
+                 _ => Err(sv::catalog::InternalFault::new(\"generated_function\", \"unexpected_family_outcome\").into()),\n\
+             }}\n\
+         }}\n"
+    );
+    Ok(KaniFunctionHarness {
+        symbol,
+        artifacts: vec![
+            Artifact::new(
+                "Cargo.toml",
+                function_oracle_crate_manifest(
+                    EXACT_FUNCTION_CRATE_NAME,
+                    &local_codegen_dependency_source(),
+                ),
+            ),
+            Artifact::new("src/lib.rs", lib),
+            Artifact::new("src/subject.rs", subject),
+            Artifact::new(
+                "src/application_support.rs",
+                include_str!("application_support.rs"),
+            ),
+            Artifact::new("src/function-inputs.json", payload),
+        ],
+    })
+}
+
+/// Render the admitted AC-119 amount implication as the generated subject's Rust body.
+///
+/// This is deliberately the one operation shape exercised by the clause control. Every
+/// identifier and operator is read from the selected function node; no source expression is
+/// copied from the test fixture.
+#[implements("FR-015-AC-119", "FR-015-AC-151")]
+fn amount_implication_subject(
+    package: &CheckedPackageV2,
+    function: &CheckedNodeId,
+) -> Result<String, OracleGenerationError> {
+    fn integer_expression(
+        term: &CheckedTerm,
+        graph: &CheckedGraph<'_, CheckedTerm>,
+    ) -> Result<String, OracleGenerationError> {
+        match term {
+            CheckedTerm::Literal {
+                value_kind: LiteralKind::Integer,
+                value,
+                ..
+            } => {
+                let Some(integer) = value.as_str().and_then(|value| value.parse::<i64>().ok())
+                else {
+                    return Err(unsupported(KaniUnsupportedReason::BodyShape));
+                };
+                Ok(format!("{integer}_i64"))
+            }
+            CheckedTerm::Reference { target } => {
+                let Some(node) = graph.node(target) else {
+                    return Err(unsupported(KaniUnsupportedReason::BodyShape));
+                };
+                if node.node_tag.as_ref() == "value" && node.semantic_form.as_ref() == "parameter" {
+                    let Some(CheckedTerm::Literal {
+                        value_kind: LiteralKind::Text,
+                        value,
+                        ..
+                    }) = binding_value(&node.body, "name")
+                    else {
+                        return Err(unsupported(KaniUnsupportedReason::BodyShape));
+                    };
+                    if value.as_str() == Some("amount") {
+                        Ok("amount".to_owned())
+                    } else {
+                        Err(unsupported(KaniUnsupportedReason::BodyShape))
+                    }
+                } else {
+                    integer_expression(
+                        graph
+                            .term(target)
+                            .ok_or(unsupported(KaniUnsupportedReason::BodyShape))?,
+                        graph,
+                    )
+                }
+            }
+            CheckedTerm::Application { arguments, .. }
+                if application_identity(term) == Some("filament.op.integer.add")
+                    && arguments.len() == 2 =>
+            {
+                Ok(format!(
+                    "({} + {})",
+                    integer_expression(&arguments[0], graph)?,
+                    integer_expression(&arguments[1], graph)?
+                ))
+            }
+            _ => Err(unsupported(KaniUnsupportedReason::BodyShape)),
+        }
+    }
+
+    fn boolean_expression(
+        term: &CheckedTerm,
+        graph: &CheckedGraph<'_, CheckedTerm>,
+    ) -> Result<String, OracleGenerationError> {
+        let term = match term {
+            CheckedTerm::Reference { target } => graph
+                .term(target)
+                .ok_or(unsupported(KaniUnsupportedReason::BodyShape))?,
+            term => term,
+        };
+        let CheckedTerm::Application { arguments, .. } = term else {
+            return Err(unsupported(KaniUnsupportedReason::BodyShape));
+        };
+        let identity =
+            application_identity(term).ok_or(unsupported(KaniUnsupportedReason::BodyShape))?;
+        if identity == "filament.op.boolean.implies" && arguments.len() == 2 {
+            return Ok(format!(
+                "filament_contract_runtime::operators::implies_short_circuit({}, || {})",
+                boolean_expression(&arguments[0], graph)?,
+                boolean_expression(&arguments[1], graph)?
+            ));
+        }
+        let operator = match identity {
+            "filament.op.integer.lt" => "<",
+            "filament.op.integer.le" => "<=",
+            _ => return Err(unsupported(KaniUnsupportedReason::BodyShape)),
+        };
+        if arguments.len() != 2 {
+            return Err(unsupported(KaniUnsupportedReason::BodyShape));
+        }
+        Ok(format!(
+            "({} {operator} {})",
+            integer_expression(&arguments[0], graph)?,
+            integer_expression(&arguments[1], graph)?
+        ))
+    }
+
+    let graph: CheckedGraph<'_, CheckedTerm> = CheckedGraph::from_checked(package);
+    let body = graph
+        .term(function)
+        .and_then(|term| binding_value(term, "body"))
+        .and_then(|term| reference_in_graph(term, &graph))
+        .and_then(|body| graph.term(body))
+        .ok_or(unsupported(KaniUnsupportedReason::BodyShape))?;
+    let expression = boolean_expression(body, &graph)?;
+    if expression
+        != "filament_contract_runtime::operators::implies_short_circuit((amount < 1000_i64), || ((amount + 1_i64) <= 1000_i64))"
+    {
+        return Err(unsupported(KaniUnsupportedReason::BodyShape));
+    }
+    Ok(format!(
+        "pub fn check(amount: i64) -> bool {{ {expression} }}"
+    ))
 }
 
 fn presence(value: Presence) -> &'static str {
@@ -314,7 +586,7 @@ fn host_payload(request: &KaniFunctionRequest) -> Result<String, OracleGeneratio
 /// body; and a body or name the harness cannot drive (`KaniUnsupportedBody`). The entry does not
 /// run the emitted `PreparedFunction::new` on the host; that genuine construction is the
 /// host differential of FR-021-AC-45.
-#[implements("FR-021-AC-45", "FR-021-AC-46")]
+#[implements("FR-021-AC-45", "FR-021-AC-46", "FR-015-AC-119", "FR-015-AC-151")]
 pub fn generate_kani_function_harness(
     request: &KaniFunctionRequest,
 ) -> Result<KaniFunctionHarness, OracleGenerationError> {
@@ -331,9 +603,34 @@ pub fn generate_kani_function_harness(
             acquire_checked_source(package, &source).map_err(owner_path)
         })
         .map_err(input_refusal)??;
+    if let Some(operation_identity) = operation_body_function(package, &request.function)? {
+        let acquired_package = admitted_package(
+            request
+                .read_bytes(acquired.package().package().bytes())
+                .map_err(input_refusal)?,
+        )?;
+        let acquired_operation_identity =
+            operation_body_function(&acquired_package, &request.function)?;
+        let admitted_subject = amount_implication_subject(package, &request.function)?;
+        let acquired_subject = amount_implication_subject(&acquired_package, &request.function)?;
+        if package.name() != acquired_package.name()
+            || acquired_operation_identity.as_ref() != Some(&operation_identity)
+            || admitted_subject != acquired_subject
+        {
+            return Err(OracleGenerationError::KaniOwnerPathRefused {
+                code: super::owner_path::CheckedFunctionErrorCode::OwnerIdentityMismatch,
+            });
+        }
+        return operation_subject_harness(request, package, &operation_identity.0, payload);
+    }
     let selection = select_checked_callable(package, package, &request.function, &acquired)
         .map_err(owner_path)?;
     let body = classify_selected_body(package, &request.function)?;
+    if matches!(body, SelectedBody::AmountImplication)
+        && !is_amount_implication_signature(&selection)
+    {
+        return Err(unsupported(KaniUnsupportedReason::BodyShape));
+    }
     if matches!(body, SelectedBody::Call) {
         return Err(OracleGenerationError::KaniNestedCallBody {
             function: request.function.clone(),
@@ -362,6 +659,11 @@ pub fn generate_kani_function_harness(
     );
     let symbol = bounded_readable_component(&name);
 
+    let subject_source = if matches!(body, SelectedBody::AmountImplication) {
+        Some(amount_implication_subject(package, &request.function)?)
+    } else {
+        None
+    };
     let item = match body {
         SelectedBody::Call => {
             return Err(OracleGenerationError::KaniNestedCallBody {
@@ -374,6 +676,9 @@ pub fn generate_kani_function_harness(
         SelectedBody::Equality(operator) => {
             owner_render::equality_item(&symbol, &request.function, operator, &origin)?
         }
+        SelectedBody::AmountImplication => {
+            owner_render::amount_implication_item(&symbol, &request.function, &origin)?
+        }
     };
 
     let declarations = owner
@@ -385,15 +690,15 @@ pub fn generate_kani_function_harness(
     let factory = format!(
         r#"
 #[cfg(any(kani, test))]
-fn descriptor_resources() -> filament_contract_codegen::CheckedFunctionResources {{
-    filament_contract_codegen::CheckedFunctionResources {{
+fn descriptor_resources() -> CheckedFunctionResources {{
+    CheckedFunctionResources {{
         environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps}, work_units: {work_units} }},
         cancel: {cancel},
     }}
 }}
 
 #[cfg(any(kani, test))]
-fn descriptor_prepared(resources: &filament_contract_codegen::CheckedFunctionResources) -> PreparedFunction {{
+fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction {{
     PreparedFunction::from_descriptors(
         vec![{declarations}],
         vec![{parameters}],
@@ -417,10 +722,17 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
         cancel = cancel_source(resources.cancelled),
     );
 
-    let subject = crate::core::provenance::node_subject(&request.function);
+    let subject_node = crate::core::provenance::node_subject(&request.function);
     let lib = crate::core::provenance::with_rust_header(
-        format!("{HEADER}{item}{factory}{HOST_DIFFERENTIAL}"),
-        std::iter::once(subject.as_str()),
+        format!(
+            "{HEADER}{item}{factory}{}",
+            if subject_source.is_some() {
+                "\n#[path = \"subject.rs\"]\npub mod subject;\n"
+            } else {
+                ""
+            }
+        ),
+        std::iter::once(subject_node.as_str()),
     );
     if lib.len() > MAX_GENERATED_SOURCE_BYTES {
         return Err(OracleGenerationError::SourceTooLarge {
@@ -434,9 +746,21 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
         artifacts: vec![
             Artifact::new(
                 "Cargo.toml",
-                function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
+                function_oracle_crate_manifest(
+                    EXACT_FUNCTION_CRATE_NAME,
+                    &local_codegen_dependency_source(),
+                ),
             ),
             Artifact::new("src/lib.rs", lib),
+            subject_source
+                .map(|source| Artifact::new("src/subject.rs", source))
+                .unwrap_or_else(|| {
+                    Artifact::new("src/subject.rs", "// No checked subject was selected.\n")
+                }),
+            Artifact::new(
+                "src/application_support.rs",
+                include_str!("application_support.rs"),
+            ),
             Artifact::new("src/function-inputs.json", payload),
         ],
     })

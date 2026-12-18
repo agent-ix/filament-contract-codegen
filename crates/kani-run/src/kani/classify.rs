@@ -521,7 +521,7 @@ mod synthetic {
         assert_eq!(proved.success_checks, 2);
     }
 
-    /// An exhausted unwind bound is inconclusive even when Kani prints a playback and a
+    /// An exhausted loop or recursion bound is inconclusive even when Kani prints a playback and a
     /// property also failed; a succeeded unwinding check is not a failure.
     #[trace("FR-017-AC-5", "TC-027")]
     #[test]
@@ -550,6 +550,24 @@ mod synthetic {
         assert_eq!(
             classify(true, Some(&listed), COVER_PLAYBACK, None),
             KaniRunOutcome::Verified
+        );
+        let recursive_bytes = report(
+            "Failure",
+            &[("Failure", "recursion"), ("Failure", "assertion"), COVER_OK],
+        );
+        let recursive = KaniHarnessReport::parse(&recursive_bytes).unwrap();
+        assert!(recursive.failed_unwinding());
+        assert!(recursive.failed_property());
+        assert_eq!(
+            classify(
+                false,
+                Some(&recursive_bytes),
+                &format!("{COVER_PLAYBACK}{ASSERTION_PLAYBACK}"),
+                None
+            ),
+            KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::UnwindBoundExhausted
+            }
         );
     }
 
@@ -682,6 +700,55 @@ mod real_capture {
         );
         assert_eq!(
             classified(&capture),
+            KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::UnwindBoundExhausted
+            }
+        );
+    }
+
+    /// This is the captured run evidence from IR-1456 r21521. Its retained per-check report has
+    /// Kani's distinct `recursion` class for an exhausted recursive-call bound, not `unwind`.
+    #[trace("FR-017-AC-5", "FR-017-AC-12", "TC-027")]
+    #[test]
+    fn tc_027_real_kani_recursive_unwind_failure_is_inconclusive_not_falsified() {
+        let evidence: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            "../../../../tests/fixtures/kani-report/",
+            "recursive-unwind-exhausted.json"
+        )))
+        .expect("the captured r21521 evidence is valid JSON");
+        assert_eq!(evidence["outcome"]["outcome"], "falsified");
+        let checks = evidence["checks"]
+            .as_array()
+            .expect("the captured evidence retains every check")
+            .iter()
+            .map(|check| KaniCheckResult {
+                id: check["id"].as_u64().expect("check id is an integer"),
+                class: check["class"]
+                    .as_str()
+                    .expect("check class is text")
+                    .to_owned()
+                    .into(),
+                location: KaniCheckLocation {
+                    file: check["location"]["file"]
+                        .as_str()
+                        .expect("check file is text")
+                        .to_owned(),
+                    line: check["location"]["line"].as_u64().map(|line| line as u32),
+                },
+                status: serde_json::from_value(check["status"].clone())
+                    .expect("check status is in the closed Kani vocabulary"),
+            })
+            .collect();
+        let parsed = KaniHarnessReport {
+            status: KaniHarnessStatus::Failure,
+            checks,
+            exit_status: None,
+        };
+        assert!(parsed.failed_unwinding());
+        assert!(!parsed.failed_property());
+        assert_eq!(parsed.checks[6].class, KaniCheckClass::RecursionUnwind);
+        assert_eq!(
+            classify_report(false, &parsed, || None, None),
             KaniRunOutcome::Inconclusive {
                 reason: KaniInconclusiveReason::UnwindBoundExhausted
             }

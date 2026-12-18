@@ -84,8 +84,8 @@ pub enum LaunchOutcome {
     /// The caller-owned handle stopped the run with this retained source.
     Cancelled { source: CancelCause },
     /// A stream carried more than `limit` bytes. The run was stopped and the launcher's whole
-    /// process group killed; no text is retained, because a truncated stream is evidence nobody
-    /// can vouch for (FR-017-AC-14).
+    /// process group killed; the stream is never returned as complete evidence, but a bounded
+    /// head/tail preview is retained for diagnosis (FR-017-AC-14).
     OutputOverLimit {
         /// The stream that carried too much.
         stream: CaptureStream,
@@ -93,6 +93,8 @@ pub enum LaunchOutcome {
         limit: usize,
         /// How many harnesses the process ran.
         harnesses: usize,
+        /// Fixed-size sample of bytes observed through the read that crossed the limit.
+        preview: OutputPreview,
     },
     /// A stream could not be read to its end: its capture thread panicked, or a poll or read of
     /// the pipe failed. The run was stopped and the group killed; an unread stream is not an
@@ -114,6 +116,23 @@ pub enum CaptureStream {
     Stderr,
 }
 
+/// Bounded head and observed-tail bytes from a stream stopped at its output limit.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OutputPreview {
+    /// The first bytes observed, capped by [`OUTPUT_PREVIEW_HEAD_BYTES`].
+    pub head: Vec<u8>,
+    /// The last bytes read before capture stopped, capped by [`OUTPUT_PREVIEW_TAIL_BYTES`].
+    /// This is not necessarily the final tail of the complete stream.
+    pub tail: Vec<u8>,
+    /// Bytes read through the read that crossed the limit, not the total stream size.
+    pub observed_bytes: usize,
+}
+
+/// Maximum retained bytes from the start of an over-limit stream.
+pub const OUTPUT_PREVIEW_HEAD_BYTES: usize = 1024;
+/// Maximum retained bytes from the observed end of an over-limit stream.
+pub const OUTPUT_PREVIEW_TAIL_BYTES: usize = 1024;
+
 impl fmt::Display for CaptureStream {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
@@ -126,8 +145,12 @@ impl fmt::Display for CaptureStream {
 /// Why a capture thread did not return its stream.
 #[derive(Debug, Eq, PartialEq)]
 enum CaptureFailure {
-    /// More than the limit was read; only the bounded prefix is retained.
-    OverLimit { prefix: Vec<u8> },
+    /// More than the limit was read; the bounded prefix remains for the process adapter, and a
+    /// small head/tail preview is carried to backends that retain refusal evidence.
+    OverLimit {
+        prefix: Vec<u8>,
+        preview: OutputPreview,
+    },
     /// The pipe could not be polled or read, or its thread panicked.
     Unread { detail: String },
 }
@@ -165,8 +188,8 @@ const STOP_DRAIN_LIMIT: Duration = Duration::from_millis(100);
 /// child while this function is only polling `try_wait`, turning a bounded run into a hang of its
 /// own. Each thread keeps its whole stream, up to 8 MiB, and polls its pipe
 /// rather than blocking in `read`. A stream over the limit, a pipe that cannot be polled or read
-/// and a thread that panics each stop the run at once and kill the group; the call then returns
-/// [`LaunchOutcome::OutputOverLimit`] or [`LaunchOutcome::OutputUnread`] and no text.
+/// and a thread that panics each stop the run at once and kill the group; an over-limit outcome
+/// includes only its fixed head/tail preview, while an unread outcome includes no text.
 ///
 /// Once the launcher is gone, however it went, its process group is killed (a descendant that
 /// outlived a launcher that exited on its own is killed here too, as one is on a timeout), then
@@ -640,17 +663,23 @@ fn run_monitored_with(
     let stderr_bytes = finish_capture(stderr_reader);
     let (mut partial_stdout, stdout_failure) = match stdout_bytes {
         Ok(bytes) => (Some(bytes), None),
-        Err(CaptureFailure::OverLimit { prefix }) => (
+        Err(CaptureFailure::OverLimit { prefix, preview }) => (
             Some(prefix),
-            Some(CaptureFailure::OverLimit { prefix: Vec::new() }),
+            Some(CaptureFailure::OverLimit {
+                prefix: Vec::new(),
+                preview,
+            }),
         ),
         Err(failure) => (None, Some(failure)),
     };
     let (mut partial_stderr, stderr_failure) = match stderr_bytes {
         Ok(bytes) => (Some(bytes), None),
-        Err(CaptureFailure::OverLimit { prefix }) => (
+        Err(CaptureFailure::OverLimit { prefix, preview }) => (
             Some(prefix),
-            Some(CaptureFailure::OverLimit { prefix: Vec::new() }),
+            Some(CaptureFailure::OverLimit {
+                prefix: Vec::new(),
+                preview,
+            }),
         ),
         Err(failure) => (None, Some(failure)),
     };
@@ -826,10 +855,11 @@ fn capture_failure_outcome(
     harnesses: NonZeroUsize,
 ) -> LaunchOutcome {
     match failure {
-        CaptureFailure::OverLimit { .. } => LaunchOutcome::OutputOverLimit {
+        CaptureFailure::OverLimit { preview, .. } => LaunchOutcome::OutputOverLimit {
             stream,
             limit,
             harnesses: harnesses.get(),
+            preview,
         },
         CaptureFailure::Unread { detail } => LaunchOutcome::OutputUnread { stream, detail },
     }
@@ -1111,8 +1141,9 @@ fn finish_capture(reader: thread::JoinHandle<Captured>) -> Captured {
 /// `drain_limit` has passed, returning every byte read. Everything written before `stop` was set
 /// is already in the pipe when the flag is seen, so the drain after it loses none of it.
 ///
-/// More than `limit` bytes is [`CaptureFailure::OverLimit`] with only the bounded prefix, and
-/// exactly `limit` bytes are returned whole. A failed poll or read is [`CaptureFailure::Unread`].
+/// More than `limit` bytes is [`CaptureFailure::OverLimit`] with the bounded prefix and fixed
+/// head/tail preview, and exactly `limit` bytes are returned whole. A failed poll or read is
+/// [`CaptureFailure::Unread`].
 fn capture<R: Read + AsFd>(
     mut pipe: R,
     stop: &AtomicBool,
@@ -1156,10 +1187,15 @@ fn capture<R: Read + AsFd>(
             Ok(0) => break,
             Ok(read) => {
                 let remaining = limit.saturating_sub(kept.len());
-                kept.extend(chunk.iter().take(read.min(remaining)));
                 if read > remaining {
-                    return Err(CaptureFailure::OverLimit { prefix: kept });
+                    let preview = output_preview(&kept, &chunk[..read]);
+                    kept.extend(chunk.iter().take(remaining));
+                    return Err(CaptureFailure::OverLimit {
+                        prefix: kept,
+                        preview,
+                    });
                 }
+                kept.extend(chunk.iter().take(read));
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
@@ -1170,6 +1206,30 @@ fn capture<R: Read + AsFd>(
         }
     }
     Ok(kept)
+}
+
+fn output_preview(prefix: &[u8], overflow: &[u8]) -> OutputPreview {
+    let observed_bytes = prefix.len().saturating_add(overflow.len());
+    let head_len = observed_bytes.min(OUTPUT_PREVIEW_HEAD_BYTES);
+    let mut head = Vec::with_capacity(head_len);
+    head.extend(prefix.iter().chain(overflow).take(head_len).copied());
+
+    let tail_len = observed_bytes.min(OUTPUT_PREVIEW_TAIL_BYTES);
+    let overflow_tail_len = overflow.len().min(tail_len);
+    let prefix_tail_len = tail_len - overflow_tail_len;
+    let mut tail = Vec::with_capacity(tail_len);
+    if prefix_tail_len > 0 {
+        tail.extend_from_slice(&prefix[prefix.len() - prefix_tail_len..]);
+    }
+    if overflow_tail_len > 0 {
+        tail.extend_from_slice(&overflow[overflow.len() - overflow_tail_len..]);
+    }
+
+    OutputPreview {
+        head,
+        tail,
+        observed_bytes,
+    }
 }
 
 /// Observe the caller's retained first event, not a clock or a meter charge.
@@ -1524,8 +1584,8 @@ mod tests {
         assert_eq!(streams.merged_text(), "a\u{fffd}b\nc\n");
     }
 
-    /// A stream of more than the limit is refused whole, never truncated to a tail and returned;
-    /// a stream of exactly the limit is returned whole.
+    /// A stream of more than the limit is refused whole, with a bounded preview; a stream of
+    /// exactly the limit is returned whole.
     #[trace("FR-017-AC-14", "TC-043")]
     #[test]
     fn tc_043_a_capture_over_its_limit_is_refused_and_one_at_its_limit_is_whole() {
@@ -1534,7 +1594,10 @@ mod tests {
             let (reader, mut writer) = io::pipe().unwrap();
             let producer = thread::spawn(move || {
                 // The write end is dropped on return, so the reader sees the end of the stream.
-                writer.write_all(&vec![b'x'; written]).unwrap();
+                let bytes = (0..written)
+                    .map(|index| u8::try_from(index % 251).unwrap())
+                    .collect::<Vec<_>>();
+                writer.write_all(&bytes).unwrap();
             });
             let captured = capture(
                 reader,
@@ -1546,8 +1609,21 @@ mod tests {
             producer.join().unwrap();
             match (expected, captured) {
                 (true, Ok(kept)) => assert_eq!(kept.len(), limit, "exactly the limit is whole"),
-                (false, Err(CaptureFailure::OverLimit { prefix })) => {
+                (false, Err(CaptureFailure::OverLimit { prefix, preview })) => {
                     assert_eq!(prefix.len(), limit);
+                    let expected_bytes = (0..written)
+                        .map(|index| u8::try_from(index % 251).unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(prefix, expected_bytes[..limit]);
+                    assert_eq!(
+                        preview.head,
+                        expected_bytes[..OUTPUT_PREVIEW_HEAD_BYTES].to_vec()
+                    );
+                    assert_eq!(
+                        preview.tail,
+                        expected_bytes[written - OUTPUT_PREVIEW_TAIL_BYTES..].to_vec()
+                    );
+                    assert_eq!(preview.observed_bytes, written);
                 }
                 (_, other) => panic!("{written} bytes against a limit of {limit}: {other:?}"),
             }
@@ -1685,7 +1761,7 @@ mod tests {
             assert!(
                 matches!(
                     outcome,
-                    LaunchOutcome::OutputOverLimit { stream: named, limit, harnesses: 1 }
+                    LaunchOutcome::OutputOverLimit { stream: named, limit, harnesses: 1, .. }
                         if named == stream && limit == CAPTURE_LIMIT
                 ),
                 "{stream}: one byte over the limit is refused"
@@ -1724,7 +1800,7 @@ mod tests {
         assert!(
             matches!(
                 outcome,
-                LaunchOutcome::OutputOverLimit { stream: CaptureStream::Stdout, limit, harnesses: 3 }
+                LaunchOutcome::OutputOverLimit { stream: CaptureStream::Stdout, limit, harnesses: 3, .. }
                     if limit == 3 * CAPTURE_LIMIT
             ),
             "three members' limit is three times one"
@@ -1894,15 +1970,19 @@ mod tests {
         assert!(matches!(
             stream_bytes(
                 CaptureStream::Stdout,
-                Err(CaptureFailure::OverLimit { prefix: vec![] }),
+                Err(CaptureFailure::OverLimit {
+                    prefix: vec![],
+                    preview: OutputPreview::default(),
+                }),
                 5,
                 one
             ),
             Err(LaunchOutcome::OutputOverLimit {
                 stream: CaptureStream::Stdout,
                 limit: 5,
-                harnesses: 1
-            })
+                harnesses: 1,
+                preview,
+            }) if preview == OutputPreview::default()
         ));
         assert!(matches!(
             stream_bytes(CaptureStream::Stdout, Ok(b"ok".to_vec()), 5, one),
