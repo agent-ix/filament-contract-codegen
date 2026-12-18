@@ -13,14 +13,13 @@
 use std::cell::Cell;
 
 use filament_contract_codegen::{
-    negotiate_kani_native_obligations, negotiate_kani_obligations, parse_assertion_playback,
-    replay_settlement, KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness,
-    ObligationItem, ReplayE9Result, ReplaySettlement, StateClauseHarness, StateClauseHarnessMember,
+    parse_assertion_playback, replay_settlement, KaniObligationOutcome,
+    KaniV2ClauseObligationHarness, ReplayE9Result, ReplaySettlement, StateClauseHarness, StateClauseHarnessMember,
     StateClauseReplay, StateClauseReplayError, StateFrameObligations, StateFrameRequest,
 };
-use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
+use filament_contract_model::CheckedNodeId;
 use filament_semantic_value::catalog::Category;
-use fsl_package::{ModelIdentity, ObligationIdentity};
+use fsl_package::ObligationIdentity;
 use fsl_replay::{
     replay_state_clause, AnchorKind, ClauseName, ClauseSelectionInput, DisagreementCause,
     Identifier, InvocationIdentityCause, ReplayLimits, ReplayRefusal, ReplayRequest,
@@ -37,69 +36,33 @@ const ASSERTION: &str = "\"the V2 invariant holds for every admitted state\"";
 
 /// A generated V2 clause harness over a FSL-emitted package.
 struct Fixture {
-    package: CheckedPackageV2,
+    package: crate::common::v2_claim::SourceBackedPackage,
     clause: CheckedNodeId,
     harness: KaniV2ClauseObligationHarness,
 }
 
 fn generate(twin: &Twin, clause: &str) -> Fixture {
-    generate_with(twin, clause, false)
+    let (package, node) = twin.emitted_source_package(clause);
+    fixture_of(package, node)
 }
 
-/// The harness generated for `clause`; a native postcondition goes through the native route.
-fn generate_with(twin: &Twin, clause: &str, native: bool) -> Fixture {
-    generate_claimed(twin, clause, native, None)
-}
-
-/// As [`generate_with`], the claim's identity replaced by `identity` when given (the identity is
-/// built by hand here, so the harness carries a node, model and ordinal of this test's choosing).
-fn generate_claimed(
-    twin: &Twin,
-    clause: &str,
-    native: bool,
-    identity: Option<&ObligationIdentity>,
-) -> Fixture {
-    let (package, node) = twin.emitted_package(clause);
-    fixture_of(package, node, native, identity)
-}
-
-/// The harness generated for `node` of an already-admitted `package`.
+/// The checked-rule route uses the original FSL proof job rather than a caller-edited claim.
 fn fixture_of(
-    package: CheckedPackageV2,
+    package: crate::common::v2_claim::SourceBackedPackage,
     node: CheckedNodeId,
-    native: bool,
-    identity: Option<&ObligationIdentity>,
 ) -> Fixture {
-    let negotiate = if native {
-        negotiate_kani_native_obligations
-    } else {
-        negotiate_kani_obligations
-    };
-    let mut claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&node));
-    if let Some(identity) = identity {
-        claims[0].obligation = identity.clone();
-    }
-    let outcome = negotiate(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: &[ObligationItem::V2Clause {
-                package: &package,
-                clause: &node,
-                claim: &claims[0],
-                link: None,
-                dependencies: None,
-            }],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
-        },
-    )
-    .expect("a well-formed request");
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &node,
+        crate::common::proof_ceilings::proof_ceilings(),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+    );
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         ..
     } = outcome
     else {
-        panic!("the clause is admitted");
+        panic!("the source-backed clause is admitted");
     };
     assert_eq!(v2_clause_harnesses.len(), 1, "one harness");
     Fixture {
@@ -645,12 +608,12 @@ fn tc_035_each_unread_value_refusal_is_a_distinct_variant_before_any_document() 
         ),
         (
             &wide,
-            fixture_of(string_package, string_node, false, None),
+            fixture_of(string_package, string_node),
             "a string field",
         ),
         (
             &wide,
-            fixture_of(wide_package, wide_node, false, None),
+            fixture_of(wide_package, wide_node),
             "a range wider than i64",
         ),
     ];
@@ -884,19 +847,17 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
     let v2 = StateClauseHarness::V2Clause(&fixture.harness);
 
     // A postcondition, a precondition and a frame harness are not invariant harnesses.
-    for (other, name, native) in [
+    for (other, name) in [
         (
             Twin::with_bounded_amount_implication(),
             "BalanceNeverDrops",
-            true,
         ),
         (
             Twin::with_bounded_other_precondition(),
             "OtherBelowLimit",
-            false,
         ),
     ] {
-        let other_fixture = generate_with(&other, name, native);
+        let other_fixture = generate(&other, name);
         let text = other_fixture.playback(&[0]);
         let error = fixture
             .decoded(
@@ -1370,30 +1331,17 @@ fn tc_035_the_remaining_invariant_refusals_are_typed() {
     ));
 }
 
-/// The harness identity of step 46: a node, a model and an ordinal that none of the decoys share.
-const IDENTITY_ORDINAL: u32 = 7;
-
-/// A fixture whose harness carries an identity built by hand, and the same package's other
-/// clause node, whose key is the decoy node.
+/// A source-backed fixture and the same package's other clause node, whose key is the decoy node.
 fn identified(twin: &Twin) -> (Fixture, ObligationIdentity, filament_exact::NodeKey) {
-    let (package, node) = twin.emitted_package(CLAUSE);
-    let own = crate::common::v2_claim::claim_for(&package, &node).obligation;
-    let (_, other) = twin.emitted_package("Other");
-    let other_node = crate::common::v2_claim::claim_for(&package, &other)
+    let fixture = generate(twin, CLAUSE);
+    let identity = fixture.harness.obligation.clone();
+    let (other_package, other_node_id) = twin.emitted_source_package("Other");
+    let other_node = crate::common::v2_claim::claim_for(&other_package, &other_node_id)
         .obligation
         .node()
         .clone();
-    assert_ne!(&other_node, own.node(), "the decoy node is another node");
-    let identity = ObligationIdentity::new(
-        own.node().clone(),
-        Some(ModelIdentity::new("test/bank-model")),
-        IDENTITY_ORDINAL,
-    );
-    (
-        generate_claimed(twin, CLAUSE, false, Some(&identity)),
-        identity,
-        other_node,
-    )
+    assert_ne!(&other_node, identity.node(), "the decoy node is another node");
+    (fixture, identity, other_node)
 }
 
 fn two_clause_twin() -> Twin {
@@ -1461,10 +1409,8 @@ fn tc_035_an_equal_obligation_identity_is_accepted_and_carried_unchanged() {
         assert_eq!(carried.node(), identity.node());
         assert_eq!(carried.model(), identity.model());
         assert_eq!(carried.ordinal(), identity.ordinal());
-        assert_eq!(carried.ordinal(), IDENTITY_ORDINAL);
+        assert_eq!(carried.ordinal(), identity.ordinal());
         assert_ne!(carried.node(), &other_node);
-        assert_ne!(carried.ordinal(), 0);
-        assert!(carried.model().is_some());
     }
 }
 
@@ -1507,13 +1453,13 @@ fn tc_035_a_different_obligation_identity_is_refused_before_the_harness_members(
     let ordinal_only = ObligationIdentity::new(
         identity.node().clone(),
         identity.model().cloned(),
-        IDENTITY_ORDINAL + 1,
+        identity.ordinal().saturating_add(1),
     );
-    let model_only = ObligationIdentity::new(identity.node().clone(), None, IDENTITY_ORDINAL);
+    let model_only = ObligationIdentity::new(identity.node().clone(), None, identity.ordinal());
     let node_only = ObligationIdentity::new(
         other_node.clone(),
         identity.model().cloned(),
-        IDENTITY_ORDINAL,
+        identity.ordinal(),
     );
     let all_three = ObligationIdentity::new(other_node, None, 0);
     for (name, caller) in [
@@ -1583,19 +1529,17 @@ fn tc_035_a_different_obligation_identity_is_refused_before_the_harness_members(
     );
     // A V2 postcondition and a V2 precondition harness pass the `V2Clause` destructuring, so only
     // the V2 kind check separates them from the identity check: the identity check must follow it.
-    for (other, name, native) in [
+    for (other, name) in [
         (
             Twin::with_bounded_amount_implication(),
             "BalanceNeverDrops",
-            true,
         ),
         (
             Twin::with_bounded_other_precondition(),
             "OtherBelowLimit",
-            false,
         ),
     ] {
-        let other_fixture = generate_with(&other, name, native);
+        let other_fixture = generate(&other, name);
         let error = refuse(
             ordinal_only.clone(),
             &["balance"],

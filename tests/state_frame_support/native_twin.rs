@@ -2075,7 +2075,7 @@ impl Twin {
     pub fn emitted_package_with_wide_audit_range(
         &self,
         clause: &str,
-    ) -> (CheckedPackageV2, CheckedNodeId) {
+    ) -> (crate::common::v2_claim::SourceBackedPackage, CheckedNodeId) {
         let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let audit = document["types"]
             .as_array_mut()
@@ -2098,7 +2098,7 @@ impl Twin {
             &self.domain,
             document.to_string().into_bytes(),
         );
-        (package.into_package(), node)
+        (package, node)
     }
 
     /// A twin whose operations' frames modify `granted`, whose unit holds `clauses` and has
@@ -2410,7 +2410,7 @@ impl Twin {
     pub fn emitted_package_with_unread_string_audit(
         &self,
         clause: &str,
-    ) -> (CheckedPackageV2, CheckedNodeId) {
+    ) -> (crate::common::v2_claim::SourceBackedPackage, CheckedNodeId) {
         let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let audit = document["types"]
             .as_array_mut()
@@ -2439,14 +2439,14 @@ impl Twin {
         }
         let (package, node) =
             self.emitted_package_with_model(clause, Some(document.to_string().into_bytes()));
-        (package.into_package(), node)
+        (package, node)
     }
 
     /// Admit the balance clause against a selected model whose unread audit names a clock.
     pub fn emitted_package_with_unread_clock_reference_audit(
         &self,
         clause: &str,
-    ) -> (CheckedPackageV2, CheckedNodeId) {
+    ) -> (crate::common::v2_claim::SourceBackedPackage, CheckedNodeId) {
         let mut document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let audit = document["types"]
             .as_array_mut()
@@ -2465,7 +2465,7 @@ impl Twin {
             &self.domain,
             document.to_string().into_bytes(),
         );
-        (package.into_package(), node)
+        (package, node)
     }
 
     /// Admit FSL's emitted graph with an unread field declared as a selected model variant.
