@@ -58,8 +58,10 @@ is ineligible and this requirement receives no substitution credit.
 - For each eligible contract-based caller, a run-set aggregate that records
   the exact invocation identity and the typed result for every expected
   contract proof and caller harness. It preserves the checked declaration,
-  contract occurrence, call site, caller, package/source/lock, ordered types,
-  generated harness identities and Rust target binding.
+  contract occurrence, exact call site and caller, package/source/lock, ordered
+  types, generated harness identities and Rust target binding. It also records
+  that the non-vacuous contract-proof premises and input domain cover every
+  receiver and argument value that can reach that call site.
 - The aggregate grants caller `Verified` only if exactly one successful
   report entry exists for the caller and for each required contract proof,
   all entries came from that same invocation and target, and the typed
@@ -76,9 +78,11 @@ is ineligible and this requirement receives no substitution credit.
 
 ## Behavior
 
-- CG SHALL preserve inlining as the default. It SHALL emit a verified-contract
-  stub only for a selected checked function whose own `proof_for_contract`
-  obligation is in the same complete run set as each caller that uses it.
+- CG SHALL preserve inlining as the default. For a candidate abstracted call,
+  it SHALL include the exact caller and its own `proof_for_contract`
+  obligation in one complete run-set invocation. Emitting or running that
+  candidate does not grant proof credit before all entries in the invocation
+  are available and joined.
 - The run-set executor SHALL invoke one complete Kani run without `--harness`
   filtering for an eligible contract-based caller. A caller-only or otherwise
   filtered invocation cannot establish the prerequisite proof and SHALL NOT
@@ -91,7 +95,11 @@ is ineligible and this requirement receives no substitution credit.
   lock, callee declaration and contract occurrence, caller and call site,
   ordered parameter/result types and domains, generated proof and caller
   harnesses, run-set invocation and resolved Rust target path/instance. A
-  mismatch or a non-unique join SHALL fail closed.
+  mismatch or a non-unique join SHALL fail closed. For the exact call site,
+  the proof obligation's non-vacuous premises and input domain SHALL
+  cover every receiver and argument value reachable under the caller's checked
+  domains and premises after its `requires` assertion passes. A narrower or
+  vacuous proof scope SHALL not authorize the caller.
 - The run-set classifier SHALL require one attributable report entry for
   every expected caller and contract proof. Kani process success or a caller
   `Success` entry does not prove a contract prerequisite; if a contract proof
@@ -113,10 +121,10 @@ is ineligible and this requirement receives no substitution credit.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-058-AC-1 | For an exact checked function declaration and contract occurrence, an eligible caller uses that contract only when the corresponding `proof_for_contract` harness and caller harness are both selected in one complete run-set invocation, with matching package/source/lock, declaration, occurrence, call/caller, ordered signature, generated identities and Rust target. A successful caller report alone, a prior or external proof, a trusted proof, or a name-only match never establishes caller `Verified`. | Test |
-| FR-058-AC-2 | A healthy contract/caller pair in the same complete run set is `Verified` only when each expected report entry appears exactly once and succeeds. A body-only mutant that violates the unchanged postcondition yields a failed contract proof and no caller `Verified`, even if Kani reports the caller `Success`. | Test |
-| FR-058-AC-3 | A caller-only filtered invocation, missing/duplicated/ambiguous report entry, target or checked-identity mismatch, failed proof, trusted mode, or separate/prior contract result never yields caller `Verified`; the call remains inline or produces its existing typed non-success/refusal. | Test |
-| FR-058-AC-4 | At each abstracted call, checked `requires` predicates remain assertions. `ensures` predicates and permitted havoc type-validity constraints are assumptions, recorded in the existing typed assumption manifest with checked clause, type, target and write-set identities; omission, wrong-kind, wrong-clause or wrong-target mutations prevent caller `Verified`. No parallel manifest is emitted. | Test |
+| FR-058-AC-1 | A candidate caller and its exact `proof_for_contract` obligation run in one complete Kani invocation. After all report entries are available, the aggregate reports caller `Verified` only when each expected caller and contract entry appears once and succeeds, and binds the result to the exact package/source lock, declaration, contract occurrence, caller/call-site, ordered signature, generated identities, Rust target, and a non-vacuous proof domain covering every checked caller-reachable argument and receiver state. A successful caller report alone, a prior or external proof, a trusted proof, or a name-only match never establishes caller `Verified`. | Test |
+| FR-058-AC-2 | For a healthy contract/caller pair whose contract-proof domain covers the caller's reachable arguments and premises, the aggregate reports caller `Verified` only after each exact entry succeeds in that same invocation. A body-only mutant that violates the unchanged postcondition yields a failed contract proof and no caller `Verified`, even if Kani reports the caller `Success`. | Test |
+| FR-058-AC-3 | A caller-only filtered invocation, successful stale result from another invocation, missing/duplicated/ambiguous report entry, target or checked-identity mismatch, narrower or vacuous proof scope, failed proof, or trusted mode never yields caller `Verified`; the call remains inline or produces its existing typed non-success/refusal. | Test |
+| FR-058-AC-4 | At each abstracted call, checked `requires` predicates remain call-site assertions. A reachable in-domain argument that violates `requires` fails that assertion and is not removed by an assumption. `ensures` predicates and permitted havoc type-validity constraints are assumptions, recorded in the existing typed assumption manifest with checked clause, type, target and write-set identities; omission, wrong-kind, wrong-clause or wrong-target mutations prevent caller `Verified`. No parallel manifest is emitted. | Test |
 | FR-058-AC-5 | Until the typed assumption manifest producer is integrated, generated callers remain inline or receive the existing typed unsupported/refusal result; no contract stub is eligible for proof credit. | Test |
 | FR-058-AC-6 | For one representative supported multi-call or recursive fixture, record paired runs with and without contract abstraction using the same source, checked identities, toolchain, Kani class, target and resource limits. Record commands, caller and contract outcomes, wall time and peak memory for each run; do not claim an improvement if either run lacks a comparable measurement. | Inspection |
 
