@@ -963,7 +963,7 @@ with the required author `make kani-gate`; independent review and final acceptan
     native expectation remain unchanged. Do not count a generation-time Boolean
     as a proof result (FR-015-AC-118).
 
-## FSL-authored V2 clause runtime-helper mutation (IR-917; installed controls in FR-015-AC-151, pipeline subject planned)
+## FSL-authored V2 clause runtime-helper mutation (IR-917; installed controls in FR-015-AC-151, pipeline subject implementation pending)
 
 49. Author a FSL operation with one finite-bounded integer parameter
     `amount: Int[0, 1000]`, a declared Boolean result, and its postcondition
@@ -1186,28 +1186,44 @@ with the required author `make kani-gate`; independent review and final acceptan
 
 ## Installed clause controls through CG's runner (IR-1509)
 
-56. FR-015-AC-151. Compile the FR-015-AC-119 clause package from FSL source, generate the sealed harness
-    and, one run at a time in a 24 GiB cgroup with swap 0 and a 30 minute cap, run CG's
-    `execute_kani_obligation` over a crate holding the sealed artifact and the `crate::subject` module.
-    Healthy: require `Verified` from one proof-phase launch. Then one run per mutant, each requiring
-    `Falsified` from the witness phase with the proof phase nested, `concrete-playback` only in the witness
-    vector, equal ceilings across phases, one harness path and an in-domain playback: in an isolated
-    copy of the locked filament-exact checkout `left.0.checked_add(right.0)` rewritten to
-    `left.0.checked_add(right.0)?.checked_add(1)` and separately to `Some(left.0)` (failing check: the
-    generated arithmetic assertion, playback below 1000); in the compiled subject the consequent
-    `amount + 2 <= 1000` (the produced-result comparison, playback exactly 999); in an isolated copy of
-    the locked filament-contract-runtime checkout the body of `implies_short_circuit` returning `false` (the
-    produced-result comparison). Append the 999 playback test inside the generated module before its
-    closing brace, require that removing the appended bytes restores the sealed artifact exactly and that
-    regeneration reproduces the artifact and record, run it on the host against the plus-one kernel mutant
-    and require it to pass as an expected panic on the generated arithmetic assertion's message; run the
-    same test against the unmutated owner and the `amount + 2` subject and require each to fail. Executed
-    verdicts are in `docs/qualification/ir1509-kani-clause-controls.md`. Require the `amount + 2` playback
-    control to fail at the produced-result comparison, not at a preamble. The Kani-backed playback through
-    `execute_kani_concrete_playback` is TC-027 step 5 (FR-017-AC-60, IR-917; `docs/qualification/ir917-kani-playback.md`).
-    PLANNED: the subject compiled by the pipeline. The FSL carrier is delivered and the body of the fixture's
-    `deposit` operation is read as a function node (`the_fsl_source_of_the_clause_fixture_carries_the_deposit_body_as_a_function_node`);
-    the CG step that renders it into the subject is not built (owned by IR-1548 (terra:IR writes the spec first, CG code after; it blocks IR-1509)).
+56. FR-015-AC-119 and FR-015-AC-151 (IR-1509, IR-1548). On the generation host, compile the AC-119
+    operation package from FSL source, read/admit it, acquire and select the checked function from its
+    admitted unit and declaring package, prepare its body, and render that selected node through the
+    existing self-contained function-oracle module into `crate::subject`. Do not supply or append a
+    test-authored subject. Embed the genuine source inputs, limits, evidence features and selected function
+    identity in the self-contained artifact. The host `cfg(not(kani))` differential must rerun the
+    `CheckedPackageV2::read` and genuine acquisition/selection/preparation path and compare its prepared
+    function with the emitted descriptors field by field, as FR-021-AC-45 requires. At Kani time, use only
+    those generation-time descriptors: the existing `kani_factory_<symbol>` rebuilds the prepared function
+    under `cfg(kani)` and returns `body_<symbol>::Factory`, which the IR-1456 function-application harness
+    applies with one ordered `Value::Integer(Integer::from(amount))` argument, `ObjectClosure`, and the same
+    caller-owned `&mut Meter` used by the clause oracle. Kani must not call the package reader or repeat
+    acquisition/selection, and must not receive a prebuilt environment or membership verdict; descriptor
+    rebuilding and admission retain the FR-021-AC-44 guard. Verify the subject
+    result is the function oracle's produced Boolean `Value`, with no separate result draw, no duplicate
+    amount draw, and no new meter or reset. The one `i64` draw has the FR-015-AC-39 inclusive assumption
+    `0..=1000`; the clause oracle and independent native expectation use that same draw. Use machine integer
+    arithmetic only when FR-038-AC-4 and FR-015-AC-37 both apply to this body; otherwise retain
+    Exact operations. For each installed run, build the test target on terra first, then run CG's
+    `execute_kani_obligation` on Titan, class `kani`, one selector at a time, with four units, 16 GB (16,000,000,000 B) and
+    180 s. Healthy: require `Verified` from one proof-phase launch with the final cover satisfied. Then run
+    the exact-999 source-body mutant `amount < 1000 implies amount + 2 <= 1000`, each of the two FR-015-AC-41
+    kernel `+` mutants (`left.0.checked_add(right.0)?.checked_add(1)` and `Some(left.0)` in isolated copies
+    of the locked Exact checkout), and the AC-119 helper mutant (only `implies_short_circuit` returns false
+    in an isolated locked-runtime checkout). Each requires `Falsified` from the witness phase, with the
+    proof phase nested, `concrete-playback` only in the witness vector, equal ceilings, one harness path and
+    an in-domain playback. The exact-999 mutant must play back `999` at the produced-result comparison;
+    each kernel mutant fails the generated arithmetic assertion; the helper mutant fails the produced-result
+    comparison. Preserve the original source-derived package and generated subject in each run except for
+    the one named mutation. Do not append a hand-written subject or host playback test to these runs.
+    If the full 1001-value proof does not produce the required verdict within the stated ceilings, record
+    the actual result and measurement and leave this criterion unmet; do not raise the ceilings, narrow the
+    domain or substitute enumeration. Tag the new controls to FR-015-AC-119 and AC-151, plus
+    FR-015-AC-41 and FR-017-AC-63 where asserted. The older 24 GiB runs in
+    `docs/qualification/ir1509-kani-clause-controls.md`
+    used a test-written subject and are historical controls, not evidence for this generated subject.
+    The Kani-backed playback through `execute_kani_concrete_playback` is TC-027 step 5 (FR-017-AC-60,
+    IR-917; `docs/qualification/ir917-kani-playback.md`).
 
 ## Control construct lowering (IR-1447)
 
