@@ -10294,10 +10294,10 @@ mod invariant_preservation {
                     r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
-    type Bank::Account to "Account" {{ balance to "balance"; }};
+    type Bank::Account to "Account" {{ balance to "balance" means Int[-10, 10]; }};
     {populations}
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
-    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount");
+    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount" means Int[-10, 10]) result means Int[-10, 10];;
 }}
 "#
                 ),
