@@ -1247,24 +1247,15 @@ fn linked_native_clause_harness_uses_no_fat_runtime_values() {
     let twin = Twin::with_bounded_amount_condition(
         "amount < 1000 implies (amount + 1 <= 1000 and self.balance >= 0)",
     );
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = amount_method_link(&twin);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .unwrap();
+    let bound = amount_bound_source(&twin, "deposit_by_amount");
+    let (package, clause) = bound.emitted_source_package("BalanceNeverDrops");
+    let outcome = crate::common::v2_claim::generate_with_user(
+        &package,
+        &clause,
+        &amount_source_user(),
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -1289,22 +1280,12 @@ fn linked_native_clause_harness_uses_no_fat_runtime_values() {
 #[test]
 fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cover() {
     let (package, clause) = Twin::with_balance_invariant().emitted_package("BalanceNonnegative");
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .unwrap();
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &clause,
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -1327,26 +1308,17 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
     let twin = Twin::with_bounded_amount_implication_condition(
         "result = ((amount < 1000 implies amount + 1 <= 1000) and self.balance >= 0)",
     );
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = amount_link(&twin, "deposit_by_amount_result");
+    let bound = amount_bound_source(&twin, "deposit_by_amount_result");
+    let (package, clause) = bound.emitted_source_package("BalanceNeverDrops");
     let oracle = generate_v2_clause_native_oracle(&package, &clause)
         .expect("the checked guarded arithmetic is native eligible");
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the original clause request is well formed");
+    let outcome = crate::common::v2_claim::generate_with_user(
+        &package,
+        &clause,
+        &amount_source_user(),
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         records,
@@ -1961,24 +1933,15 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
     let twin = Twin::with_bounded_amount_condition(
         "amount < 1000 implies (amount + 1 <= 1000 and self.balance >= 0)",
     );
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = amount_method_link(&twin);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the original clause request is well formed");
+    let bound = amount_bound_source(&twin, "deposit_by_amount");
+    let (package, clause) = bound.emitted_source_package("BalanceNeverDrops");
+    let outcome = crate::common::v2_claim::generate_with_user(
+        &package,
+        &clause,
+        &amount_source_user(),
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -2031,22 +1994,13 @@ fn native_v2_decoder_enforces_original_inclusive_bounds() {
     let twin = Twin::with_bounded_amount_condition("self.balance >= amount");
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
     let link = amount_method_link(&twin);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .unwrap();
+    let outcome = crate::common::v2_claim::generate_with_user(
+        &package,
+        &clause,
+        &amount_source_user(),
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -2128,24 +2082,15 @@ fn kani_concrete_playback_synthetic() {{\n\
 #[test]
 fn native_v2_postcondition_oracle_typechecks_with_direct_dependencies() {
     let twin = Twin::with_bounded_amount_condition("self.balance >= amount");
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = amount_method_link(&twin);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .unwrap();
+    let bound = amount_bound_source(&twin, "deposit_by_amount");
+    let (package, clause) = bound.emitted_source_package("BalanceNeverDrops");
+    let outcome = crate::common::v2_claim::generate_with_user(
+        &package,
+        &clause,
+        &amount_source_user(),
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -2217,23 +2162,15 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
     let twin = Twin::with_bounded_amount_condition(
         "self.balance >= 0 and (amount < 1000 implies (amount + 1) * 2 <= 2000)",
     );
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = amount_method_link(&twin);
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items: &[ObligationItem::V2Clause {
-                package: &package,
-                clause: &clause,
-                claim: &crate::common::v2_claim::claim_for(&package, &clause),
-                link: Some(link.as_link()),
-                dependencies: None,
-            }],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the checked clause request");
+    let bound = amount_bound_source(&twin, "deposit_by_amount");
+    let (package, clause) = bound.emitted_source_package("BalanceNeverDrops");
+    let outcome = crate::common::v2_claim::generate_with_user(
+        &package,
+        &clause,
+        &amount_source_user(),
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         records,
@@ -2308,6 +2245,30 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
 
 fn amount_method_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
     amount_link(twin, "deposit_by_amount")
+}
+
+fn amount_bound_source(twin: &Twin, method: &str) -> Twin {
+    let relation = format!(
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {{
+    type Bank::Account to "Account" {{ balance to "balance"; audit to "audit"; }};
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::{method}" receiver "self" (amount to "amount");
+}}
+"#
+    );
+    twin.clone().with_model_profile_declaration(&relation)
+}
+
+fn amount_source_user() -> std::sync::Arc<filament_codegen_user_source::UserSourceSnapshot> {
+    std::sync::Arc::new(
+        filament_codegen_user_source::UserSourceSnapshot::capture(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support/Cargo.toml"
+        )))
+        .expect("the source-bound model subject is admitted"),
+    )
 }
 
 fn amount_link(twin: &Twin, method: &str) -> filament_contract_codegen::OwnedRuleFunctionLink {
@@ -2428,22 +2389,12 @@ fn v2_precondition_fixture_harness(
     clause_name: &str,
 ) -> filament_contract_codegen::KaniV2ClauseObligationHarness {
     let (package, clause) = twin.emitted_package(clause_name);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: std::slice::from_ref(&item),
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
-        },
-    )
-    .expect("valid precondition request");
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &clause,
+        crate::common::proof_ceilings::proof_ceilings(),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
