@@ -249,7 +249,7 @@ fn a_producer_occurrence_not_present_in_the_admitted_package_is_refused() {
 
 #[trace("FR-015-AC-48", "TC-025")]
 #[test]
-fn independently_produced_field_owner_mismatch_is_named() {
+fn foreign_field_declaration_outside_the_admitted_closure_is_refused() {
     let (target_package, target_clause) =
         Twin::with_balance_field_precondition().emitted_package("BalanceAboveFloor");
     let target = crate::common::v2_claim::claim_for(&target_package, &target_clause);
@@ -260,7 +260,7 @@ fn independently_produced_field_owner_mismatch_is_named() {
     let outcome = generate_crossed(target_package.package(), &target, &source);
     assert_eq!(
         projection_difference(&outcome),
-        &EntryValueDifference::FieldOwner,
+        &EntryValueDifference::Declaration,
         "{:#?}",
         outcome.records()[0].disposition
     );
