@@ -635,6 +635,7 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
             fields: [("balance".to_owned(), amount_range)].into(),
             parameters: [("amount".to_owned(), amount_range)].into(),
             assumed: vec![amount_range],
+            nominal_union_abi: false,
         },
     )
     .expect("the checked integer range fits the Rust i32 parameter");
