@@ -661,7 +661,8 @@ mod tests {
         assert!(selected.test().contains("fn stop"));
         assert!(!selected.test().contains("fn other"));
 
-        let wrong_only = playback_blocks(&block(other, "other"));
+        let wrong_only_text = block(other, "other");
+        let wrong_only = playback_blocks(&wrong_only_text);
         assert_eq!(premise_stop_counterexample(&wrong_only, "m::h", stop), None);
 
         let duplicate = format!("{}{}", block(stop, "first"), block(stop, "second"));

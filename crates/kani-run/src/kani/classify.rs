@@ -686,7 +686,9 @@ mod synthetic {
                 .expect("checked stop locus"),
             ),
             harness_path: Some("m::h".to_owned()),
-            generation_facts: Some(KaniAssumptionList::Entries(Vec::new())),
+            generation_facts: Some(crate::kani::identity::KaniAssumptionList::Entries(
+                Vec::new(),
+            )),
             draw_count: Some(2),
         };
         let short = super::classify_kani_run_with_stop_lines(
