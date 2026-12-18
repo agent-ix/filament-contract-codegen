@@ -188,8 +188,10 @@ STD-794; it is not itself evidence of a runtime ordinal or paid snapshot.
   provenance only and cannot override FR-039 lowering results.
 - FSL [FR-294](ix://agent-ix/filament-spec-language/FR-294) and
   [FR-1059](ix://agent-ix/filament-spec-language/FR-1059) own the same-run
-  preparation meter and cancellation capability passed into the injected
-  generator. They own prepare limits, counters, cancellation classification
-  and toolchain/child behavior.
-- QSL-1956 owns the AOT executor seam, toolchain/probe behavior and host
-  preparation limits; IR-1733 does not specify or implement those mechanisms.
+  injected-generator contract and charge/cancellation behavior. QSL-1956 owns
+  the AOT provider seam, selected `PrepareLimits`, host policy and
+  toolchain/probe behavior. Codegen consumes the owner-supplied meter and
+  cancellation capability without selecting limits, creating defaults or
+  defining new counters or outcomes. The source-provenance join and typed
+  authoritative package ABI must be available from that seam before Codegen
+  implementation can proceed.
