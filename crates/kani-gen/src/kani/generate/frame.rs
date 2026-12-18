@@ -2032,7 +2032,10 @@ mod tests {
                     lower: -10,
                     upper: 10,
                 }],
-                assertion: FrameAssertion::Effects(vec![]),
+                assertion: FrameAssertion::Effects(vec![(
+                    "balance".to_owned(),
+                    "the operation left balance unchanged".to_owned(),
+                )]),
             },
             "the operation returns".to_owned(),
             1,
