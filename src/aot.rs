@@ -322,6 +322,56 @@ struct PackageClosure<'a> {
     identity: Vec<ContractSourceV1>,
     // Dependency selection labels are scoped to their admitted parent.
     dependency_indices: BTreeMap<(usize, String), usize>,
+    provenance: Vec<Option<ProvenanceIndex<'a>>>,
+}
+
+type OccurrenceRows<'a> =
+    BTreeMap<(CheckedOccurrenceRole, u64), (usize, &'a CheckedSourceMapEntry)>;
+
+struct ProvenanceIndex<'a> {
+    source_keys: BTreeMap<&'a CheckedNodeId, ContractSourceKeyV1>,
+    rows: BTreeMap<&'a CheckedNodeId, OccurrenceRows<'a>>,
+}
+
+impl<'a> ProvenanceIndex<'a> {
+    fn new(
+        input: AdmittedInput<'a>,
+        meter: &mut PrepareMeter<'_>,
+    ) -> Result<Self, PreparationError> {
+        let mut source_keys = BTreeMap::new();
+        for (index, key) in input.lowered.wire().source_keys.iter().enumerate() {
+            meter.charge_block(0)?;
+            let resolved = input
+                .lowered
+                .source_key_at(index)
+                .ok_or_else(|| PreparationError::OccurrenceCorrespondence(key.clone()))?;
+            if source_keys.insert(key, resolved).is_some() {
+                return Err(PreparationError::OccurrenceCorrespondence(key.clone()));
+            }
+        }
+        let mut rows: BTreeMap<_, OccurrenceRows<'a>> = BTreeMap::new();
+        for (index, occurrence) in input.source.source_map().iter().enumerate() {
+            meter.charge_block(0)?;
+            let key = input
+                .source
+                .structural_key(&occurrence.node_id)
+                .ok_or_else(|| {
+                    PreparationError::OccurrenceCorrespondence(occurrence.node_id.clone())
+                })?;
+            if rows
+                .entry(key)
+                .or_default()
+                .insert(
+                    (occurrence.role.clone(), occurrence.ordinal),
+                    (index, occurrence),
+                )
+                .is_some()
+            {
+                return Err(PreparationError::OccurrenceCorrespondence(key.clone()));
+            }
+        }
+        Ok(Self { source_keys, rows })
+    }
 }
 
 fn source_identity(source: &CheckedPackageV2) -> ContractSourceV1 {
@@ -341,6 +391,7 @@ impl<'a> PackageClosure<'a> {
             lowered: Vec::new(),
             identity: Vec::new(),
             dependency_indices: BTreeMap::new(),
+            provenance: Vec::new(),
         };
         // A stack visits each dependency's subtree before its next sibling.
         let mut pending = vec![(None, request.primary.source)];
@@ -377,6 +428,9 @@ impl<'a> PackageClosure<'a> {
             }
         }
         closure.lowered.resize(closure.sources.len(), None);
+        closure
+            .provenance
+            .resize_with(closure.sources.len(), || None);
         for input in std::iter::once(&request.primary).chain(request.dependencies) {
             meter.charge_block(0)?;
             let Some(index) = closure
@@ -391,6 +445,7 @@ impl<'a> PackageClosure<'a> {
             {
                 return Err(PreparationError::PackageCorrespondence);
             }
+            closure.provenance[index] = Some(ProvenanceIndex::new(*input, meter)?);
         }
         Ok(closure)
     }
@@ -414,19 +469,15 @@ impl<'a> PackageClosure<'a> {
         index: usize,
         reached: &ContractReachedNodeV1<'_>,
     ) -> Result<Vec<SourceOccurrence>, PreparationError> {
-        let source = self.sources[index];
-        let lowered = self.lowered[index].ok_or(PreparationError::PackageCorrespondence)?;
-        let source_keys: BTreeMap<_, _> = lowered
-            .wire()
-            .source_keys
-            .iter()
-            .enumerate()
-            .filter_map(|(index, key)| lowered.source_key_at(index).map(|resolved| (key, resolved)))
-            .collect();
+        let provenance = self.provenance[index]
+            .as_ref()
+            .ok_or(PreparationError::PackageCorrespondence)?;
+        let rows = provenance.rows.get(&reached.structural_key);
         let mut joined = Vec::new();
         let mut used = BTreeSet::new();
         for row in reached.sources {
-            if source_keys
+            if provenance
+                .source_keys
                 .get(&row.node_id)
                 .map(ContractSourceKeyV1::structural_key)
                 != Some(&reached.structural_key)
@@ -435,23 +486,17 @@ impl<'a> PackageClosure<'a> {
                     reached.structural_key.clone(),
                 ));
             }
-            let mut candidates = source
-                .source_map()
-                .iter()
-                .enumerate()
-                .filter(|(_, original)| {
-                    source.structural_key(&original.node_id) == Some(&reached.structural_key)
-                        && original.role == row.role
-                        && original.ordinal == row.ordinal
-                        && original.regions == row.regions
-                        && original.temporal_intervals == row.temporal_intervals
-                });
-            let Some((source_map_index, occurrence)) = candidates.next() else {
+            let Some(&(source_map_index, occurrence)) =
+                rows.and_then(|rows| rows.get(&(row.role.clone(), row.ordinal)))
+            else {
                 return Err(PreparationError::OccurrenceCorrespondence(
                     reached.structural_key.clone(),
                 ));
             };
-            if candidates.next().is_some() || !used.insert(source_map_index) {
+            if occurrence.regions != row.regions
+                || occurrence.temporal_intervals != row.temporal_intervals
+                || !used.insert(source_map_index)
+            {
                 return Err(PreparationError::OccurrenceCorrespondence(
                     reached.structural_key.clone(),
                 ));
@@ -463,11 +508,7 @@ impl<'a> PackageClosure<'a> {
             });
         }
         // Require the exact group, including every distinct original occurrence.
-        let original_count = source
-            .source_map()
-            .iter()
-            .filter(|row| source.structural_key(&row.node_id) == Some(&reached.structural_key))
-            .count();
+        let original_count = rows.map_or(0, BTreeMap::len);
         if joined.len() != original_count {
             return Err(PreparationError::OccurrenceCorrespondence(
                 reached.structural_key.clone(),
@@ -629,6 +670,7 @@ fn local_walk<'a>(
         let term = package
             .term(&node.node.node_id)
             .ok_or_else(|| PreparationError::InconsistentClosure(key.clone()))?;
+        pending.extend(term.reference_targets().into_iter().cloned());
         nodes.push(qualify(node, term, &members, occurrences));
     }
     // Reference call discovery is source order, not graph/table/traversal order.
