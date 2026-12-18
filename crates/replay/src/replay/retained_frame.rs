@@ -36,6 +36,9 @@ pub enum RetainedFrameMember {
     PayloadOccurrence,
     Profiles,
     Accounting,
+    AccountingIdentity,
+    RunLimits,
+    AccountingLimits,
     Domains,
     Backend,
     TracePosition,
@@ -79,6 +82,20 @@ pub struct RetainedFrameReplayRequest {
     models: ModelPackageInput,
     envelope: WitnessEnvelope<FrameCounterexample>,
     limits: ReplayLimits,
+}
+
+/// The fixed accounting identity carried by the sole retained-frame format.
+pub const ACCOUNTING_IDENTITY: &str = "filament.value.accounting/v2";
+
+/// Identity and independent limits authenticated by the outer retained-frame record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetainedFrameBinding<'a> {
+    /// The fixed identity carried by the sole supported format.
+    pub accounting_identity: &'a str,
+    /// The producer's original run limits, kept separate from logical accounting limits.
+    pub run_limits: ScalarLimits,
+    /// The original logical accounting limits from the nested replay request.
+    pub accounting_limits: ScalarLimits,
 }
 
 impl RetainedFrameReplayRequest {
@@ -138,15 +155,23 @@ impl RetainedFrameReplayError {
 pub fn prepare_retained_frame(
     request: ReplayRequestWire,
     packet: WitnessPacket<FrameCounterexample>,
+    binding: RetainedFrameBinding<'_>,
     caller: &CallerLimits,
     cancel: &Cancel,
 ) -> Result<RetainedFrameReplayRequest, RetainedFrameReplayError> {
+    check_accounting_identity(binding.accounting_identity)?;
     poll(cancel)?;
     let prepared = prepare_frame_replay_selection(&request, caller, cancel)
         .map_err(|refusal| RetainedFrameReplayError::Preparation(Box::new(refusal)))?;
     let envelope = WitnessEnvelope::reconstruct(packet, caller.replay)
         .map_err(RetainedFrameReplayError::Envelope)?;
-    compare_pair(prepared.request(), &envelope, prepared.site(), cancel)?;
+    compare_pair(
+        prepared.request(),
+        &envelope,
+        prepared.site(),
+        binding,
+        cancel,
+    )?;
     admit_budgets(prepared.request(), caller, cancel)?;
     let models = prepared.into_model_inputs();
     poll(cancel)?;
@@ -163,11 +188,12 @@ pub fn prepare_retained_frame(
 pub fn replay_retained_frame(
     request: ReplayRequestWire,
     packet: WitnessPacket<FrameCounterexample>,
+    binding: RetainedFrameBinding<'_>,
     caller: &CallerLimits,
     cancel: &Cancel,
 ) -> Result<FrameReplayResult, RetainedFrameReplayError> {
     let (request, models, envelope, limits) =
-        prepare_retained_frame(request, packet, caller, cancel)?.into_parts();
+        prepare_retained_frame(request, packet, binding, caller, cancel)?.into_parts();
     #[cfg(test)]
     tests::before_final_poll(cancel);
     poll(cancel)?;
@@ -193,12 +219,21 @@ fn same(admitted: bool, member: RetainedFrameMember) -> Result<(), RetainedFrame
         .ok_or(RetainedFrameReplayError::Collision(member))
 }
 
+#[implements("FR-024-AC-81")]
+fn check_accounting_identity(identity: &str) -> Result<(), RetainedFrameReplayError> {
+    same(
+        identity == ACCOUNTING_IDENTITY,
+        RetainedFrameMember::AccountingIdentity,
+    )
+}
+
 /// Compare literal retained members before any accounting replacement/default.
 #[implements("FR-024-AC-81")]
 fn compare_pair(
     request: &ReplayRequestWire,
     envelope: &WitnessEnvelope<FrameCounterexample>,
     selected: &OperationSite,
+    binding: RetainedFrameBinding<'_>,
     cancel: &Cancel,
 ) -> Result<(), RetainedFrameReplayError> {
     use RetainedFrameMember as M;
@@ -244,6 +279,7 @@ fn compare_pair(
         request,
         envelope.profile_selections(),
         envelope.run_limits(),
+        binding,
         envelope.declared_domains(),
         envelope.backend().as_str(),
         envelope.source(),
@@ -256,9 +292,11 @@ fn compare_pair(
 fn compare_metadata(
     request: &ReplayRequestWire,
     packet: &WitnessPacket<FrameCounterexample>,
+    binding: RetainedFrameBinding<'_>,
     cancel: &Cancel,
 ) -> Result<(), RetainedFrameReplayError> {
     use RetainedFrameMember as M;
+    check_accounting_identity(binding.accounting_identity)?;
     let missing = RetainedFrameReplayError::Collision;
     compare_metadata_values(
         request,
@@ -266,7 +304,8 @@ fn compare_metadata(
             .profile_selections
             .as_deref()
             .ok_or_else(|| missing(M::Profiles))?,
-        packet.run_limits.ok_or_else(|| missing(M::Accounting))?,
+        packet.run_limits.ok_or_else(|| missing(M::RunLimits))?,
+        binding,
         packet
             .declared_domains
             .as_deref()
@@ -284,7 +323,8 @@ fn compare_metadata(
 fn compare_metadata_values(
     request: &ReplayRequestWire,
     profiles: &[ProfileSelection],
-    accounting: ScalarLimits,
+    packet_run_limits: ScalarLimits,
+    binding: RetainedFrameBinding<'_>,
     domains: &[DeclaredDomain],
     backend: &str,
     source: &EnvelopeSource,
@@ -292,7 +332,15 @@ fn compare_metadata_values(
 ) -> Result<(), RetainedFrameReplayError> {
     use RetainedFrameMember as M;
     poll(cancel)?;
-    same(accounting == request.accounting_limits, M::Accounting)?;
+    same(binding.run_limits == packet_run_limits, M::RunLimits)?;
+    same(
+        binding.accounting_limits == request.accounting_limits,
+        M::AccountingLimits,
+    )?;
+    same(
+        binding.run_limits == binding.accounting_limits,
+        M::Accounting,
+    )?;
     same(backend == request.backend, M::Backend)?;
     same_rows(
         &request.profile_selections,

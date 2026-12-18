@@ -44,9 +44,18 @@ fn observed_read(
 ) -> (Result<FrameReplayResult, RetainedFrameReplayError>, usize) {
     FINAL_CANCEL.set(at_final_poll);
     DISPATCHES.set(0);
-    let result = replay_retained_frame(request, packet, caller, cancel);
+    let binding = frame_binding(&request);
+    let result = replay_retained_frame(request, packet, binding, caller, cancel);
     FINAL_CANCEL.take();
     (result, DISPATCHES.take())
+}
+
+fn frame_binding(request: &ReplayRequestWire) -> RetainedFrameBinding<'static> {
+    RetainedFrameBinding {
+        accounting_identity: ACCOUNTING_IDENTITY,
+        run_limits: request.accounting_limits,
+        accounting_limits: request.accounting_limits,
+    }
 }
 
 fn node(name: &str) -> NodeKey {
@@ -107,6 +116,14 @@ fn metadata_packet(request: &ReplayRequestWire) -> WitnessPacket<FrameCounterexa
         source: Some(EnvelopeSource::Input(assignments.clone())),
         ..Default::default()
     }
+}
+
+fn compare_metadata(
+    request: &ReplayRequestWire,
+    packet: &WitnessPacket<FrameCounterexample>,
+    cancel: &Cancel,
+) -> Result<(), RetainedFrameReplayError> {
+    super::compare_metadata(request, packet, frame_binding(request), cancel)
 }
 
 #[trace("FR-024-AC-81")]
@@ -255,14 +272,52 @@ fn raw_accounting_collision_precedes_a_stage_replacement_that_hides_it() {
         .stage_limits
         .insert("accounting.work_units".to_owned(), 8);
     assert_eq!(request.effective_accounting_limits().work_units, 8);
+    let binding = RetainedFrameBinding {
+        accounting_identity: ACCOUNTING_IDENTITY,
+        run_limits: packet.run_limits.unwrap(),
+        accounting_limits: request.accounting_limits,
+    };
     assert!(matches!(
-        compare_metadata(&request, &packet, &Cancel::new()),
+        super::compare_metadata(&request, &packet, binding, &Cancel::new()),
         Err(RetainedFrameReplayError::Collision(
             RetainedFrameMember::Accounting
         ))
     ));
     assert_eq!(request.accounting_limits.work_units, 4);
     assert_eq!(packet.run_limits.unwrap().work_units, 5);
+}
+
+#[trace("FR-024-AC-81")]
+#[test]
+fn fixed_identity_and_each_raw_limit_must_match_its_own_recorded_member() {
+    let request = request();
+    let packet = metadata_packet(&request);
+    let mut binding = frame_binding(&request);
+    binding.accounting_identity = "filament.value.accounting/v1";
+    assert!(matches!(
+        super::compare_metadata(&request, &packet, binding, &Cancel::new()),
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::AccountingIdentity
+        ))
+    ));
+
+    binding = frame_binding(&request);
+    binding.run_limits.work_units += 1;
+    assert!(matches!(
+        super::compare_metadata(&request, &packet, binding, &Cancel::new()),
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::RunLimits
+        ))
+    ));
+
+    binding = frame_binding(&request);
+    binding.accounting_limits.work_units += 1;
+    assert!(matches!(
+        super::compare_metadata(&request, &packet, binding, &Cancel::new()),
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::AccountingLimits
+        ))
+    ));
 }
 
 #[trace("FR-024-AC-83")]
@@ -322,7 +377,7 @@ fn retained_frame_observation_grant_precedes_native_dispatch() {
     assert!(matches!(
         result,
         Err(RetainedFrameReplayError::Collision(
-            RetainedFrameMember::Accounting
+            RetainedFrameMember::RunLimits
         ))
     ));
     assert_eq!(dispatches, 0);
