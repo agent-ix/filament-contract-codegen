@@ -4661,6 +4661,20 @@ fn render_state_postcondition(
         if linked.draw_union_argument(&parameter.name, &mut body, &mut arguments)? {
             continue;
         }
+        if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
+            continue;
+        }
+        if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
+            draw_option(
+                true,
+                &parameter.name,
+                leaves,
+                &mut body,
+                &mut arguments,
+                &mut BTreeSet::new(),
+            )?;
+            continue;
+        }
         let state_parameter = state
             .parameters
             .iter()
@@ -4671,20 +4685,6 @@ fn render_state_postcondition(
                 true,
                 &parameter.name,
                 shape,
-                &mut body,
-                &mut arguments,
-                &mut BTreeSet::new(),
-            )?;
-            continue;
-        }
-        if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
-            continue;
-        }
-        if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
-            draw_option(
-                true,
-                &parameter.name,
-                leaves,
                 &mut body,
                 &mut arguments,
                 &mut BTreeSet::new(),
