@@ -234,7 +234,7 @@ fn tc_068_an_option_is_drawn_as_a_presence_bool_and_a_native_i64() {
     );
     assert_eq!(
         source
-            .matches("let parameter_amount_value_current: i64 = kani::any();")
+            .matches("let parameter_amount_value_current: i64 = if parameter_amount_present_current { kani::any() } else { 0_i64 };")
             .count(),
         1
     );
