@@ -18,9 +18,10 @@ use crate::scratch_crate::TemporaryDirectory;
 use filament_contract_codegen::{
     execute_kani_obligation, execute_kani_obligations, Artifact, HarnessSymbol,
     KaniExecutionEvidence, KaniExecutionRequest, KaniInconclusiveReason, KaniInstallation,
-    KaniAssumptionList, KaniRunOutcome, KaniSolver, ModuleSymbol, StateFrameHarness,
-    StateFrameIdentity, StateFrameProperty, StateFrameScope,
+    KaniRunOutcome, KaniSolver, ModuleSymbol, StateFrameHarness, StateFrameIdentity,
+    StateFrameProperty, StateFrameScope,
 };
+use filament_contract_codegen::kani::identity::KaniAssumptionList;
 use filament_contract_model::CheckedNodeId;
 use ix_trace_rs::trace;
 use serde_json::json;
