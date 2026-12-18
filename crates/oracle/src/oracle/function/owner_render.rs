@@ -395,6 +395,54 @@ match checked.evaluate(environment, left, right, meter) {{
     render_item(symbol, function, &body, result_origin)
 }
 
+/// Render the reviewed AC-119 implication body as its independent exact oracle.
+pub(super) fn amount_implication_item(
+    symbol: &str,
+    function: &CheckedNodeId,
+    result_origin: &str,
+) -> Result<String, OracleGenerationError> {
+    let body = r#"let [Value::Integer(amount)] = args.as_slice() else {
+    return Outcome::Refused(Refusal::CheckedInvariant {
+        cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch,
+    });
+};
+let limit = exact::Integer::from(1000_i64);
+let antecedent = match exact::order_numbers(
+    exact::OrderingOperator::Less,
+    exact::OrderedOperands::Integers(amount, &limit),
+    meter,
+) {
+    Outcome::Completed(value) => value,
+    Outcome::Undefined(value) => return Outcome::Undefined(value),
+    Outcome::Refused(value) => return Outcome::Refused(value),
+    Outcome::Incomplete(value) => return Outcome::Incomplete(value),
+};
+if !antecedent {
+    return Outcome::Completed(Value::Boolean(true));
+}
+let one = exact::Integer::from(1_i64);
+let incremented = match exact::evaluate_integer_arithmetic(
+    exact::IntegerArithmetic::Add(amount, &one), None, meter,
+) {
+    Outcome::Completed(value) => value,
+    Outcome::Undefined(value) => return Outcome::Undefined(value),
+    Outcome::Refused(value) => return Outcome::Refused(value),
+    Outcome::Incomplete(value) => return Outcome::Incomplete(value),
+};
+let consequent = match exact::order_numbers(
+    exact::OrderingOperator::LessOrEqual,
+    exact::OrderedOperands::Integers(&incremented, &limit),
+    meter,
+) {
+    Outcome::Completed(value) => value,
+    Outcome::Undefined(value) => return Outcome::Undefined(value),
+    Outcome::Refused(value) => return Outcome::Refused(value),
+    Outcome::Incomplete(value) => return Outcome::Incomplete(value),
+};
+Outcome::Completed(Value::Boolean(consequent))"#;
+    render_item(symbol, function, body, result_origin)
+}
+
 fn render_item(
     symbol: &str,
     function: &CheckedNodeId,

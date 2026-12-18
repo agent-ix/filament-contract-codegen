@@ -444,7 +444,7 @@ pub fn function_oracle_crate_manifest(crate_name: &str) -> String {
             "filament-canonical = {{ {CANONICAL_DEPENDENCY_SOURCE} }}\n",
             "filament-contract-model = {{ {MODEL_DEPENDENCY_SOURCE} }}\nfsl-replay = {{ {FSL_REPLAY_DEPENDENCY_SOURCE} }}\n",
             "fsl-package = {{ {FSL_PACKAGE_DEPENDENCY_SOURCE} }}\nfilament-eval = {{ {EVAL_DEPENDENCY_SOURCE} }}\n",
-            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\nfsl-replay-engine = {{ {FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE} }}\n",
+            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\nfilament-contract-runtime = {{ {RUNTIME_DEPENDENCY_SOURCE} }}\nfsl-replay-engine = {{ {FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE} }}\n",
             "filament-semantic-value = {{ {SEMANTIC_VALUE_DEPENDENCY_SOURCE} }}\n",
             "fsl-foundation = {{ {FSL_FOUNDATION_DEPENDENCY_SOURCE} }}\nfsl-model-intake = {{ {FSL_MODEL_INTAKE_DEPENDENCY_SOURCE} }}\n",
             "fsl-replay-base = {{ {FSL_REPLAY_BASE_DEPENDENCY_SOURCE} }}\nfsl-replay-spine = {{ {FSL_REPLAY_SPINE_DEPENDENCY_SOURCE} }}\n",
@@ -572,6 +572,7 @@ mod tests {
     fn function_manifest_uses_the_checked_closure_facade_and_direct_leaves() {
         let function = function_oracle_crate_manifest("function-probe");
         for dependency in [
+            "filament-contract-runtime",
             "filament-canonical",
             "filament-contract-model",
             "fsl-replay",
@@ -604,7 +605,9 @@ mod tests {
         ] {
             assert!(function.contains(&format!("{name} = {{ {source} }}")));
         }
-        assert!(!function.contains("filament-contract-runtime"));
+        assert!(function.contains(&format!(
+            "filament-contract-runtime = {{ {RUNTIME_DEPENDENCY_SOURCE} }}"
+        )));
         assert!(!function.contains("filament-contract-codegen"));
         assert!(!function.contains("branch ="));
     }

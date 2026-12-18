@@ -431,6 +431,21 @@ fn document(bytes: &[u8]) -> ProvidedDocument {
 }
 
 impl Twin {
+    /// The retained FSL unit bytes used by emitted-package fixtures.
+    pub fn source_unit(&self) -> &[u8] {
+        &self.unit
+    }
+
+    /// The selected model document retained by emitted-package fixtures.
+    pub fn model_document(&self) -> &[u8] {
+        &self.domain
+    }
+
+    /// The source and package identity used to compile this twin.
+    pub fn source_identity(&self) -> &'static str {
+        self.identity
+    }
+
     /// Builds the twin.
     pub fn new() -> Self {
         Self::build(&model::GRANTED, &CLAUSES, 0)

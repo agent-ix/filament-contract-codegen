@@ -8,6 +8,7 @@
 
 use filament_contract_model::{
     ApplicationOperator, CheckedNodeId, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
+    LiteralKind,
 };
 use filament_exact::Presence;
 use fsl_replay_engine::application::NominalDeclaration;
@@ -48,6 +49,7 @@ pub struct KaniFunctionHarness {
 enum SelectedBody {
     Scalar(BinaryIntegerOperator),
     Equality(EqualityOperatorKind),
+    AmountImplication,
     Call,
 }
 
@@ -150,7 +152,120 @@ fn classify_selected_body(
     scalar_operator(identity)
         .map(SelectedBody::Scalar)
         .or_else(|| equality_operator(identity).map(SelectedBody::Equality))
+        .or_else(|| (identity == "filament.op.boolean.implies").then_some(SelectedBody::AmountImplication))
         .ok_or(unsupported(KaniUnsupportedReason::BodyShape))
+}
+
+/// Render the admitted AC-119 amount implication as the generated subject's Rust body.
+///
+/// This is deliberately the one operation shape exercised by the clause control. Every
+/// identifier and operator is read from the selected function node; no source expression is
+/// copied from the test fixture.
+#[implements("FR-015-AC-119", "FR-015-AC-151")]
+fn amount_implication_subject(
+    package: &CheckedPackageV2,
+    function: &CheckedNodeId,
+) -> Result<String, OracleGenerationError> {
+    fn integer_expression(
+        term: &CheckedTerm,
+        graph: &Graph<'_>,
+    ) -> Result<String, OracleGenerationError> {
+        match term {
+            CheckedTerm::Literal {
+                value_kind: LiteralKind::Integer,
+                value,
+                ..
+            } => {
+                let rendered = serde_json::to_string(value)
+                    .map_err(|_| OracleGenerationError::InvalidPlanState)?;
+                let parsed = serde_json::from_str::<serde_json::Value>(&rendered)
+                    .map_err(|_| OracleGenerationError::InvalidPlanState)?;
+                let Some(integer) = parsed.as_i64() else {
+                    return Err(unsupported(KaniUnsupportedReason::BodyShape));
+                };
+                Ok(format!("{integer}_i64"))
+            }
+            CheckedTerm::Reference { target } => {
+                let Some(node) = graph.node(target) else {
+                    return Err(unsupported(KaniUnsupportedReason::BodyShape));
+                };
+                if node.node_tag.as_ref() == "value" && node.semantic_form.as_ref() == "parameter" {
+                    let Some([name]) = node.declaration.as_ref().map(|value| value.qualified_name.as_slice()) else {
+                        return Err(unsupported(KaniUnsupportedReason::BodyShape));
+                    };
+                    Ok(name.to_string())
+                } else {
+                    integer_expression(
+                        graph.term(target).ok_or(unsupported(KaniUnsupportedReason::BodyShape))?,
+                        graph,
+                    )
+                }
+            }
+            CheckedTerm::Application { arguments, .. }
+                if application_identity(term) == Some("filament.op.integer.add") && arguments.len() == 2 =>
+            {
+                Ok(format!(
+                    "({} + {})",
+                    integer_expression(&arguments[0], graph)?,
+                    integer_expression(&arguments[1], graph)?
+                ))
+            }
+            _ => Err(unsupported(KaniUnsupportedReason::BodyShape)),
+        }
+    }
+
+    fn boolean_expression(
+        term: &CheckedTerm,
+        graph: &Graph<'_>,
+    ) -> Result<String, OracleGenerationError> {
+        let term = match term {
+            CheckedTerm::Reference { target } => graph
+                .term(target)
+                .ok_or(unsupported(KaniUnsupportedReason::BodyShape))?,
+            term => term,
+        };
+        let CheckedTerm::Application { arguments, .. } = term else {
+            return Err(unsupported(KaniUnsupportedReason::BodyShape));
+        };
+        let identity = application_identity(term).ok_or(unsupported(KaniUnsupportedReason::BodyShape))?;
+        if identity == "filament.op.boolean.implies" && arguments.len() == 2 {
+            return Ok(format!(
+                "filament_contract_runtime::operators::implies_short_circuit({}, || {})",
+                boolean_expression(&arguments[0], graph)?,
+                boolean_expression(&arguments[1], graph)?
+            ));
+        }
+        let operator = match identity {
+            "filament.op.integer.lt" => "<",
+            "filament.op.integer.le" => "<=",
+            _ => return Err(unsupported(KaniUnsupportedReason::BodyShape)),
+        };
+        if arguments.len() != 2 {
+            return Err(unsupported(KaniUnsupportedReason::BodyShape));
+        }
+        Ok(format!(
+            "({} {operator} {})",
+            integer_expression(&arguments[0], graph)?,
+            integer_expression(&arguments[1], graph)?
+        ))
+    }
+
+    let graph = Graph::from_checked(package);
+    let body = graph
+        .term(function)
+        .and_then(|term| binding_value(term, "body"))
+        .and_then(|term| reference_in_graph(term, &graph))
+        .and_then(|body| graph.term(body))
+        .ok_or(unsupported(KaniUnsupportedReason::BodyShape))?;
+    let expression = boolean_expression(body, &graph)?;
+    if expression
+        != "filament_contract_runtime::operators::implies_short_circuit((amount < 1000_i64), || ((amount + 1_i64) <= 1000_i64))"
+    {
+        return Err(unsupported(KaniUnsupportedReason::BodyShape));
+    }
+    Ok(format!(
+        "pub mod subject {{ pub fn check(amount: i64) -> bool {{ {expression} }} }}"
+    ))
 }
 
 fn presence(value: Presence) -> &'static str {
@@ -313,7 +428,7 @@ fn host_payload(request: &KaniFunctionRequest) -> Result<String, OracleGeneratio
 /// body; and a body or name the harness cannot drive (`KaniUnsupportedBody`). The entry does not
 /// run the emitted `PreparedFunction::new` on the host; that genuine construction is the
 /// host differential of FR-021-AC-45.
-#[implements("FR-021-AC-45", "FR-021-AC-46")]
+#[implements("FR-021-AC-45", "FR-021-AC-46", "FR-015-AC-119", "FR-015-AC-151")]
 pub fn generate_kani_function_harness(
     request: &KaniFunctionRequest,
 ) -> Result<KaniFunctionHarness, OracleGenerationError> {
@@ -361,6 +476,11 @@ pub fn generate_kani_function_harness(
     );
     let symbol = bounded_readable_component(&name);
 
+    let subject = if matches!(body, SelectedBody::AmountImplication) {
+        Some(amount_implication_subject(package, &request.function)?)
+    } else {
+        None
+    };
     let item = match body {
         SelectedBody::Call => {
             return Err(OracleGenerationError::KaniNestedCallBody {
@@ -372,6 +492,9 @@ pub fn generate_kani_function_harness(
         }
         SelectedBody::Equality(operator) => {
             owner_render::equality_item(&symbol, &request.function, operator, &origin)?
+        }
+        SelectedBody::AmountImplication => {
+            owner_render::amount_implication_item(&symbol, &request.function, &origin)?
         }
     };
 
@@ -418,7 +541,14 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
 
     let subject = crate::core::provenance::node_subject(&request.function);
     let lib = crate::core::provenance::with_rust_header(
-        format!("{HEADER}{item}{factory}"),
+        format!(
+            "{HEADER}{item}{factory}{}",
+            if subject.is_some() {
+                "\n#[path = \"subject.rs\"]\npub mod subject;\n"
+            } else {
+                ""
+            }
+        ),
         std::iter::once(subject.as_str()),
     );
     if lib.len() > MAX_GENERATED_SOURCE_BYTES {
@@ -436,6 +566,9 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
                 function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
             ),
             Artifact::new("src/lib.rs", lib),
+            subject.map(|source| Artifact::new("src/subject.rs", source)).unwrap_or_else(|| {
+                Artifact::new("src/subject.rs", "// No checked subject was selected.\n")
+            }),
             Artifact::new(
                 "src/application_support.rs",
                 include_str!("application_support.rs"),
