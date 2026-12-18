@@ -1200,15 +1200,13 @@ impl LinkedClause {
                     .iter()
                     .map(|field| {
                         let draw = format!("parameter_{model}_value_{}_current", field.model);
-                        let value = field.width.map_or_else(
-                            || {
-                                canonical_option_value(
-                                    &format!("parameter_{model}_present_current"),
-                                    &draw,
-                                    "bool",
-                                )
-                            },
-                            |width| {
+                        let value = match field.width {
+                            None => canonical_option_value(
+                                &format!("parameter_{model}_present_current"),
+                                &draw,
+                                "bool",
+                            ),
+                            Some(width) => {
                                 let ty = format!("i{width}");
                                 let draw = cast_argument(draw, &ty);
                                 canonical_option_value(
@@ -1216,8 +1214,8 @@ impl LinkedClause {
                                     &draw,
                                     &ty,
                                 )
-                            },
-                        );
+                            }
+                        };
                         format!("{}: {value}", field.rust)
                     })
                     .collect::<Vec<_>>()
