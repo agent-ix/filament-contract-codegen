@@ -26,7 +26,7 @@ inlined or receive the existing typed unsupported/refusal result; no separate
 or prior proof result can enable a stub.
 
 This requirement implements the Codegen side of FSpec
-[FR-196](../../../filament-specification/spec/functional/ir-proof/FR-196-generate-kani-contracts.md).
+[FR-196](ix://agent-ix/filament-specification/FR-196).
 It does not add another assumption manifest: every assumption introduced by a
 stub is recorded through the typed manifest owned by the existing producer
 (IR-1701 / PR #1090). Until that producer is integrated, a contract-based call
