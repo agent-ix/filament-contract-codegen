@@ -286,7 +286,7 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
         panic!("the native option result parameter emits a harness");
     };
     let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one native option result harness");
+        panic!("one native option result harness; got {}", v2_clause_harnesses.len());
     };
     let source = &harness.rust.contents;
     assert!(source.contains("parameter_amount_present_current: bool = kani::any()"));
