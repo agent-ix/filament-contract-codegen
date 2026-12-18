@@ -1453,30 +1453,14 @@ fn wants_witness(proof: &KaniExecutionEvidence) -> bool {
 }
 
 fn wants_witness_for(outcome: &KaniRunOutcome, checks: &[KaniCheckResult]) -> bool {
-    let outcome_needs_witness = match outcome {
+    matches!(
+        outcome,
         KaniRunOutcome::Falsified { .. }
-        | KaniRunOutcome::Inconclusive {
-            reason: KaniInconclusiveReason::FailedWithoutCounterexample,
-        } => true,
-        KaniRunOutcome::Inconclusive {
-            reason: KaniInconclusiveReason::PremiseStopped { evidence },
-        } => {
-            let decoded = matches!(
-                &evidence.playback,
-                crate::kani::classify::KaniPremiseStopPlayback::Decoded(inputs)
-                    if Some(inputs.len()) == evidence.marker.draw_count
-            );
-            decoded
-                && evidence.marker.locus.is_some()
-                && evidence.marker.harness_path.is_some()
-                && evidence.marker.generation_facts.is_some()
-        }
-        KaniRunOutcome::Verified
-        | KaniRunOutcome::CoverUnsatisfied { .. }
-        | KaniRunOutcome::Inconclusive { .. }
-        | KaniRunOutcome::Cancelled { .. } => false,
-    };
-    outcome_needs_witness && !failed_properties(checks).is_empty()
+            | KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::FailedWithoutCounterexample
+                    | KaniInconclusiveReason::PremiseStopped { .. }
+            }
+    ) && !failed_properties(checks).is_empty()
 }
 
 /// The run's evidence once its witness phase has concluded (FR-017-AC-5, FR-017-AC-63): the
@@ -2705,7 +2689,7 @@ mod tests {
 
     #[trace("FR-017-AC-63", "TC-027")]
     #[test]
-    fn premise_stop_requires_decoded_playback_before_witness_scheduling() {
+    fn failed_premise_stop_without_proof_playback_still_schedules_witness() {
         let failure = KaniCheckResult {
             id: 1,
             class: KaniCheckClass::from("assertion".to_owned()),
@@ -2736,54 +2720,8 @@ mod tests {
                 },
             },
         };
-        assert!(
-            !wants_witness_for(&stopped, &[failure.clone()]),
-            "an unevaluable premise stop stays inconclusive without launching witness"
-        );
+        assert!(wants_witness_for(&stopped, &[failure.clone()]));
         assert!(!wants_witness_for(&stopped, &[]));
-        let locus = serde_json::from_value(serde_json::json!({
-            "package": "own-precondition",
-            "path": ["clause"],
-            "ordinal": 0,
-        }))
-        .expect("checked precondition locus");
-        let assumptions = crate::kani::identity::KaniAssumptionList::Entries(vec![
-            crate::kani::identity::KaniAssumption::EffectiveRange {
-                operation_identity: "operation:deposit".to_owned(),
-                parameter_ordinal: Some(0),
-                declaring_node_id: None,
-                member_path: Vec::new(),
-                lower: 0,
-                upper: 5,
-            },
-        ]);
-        let playback = crate::kani::classify::KaniPremiseStopPlayback::Decoded(vec![
-            crate::kani::classify::KaniPremiseStopInput {
-                ordinal: 0,
-                value: crate::kani::output::playback::RenderedValue {
-                    boolean: Some(true),
-                    integer: Some(5),
-                },
-                bytes: vec![5, 0, 0, 0, 0, 0, 0, 0],
-            },
-        ]);
-        let marker = crate::kani::identity::KaniPremiseStopMarker {
-            line: 12,
-            cause: crate::kani::identity::KaniPremiseStopCause::Capacity,
-            payload_kind: crate::kani::identity::KaniPremiseStopPayloadKind::NativeClauseStop,
-            assertion_message: "kani-inconclusive-stop:capacity:native_clause_stop".to_owned(),
-            locus: Some(locus),
-            harness_path: Some("m::h".to_owned()),
-            generation_facts: Some(assumptions),
-            draw_count: Some(1),
-        };
-        let decoded = KaniRunOutcome::Inconclusive {
-            reason: KaniInconclusiveReason::PremiseStopped {
-                evidence: crate::kani::classify::KaniPremiseStopEvidence { marker, playback },
-            },
-        };
-        assert!(wants_witness_for(&decoded, &[failure.clone()]));
-        assert!(!wants_witness_for(&decoded, &[]));
         assert!(!wants_witness_for(
             &KaniRunOutcome::Inconclusive {
                 reason: KaniInconclusiveReason::UnwindBoundExhausted,
