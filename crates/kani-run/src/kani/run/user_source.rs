@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Run a generated Kani harness in a private crate that depends on the copied user library.
 
-use std::{fs, io, path::Path, sync::Arc};
+use std::{fs, io, path::Path, process::Command, sync::Arc};
 
-use filament_codegen_core::core::profile::EXACT_DEPENDENCY_SOURCE;
+use filament_codegen_core::core::profile::{EXACT_DEPENDENCY_SOURCE, seed_exact_lockfile};
 use filament_codegen_kani_gen::kani::{
     generate::{checked_rule::CheckedRuleHarness, outcome::KaniObligationOutcome},
     identity::InvariantPreservationOperation,
@@ -320,7 +320,7 @@ fn execute_snapshot(
     })
 }
 
-#[implements("FR-017-AC-74", "FR-015-AC-189")]
+#[implements("FR-017-AC-74", "FR-017-AC-48", "FR-015-AC-189")]
 fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str) -> io::Result<()> {
     let package = user.package_name();
     let name = if package == "filament-kani-proof" {
@@ -351,12 +351,50 @@ fn prepare(directory: &Path, user: &UserSourceSnapshot, rust: &str) -> io::Resul
          [dependencies]\n{USER_CRATE_ALIAS} = {{ package = '{package}', path = '../{peer}' }}\n\
          {exact_dependency}"
     );
-    fs::write(directory.join("Cargo.toml"), manifest)?;
-    if let Some(lock) = user.lockfile() {
-        fs::write(directory.join("Cargo.lock"), lock)?;
+    fs::write(directory.join("Cargo.toml"), &manifest)?;
+    let stages_exact = !exact_dependency.is_empty();
+    if exact_dependency.is_empty() {
+        if let Some(lock) = user.lockfile() {
+            fs::write(directory.join("Cargo.lock"), lock)?;
+        }
+    } else {
+        let lock = user
+            .lockfile()
+            .map(std::str::from_utf8)
+            .transpose()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let seeded = seed_exact_lockfile(lock, &manifest, Some(package))
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        fs::write(directory.join("Cargo.lock"), seeded)?;
     }
     fs::create_dir(directory.join("src"))?;
-    fs::write(directory.join("src/lib.rs"), rust)
+    fs::write(directory.join("src/lib.rs"), rust)?;
+    if stages_exact {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(&cargo)
+            .args(["metadata", "--offline", "--format-version", "1"])
+            .env("CARGO_NET_OFFLINE", "true")
+            .current_dir(directory)
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "offline generated Exact lock resolution failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+        let output = Command::new(&cargo)
+            .args(["metadata", "--offline", "--locked", "--format-version", "1"])
+            .env("CARGO_NET_OFFLINE", "true")
+            .current_dir(directory)
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "offline generated Exact lock verification failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn rust_uses_filament_exact(rust: &str) -> bool {

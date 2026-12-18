@@ -14,7 +14,7 @@ use semver::Version;
 use crate::{
     core::{
         artifact::{Artifact, ArtifactBundle, PublicationDiagnostic},
-        profile::{oracle_crate_manifest, scalar_observer_manifest},
+        profile::{oracle_crate_manifest, scalar_observer_manifest, seed_exact_lockfile},
     },
     kani::{
         classify::{KaniInconclusiveReason, KaniRunOutcome},
@@ -460,9 +460,13 @@ pub fn execute_with_cleanup(
         request.harness.identity.integer_representation,
         snapshot.path(),
     )?;
-    generate_lockfile(request, snapshot.path())?;
-    generate_lockfile(request, &snapshot.path().join("observer"))?;
+    seed_staged_lock(snapshot.path())?;
+    seed_staged_lock(&snapshot.path().join("observer"))?;
+    resolve_staged_metadata(request, snapshot.path())?;
+    resolve_staged_metadata(request, &snapshot.path().join("observer"))?;
     verify_staged_locks(snapshot.path())?;
+    verify_staged_metadata(request, snapshot.path())?;
+    verify_staged_metadata(request, &snapshot.path().join("observer"))?;
     let entries = capture_entries(&package, snapshot.path())?;
     snapshot.seal().map_err(snapshot_io)?;
     ensure_snapshot_matches(snapshot.path(), &entries)?;
@@ -1143,12 +1147,48 @@ fn parse_undefined(value: &str) -> Result<Undefined, KaniScalarNativeError> {
     }
 }
 
-fn generate_lockfile(
+#[implements("FR-017-AC-48")]
+fn seed_staged_lock(root: &Path) -> Result<(), KaniScalarNativeError> {
+    let existing = fs::read_to_string(root.join("Cargo.lock")).ok();
+    let manifest =
+        fs::read_to_string(root.join("Cargo.toml")).map_err(KaniScalarNativeError::Snapshot)?;
+    let seeded = seed_exact_lockfile(existing.as_deref(), &manifest, None).map_err(|error| {
+        KaniScalarNativeError::DependencyLock {
+            expected: format!("{} from {}", error.package, error.source),
+            actual: None,
+        }
+    })?;
+    fs::write(root.join("Cargo.lock"), seeded).map_err(KaniScalarNativeError::Snapshot)
+}
+
+#[implements("FR-017-AC-48")]
+fn verify_staged_metadata(
     request: &KaniScalarNativeRequest<'_>,
     root: &Path,
 ) -> Result<(), KaniScalarNativeError> {
+    staged_metadata(request, root, true)
+}
+
+#[implements("FR-017-AC-48")]
+fn resolve_staged_metadata(
+    request: &KaniScalarNativeRequest<'_>,
+    root: &Path,
+) -> Result<(), KaniScalarNativeError> {
+    staged_metadata(request, root, false)
+}
+
+#[implements("FR-017-AC-48")]
+fn staged_metadata(
+    request: &KaniScalarNativeRequest<'_>,
+    root: &Path,
+    locked: bool,
+) -> Result<(), KaniScalarNativeError> {
     let mut command = Command::new("cargo");
-    command.args(["generate-lockfile", "--offline"]);
+    command.args(["metadata", "--offline"]);
+    if locked {
+        command.arg("--locked");
+    }
+    command.args(["--format-version", "1"]);
     command.current_dir(root);
     let deadline = Instant::now().checked_add(request.harness.identity.ceilings.wall_clock);
     let result = run_bounded_launcher(
@@ -1160,7 +1200,7 @@ fn generate_lockfile(
         request.installation.owners(),
     )
     .map_err(|cause| {
-        KaniScalarNativeError::NativeLaunch(format!("lockfile launcher I/O failed: {cause}"))
+        KaniScalarNativeError::NativeLaunch(format!("metadata launcher I/O failed: {cause}"))
     })?;
     match result.outcome {
         LaunchOutcome::Completed {
@@ -1169,7 +1209,7 @@ fn generate_lockfile(
         } => {}
         outcome => {
             return Err(KaniScalarNativeError::NativeLaunch(format!(
-                "lockfile generation did not complete successfully: {outcome:?}"
+                "staged metadata resolution did not complete successfully: {outcome:?}"
             )));
         }
     };
@@ -1293,9 +1333,13 @@ pub fn observe_staged_native_for_test(
         request.harness.identity.integer_representation,
         snapshot.path(),
     )?;
-    generate_lockfile(request, snapshot.path())?;
-    generate_lockfile(request, &snapshot.path().join("observer"))?;
+    seed_staged_lock(snapshot.path())?;
+    seed_staged_lock(&snapshot.path().join("observer"))?;
+    resolve_staged_metadata(request, snapshot.path())?;
+    resolve_staged_metadata(request, &snapshot.path().join("observer"))?;
     verify_staged_locks(snapshot.path())?;
+    verify_staged_metadata(request, snapshot.path())?;
+    verify_staged_metadata(request, &snapshot.path().join("observer"))?;
     let entries = capture_entries(&package, snapshot.path())?;
     snapshot.seal().map_err(snapshot_io)?;
     ensure_snapshot_matches(snapshot.path(), &entries)?;
@@ -1322,7 +1366,9 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     .unwrap();
     for directory in [root.to_owned(), root.join("observer")] {
         assert!(!directory.join("Cargo.lock").exists());
-        generate_lockfile(request, &directory).unwrap();
+        seed_staged_lock(&directory).unwrap();
+        resolve_staged_metadata(request, &directory).unwrap();
+        verify_staged_metadata(request, &directory).unwrap();
         let lock = fs::read_to_string(directory.join("Cargo.lock")).unwrap();
         eprintln!("fresh native qualification {}: {lock}", directory.display());
     }
@@ -1442,7 +1488,9 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     .unwrap();
     for directory in [negative.path().to_owned(), negative.path().join("observer")] {
         assert!(!directory.join("Cargo.lock").exists());
-        generate_lockfile(request, &directory).unwrap();
+        seed_staged_lock(&directory).unwrap();
+        resolve_staged_metadata(request, &directory).unwrap();
+        verify_staged_metadata(request, &directory).unwrap();
     }
     assert_eq!(
         fs::read(negative.path().join("src/bin/ir791_native.rs")).unwrap(),

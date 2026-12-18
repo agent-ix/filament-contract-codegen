@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    env, fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
+use filament_codegen_core::core::profile::{
+    CODEGEN_CARGO_LOCK, oracle_crate_manifest, seed_exact_lockfile,
+};
 use filament_codegen_user_source::{PrivateTree, SnapshotCode};
 use ix_trace_rs::trace;
 
@@ -122,10 +131,243 @@ fn user_source_stages_exact_only_for_generated_exact_paths() {
         let with_exact = user.create_proof_tree().unwrap();
         prepare(with_exact.path(), &user, exact_rust).unwrap();
         let manifest = fs::read_to_string(with_exact.path().join("Cargo.toml")).unwrap();
-        assert!(manifest.contains(&format!(
-            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}"
-        )));
+        assert!(manifest.contains(&format!("filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}")));
         assert_eq!(manifest.matches("filament-exact =").count(), 1);
+        let staged_lock = fs::read_to_string(with_exact.path().join("Cargo.lock")).unwrap();
+        assert!(staged_lock.contains("name = \"filament-kani-proof\""));
+        assert!(staged_lock.contains("name = \"filament-exact\""));
+        assert!(staged_lock.contains("name = \"ix-trace-rs\""));
+    }
+}
+
+#[trace("FR-017-AC-74", "FR-017-AC-48", "FR-015-AC-189", "TC-027")]
+#[test]
+fn exact_user_and_scalar_staging_seed_commit_only_trace_for_offline_locked_metadata() {
+    let original = user_tree();
+    let user = UserSourceSnapshot::capture(&original.path().join("Cargo.toml")).unwrap();
+    let proof = user.create_proof_tree().unwrap();
+    let exact_rust =
+        "pub fn exact_name() -> filament_exact::Integer { filament_exact::Integer::from(1_i64) }";
+    prepare(proof.path(), &user, exact_rust).unwrap();
+    let seeded = fs::read(proof.path().join("Cargo.lock")).unwrap();
+    assert!(String::from_utf8_lossy(&seeded).contains("name = \"ix-trace-rs\""));
+
+    let cargo_home = commit_only_trace_cargo_home();
+    let scalar_manifest = oracle_crate_manifest("generated-scalar-exact");
+    let missing_owner_manifest = scalar_manifest.replacen(
+        "[dependencies]\n",
+        "[dependencies]\nmissing-owner-package = \"1.0.0\"\n",
+        1,
+    );
+    let missing_owner = seed_exact_lockfile(None, &missing_owner_manifest, None)
+        .expect_err("reachable package absent from the owner lock is a named refusal");
+    assert_eq!(missing_owner.package, "missing-owner-package");
+    assert_eq!(missing_owner.source, "missing from Codegen Cargo.lock");
+    let exact_owner_entry = CODEGEN_CARGO_LOCK
+        .split("[[package]]")
+        .skip(1)
+        .find(|entry| {
+            entry
+                .lines()
+                .any(|line| line.trim() == "name = \"filament-exact\"")
+        })
+        .expect("Codegen's lock contains Exact");
+    let exact_identity = exact_owner_entry
+        .lines()
+        .filter(|line| {
+            ["name = ", "version = ", "source = "]
+                .iter()
+                .any(|field| line.trim().starts_with(field))
+        })
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let existing_exact_lock =
+        format!("version = 4\n\n[[package]]\n{exact_identity}\ndependencies = []\n");
+    let merged_exact_lock =
+        seed_exact_lockfile(Some(&existing_exact_lock), &scalar_manifest, None).unwrap();
+    let merged_exact = merged_exact_lock
+        .split("[[package]]")
+        .skip(1)
+        .find(|entry| {
+            entry
+                .lines()
+                .any(|line| line.trim() == "name = \"filament-exact\"")
+        })
+        .expect("the same-source Exact entry is retained");
+    assert!(merged_exact.contains("\"ix-trace-rs\""));
+    let cases = [
+        (
+            proof.path().to_owned(),
+            String::from_utf8(seeded).unwrap(),
+            None,
+        ),
+        (
+            proof.path().join("scalar"),
+            seed_exact_lockfile(None, &scalar_manifest, None).unwrap(),
+            Some(scalar_manifest),
+        ),
+    ];
+    for (directory, lock, manifest) in cases {
+        if let Some(manifest) = manifest {
+            fs::create_dir_all(directory.join("src")).unwrap();
+            fs::write(directory.join("Cargo.toml"), manifest).unwrap();
+            fs::write(directory.join("src/lib.rs"), "pub fn staged() {}\n").unwrap();
+        }
+        let missing_trace = remove_package_entry(&lock, "ix-trace-rs");
+        assert!(!missing_trace.contains("name = \"ix-trace-rs\""));
+        assert!(lock.contains("name = \"ix-trace-rs\""));
+        assert!(lock.contains("tag=v0.1.3"));
+        fs::write(directory.join("Cargo.lock"), missing_trace).unwrap();
+        let missing_locked = cargo_metadata(&directory, &cargo_home);
+        assert!(
+            !missing_locked.status.success(),
+            "{} unexpectedly resolved with the ix-trace-rs v0.1.3 tag entry missing; Cargo stderr: {}",
+            directory.display(),
+            String::from_utf8_lossy(&missing_locked.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&missing_locked.stderr).contains("--locked"),
+            "missing ix-trace-rs v0.1.3 tag entry did not produce a locked refusal: {}",
+            String::from_utf8_lossy(&missing_locked.stderr)
+        );
+
+        fs::write(directory.join("Cargo.lock"), &lock).unwrap();
+        let resolved = cargo_metadata(&directory, &cargo_home);
+        assert!(
+            resolved.status.success(),
+            "{} failed with Codegen lock seed:\n{}",
+            directory.display(),
+            String::from_utf8_lossy(&resolved.stderr)
+        );
+    }
+    fs::remove_dir_all(cargo_home.parent().unwrap()).unwrap();
+}
+
+fn cargo_metadata(directory: &Path, cargo_home: &Path) -> std::process::Output {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    Command::new(cargo)
+        .args(["metadata", "--offline", "--locked", "--format-version", "1"])
+        .env("CARGO_HOME", cargo_home)
+        .env("CARGO_NET_OFFLINE", "true")
+        .current_dir(directory)
+        .output()
+        .expect("cargo metadata")
+}
+
+fn remove_package_entry(lock: &str, package_name: &str) -> String {
+    let mut output = lock
+        .split("[[package]]")
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_owned();
+    for package in lock.split("[[package]]").skip(1) {
+        let name = package
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("name = \"")?.strip_suffix('"'))
+            .next();
+        if name == Some(package_name) {
+            continue;
+        }
+        output.push_str("\n\n[[package]]");
+        output.push_str(package);
+    }
+    output
+}
+
+fn commit_only_trace_cargo_home() -> PathBuf {
+    let source = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+        .expect("Cargo home is available");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "exact-user-proof-cargo-{}-{nonce}",
+        std::process::id()
+    ));
+    let destination = root.join("cargo-home");
+    fs::create_dir_all(destination.join("git/db")).unwrap();
+    let registry = env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".cargo/registry"))
+        .filter(|registry| registry.exists())
+        .unwrap_or_else(|| source.join("registry"));
+    symlink(registry, destination.join("registry")).unwrap();
+
+    for entry in fs::read_dir(source.join("git/db")).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let url = Command::new("git")
+            .arg("--git-dir")
+            .arg(&path)
+            .args(["config", "--get", "remote.origin.url"])
+            .output()
+            .unwrap();
+        let target = destination.join("git/db").join(entry.file_name());
+        if String::from_utf8_lossy(&url.stdout).contains("ix-trace-rs") {
+            copy_directory(&path, &target);
+            let refs = Command::new("git")
+                .arg("--git-dir")
+                .arg(&target)
+                .args(["for-each-ref", "--format=%(refname)"])
+                .output()
+                .unwrap();
+            for reference in String::from_utf8_lossy(&refs.stdout)
+                .lines()
+                .filter(|name| name.contains("tags/"))
+            {
+                assert!(
+                    Command::new("git")
+                        .arg("--git-dir")
+                        .arg(&target)
+                        .args(["update-ref", "-d", reference])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            let refs = Command::new("git")
+                .arg("--git-dir")
+                .arg(&target)
+                .args(["show-ref"])
+                .output()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&refs.stdout).contains("refs/commit/"));
+            assert!(!String::from_utf8_lossy(&refs.stdout).contains("tags/"));
+        } else {
+            symlink(path, target).unwrap();
+        }
+    }
+    if source.join("git/checkouts").exists() {
+        fs::create_dir_all(destination.join("git/checkouts")).unwrap();
+        for entry in fs::read_dir(source.join("git/checkouts")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().to_string_lossy().contains("ix-trace-rs") {
+                continue;
+            }
+            symlink(
+                entry.path(),
+                destination.join("git/checkouts").join(entry.file_name()),
+            )
+            .unwrap();
+        }
+    }
+    destination
+}
+
+fn copy_directory(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = destination.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else if entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), target).unwrap();
+        }
     }
 }
 

@@ -16,6 +16,412 @@ use ix_trace_rs::implements;
 // drift from the emitter.
 include!(concat!(env!("OUT_DIR"), "/dependency_sources.rs"));
 
+/// This workspace's locked dependency graph, used to seed generated proof crates that emit
+/// `filament-exact` references. A Cargo lock entry stores the resolved commit, so generated crates
+/// can resolve Exact's tag-based transitive dependencies offline without consulting tag refs.
+pub const CODEGEN_CARGO_LOCK: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+
+/// A package or source needed to seed Exact's dependency graph is absent or ambiguous.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExactLockSeedError {
+    /// Package Cargo needs in the generated lockfile.
+    pub package: String,
+    /// Source expected from Codegen's lock, when known.
+    pub source: String,
+}
+
+impl std::fmt::Display for ExactLockSeedError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "missing or ambiguous lock entry for {} from {}",
+            self.package, self.source
+        )
+    }
+}
+
+impl std::error::Error for ExactLockSeedError {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LockedPackage {
+    name: String,
+    version: String,
+    source: Option<String>,
+    dependencies: Vec<String>,
+    raw: String,
+}
+
+impl LockedPackage {
+    fn identity(&self) -> (&str, &str, Option<&str>) {
+        (&self.name, &self.version, self.source.as_deref())
+    }
+}
+
+fn locked_packages(lock: &str) -> Result<Vec<LockedPackage>, ExactLockSeedError> {
+    lock.split("[[package]]")
+        .skip(1)
+        .map(|raw| {
+            let parsed = format!("[[package]]\n{raw}")
+                .parse::<toml::Value>()
+                .map_err(|_| ExactLockSeedError {
+                    package: "Cargo.lock package entry".into(),
+                    source: "Codegen Cargo.lock".into(),
+                })?;
+            let package = parsed
+                .get("package")
+                .and_then(toml::Value::as_array)
+                .and_then(|items| items.first())
+                .and_then(toml::Value::as_table)
+                .ok_or_else(|| ExactLockSeedError {
+                    package: "Cargo.lock package entry".into(),
+                    source: "Codegen Cargo.lock".into(),
+                })?;
+            let field = |name: &str| {
+                package
+                    .get(name)
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_owned)
+            };
+            let name = field("name").ok_or_else(|| ExactLockSeedError {
+                package: "name".into(),
+                source: "Codegen Cargo.lock".into(),
+            })?;
+            let version = field("version").ok_or_else(|| ExactLockSeedError {
+                package: name.clone(),
+                source: "version in Codegen Cargo.lock".into(),
+            })?;
+            let dependencies = package
+                .get("dependencies")
+                .and_then(toml::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(toml::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(LockedPackage {
+                name,
+                version,
+                source: field("source"),
+                dependencies,
+                raw: raw.trim().to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn dependency_selector(dependency: &str) -> (&str, Option<&str>, Option<&str>) {
+    let (package, source) = dependency
+        .rsplit_once(" (")
+        .and_then(|(package, source)| {
+            source
+                .strip_suffix(')')
+                .map(|source| (package, Some(source)))
+        })
+        .unwrap_or((dependency, None));
+    let mut fields = package.split_whitespace();
+    let name = fields.next().unwrap_or(package);
+    let version = fields.next();
+    (name, version, source)
+}
+
+fn include_dependency_closure(
+    packages: &[LockedPackage],
+    roots: impl IntoIterator<Item = usize>,
+    required: &mut std::collections::BTreeSet<usize>,
+) -> Result<(), ExactLockSeedError> {
+    let mut pending = roots.into_iter().collect::<Vec<_>>();
+    while let Some(index) = pending.pop() {
+        if !required.insert(index) {
+            continue;
+        }
+        let parent = &packages[index];
+        for dependency in &parent.dependencies {
+            let (name, version, dependency_source) = dependency_selector(dependency);
+            let mut matches = packages.iter().enumerate().filter(|(_, package)| {
+                package.name == name
+                    && version.is_none_or(|version| package.version == version)
+                    && dependency_source
+                        .is_none_or(|source| package.source.as_deref() == Some(source))
+            });
+            let found = matches.next().map(|(index, _)| index);
+            if found.is_none() || matches.next().is_some() {
+                return Err(ExactLockSeedError {
+                    package: name.into(),
+                    source: dependency_source
+                        .unwrap_or_else(|| parent.source.as_deref().unwrap_or("Codegen Cargo.lock"))
+                        .into(),
+                });
+            }
+            pending.push(found.expect("checked above"));
+        }
+    }
+    Ok(())
+}
+
+fn filter_exact_optional_dependencies(
+    package: &mut LockedPackage,
+    features: &std::collections::BTreeSet<String>,
+) {
+    let active = if features.contains("json-object") {
+        std::collections::BTreeSet::from([
+            "serde".to_owned(),
+            "serde_json".to_owned(),
+            "ryu-js".to_owned(),
+        ])
+    } else if features.contains("json") {
+        std::collections::BTreeSet::from(["serde_json".to_owned()])
+    } else {
+        std::collections::BTreeSet::new()
+    };
+    let optional = ["serde", "serde_json", "ryu-js"];
+    let retained = package
+        .dependencies
+        .iter()
+        .filter(|dependency| {
+            !optional.contains(&dependency.as_str()) || active.contains(*dependency)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    set_locked_dependencies(package, retained);
+}
+
+fn remove_package_dependency(package: &mut LockedPackage, dependency: &str) {
+    let retained = package
+        .dependencies
+        .iter()
+        .filter(|item| item.as_str() != dependency)
+        .cloned()
+        .collect();
+    set_locked_dependencies(package, retained);
+}
+
+fn set_locked_dependencies(package: &mut LockedPackage, retained: Vec<String>) {
+    if retained == package.dependencies {
+        return;
+    }
+    let start = package
+        .raw
+        .find("dependencies = [")
+        .expect("Exact has dependencies");
+    let end = package.raw[start..]
+        .find(']')
+        .map(|offset| start + offset + 1)
+        .expect("Exact dependencies close");
+    let dependency_lines = retained
+        .iter()
+        .map(|dependency| format!(" \"{dependency}\","))
+        .collect::<Vec<_>>()
+        .join("\n");
+    package.raw.replace_range(
+        start..end,
+        &format!("dependencies = [\n{dependency_lines}\n]"),
+    );
+    package.dependencies = retained;
+}
+
+/// Add Codegen's locked Exact dependency graph to a generated crate lockfile.
+/// Existing package entries are retained, and matching entries are not duplicated.
+/// `local_source_package` identifies the one caller-owned path dependency whose lock is supplied
+/// with the user's source rather than Codegen's package graph.
+#[implements("FR-017-AC-48")]
+pub fn seed_exact_lockfile(
+    existing: Option<&str>,
+    manifest: &str,
+    local_source_package: Option<&str>,
+) -> Result<String, ExactLockSeedError> {
+    let expected_source = "https://github.com/agent-ix/filament-exact";
+    let mut packages = locked_packages(CODEGEN_CARGO_LOCK)?;
+    let exact = packages
+        .iter()
+        .position(|package| {
+            package.name == "filament-exact"
+                && package
+                    .source
+                    .as_deref()
+                    .is_some_and(|source| source.starts_with(&format!("git+{expected_source}")))
+        })
+        .ok_or_else(|| ExactLockSeedError {
+            package: "filament-exact".into(),
+            source: expected_source.into(),
+        })?;
+    let manifest = manifest
+        .parse::<toml::Value>()
+        .map_err(|_| ExactLockSeedError {
+            package: "generated package manifest".into(),
+            source: "generated Exact crate".into(),
+        })?;
+    let package = manifest
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| ExactLockSeedError {
+            package: "generated package manifest".into(),
+            source: "generated Exact crate".into(),
+        })?;
+    let package_name = package
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| ExactLockSeedError {
+            package: "generated package name".into(),
+            source: "generated Exact crate manifest".into(),
+        })?;
+    let package_version = package
+        .get("version")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| ExactLockSeedError {
+            package: package_name.into(),
+            source: "version in generated Exact crate manifest".into(),
+        })?;
+    let dependencies = ["dependencies", "build-dependencies", "dev-dependencies"]
+        .into_iter()
+        .filter_map(|section| manifest.get(section).and_then(toml::Value::as_table))
+        .flat_map(|table| table.iter())
+        .map(|(name, value)| {
+            let package_name = value
+                .get("package")
+                .and_then(toml::Value::as_str)
+                .unwrap_or(name)
+                .to_owned();
+            let is_local_source = value.get("path").and_then(toml::Value::as_str).is_some();
+            (package_name, is_local_source)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let exact_features = ["dependencies", "build-dependencies", "dev-dependencies"]
+        .into_iter()
+        .filter_map(|section| manifest.get(section).and_then(toml::Value::as_table))
+        .filter_map(|table| table.get("filament-exact").and_then(toml::Value::as_table))
+        .filter_map(|dependency| dependency.get("features").and_then(toml::Value::as_array))
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+    filter_exact_optional_dependencies(&mut packages[exact], &exact_features);
+    let canonical_features = ["dependencies", "build-dependencies", "dev-dependencies"]
+        .into_iter()
+        .filter_map(|section| manifest.get(section).and_then(toml::Value::as_table))
+        .filter_map(|table| {
+            table
+                .get("filament-canonical")
+                .and_then(toml::Value::as_table)
+        })
+        .filter_map(|dependency| dependency.get("features").and_then(toml::Value::as_array))
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    if !canonical_features.contains("serde_json") {
+        if let Some(canonical) = packages.iter_mut().find(|package| {
+            package.name == "filament-canonical"
+                && package.source.as_deref().is_some_and(|source| {
+                    source.starts_with("git+https://github.com/agent-ix/filament-canonical")
+                })
+        }) {
+            remove_package_dependency(canonical, "serde_json");
+        }
+    }
+    if let Some(runtime) = packages.iter_mut().find(|package| {
+        package.name == "filament-contract-runtime"
+            && package.source.as_deref().is_some_and(|source| {
+                source.starts_with("git+https://github.com/agent-ix/filament-contract-runtime")
+            })
+    }) {
+        remove_package_dependency(runtime, "proptest");
+    }
+    let mut required = std::collections::BTreeSet::new();
+    include_dependency_closure(&packages, [exact], &mut required)?;
+
+    let mut roots = Vec::new();
+    for (dependency, is_local_source) in &dependencies {
+        if *is_local_source && local_source_package == Some(dependency.as_str()) {
+            continue;
+        }
+        let mut matches = packages
+            .iter()
+            .enumerate()
+            .filter(|(_, package)| package.name == dependency.as_str());
+        let Some((index, _)) = matches.next() else {
+            return Err(ExactLockSeedError {
+                package: dependency.clone(),
+                source: "missing from Codegen Cargo.lock".into(),
+            });
+        };
+        if matches.next().is_some() {
+            return Err(ExactLockSeedError {
+                package: dependency.clone(),
+                source: "ambiguous source in Codegen Cargo.lock".into(),
+            });
+        }
+        roots.push(index);
+    }
+    include_dependency_closure(&packages, roots, &mut required)?;
+    let seeded = required
+        .iter()
+        .map(|index| &packages[*index])
+        .collect::<Vec<_>>();
+    let root_dependencies = dependencies
+        .iter()
+        .map(|(dependency, _)| dependency.clone())
+        .collect::<Vec<_>>();
+    let root_entry = format!(
+        "name = \"{package_name}\"\nversion = \"{package_version}\"\ndependencies = [\n{}\n]",
+        root_dependencies
+            .iter()
+            .map(|dependency| format!(" \"{dependency}\","))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let lock_header = existing
+        .unwrap_or("version = 4\n")
+        .split("[[package]]")
+        .next()
+        .unwrap_or_default();
+    let mut merged = existing
+        .map(locked_packages)
+        .transpose()?
+        .unwrap_or_default();
+    for package in seeded {
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|existing| existing.identity() == package.identity())
+        {
+            *existing = package.clone();
+        } else {
+            merged.push(package.clone());
+        }
+    }
+    if !merged.iter().any(|package| {
+        package.name == package_name
+            && package.version == package_version
+            && package.source.is_none()
+    }) {
+        merged.push(LockedPackage {
+            name: package_name.into(),
+            version: package_version.into(),
+            source: None,
+            dependencies: root_dependencies,
+            raw: root_entry,
+        });
+    }
+    merged.sort_by(|left, right| left.identity().cmp(&right.identity()));
+    let mut output = lock_header.to_owned();
+    if !merged.is_empty() {
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+        if !output.ends_with("\n\n") {
+            output.push('\n');
+        }
+        for package in merged {
+            output.push_str("[[package]]\n");
+            output.push_str(&package.raw);
+            output.push_str("\n\n");
+        }
+    }
+    Ok(output)
+}
+
 /// The `[package.metadata.kani]` table every generated oracle crate's manifest carries. CBMC
 /// tracks heap objects field by field only up to 64 bytes by default; RT's `Value` and `ValueType`
 /// are larger, and a non-field-sensitive read of them cannot be constant-folded, so the crate raises
@@ -78,10 +484,10 @@ pub fn scalar_observer_manifest() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
+        EXACT_DEPENDENCY_SOURCE, FSL_PACKAGE_DEPENDENCY_SOURCE, FSL_REPLAY_DEPENDENCY_SOURCE,
+        FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE, RUNTIME_DEPENDENCY_SOURCE,
         equality_oracle_crate_manifest, function_oracle_crate_manifest, oracle_crate_manifest,
-        scalar_observer_manifest, EXACT_DEPENDENCY_SOURCE, FSL_PACKAGE_DEPENDENCY_SOURCE,
-        FSL_REPLAY_DEPENDENCY_SOURCE, FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE,
-        RUNTIME_DEPENDENCY_SOURCE,
+        scalar_observer_manifest, seed_exact_lockfile,
     };
     use ix_trace_rs::trace;
 
@@ -171,6 +577,38 @@ mod tests {
         for line in function.lines().filter(|line| line.contains("branch =")) {
             assert!(line.starts_with("filament-contract-codegen = "), "{line}");
         }
+    }
+
+    #[trace("FR-014-AC-8", "FR-021-AC-32", "TC-031")]
+    #[test]
+    fn exact_seed_preserves_existing_lock_data_and_is_idempotent() {
+        let existing =
+            "version = 4\n\n[[package]]\nname = \"caller-lock-entry\"\nversion = \"1.0.0\"\n";
+        let manifest = oracle_crate_manifest("generated-seed-crate");
+        let seeded = seed_exact_lockfile(Some(existing), &manifest, None)
+            .expect("Exact's owner lock is complete");
+        assert!(seeded.starts_with("version = 4\n"));
+        let packages = super::locked_packages(&seeded).expect("seeded lock parses");
+        assert!(
+            packages
+                .iter()
+                .any(|package| package.name == "caller-lock-entry")
+        );
+        assert!(
+            packages
+                .iter()
+                .any(|package| package.name == "filament-exact")
+        );
+        assert!(packages.iter().any(|package| package.name == "ix-trace-rs"));
+        assert!(
+            packages
+                .iter()
+                .any(|package| package.name == "generated-seed-crate")
+        );
+        assert_eq!(
+            seed_exact_lockfile(Some(&seeded), &manifest, None).expect("seeding is repeatable"),
+            seeded
+        );
     }
 
     #[trace("FR-017-AC-52", "TC-027")]
