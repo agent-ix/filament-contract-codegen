@@ -369,12 +369,13 @@ pub(super) struct FrameSpec {
     pub(super) state_path: String,
     pub(super) subject_path: String,
     pub(super) state_fields: Vec<FrameField>,
-    pub(super) domains: Vec<crate::kani::identity::StateFieldDomain>,
+    pub(super) assumptions: Vec<KaniAssumption>,
     pub(super) assertion: FrameAssertion,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct FrameField {
+    pub(super) model_name: String,
     pub(super) name: String,
     pub(super) width: u32,
 }

@@ -1936,6 +1936,9 @@ pub enum StateFrameProperty {
 pub struct StateFieldDomain {
     /// The state field.
     pub field: String,
+    /// Checked declaring object for the slot that owns this effective range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declaring_node_id: Option<CheckedNodeId>,
     /// Inclusive lower bound.
     pub minimum: i64,
     /// Inclusive upper bound.

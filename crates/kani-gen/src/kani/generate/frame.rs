@@ -1197,6 +1197,7 @@ impl FieldRange {
 
 struct ModelStateField {
     name: String,
+    declaring_node_id: CheckedNodeId,
     range: FieldRange,
 }
 
@@ -1217,7 +1218,11 @@ fn effective_width_range(minimum: i64, maximum: i64, width: u32) -> Option<(i64,
 }
 
 impl ModelStateField {
-    fn new(name: &str, range: FieldRange) -> Result<Self, StateFrameRefusal> {
+    fn new(
+        name: &str,
+        declaring_node_id: CheckedNodeId,
+        range: FieldRange,
+    ) -> Result<Self, StateFrameRefusal> {
         if !is_identifier(name) {
             return Err(StateFrameRefusal::InvalidField {
                 name: name.to_owned(),
@@ -1225,6 +1230,7 @@ impl ModelStateField {
         }
         Ok(Self {
             name: name.to_owned(),
+            declaring_node_id,
             range,
         })
     }
@@ -1237,6 +1243,7 @@ fn state_domains(fields: &[ModelStateField]) -> (Vec<StateFieldDomain>, Vec<Stat
         if let Some((minimum, maximum)) = field.range.i64_bounds() {
             domains.push(StateFieldDomain {
                 field: field.name.clone(),
+                declaring_node_id: Some(field.declaring_node_id.clone()),
                 minimum,
                 maximum,
             });
@@ -1365,7 +1372,13 @@ fn model_state_fields(
     fields
         .fields()
         .iter()
-        .map(|field| ModelStateField::new(field.name(), FieldRange::from(field.member_type())))
+        .map(|field| {
+            ModelStateField::new(
+                field.name(),
+                field.declaring_node_id().clone(),
+                FieldRange::from(field.member_type()),
+            )
+        })
         .collect()
 }
 
@@ -1428,7 +1441,11 @@ fn model_state_fields_with_context(
             .map(|member| member.read(&mut context.traversal(), locus))
             .transpose()
             .map_err(KaniObligationError::Stopped)?;
-        match ModelStateField::new(field.name(), FieldRange::from(member)) {
+        match ModelStateField::new(
+            field.name(),
+            field.declaring_node_id().clone(),
+            FieldRange::from(member),
+        ) {
             Ok(field) => state.push(field),
             Err(refusal) => return Ok(Err(refusal)),
         }
@@ -1503,6 +1520,7 @@ fn frame_implementation(
             Ok((
                 name.clone(),
                 FrameField {
+                    model_name: name.clone(),
                     name: field.rust_name.clone(),
                     width,
                 },
@@ -1553,10 +1571,11 @@ fn render(
                 })?;
             let (minimum, maximum) = effective_width_range(domain.minimum, domain.maximum, width)
                 .ok_or_else(|| StateFrameRefusal::RuleFunction {
-                    source: link_error(ResolveCode::InvalidDomain, &domain.field),
-                })?;
+                source: link_error(ResolveCode::InvalidDomain, &domain.field),
+            })?;
             Ok(StateFieldDomain {
                 field: domain.field.clone(),
+                declaring_node_id: domain.declaring_node_id.clone(),
                 minimum,
                 maximum,
             })
@@ -1615,6 +1634,21 @@ fn render(
         ),
         subjects.iter().map(String::as_str),
     );
+    let frame_assumptions = effective_domains
+        .iter()
+        .map(|domain| KaniAssumption::EffectiveRange {
+            operation_identity: scope.operation.clone(),
+            parameter_ordinal: None,
+            declaring_node_id: Some(domain.declaring_node_id.clone().ok_or_else(|| {
+                StateFrameRefusal::UnknownStateField {
+                    field: domain.field.clone(),
+                }
+            })?),
+            member_path: vec![domain.field.clone()],
+            lower: domain.minimum,
+            upper: domain.maximum,
+        })
+        .collect::<Vec<_>>();
     let spec = HarnessSpec::new_frame(
         path,
         FrameSpec {
@@ -1626,15 +1660,7 @@ fn render(
                 .iter()
                 .map(|(_, rust)| rust.clone())
                 .collect(),
-            domains: effective_domains
-                .iter()
-                .map(|domain| {
-                    Ok(StateFieldDomain {
-                        field: rust_field(&domain.field)?,
-                        ..domain.clone()
-                    })
-                })
-                .collect::<Result<Vec<_>, StateFrameRefusal>>()?,
+            assumptions: frame_assumptions.clone(),
             assertion,
         },
         match &property {
@@ -1676,19 +1702,7 @@ fn render(
             .map(|(model, _)| model.clone())
             .collect(),
         domains: effective_domains.clone(),
-        assumption_list: KaniAssumptionList::Entries(
-            effective_domains
-                .iter()
-                .map(|domain| KaniAssumption::EffectiveRange {
-                    operation_identity: scope.operation.clone(),
-                    parameter_ordinal: None,
-                    declaring_node_id: Some(scope.object.clone()),
-                    member_path: vec![domain.field.clone()],
-                    lower: domain.minimum,
-                    upper: domain.maximum,
-                })
-                .collect(),
-        ),
+        assumption_list: KaniAssumptionList::Entries(frame_assumptions),
         unranged: unranged.to_vec(),
         state_path: implementation.state_path.clone(),
         subject_path: implementation.subject_path.clone(),
@@ -1969,11 +1983,12 @@ mod tests {
                 subject_path: "crate::operate".to_owned(),
                 state_fields: ["balance", "audit"]
                     .map(|name| FrameField {
+                        model_name: name.to_owned(),
                         name: name.to_owned(),
                         width: 64,
                     })
                     .into(),
-                domains: Vec::new(),
+                assumptions: Vec::new(),
                 assertion,
             },
             "the operation returns".to_owned(),
@@ -1982,6 +1997,52 @@ mod tests {
         )
         .unwrap();
         render_spec(&spec).map(|artifact| artifact.contents)
+    }
+
+    #[test]
+    fn typed_frame_range_uses_checked_slot_and_the_draw_type_for_cast_bounds() {
+        let declaring_node_id: CheckedNodeId = serde_json::from_value(serde_json::json!({
+            "package": "frame-test",
+            "path": ["model"],
+            "ordinal": 1
+        }))
+        .expect("checked declaring node");
+        let path = HarnessPath {
+            module: ModuleSymbol::try_from("frame_test").unwrap(),
+            harness: HarnessSymbol::try_from(HARNESS).unwrap(),
+        };
+        let spec = HarnessSpec::new_frame(
+            path,
+            FrameSpec {
+                prefix: String::new(),
+                state_path: "crate::State".to_owned(),
+                subject_path: "crate::operate".to_owned(),
+                state_fields: vec![FrameField {
+                    model_name: "balance".to_owned(),
+                    name: "balance".to_owned(),
+                    width: 8,
+                }],
+                assumptions: vec![KaniAssumption::EffectiveRange {
+                    operation_identity: "deposit".to_owned(),
+                    parameter_ordinal: None,
+                    declaring_node_id: Some(declaring_node_id.clone()),
+                    member_path: vec!["balance".to_owned()],
+                    lower: -10,
+                    upper: 10,
+                }],
+                assertion: FrameAssertion::Effects(vec![]),
+            },
+            "the operation returns".to_owned(),
+            1,
+            KaniSolver::Cadical,
+        )
+        .unwrap();
+        let source = render_spec(&spec).unwrap().contents;
+        assert!(source.contains("balance: kani::any::<i8>()"));
+        assert!(source.contains(
+            "i128::from(pre.balance) >= -10_i128 && i128::from(pre.balance) <= 10_i128"
+        ));
+        assert!(!source.contains("draw >= i64::from(i8::MIN)"));
     }
 
     /// An operation name that would break a format string reaches the generated assertions as a

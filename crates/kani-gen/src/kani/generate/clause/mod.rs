@@ -3539,9 +3539,20 @@ fn seal_clause_with_assumptions(
         }
         _ => harness,
     };
+    // A selected own precondition's evaluator and stop assertions refer to its innermost
+    // checked partial operation when one exists. The clause root remains the locus for
+    // post-call goals and for total preconditions.
+    let stop_locus = if lowered.kind == ObligationKind::Precondition {
+        lowered
+            .undefined_locus
+            .clone()
+            .unwrap_or_else(|| lowered.node_id.clone())
+    } else {
+        lowered.node_id.clone()
+    };
     harness
         .with_premise_stop_context(
-            lowered.node_id.clone(),
+            stop_locus,
             format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
         )
         .with_assumption_list(assumption_list)
@@ -5256,7 +5267,7 @@ mod machine_integer_exact_agreement_tests {
         );
         assert!(!harness.stop_assertion_markers().is_empty());
         assert!(harness.stop_assertion_markers().iter().all(|marker| {
-            marker.locus.as_ref() == Some(&clause)
+            marker.locus.as_ref() == Some(&expected_locus)
                 && marker.harness_path.as_deref().is_some_and(|path| path.contains("::"))
                     && matches!(
                         &marker.generation_facts,

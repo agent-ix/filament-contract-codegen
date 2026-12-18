@@ -15,7 +15,7 @@ use crate::{
     core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES},
     kani::{
         abi::{KaniPrimitiveType, i64_literal, scalar_limit_fields},
-        identity::CollectionKindIdentity,
+        identity::{CollectionKindIdentity, KaniAssumption},
     },
 };
 
@@ -97,9 +97,7 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
             match width {
                 64 => format!("{name}: kani::any()"),
                 128 => format!("{name}: i128::from(kani::any::<i64>())"),
-                _ => format!(
-                    "{name}: {{ let draw: i64 = kani::any(); kani::assume(draw >= i64::from(i{width}::MIN) && draw <= i64::from(i{width}::MAX)); draw as i{width} }}"
-                ),
+                _ => format!("{name}: kani::any::<i{width}>()"),
             }
         })
         .collect::<Vec<_>>()
@@ -108,26 +106,38 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
         "{}#[cfg(kani)]\nmod {} {{\n    use super::*;\n\n    #[kani::proof]\n    fn {}() {{\n        let pre: {} = {} {{ {fields} }};\n",
         frame.prefix, path.module, path.harness, frame.state_path, frame.state_path,
     );
-    for domain in &frame.domains {
+    for assumption in &frame.assumptions {
+        let KaniAssumption::EffectiveRange {
+            member_path,
+            lower,
+            upper,
+            ..
+        } = assumption
+        else {
+            return Err(UnsupportedObligation::RenderFailed);
+        };
+        let [model_field] = member_path.as_slice() else {
+            return Err(UnsupportedObligation::RenderFailed);
+        };
         let field = frame
             .state_fields
             .iter()
-            .find(|field| field.name == domain.field)
+            .find(|field| &field.model_name == model_field)
             .ok_or(UnsupportedObligation::RenderFailed)?;
         let (read, minimum, maximum) = match field.width {
             64 => (
                 format!("pre.{}", field.name),
-                i64_literal(domain.minimum),
-                i64_literal(domain.maximum),
+                i64_literal(*lower),
+                i64_literal(*upper),
             ),
             _ => (
                 format!("i128::from(pre.{})", field.name),
-                format!("{}_i128", domain.minimum),
-                format!("{}_i128", domain.maximum),
+                format!("{}_i128", lower),
+                format!("{}_i128", upper),
             ),
         };
         source.push_str(&format!(
-            "        kani::assume({read} >= {minimum} && {read} <= {maximum});\n",
+            "        kani::assume({read} >= {minimum} && {read} <= {maximum});\n"
         ));
     }
     let field_copies = frame

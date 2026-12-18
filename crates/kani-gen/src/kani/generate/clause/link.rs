@@ -831,7 +831,7 @@ impl LinkedClause {
                                 }
                             })?,
                         ),
-                        declaring_node_id: Some(field.declaring.clone()),
+                        declaring_node_id: None,
                         member_path: vec![field.model.clone()],
                         lower: field.range.lower,
                         upper: field.range.upper,
@@ -1225,7 +1225,9 @@ impl LinkedClause {
                     .map(|(position, ty)| {
                         let draw = format!("parameter_{model}_value_{position}_current");
                         if *ty == "bool" {
-                            format!("if parameter_{model}_present_current {{ {draw} }} else {{ false }}")
+                            format!(
+                                "if parameter_{model}_present_current {{ {draw} }} else {{ false }}"
+                            )
                         } else {
                             format!(
                                 "if parameter_{model}_present_current {{ {} }} else {{ 0 }}",
@@ -1336,6 +1338,7 @@ fn is_linked_state_root(condition: &str, index: usize) -> bool {
 #[cfg(test)]
 mod linked_state_rebinding_tests {
     use super::rebind_linked_state_root;
+    use crate::kani::identity::KaniAssumption;
     use ix_trace_rs::trace;
 
     #[trace("FR-196-AC-8")]
@@ -1348,6 +1351,39 @@ mod linked_state_rebinding_tests {
             ),
             "preservation_other_state.linked_state >= 0 && preservation_other_state.balance <= 5"
         );
+    }
+
+    #[test]
+    fn effective_ranges_keep_same_named_parameters_separate_by_checked_operation_and_position() {
+        let range = |operation: &str, ordinal| KaniAssumption::EffectiveRange {
+            operation_identity: operation.to_owned(),
+            parameter_ordinal: Some(ordinal),
+            declaring_node_id: None,
+            member_path: vec!["amount".to_owned(), "minor".to_owned()],
+            lower: 0,
+            upper: 5,
+        };
+        let first = range("checked.deposit", 0);
+        let second = range("checked.withdraw", 1);
+        assert_ne!(first, second);
+        assert!(matches!(
+            first,
+            KaniAssumption::EffectiveRange {
+                operation_identity,
+                parameter_ordinal: Some(0),
+                member_path,
+                ..
+            } if operation_identity == "checked.deposit" && member_path == ["amount", "minor"]
+        ));
+        assert!(matches!(
+            second,
+            KaniAssumption::EffectiveRange {
+                operation_identity,
+                parameter_ordinal: Some(1),
+                member_path,
+                ..
+            } if operation_identity == "checked.withdraw" && member_path == ["amount", "minor"]
+        ));
     }
 }
 
