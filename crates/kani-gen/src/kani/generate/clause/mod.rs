@@ -391,6 +391,8 @@ pub(super) fn lower(
                     continue;
                 }
                 let condition = read_clause(&node.node_id, view).ok_or_else(|| {
+                    #[cfg(test)]
+                    eprintln!("selected context invariant does not read as a clause: {:?}", node.node_id);
                     ClauseLoweringError::Refused(
                         UnsupportedObligation::V2ClauseConditionNotRendered {
                             node_id: node.node_id.clone(),
@@ -399,6 +401,8 @@ pub(super) fn lower(
                 })?;
                 let occurrence =
                     checked_expression_occurrence(view, &node.node_id).ok_or_else(|| {
+                        #[cfg(test)]
+                        eprintln!("selected context invariant has no unique expression occurrence: {:?}, node={:?}", node.node_id, view.node(&node.node_id));
                         ClauseLoweringError::Refused(
                             UnsupportedObligation::V2ClauseConditionNotRendered {
                                 node_id: node.node_id.clone(),
