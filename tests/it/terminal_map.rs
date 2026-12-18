@@ -92,6 +92,7 @@ fn stopped_premise() -> KaniRunOutcome {
         line: 17,
         cause: KaniPremiseStopCause::MeterOrStorage,
         payload_kind: KaniPremiseStopPayloadKind::Incomplete,
+        assertion_message: "kani-inconclusive-stop:meter_or_storage:incomplete".to_owned(),
         locus: Some(locus),
         harness_path: Some("synthetic::mapping".to_owned()),
         generation_facts: Some(KaniAssumptionList::Entries(vec![

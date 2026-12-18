@@ -1243,7 +1243,6 @@ fn state_domains(fields: &[ModelStateField]) -> (Vec<StateFieldDomain>, Vec<Stat
         if let Some((minimum, maximum)) = field.range.i64_bounds() {
             domains.push(StateFieldDomain {
                 field: field.name.clone(),
-                declaring_node_id: Some(field.declaring_node_id.clone()),
                 minimum,
                 maximum,
             });
@@ -1521,6 +1520,7 @@ fn frame_implementation(
                 name.clone(),
                 FrameField {
                     model_name: name.clone(),
+                    declaring_node_id: field.declaring_node_id.clone(),
                     name: field.rust_name.clone(),
                     width,
                 },
@@ -1575,7 +1575,6 @@ fn render(
             })?;
             Ok(StateFieldDomain {
                 field: domain.field.clone(),
-                declaring_node_id: domain.declaring_node_id.clone(),
                 minimum,
                 maximum,
             })
@@ -1637,14 +1636,18 @@ fn render(
     let frame_assumptions = effective_domains
         .iter()
         .map(|domain| {
+            let field = implementation
+                .fields
+                .iter()
+                .find(|(name, _)| name == &domain.field)
+                .map(|(_, field)| field)
+                .ok_or_else(|| StateFrameRefusal::UnknownStateField {
+                    field: domain.field.clone(),
+                })?;
             Ok(KaniAssumption::EffectiveRange {
                 operation_identity: scope.operation.clone(),
                 parameter_ordinal: None,
-                declaring_node_id: Some(domain.declaring_node_id.clone().ok_or_else(|| {
-                    StateFrameRefusal::UnknownStateField {
-                        field: domain.field.clone(),
-                    }
-                })?),
+                declaring_node_id: Some(field.declaring_node_id.clone()),
                 member_path: vec![domain.field.clone()],
                 lower: domain.minimum,
                 upper: domain.maximum,
@@ -1760,6 +1763,16 @@ pub fn postcondition_check_text(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    fn checked_node_id(name: &str) -> CheckedNodeId {
+        CheckedNodeId {
+            package: "frame-test".into(),
+            path: vec![filament_contract_model::CheckedNodePathSegment::Name(
+                name.into(),
+            )],
+            ordinal: 0,
+        }
+    }
 
     #[test]
     fn state_range_is_intersected_with_the_rust_cast_width() {
@@ -1986,6 +1999,7 @@ mod tests {
                 state_fields: ["balance", "audit"]
                     .map(|name| FrameField {
                         model_name: name.to_owned(),
+                        declaring_node_id: checked_node_id(name),
                         name: name.to_owned(),
                         width: 64,
                     })
@@ -2021,6 +2035,7 @@ mod tests {
                 subject_path: "crate::operate".to_owned(),
                 state_fields: vec![FrameField {
                     model_name: "balance".to_owned(),
+                    declaring_node_id: declaring_node_id.clone(),
                     name: "balance".to_owned(),
                     width: 8,
                 }],

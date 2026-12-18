@@ -376,6 +376,7 @@ pub(super) struct FrameSpec {
 #[derive(Clone, Debug)]
 pub(super) struct FrameField {
     pub(super) model_name: String,
+    pub(super) declaring_node_id: filament_contract_model::CheckedNodeId,
     pub(super) name: String,
     pub(super) width: u32,
 }

@@ -18,8 +18,8 @@ use crate::scratch_crate::TemporaryDirectory;
 use filament_contract_codegen::{
     execute_kani_obligation, execute_kani_obligations, Artifact, HarnessSymbol,
     KaniExecutionEvidence, KaniExecutionRequest, KaniInconclusiveReason, KaniInstallation,
-    KaniRunOutcome, KaniSolver, ModuleSymbol, StateFrameHarness, StateFrameIdentity,
-    StateFrameProperty, StateFrameScope,
+    KaniAssumptionList, KaniRunOutcome, KaniSolver, ModuleSymbol, StateFrameHarness,
+    StateFrameIdentity, StateFrameProperty, StateFrameScope,
 };
 use filament_contract_model::CheckedNodeId;
 use ix_trace_rs::trace;
@@ -100,6 +100,7 @@ fn harness(name: &str, body: &str, unwind: u32) -> StateFrameHarness {
             obligation: crate::common::state_frame_identities::contract(),
             state_fields: Vec::new(),
             domains: Vec::new(),
+            assumption_list: KaniAssumptionList::Entries(Vec::new()),
             unranged: Vec::new(),
             state_path: "crate::State".to_owned(),
             subject_path: "crate::operate".to_owned(),
