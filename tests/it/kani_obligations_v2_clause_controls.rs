@@ -171,23 +171,13 @@ fn fixture() -> KaniV2ClauseObligationHarness {
 }
 
 fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
-    let (package, clause) = twin.emitted_package(clause_name);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: INSTALLED_CEILINGS,
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the clause negotiates");
+    let (package, clause) = twin.emitted_source_package(clause_name);
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &clause,
+        INSTALLED_CEILINGS,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         ..
@@ -208,32 +198,22 @@ abstraction Bindings using links {
     operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
 }
 "#;
-    let link = super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
-        &twin,
-        clause_name,
-        relation,
-        Path::new(concat!(
+    let bound = twin.with_model_profile_declaration(relation);
+    let (package, clause) = bound.emitted_source_package(clause_name);
+    let user = std::sync::Arc::new(
+        filament_codegen_user_source::UserSourceSnapshot::capture(&Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/state_frame_support"
-        )),
+            "/tests/state_frame_support/Cargo.toml"
+        )))
+        .expect("the source-bound fixture is admitted"),
     );
-    let (package, clause) = twin.emitted_package(clause_name);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: INSTALLED_CEILINGS,
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the linked mixed clause negotiates");
+    let outcome = crate::common::v2_claim::generate_with_user(
+        &package,
+        &clause,
+        &user,
+        INSTALLED_CEILINGS,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         ..
@@ -245,25 +225,21 @@ abstraction Bindings using links {
     v2_clause_harnesses.remove(0)
 }
 
-fn result_only_without_object() -> KaniObligationOutcome {
+fn result_only_without_object() -> Result<
+    KaniObligationOutcome,
+    filament_contract_codegen::CheckedRuleGenerationError,
+> {
     let (package, clause) =
         Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    };
-    negotiate_kani_native_obligations(
+    let claim = crate::common::v2_claim::claim_for(&package, &clause);
+    let job = claim.job();
+    filament_contract_codegen::generate_checked_rule(
         crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: INSTALLED_CEILINGS,
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
+        &job,
+        None,
+        INSTALLED_CEILINGS,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
     )
-    .expect("an unlinked result-only package is a typed disposition")
 }
 
 #[trace("FR-025-AC-11", "FR-025-AC-12", "TC-036")]
@@ -271,17 +247,8 @@ fn result_only_without_object() -> KaniObligationOutcome {
 fn result_only_clause_without_an_object_link_keeps_the_missing_binding_refusal() {
     let outcome = result_only_without_object();
     assert!(matches!(
-        &outcome.records()[0].disposition,
-        filament_contract_codegen::ObligationDisposition::Unsupported {
-            reason: filament_contract_codegen::UnsupportedObligation::RuleFunction { source }
-        } if format!("{:?}", source.code) == "MissingBinding"
-    ));
-    assert!(matches!(
-        &outcome,
-        KaniObligationOutcome::Emitted {
-            v2_clause_harnesses,
-            ..
-        } if v2_clause_harnesses.is_empty()
+        outcome,
+        Err(filament_contract_codegen::CheckedRuleGenerationError::MissingUserBinding { .. })
     ));
 }
 

@@ -9,13 +9,13 @@
 #![allow(clippy::result_large_err)]
 
 use filament_contract_codegen::{
-    generate_v2_clause_native_oracle, negotiate_kani_native_obligations, KaniObligationOutcome,
-    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition,
-    ObligationItem, OptionNotLoweredReason, UnsupportedObligation,
+    generate_v2_clause_native_oracle, KaniObligationOutcome, KaniRunOutcome,
+    KaniV2ClauseObligationHarness, ObligationDisposition, OptionNotLoweredReason,
+    UnsupportedObligation,
 };
 use ix_trace_rs::trace;
 
-use super::kani_obligations_state_frame::{capture_recipe, native_twin::Twin};
+use super::kani_obligations_state_frame::native_twin::Twin;
 use super::kani_obligations_v2_clause_controls::{
     append_inside_module, assert_two_phase_structure, host_source, remove_appended, run_installed,
     ScratchCrate, RESULT_CHECK,
@@ -45,19 +45,12 @@ fn linked_option_twin(condition: &str) -> Twin {
     option_twin(&format!("result = ({expression} and self.balance >= 0)"))
 }
 
-fn option_link(twin: &Twin, method: &str) -> filament_contract_codegen::OwnedRuleFunctionLink {
-    rule_link(twin, method, "amount to \"amount\"")
-}
-
-fn rule_link(
+fn source_bound_twin(
     twin: &Twin,
     method: &str,
     parameters: &str,
-) -> filament_contract_codegen::OwnedRuleFunctionLink {
-    capture_recipe::bound_link::link_for(
-        twin,
-        "BalanceNeverDrops",
-        &r#"
+) -> Twin {
+    let declaration = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
     type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
@@ -66,11 +59,19 @@ abstraction Bindings using links {
 }
 "#
         .replace("METHOD", method)
-        .replace("PARAMETERS", parameters),
-        std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/state_frame_support"
-        )),
+        .replace("PARAMETERS", parameters);
+    twin.clone().with_model_profile_declaration(&declaration)
+}
+
+fn source_user() -> std::sync::Arc<filament_codegen_user_source::UserSourceSnapshot> {
+    std::sync::Arc::new(
+        filament_codegen_user_source::UserSourceSnapshot::capture(
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/state_frame_support/Cargo.toml"
+            )),
+        )
+        .expect("the source-bound fixture crate is admitted"),
     )
 }
 
@@ -129,26 +130,17 @@ pub(super) fn linked_harness_with_parameters(
     method: &str,
     parameters: &str,
 ) -> KaniV2ClauseObligationHarness {
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = rule_link(twin, method, parameters);
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
-    };
-    let result = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-                std::time::Duration::from_secs(30 * 60),
-            ),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .unwrap();
+    let linked = source_bound_twin(twin, method, parameters);
+    let (package, clause) = linked.emitted_source_package("BalanceNeverDrops");
+    let result = crate::common::v2_claim::generate_with_user(
+        &package,
+        &clause,
+        &source_user(),
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            std::time::Duration::from_secs(30 * 60),
+        ),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         records,
@@ -164,7 +156,7 @@ pub(super) fn linked_harness_with_parameters(
 /// Keep direct generated-oracle option controls. The product Kani harness is native now, but
 /// AC-5/6/22 still require executable stop/short-circuit evidence from the checked oracle.
 fn direct_oracle_source(twin: &Twin) -> String {
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let (package, clause) = twin.emitted_source_package("BalanceNeverDrops");
     let oracle = generate_v2_clause_native_oracle(&package, &clause)
         .expect("the selected native oracle generates");
     oracle.source
@@ -239,36 +231,7 @@ fn tc_068_an_option_is_drawn_as_a_presence_bool_and_a_native_i64() {
 #[test]
 fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload() {
     let twin = linked_option_twin(GUARDED);
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = option_link(&twin, "check_option");
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: Some(link.as_link()),
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-                std::time::Duration::from_secs(30 * 60),
-            ),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the bounded option result parameter is native eligible");
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        ..
-    } = outcome
-    else {
-        panic!("the native option result parameter emits a harness");
-    };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one native option result harness");
-    };
+    let harness = linked_harness(&twin, "check_option");
     let source = &harness.rust.contents;
     assert!(source.contains("parameter_amount_present_current: bool = kani::any()"));
     assert!(source.contains("parameter_amount_value_current: i64 = kani::any()"));
@@ -1176,23 +1139,14 @@ fn tc_068_an_option_of_a_native_integer_requires_the_payload_bound() {
         .iter()
         .find(|node| &*node.node_tag == "scalar_type" && &*node.semantic_form == "integer")
         .expect("the admitted native Integer type");
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-                std::time::Duration::from_secs(30 * 60),
-            ),
-            items: &[ObligationItem::V2Clause {
-                package: &package,
-                clause: &clause,
-                claim: &crate::common::v2_claim::claim_for(&package, &clause),
-                link: None,
-                dependencies: None,
-            }],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the admitted clause settles");
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &clause,
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            std::time::Duration::from_secs(30 * 60),
+        ),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let [record] = outcome.records() else {
         panic!(
             "expected exactly one disposition, got {:?}",
@@ -1216,56 +1170,23 @@ fn tc_068_an_option_of_a_native_integer_requires_the_payload_bound() {
 #[test]
 fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
     let twin = linked_option_twin(GUARDED);
-    let (supported_package, supported_clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = option_link(&twin, "check_option");
     let (refused_package, refused_clause) =
         Twin::with_bounded_amount_implication_condition(PRESENT)
             .with_scalar_option_amount("string")
-            .emitted_package("BalanceNeverDrops");
-    let refused_claim = crate::common::v2_claim::claim_for(&refused_package, &refused_clause);
-    let supported_claim = crate::common::v2_claim::claim_for(&supported_package, &supported_clause);
-    let items = [
-        ObligationItem::V2Clause {
-            package: &refused_package,
-            clause: &refused_clause,
-            claim: &refused_claim,
-            link: None,
-            dependencies: None,
-        },
-        ObligationItem::V2Clause {
-            package: &supported_package,
-            clause: &supported_clause,
-            claim: &supported_claim,
-            link: Some(link.as_link()),
-            dependencies: None,
-        },
-    ];
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-                std::time::Duration::from_secs(30 * 60),
-            ),
-            items: &items,
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .unwrap();
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        records,
-        ..
-    } = outcome
-    else {
-        panic!("the linked sibling emits: {:?}", outcome.records());
-    };
-    let [sibling] = v2_clause_harnesses.as_slice() else {
-        panic!("{records:?}")
-    };
-    let standalone = harness_of(&linked_option_twin(GUARDED));
-    assert_eq!(sibling.rust.contents, standalone.rust.contents);
+            .emitted_source_package("BalanceNeverDrops");
+    let supported_before = linked_harness(&twin, "check_option");
+    let refused = crate::common::v2_claim::generate(
+        &refused_package,
+        &refused_clause,
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+            std::time::Duration::from_secs(30 * 60),
+        ),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
+    let supported_after = linked_harness(&twin, "check_option");
+    assert_eq!(supported_before.rust.contents, supported_after.rust.contents);
     assert!(matches!(
-        records[0].disposition,
+        refused.records()[0].disposition,
         filament_contract_codegen::ObligationDisposition::Unsupported {
             reason: UnsupportedObligation::OptionNotLowered { .. },
         }

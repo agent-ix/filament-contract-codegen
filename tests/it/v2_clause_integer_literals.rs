@@ -306,34 +306,21 @@ fn incoherent_arithmetic_result_types_keep_the_owner_type_refusal() {
 #[trace("TC-024", "FR-014-AC-57")]
 #[test]
 fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() {
-    use filament_contract_codegen::{
-        negotiate_kani_obligations, KaniObligationOutcome, KaniObligationRequest, KaniSolver,
-        ObligationItem,
-    };
-    let (package, clause) =
-        Twin::with_bounded_other_precondition().emitted_package("OtherBelowLimit");
+    use filament_contract_codegen::{KaniObligationOutcome, KaniSolver};
+    let (package, clause) = Twin::with_bounded_other_precondition()
+        .emitted_source_package("OtherBelowLimit");
     let oracle = generate_v2_clause_oracle(&package, &clause).unwrap();
     assert_eq!(oracle.descriptor.node_id, clause);
     assert_eq!(
         oracle.descriptor.operation_identities,
         ["filament.op.integer.lt"]
     );
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings(),
-            items: std::slice::from_ref(&item),
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
-        },
-    )
-    .unwrap();
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &clause,
+        crate::common::proof_ceilings::proof_ceilings(),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..

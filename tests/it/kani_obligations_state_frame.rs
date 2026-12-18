@@ -1132,22 +1132,12 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
     assert!(native.native_integer_selection.is_some());
     syn::parse_file(&native.source).expect("rendered native oracle is valid Rust syntax");
 
-    let item = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    };
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
-            items: &[item],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-        },
-    )
-    .expect("the authentic clause request is well formed");
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &clause,
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(KANI_TIMEOUT),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    );
     let KaniObligationOutcome::Emitted {
         v2_clause_harnesses,
         ..
@@ -8245,23 +8235,13 @@ fn fsl_invariant_unbounded_field_refuses_without_harness() {
 fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() {
     let (package, clause) = Twin::with_balance_invariant().emitted_package("BalanceNonnegative");
     let oracle = generate_v2_clause_native_oracle(&package, &clause).unwrap();
-    let items = [ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&package, &clause),
-        link: None,
-        dependencies: None,
-    }];
     let generate = |unwind: u32| {
-        let outcome = negotiate_kani_native_obligations(
-            crate::generation_context::generation_context!(),
-            &KaniObligationRequest {
-                ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                items: &items,
-                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
-            },
-        )
-        .unwrap();
+        let outcome = crate::common::v2_claim::generate(
+            &package,
+            &clause,
+            crate::common::proof_ceilings::proof_ceilings(),
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
+        );
         let KaniObligationOutcome::Emitted {
             mut v2_clause_harnesses,
             ..

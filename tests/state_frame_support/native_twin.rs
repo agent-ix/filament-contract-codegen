@@ -352,6 +352,7 @@ pub fn playback_text_for_path(path: &str, check: &str, values: &[i64]) -> String
 }
 
 /// The twin: the domain package and the native unit selecting it.
+#[derive(Clone)]
 pub struct Twin {
     unit: Vec<u8>,
     domain: Vec<u8>,
@@ -1222,6 +1223,16 @@ impl Twin {
     pub fn with_model_profile_declaration(mut self, declaration: &str) -> Self {
         let text = String::from_utf8(self.unit).expect("native unit");
         let mut text = text.replace("filament.value.complete/v1", "filament.model.complete/v1");
+        text.push_str(declaration);
+        self.unit = text.into_bytes();
+        self
+    }
+
+    /// Append an authored FSL abstraction or binding declaration to the retained source unit.
+    /// This is used by ProofJob tests so the binding is producer output, not a caller-supplied
+    /// Codegen link.
+    pub fn with_source_declaration(mut self, declaration: &str) -> Self {
+        let mut text = String::from_utf8(self.unit).expect("native unit");
         text.push_str(declaration);
         self.unit = text.into_bytes();
         self

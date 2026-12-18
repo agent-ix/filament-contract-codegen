@@ -382,3 +382,23 @@ pub fn generate(
     )
     .expect("the source-backed proof job negotiates")
 }
+
+/// Generate a source-bound rule using a snapshot of the checked Rust owner.
+pub fn generate_with_user(
+    package: &SourceBackedPackage,
+    clause: &CheckedNodeId,
+    user: &std::sync::Arc<filament_codegen_user_source::UserSourceSnapshot>,
+    ceilings: filament_contract_codegen::ProofCeilings,
+    unwind: filament_contract_codegen::kani::abi::KaniUnwind,
+) -> filament_contract_codegen::KaniObligationOutcome {
+    let prepared = claim_for(package, clause);
+    let job = prepared.job();
+    filament_contract_codegen::generate_checked_rule(
+        crate::generation_context::generation_context!(),
+        &job,
+        Some(user),
+        ceilings,
+        unwind,
+    )
+    .expect("the source-bound proof job negotiates")
+}

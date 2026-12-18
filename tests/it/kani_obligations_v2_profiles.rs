@@ -56,23 +56,13 @@ fn exact_debit_profile() -> Twin {
 }
 
 fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
-    let (package, node) = twin.emitted_package(clause);
-    let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&node));
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: CEILINGS,
-            items: &[ObligationItem::V2Clause {
-                package: &package,
-                clause: &node,
-                claim: &claims[0],
-                link: None,
-                dependencies: None,
-            }],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
-        },
-    )
-    .expect("the clause negotiates");
+    let (package, node) = twin.emitted_source_package(clause);
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &node,
+        CEILINGS,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
+    );
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         ..
