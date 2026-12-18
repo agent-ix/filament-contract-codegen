@@ -408,6 +408,7 @@ pub(super) fn compare_preservation_entries(
             job,
             &group.anchor,
             &parameter_names,
+            group.parameters(),
         )?;
         for (position, (entry, parameter)) in group
             .parameters()
@@ -500,6 +501,7 @@ fn operation_parameter_declarations<'a>(
     job: &'a ProofJob<'_>,
     anchor: &CheckedNodeId,
     expected_names: &[&str],
+    expected_entries: &[fsl_package::EntryValue],
 ) -> Result<Vec<(&'a CheckedPackageV2, CheckedNodeId, CheckedOccurrence)>, EntryValueCheckError> {
     use crate::core::ir::checked_term::{application, reference};
     let mismatch = |codegen_projection: String| EntryValueCheckError::Difference(EntryValueMismatch {
@@ -631,9 +633,18 @@ fn operation_parameter_declarations<'a>(
     if ids.len() != expected_names.len() {
         return Err(mismatch("operation clause signature length differs from the operation census".to_owned()));
     }
+    if expected_entries.len() != ids.len() {
+        return Err(mismatch("FSL invariant parameter occurrence count differs from the checked signature".to_owned()));
+    }
     let mut declarations = Vec::new();
-    for id in ids {
-        let (owner, occurrence) = resolve_declaration_occurrence(context, request_index, job, &id)?;
+    for (id, entry) in ids.into_iter().zip(expected_entries) {
+        let (owner, occurrence) = resolve_declaration_occurrence(
+            context,
+            request_index,
+            job,
+            &id,
+            Some(entry.occurrence()),
+        )?;
         context
             .index_entry(
                 request_index,
@@ -955,11 +966,22 @@ pub(super) fn read_codegen_entries<'a>(
                 continue;
             }
         };
+        let expected_occurrence = entry_occurrence_for_codegen_slot(
+            context,
+            request_index,
+            job,
+            &declaration,
+            &input.name,
+            position,
+            position.map(|_| &anchor),
+            declaring_type.as_ref(),
+        )?;
         let (owner, owner_occurrence) = resolve_declaration_occurrence(
             context,
             request_index,
             job,
             &declaration,
+            Some(expected_occurrence),
         )?;
         let leaf_members = match input.leaf {
             ClauseLeaf::Whole => Vec::new(),
@@ -1049,11 +1071,22 @@ pub(super) fn read_codegen_entries<'a>(
                 }
                 _ => return Err(mismatch(EntryValueDifference::Domain, "checked parameter type is outside the scalar proof-entry domain")),
             };
+            let expected_occurrence = entry_occurrence_for_codegen_slot(
+                context,
+                request_index,
+                job,
+                declaration,
+                name,
+                Some(*position),
+                Some(&anchor),
+                None,
+            )?;
             let (owner, occurrence) = resolve_declaration_occurrence(
                 context,
                 request_index,
                 job,
                 declaration,
+                Some(expected_occurrence),
             )?;
             let mut matching_input = None;
             for input in &input_facts {
@@ -1111,11 +1144,22 @@ pub(super) fn read_codegen_entries<'a>(
                 .work(request_index, "project postcondition receiver field draw", 1)
                 .map_err(EntryValueCheckError::Stopped)?;
             let declaring_type = field.declaring_node_id().clone();
+            let expected_occurrence = entry_occurrence_for_codegen_slot(
+                context,
+                request_index,
+                job,
+                &declaring_type,
+                field.name(),
+                None,
+                None,
+                Some(&declaring_type),
+            )?;
             let (owner, occurrence) = resolve_declaration_occurrence(
                 context,
                 request_index,
                 job,
                 &declaring_type,
+                Some(expected_occurrence),
             )?;
             let member = field
                 .member_type()
@@ -1178,11 +1222,69 @@ fn charge_codegen_entry(
         .map_err(EntryValueCheckError::Stopped)
 }
 
+fn entry_occurrence_for_codegen_slot<'a>(
+    context: &mut GenerationContext<'_>,
+    request_index: usize,
+    job: &'a ProofJob<'_>,
+    declaration: &CheckedNodeId,
+    name: &str,
+    position: Option<usize>,
+    anchor: Option<&CheckedNodeId>,
+    declaring_type: Option<&CheckedNodeId>,
+) -> Result<&'a CheckedOccurrence, EntryValueCheckError> {
+    let mut selected = None;
+    for entry in job.entries().values() {
+        context
+            .work(request_index, "select FSL declaration occurrence", 1)
+            .map_err(EntryValueCheckError::Stopped)?;
+        let matches = match entry.slot() {
+            EntryValueSlot::Parameter {
+                name: entry_name,
+                position: entry_position,
+                anchor: entry_anchor,
+                declaration: entry_declaration,
+            } => {
+                position == Some(*entry_position)
+                    && anchor == entry_anchor.as_ref()
+                    && declaring_type.is_none()
+                    && entry_name == name
+                    && entry_declaration == declaration
+                    && entry.members().is_empty()
+            }
+            EntryValueSlot::Field {
+                name: entry_name,
+                declaring_type: entry_declaring,
+            } => {
+                position.is_none()
+                    && anchor.is_none()
+                    && declaring_type == Some(entry_declaring)
+                    && entry_name == name
+                    && entry_declaring == declaration
+                    && entry.members().len() == 1
+                    && entry.members().first().is_some_and(|member| member == name)
+            }
+        };
+        if matches && selected.replace(entry.occurrence()).is_some() {
+            return Err(EntryValueCheckError::Difference(EntryValueMismatch {
+                difference: EntryValueDifference::Declaration,
+                fsl_projection: format!("slot={name}; declaration={declaration:?}"),
+                codegen_projection: "multiple FSL rows match one checked declaration slot".to_owned(),
+            }));
+        }
+    }
+    selected.ok_or_else(|| EntryValueCheckError::Difference(EntryValueMismatch {
+        difference: EntryValueDifference::Declaration,
+        fsl_projection: format!("slot={name}; declaration={declaration:?}"),
+        codegen_projection: "no FSL entry supplies the checked declaration occurrence".to_owned(),
+    }))
+}
+
 fn resolve_declaration_occurrence<'a>(
     context: &mut GenerationContext<'_>,
     request_index: usize,
     job: &'a ProofJob<'_>,
     declaration: &CheckedNodeId,
+    expected_occurrence: Option<&CheckedOccurrence>,
 ) -> Result<(&'a CheckedPackageV2, CheckedOccurrence), EntryValueCheckError> {
     let mut owner = None;
     for package in std::iter::once(job.package()).chain(job.dependencies()) {
@@ -1256,6 +1358,9 @@ fn resolve_declaration_occurrence<'a>(
                 context
                     .work(request_index, "resolve source declaration occurrence", 1)
                     .map_err(EntryValueCheckError::Stopped)?;
+                if expected_occurrence.is_some_and(|expected| expected != occurrence) {
+                    continue;
+                }
                 let mut source_match = false;
                 for source in owner.source_map() {
                     context
@@ -1392,7 +1497,7 @@ fn resolve_owner<'a>(
     occurrence: &CheckedOccurrence,
 ) -> Result<&'a CheckedPackageV2, EntryValueCheckError> {
     let (owner, actual_occurrence) =
-        resolve_declaration_occurrence(context, request_index, job, declaration)?;
+        resolve_declaration_occurrence(context, request_index, job, declaration, Some(occurrence))?;
     if actual_occurrence != *occurrence {
         return Err(EntryValueCheckError::Difference(EntryValueMismatch {
             difference: EntryValueDifference::Declaration,
