@@ -172,7 +172,15 @@ is ineligible and this requirement receives no substitution credit.
 
 ## Status
 
-PLANNED (IR-1686). FSpec FR-196 and the Kani 0.68 run-set controls define the
-standard boundary. The Codegen run-set aggregator, typed assumption manifest
-integration and paired representative measurements have not yet been
-implemented or qualified.
+PARTIAL (IR-1686). The bounded complete-run-set aggregator and its
+caller/call-site and exact generated-contract identity joins are implemented in
+the Codegen execution subsystem. Qualification through the installed Kani
+0.68 toolchain remains blocked: its no-selector invocation is refused because
+`--harness` is required, while selected-harness execution omits contract
+verification. Calls therefore remain inline or receive the existing typed
+unsupported/refusal result, and no contract stub is eligible for proof credit.
+The existing #1090 typed assumption-manifest producer integration and the
+paired representative resource comparison remain incomplete. FSpec FR-196
+and TC-072 define the required contract and runner controls; the initial Kani
+probes establish the caller-success/contract-failure and caller-only cases but
+do not qualify the complete-run Codegen path.
