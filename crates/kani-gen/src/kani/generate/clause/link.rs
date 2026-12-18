@@ -89,7 +89,10 @@ impl LoweredV2Clause {
         budget: &mut NativeJoinBudget,
         cancel: &Cancel,
     ) -> Result<(), UnsupportedObligation> {
-        if self.kind != ObligationKind::Postcondition {
+        let linked_precondition = self.kind == ObligationKind::Precondition
+            && self.result_postcondition.is_some()
+            && link.is_some();
+        if self.kind != ObligationKind::Postcondition && !linked_precondition {
             return Ok(());
         }
         let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
@@ -408,7 +411,7 @@ impl LinkedClause {
                 ));
             }
         };
-        let result = match (&signature.result, resolved.return_type.as_deref()) {
+        let result = match (&signature.abi_result, resolved.return_type.as_deref()) {
             (None, None) | (Some(MachineScalar::Boolean), Some("bool")) => None,
             (Some(MachineScalar::Integer { .. }), Some("i8" | "i16" | "i32" | "i64" | "i128")) => {
                 None
@@ -940,6 +943,26 @@ impl LinkedClause {
                     },
                 )?,
                 message: invariant.message(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn assume_receiver_type_invariants(
+        &self,
+        body: &mut Vec<Statement>,
+        object: crate::kani::identity::InvariantPreservationObject,
+    ) -> Result<(), UnsupportedObligation> {
+        for invariant in &self.receiver_invariants {
+            body.push(Statement::BoundAssume {
+                condition: expression(&invariant.condition)?,
+                assumption: KaniAssumption::TypeInvariant {
+                    operation_identity: self.resolved.function.model_operation.clone(),
+                    occurrence: invariant.occurrence.clone(),
+                    parameter_ordinal: None,
+                    member_path: Vec::new(),
+                    object: Some(object),
+                },
             });
         }
         Ok(())

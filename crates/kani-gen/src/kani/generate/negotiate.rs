@@ -74,18 +74,18 @@ mod guard;
 
 use super::clause::value;
 use crate::kani::generate::graph::{
-    GraphRefusal, LoweredGraph, graph_kind, lower_graph, refusal as graph_refusal,
-    render_graph_with_context,
+    graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
+    LoweredGraph,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
-    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError, CheckedTraversalFootprint,
-    ContractPackageV1, ContractSourceV1, StateClauseKind, compare_checked_node_ids,
+    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
+    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
+    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -105,30 +105,30 @@ use crate::{
     core::naming::unique_names,
     core::requirement::{RequirementGuard, RequirementOccurrence},
     kani::census::{
-        ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
-        normalize_dependencies,
+        normalize_dependencies, ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest,
+        ProofDependencyState,
     },
     kani::generate::clause::{
-        ClauseLoweringError, LoweredV2Clause, lower as lower_v2_clause,
-        render_clause_with_context as render_v2_clause_with_context,
+        lower as lower_v2_clause, render_clause_with_context as render_v2_clause_with_context,
+        ClauseLoweringError, LoweredV2Clause,
     },
     kani::generate::collection::{
-        CollectionDomainRefusal, CollectionGraph, LoweredCollectionClaim,
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
         preconditions_by_anchor, render_collection_operation_with_context,
-        render_collection_with_context,
+        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
+        LoweredCollectionClaim,
     },
-    kani::generate::frame::{StateFrameRequest, generate_state_frame_role_with_context},
+    kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
     kani::generate::outcome::{
-        CollectionUnsupportedReason, InvalidObligationItem, InvariantConstraintSelectionReason,
-        InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
-        KaniObligationRequest, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND, ObligationDisposition,
-        ObligationItem, ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
-        UnsupportedObligation, state_frame_disposition,
+        state_frame_disposition, CollectionUnsupportedReason, InvalidObligationItem,
+        InvariantConstraintSelectionReason, InvariantOperationLinkReason, KaniObligationError,
+        KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
+        ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
+        UnsupportedObligation, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
     },
     kani::generate::scalar::{
-        LoweredScalarClaim, ScalarLoweringRefusal, derive_domain, lower_scalar_claim,
-        render_scalar, scalar_stem, unsatisfiable,
+        derive_domain, lower_scalar_claim, render_scalar, scalar_stem, unsatisfiable,
+        LoweredScalarClaim, ScalarLoweringRefusal,
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
@@ -137,7 +137,7 @@ use crate::{
     oracle::checked_graph::CheckedGraph,
     oracle::claim::{ClaimDisposition, ClaimMap, UpstreamBlocker},
     oracle::scalar::{
-        ExactScalarClaim, ExactScalarRefusal, OperationProvenance, lower::operand_ranges,
+        lower::operand_ranges, ExactScalarClaim, ExactScalarRefusal, OperationProvenance,
     },
 };
 
@@ -3233,12 +3233,10 @@ abstraction Bindings using link {
             .iter()
             .find(|harness| harness.identity.clause == post)
             .unwrap();
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("::filament_user_crate::Ledger { cents:")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("::filament_user_crate::Ledger { cents:"));
         assert!(harness.rust.contents.contains(" as i16"));
         assert!(
             harness.rust.contents.contains(
@@ -3247,12 +3245,10 @@ abstraction Bindings using link {
             "{}",
             harness.rust.contents
         );
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("i128::from(linked_state.cents)")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("i128::from(linked_state.cents)"));
         let missing = generate(None);
         assert!(matches!(
             &missing.records()[1].disposition,
@@ -3416,6 +3412,74 @@ abstraction Bindings using link {
             panic!("linked postcondition exposes complete typed input domains");
         };
         assert!(!entries.is_empty());
+        assert!(harness.has_valid_provenance());
+    }
+
+    #[test]
+    fn linked_precondition_retains_scalar_result_abi_and_context_invariant() {
+        let twin = linked_twin::Twin::with_bounded_result_precondition()
+            .with_model_profile_declaration(
+            "invariant BalanceContext using v on Bank::Account at current { self.balance >= 0 }\n",
+        );
+        let user = tempfile::tempdir().unwrap();
+        std::fs::create_dir(user.path().join("src")).unwrap();
+        std::fs::write(
+            user.path().join("Cargo.toml"),
+            "[package]\nname = \"linked-bank-precondition\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user.path().join("src/lib.rs"),
+            "pub struct Ledger { pub cents: i16, pub audit: i16 }\nimpl Ledger { pub fn result(&mut self) -> i16 { 0 } }",
+        )
+        .unwrap();
+        let relation = r#"
+profile link = "filament.model.complete/v1";
+abstraction Bindings using link {
+    type Bank::Account to "Ledger" { balance to "cents" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Ledger::result" receiver "self" () result means Int[0, 1000];;
+}
+"#;
+        let link = bound_link::link_for(&twin, "DepositResult", relation, user.path());
+        let (package, clause) = twin.emitted_package("DepositResult");
+        let claim = claim_for(&package, &clause);
+        let item = ObligationItem::V2Clause {
+            package: &package,
+            clause: &clause,
+            claim: &claim,
+            link: Some(link.as_link()),
+            dependencies: None,
+        };
+        let outcome = negotiate_kani_native_obligations(
+            crate::generation_context::generation_context!(),
+            &KaniObligationRequest {
+                ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
+                items: std::slice::from_ref(&item),
+                unwind: crate::kani::abi::KaniUnwind::Explicit(4),
+            },
+        )
+        .unwrap();
+        let KaniObligationOutcome::Emitted {
+            v2_clause_harnesses,
+            ..
+        } = outcome
+        else {
+            panic!("linked precondition for a scalar-result operation emits");
+        };
+        let [harness] = v2_clause_harnesses.as_slice() else {
+            panic!("one linked precondition harness is emitted");
+        };
+        let crate::kani::identity::KaniAssumptionList::Entries(entries) = harness.assumption_list()
+        else {
+            panic!("linked precondition exposes its typed assumption census");
+        };
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            crate::kani::identity::KaniAssumption::ContextInvariant { occurrence, .. }
+                if occurrence.node_id != clause
+        )));
+        assert!(harness.rust.contents.contains("linked_state"));
         assert!(harness.has_valid_provenance());
     }
 

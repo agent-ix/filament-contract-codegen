@@ -516,6 +516,7 @@ fn lower(
         arithmetic: Vec::new(),
         symbolic_name: None,
         result_postcondition: None,
+        context_invariants: Vec::new(),
         state_postcondition: None,
         obligation: lowered.obligation.clone(),
         linked: Some(linked),

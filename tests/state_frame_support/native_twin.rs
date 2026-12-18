@@ -13,23 +13,23 @@
 use super::model;
 
 use filament_contract_codegen::{
-    DependencyLock, DocumentLabel, FrameReplay, FrameReplayError, FrameReplayInputs,
-    InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs, SelectedFrameItem,
-    SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity, StateObjectAddress,
-    parse_assertion_playback,
+    parse_assertion_playback, DependencyLock, DocumentLabel, FrameReplay, FrameReplayError,
+    FrameReplayInputs, InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs,
+    SelectedFrameItem, SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity,
+    StateObjectAddress,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    AnchorKind, CallSiteRefusal, ClaimedChange, ClauseName, ClauseSite, CompileRequest,
-    CompileUnit, DEFAULT_REPLAY_INPUT_BYTES, DefinitionRole, DependencyInput, DocumentRef,
-    FrameReplayResult, Identifier, OccurrenceKey, OperationName, OperationSite, ReplayLimits,
-    ReplayRefusal, ScalarLimits, SelectedAnchor, SelectedObject, SourceIdentity, StageLimits,
-    WitnessEnvelope, admit_integer_division, call_site, compile_package,
+    admit_integer_division, call_site, compile_package, AnchorKind, CallSiteRefusal, ClaimedChange,
+    ClauseName, ClauseSite, CompileRequest, CompileUnit, DefinitionRole, DependencyInput,
+    DocumentRef, FrameReplayResult, Identifier, OccurrenceKey, OperationName, OperationSite,
+    ReplayLimits, ReplayRefusal, ScalarLimits, SelectedAnchor, SelectedObject, SourceIdentity,
+    StageLimits, WitnessEnvelope, DEFAULT_REPLAY_INPUT_BYTES,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -1221,8 +1221,7 @@ impl Twin {
                 .find(|operation| operation["name"] == "deposit")
                 .expect("deposit operation");
             deposit["params"][0]["name"] = json!("amount");
-            deposit["params"][0]["identity"] =
-                json!(format!("{}/deposit/amount", account_type()));
+            deposit["params"][0]["identity"] = json!(format!("{}/deposit/amount", account_type()));
             deposit["params"][0]["typeRef"] = json!(range_type("balance"));
             deposit["params"][0]["origin"] = source_origin(5, 28);
         }
@@ -1248,7 +1247,10 @@ impl Twin {
         assert_eq!(range_line.chars().nth(31), Some('0'));
         assert_eq!(range_line.chars().nth(34), Some('5'));
         let operation_line = MODEL_SOURCE.lines().nth(4).expect("operation source line");
-        assert_eq!(operation_line, "operation Account::deposit(amount: balance_range);");
+        assert_eq!(
+            operation_line,
+            "operation Account::deposit(amount: balance_range);"
+        );
         assert_eq!(operation_line.chars().nth(27), Some('a'));
         twin.unit = unit_source(&[CLAUSES[0]], 0)
             .replace("self.balance >= pre(self.balance)", condition)
@@ -1258,7 +1260,10 @@ impl Twin {
             "post BalanceNeverDrops using v on Bank::Account::deposit",
             "pre BalanceNeverDrops using v on Bank::Account::deposit",
         );
-        assert_ne!(changed, source, "the operation clause became a precondition");
+        assert_ne!(
+            changed, source,
+            "the operation clause became a precondition"
+        );
         twin.unit = changed.into_bytes();
         twin
     }
@@ -1852,6 +1857,23 @@ impl Twin {
             "the result postcondition replaced the field clause"
         );
         twin.unit = changed.into_bytes();
+        twin
+    }
+
+    /// The same scalar-result operation with a precondition that does not bind its result.
+    pub fn with_bounded_result_precondition() -> Self {
+        let mut twin = Self::with_bounded_result_postcondition_condition("self.balance >= 0");
+        let source =
+            String::from_utf8(std::mem::take(&mut twin.unit)).expect("native unit is UTF-8");
+        let precondition = source.replace(
+            "post DepositResult using v on Bank::Account::deposit",
+            "pre DepositResult using v on Bank::Account::deposit",
+        );
+        assert_ne!(
+            precondition, source,
+            "the result clause became a precondition"
+        );
+        twin.unit = precondition.into_bytes();
         twin
     }
 

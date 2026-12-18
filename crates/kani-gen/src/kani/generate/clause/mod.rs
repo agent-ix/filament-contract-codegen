@@ -91,6 +91,7 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     arithmetic: Vec<ArithmeticProbe>,
     symbolic_name: Option<String>,
     result_postcondition: Option<ResultPostcondition>,
+    context_invariants: Vec<ContextInvariantPlan>,
     state_postcondition: Option<StatePostcondition>,
     obligation: ObligationIdentity,
     linked: Option<link::LinkedClause>,
@@ -194,8 +195,15 @@ struct ResultPostcondition {
     operation: String,
     operation_identity: String,
     result: Option<MachineScalar>,
+    abi_result: Option<MachineScalar>,
     result_node_id: Option<CheckedNodeId>,
     parameters: Vec<ResultParameter>,
+}
+
+struct ContextInvariantPlan {
+    node_id: CheckedNodeId,
+    occurrence: CheckedOccurrence,
+    condition: ClauseCondition,
 }
 
 fn checked_expression_occurrence(
@@ -211,6 +219,24 @@ fn checked_expression_occurrence(
         .filter(|occurrence| occurrence.role == CheckedOccurrenceRole::Expression);
     let occurrence = occurrences.next()?.clone();
     occurrences.next().is_none().then_some(occurrence)
+}
+
+fn checked_state_clause_context(
+    package: &CheckedPackageV2,
+    clause: &CheckedNodeId,
+    kind: filament_contract_model::StateClauseKind,
+) -> Option<CheckedNodeId> {
+    let Some(CheckedTerm::Application {
+        operation,
+        arguments,
+        ..
+    }) = package.term(clause)
+    else {
+        return None;
+    };
+    (operation.state_clause_kind().ok().flatten() == Some(kind))
+        .then(|| arguments.get(1).and_then(reference).cloned())
+        .flatten()
 }
 
 fn bound_parameter_input(
@@ -332,6 +358,78 @@ pub(super) fn lower(
         super::context::GenerationContext::locus(index, "read Kani option record"),
     )
     .map_err(ClauseLoweringError::Stopped)?;
+    let context_invariants = if kind == ObligationKind::Precondition {
+        checked_state_clause_context(
+            view.package(),
+            clause,
+            filament_contract_model::StateClauseKind::Precondition,
+        )
+        .map(|context| {
+            let mut plans = Vec::new();
+            for node in &view.package().resolved_graph().nodes {
+                generation
+                    .charge(index, "select own-precondition context invariants")
+                    .map_err(ClauseLoweringError::Stopped)?;
+                let Some(CheckedTerm::Application {
+                    operation,
+                    arguments,
+                    ..
+                }) = view.package().term(&node.node_id)
+                else {
+                    continue;
+                };
+                if operation.state_clause_kind().ok().flatten()
+                    != Some(filament_contract_model::StateClauseKind::Invariant)
+                    || arguments.get(1).and_then(reference) != Some(&context)
+                {
+                    continue;
+                }
+                let condition = read_clause(&node.node_id, view).ok_or_else(|| {
+                    ClauseLoweringError::Refused(
+                        UnsupportedObligation::V2ClauseConditionNotRendered {
+                            node_id: node.node_id.clone(),
+                        },
+                    )
+                })?;
+                let occurrence =
+                    checked_expression_occurrence(view, &node.node_id).ok_or_else(|| {
+                        ClauseLoweringError::Refused(
+                            UnsupportedObligation::V2ClauseConditionNotRendered {
+                                node_id: node.node_id.clone(),
+                            },
+                        )
+                    })?;
+                let owned_bytes = std::mem::size_of::<ContextInvariantPlan>()
+                    .saturating_add(node_label(&node.node_id).to_string().len())
+                    .saturating_add(
+                        condition
+                            .inputs
+                            .len()
+                            .saturating_mul(std::mem::size_of::<ClauseInput>()),
+                    );
+                generation
+                    .index_entry(
+                        index,
+                        "retain own-precondition context invariant",
+                        filament_contract_model::CheckedTraversalFootprint {
+                            logical_units: 1,
+                            owned_bytes: owned_bytes as u128,
+                        },
+                    )
+                    .map_err(ClauseLoweringError::Stopped)?;
+                plans.push(ContextInvariantPlan {
+                    node_id: node.node_id.clone(),
+                    occurrence,
+                    condition,
+                });
+            }
+            Ok::<_, ClauseLoweringError>(plans)
+        })
+        .transpose()?
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     lower_with_census(
         view,
         clause,
@@ -339,6 +437,7 @@ pub(super) fn lower(
         claim,
         route,
         decider,
+        context_invariants,
         |package, object| generation.model_operations(index, package, object),
     )
 }
@@ -351,6 +450,7 @@ fn lower_with_census<'a>(
     claim: &V2ClauseObligationClaim,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
+    context_invariants: Vec<ContextInvariantPlan>,
     mut census: impl FnMut(
         &'a CheckedPackageV2,
         &CheckedNodeId,
@@ -434,8 +534,16 @@ fn lower_with_census<'a>(
     }
     let (mut argument_groups, result_union) =
         clause_union_payload_groups(&condition.term, view).ok_or_else(refusal)?;
+    let state_precondition = kind == ObligationKind::Precondition
+        && checked_state_clause_context(
+            package,
+            clause,
+            filament_contract_model::StateClauseKind::Precondition,
+        )
+        .is_some();
     let result_postcondition = if kind == ObligationKind::Postcondition
-        || kind == ObligationKind::Precondition && !argument_groups.is_empty()
+        || kind == ObligationKind::Precondition
+            && (!argument_groups.is_empty() || state_precondition)
     {
         let is_post = kind == ObligationKind::Postcondition;
         let signature = read_postcondition_signature(view, clause, is_post, &mut census)?;
@@ -497,7 +605,7 @@ fn lower_with_census<'a>(
         {
             return Err(refusal().into());
         }
-        is_post.then_some(signature)
+        (is_post || state_precondition).then_some(signature)
     } else {
         if !argument_groups.is_empty() || result_union.is_some() {
             return Err(refusal().into());
@@ -767,6 +875,7 @@ fn lower_with_census<'a>(
         arithmetic,
         symbolic_name,
         result_postcondition,
+        context_invariants,
         state_postcondition,
         obligation: claim.obligation.clone(),
         linked: None,
@@ -1468,9 +1577,8 @@ fn read_postcondition_signature<'a>(
     if matches.next().is_some() {
         return Err(mismatch().into());
     }
-    let result = include_result
-        .then(|| operation.result())
-        .flatten()
+    let operation_result = operation
+        .result()
         .map(|member| match member.ok_or_else(unsupported)? {
             CheckedMemberType::Variant(declaration) => Ok(MachineScalar::Union {
                 declaration: declaration.clone(),
@@ -1478,6 +1586,7 @@ fn read_postcondition_signature<'a>(
             scalar => machine_scalar(scalar).ok_or_else(unsupported),
         })
         .transpose()?;
+    let result = include_result.then_some(operation_result.clone()).flatten();
     let mut signature = validate_signature_binders(
         view,
         clause,
@@ -1489,6 +1598,7 @@ fn read_postcondition_signature<'a>(
     signature.declaring = operation.declaring_node_id().clone();
     signature.operation = operation.name().to_owned();
     signature.operation_identity = operation.identity().to_owned();
+    signature.abi_result = operation_result;
     Ok(signature)
 }
 
@@ -1619,6 +1729,7 @@ fn validate_signature_binders(
         operation: String::new(),
         operation_identity: String::new(),
         result,
+        abi_result: None,
         result_node_id,
         parameters,
     })
@@ -3027,6 +3138,18 @@ pub(in crate::kani::generate) fn render_clause(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
+    if lowered.kind == ObligationKind::Precondition
+        && lowered
+            .result_postcondition
+            .as_ref()
+            .is_some_and(|signature| signature.result.is_none())
+        && !lowered.context_invariants.is_empty()
+    {
+        // Context premises cannot be silently omitted when the model context needs a Rust field
+        // mapping. Ordinary unbound clauses without selected context invariants stay on the
+        // existing renderer path.
+        lowered.linked()?;
+    }
     if let Some(preservation) = &lowered.preservation {
         return preservation::render(request, lowered, preservation);
     }
@@ -3048,6 +3171,7 @@ pub(in crate::kani::generate) fn render_clause(
     let mut arguments = Vec::new();
     let mut boolean_draws = Vec::new();
     let mut state_fields = Vec::new();
+    let mut premise_stop_loci = Vec::new();
     let mut reachable = Vec::new();
     let mut native_completion_prefix = None;
     let mut native_precondition_expression = None;
@@ -3098,7 +3222,62 @@ pub(in crate::kani::generate) fn render_clause(
             )
         });
     }
+    let linked_precondition = (lowered.kind == ObligationKind::Precondition
+        && lowered
+            .result_postcondition
+            .as_ref()
+            .is_some_and(|signature| signature.result.is_none()))
+    .then_some(lowered.linked.as_ref())
+    .flatten();
+    if let Some(linked) = linked_precondition {
+        let reads = inputs
+            .iter()
+            .filter_map(|input| {
+                let field = input.state_field.as_ref()?;
+                Some(StateRead {
+                    declaring_node_id: field.declaring_node_id.clone(),
+                    field_name: field.field_name.clone(),
+                    minimum: i64::try_from(input.lower).ok()?,
+                    maximum: i64::try_from(input.upper).ok()?,
+                    pre: input.name.clone(),
+                    post: input.name.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        if reads.len()
+            != inputs
+                .iter()
+                .filter(|input| input.state_field.is_some())
+                .count()
+        {
+            return Err(UnsupportedObligation::RenderFailed);
+        }
+        state_fields = linked.draw_fields(&mut body, &reads);
+        for input in inputs.iter().filter(|input| input.state_field.is_some()) {
+            let field = input
+                .state_field
+                .as_ref()
+                .ok_or(UnsupportedObligation::RenderFailed)?;
+            let expected_minimum =
+                i64::try_from(input.lower).map_err(|_| UnsupportedObligation::RenderFailed)?;
+            let expected_maximum =
+                i64::try_from(input.upper).map_err(|_| UnsupportedObligation::RenderFailed)?;
+            if !state_fields.iter().any(|draw| {
+                draw.declaring_node_id == field.declaring_node_id
+                    && draw.field_name == field.field_name
+                    && draw.identifier == input.name
+                    && draw.minimum == expected_minimum
+                    && draw.maximum == expected_maximum
+            }) {
+                return Err(UnsupportedObligation::RenderFailed);
+            }
+        }
+    }
     for (index, input) in drawn {
+        if linked_precondition.is_some() && input.state_field.is_some() {
+            // Linked receiver fields above are the same physical draws used by the clause oracle.
+            continue;
+        }
         let minimum =
             i64::try_from(input.lower).map_err(|_| UnsupportedObligation::RenderFailed)?;
         let maximum =
@@ -3247,6 +3426,66 @@ pub(in crate::kani::generate) fn render_clause(
         }
     }
     body.extend(union_aliases);
+    if let Some(linked) = linked_precondition {
+        linked.init_receiver(&mut body, &state_fields)?;
+        linked.assume_type_invariants(&mut body, &mut arguments)?;
+        linked.assume_receiver_type_invariants(
+            &mut body,
+            crate::kani::identity::InvariantPreservationObject::Receiver,
+        )?;
+        for plan in &lowered.context_invariants {
+            let mut bindings = Vec::with_capacity(plan.condition.inputs.len());
+            for input in &plan.condition.inputs {
+                if input.side != ClauseInputSide::Current || input.leaf != ClauseLeaf::Whole {
+                    return Err(UnsupportedObligation::V2ClauseConditionNotRendered {
+                        node_id: plan.node_id.clone(),
+                    });
+                }
+                let symbolic = input
+                    .declaring_node_id
+                    .as_ref()
+                    .and_then(|declaring| {
+                        linked.field_access("linked_state", declaring, &input.name, input.boolean)
+                    })
+                    .ok_or_else(|| UnsupportedObligation::V2ClauseConditionNotRendered {
+                        node_id: plan.node_id.clone(),
+                    })?;
+                bindings.push(NativeBinding {
+                    side: input.side,
+                    name: &input.name,
+                    leaf: input.leaf.clone(),
+                    symbolic,
+                });
+            }
+            let mut arithmetic = Vec::new();
+            let expectation = native_term(
+                &plan.condition.term,
+                &bindings,
+                &[],
+                &mut arithmetic,
+                &mut None,
+            )
+            .and_then(NativeTerm::boolean)
+            .ok_or_else(|| UnsupportedObligation::V2ClauseConditionNotRendered {
+                node_id: plan.node_id.clone(),
+            })?;
+            let mut stop_checks = Vec::new();
+            let completed = append_arithmetic_probes(&mut stop_checks, &arithmetic)?;
+            premise_stop_loci.extend(
+                std::iter::repeat(plan.node_id.clone())
+                    .take(super::spec::premise_stop_assertion_count(&stop_checks)),
+            );
+            body.extend(stop_checks);
+            body.push(Statement::BoundAssume {
+                condition: expression(format!("({completed}) && ({expectation})"))?,
+                assumption: crate::kani::identity::KaniAssumption::ContextInvariant {
+                    operation_identity: lowered.operation_identity.clone(),
+                    occurrence: plan.occurrence.clone(),
+                    object: crate::kani::identity::InvariantPreservationObject::Receiver,
+                },
+            });
+        }
+    }
     if invariant && inputs.is_empty() {
         // The projection onto no read fields has exactly one empty valuation.
         body.push(binding(
@@ -3476,13 +3715,23 @@ pub(in crate::kani::generate) fn render_clause(
     };
     validate_union_draws(lowered, &identity, &spec, &rust.contents)?;
     let record = record(&lowered.module_symbol, &identity, &rust)?;
-    Ok(seal_clause_with_assumptions(
+    let marker_count = rust
+        .contents
+        .lines()
+        .filter(|line| line.contains("kani-inconclusive-stop:"))
+        .count();
+    let clause_marker_count = marker_count
+        .checked_sub(premise_stop_loci.len())
+        .ok_or(UnsupportedObligation::RenderFailed)?;
+    premise_stop_loci.extend(std::iter::repeat(lowered.node_id.clone()).take(clause_marker_count));
+    seal_clause_with_stop_contexts(
         lowered,
         identity,
         rust,
         record,
         assumption_list,
-    ))
+        premise_stop_loci,
+    )
 }
 
 fn validate_union_draws(
@@ -6042,6 +6291,7 @@ mod postcondition_signature_tests {
             },
             IntegerRoute::General,
             &crate::kani::tractability::TractabilityTable::empty(),
+            Vec::new(),
             |p, c| Ok(p.model_operations(c, 0)),
         ) {
             Err(refusal) => refusal,
@@ -6320,6 +6570,7 @@ mod state_postcondition_shape_tests {
             operation: "operate".to_owned(),
             operation_identity: "checked-operation".to_owned(),
             result: None,
+            abi_result: None,
             result_node_id: None,
             parameters: vec![ResultParameter {
                 node_id: None,
