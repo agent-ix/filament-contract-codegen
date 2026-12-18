@@ -127,7 +127,11 @@ fn harness_of(twin: &Twin) -> KaniV2ClauseObligationHarness {
 }
 
 pub(super) fn linked_harness(twin: &Twin, method: &str) -> KaniV2ClauseObligationHarness {
-    linked_harness_with_parameters(twin, method, "amount to \"amount\"")
+    linked_harness_with_parameters(
+        twin,
+        method,
+        "amount to \"amount\" means Option<Int[0, 1000]>",
+    )
 }
 
 pub(super) fn linked_harness_with_parameters(
