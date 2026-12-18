@@ -417,7 +417,7 @@ fn result_document() -> Value {
     doc
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-189")]
 #[test]
 fn collection_operation_links_direct_enum_slots_and_keeps_collection_and_boolean_siblings() {
     use filament_contract_codegen::{
@@ -599,7 +599,9 @@ abstraction Bindings using v {{
         "{source}"
     );
     assert!(source.contains("Priority :: Pale => 2"), "{source}");
-    assert!(source.contains("compare_native_enum"), "{source}");
+    assert!(source.contains("compare_admitted_enum_ranks"), "{source}");
+    assert!(!source.contains("compare_native_enum"), "{source}");
+    assert!(!source.contains("Meter :: new"), "{source}");
 
     let mut wrong_order = views.clone();
     let TypedValueKind::Enum(domain) = &mut wrong_order[0].kind else {
@@ -624,7 +626,7 @@ abstraction Bindings using v {{
     );
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-189")]
 #[test]
 fn collection_operation_refuses_enum_elements_by_name() {
     let mut doc = document_with_enum_slots();

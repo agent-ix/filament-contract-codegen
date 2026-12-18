@@ -1556,7 +1556,7 @@ fn checked_rule_condition_calls_the_resolved_method() {
     }
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-189")]
 #[test]
 fn ordinary_rule_refuses_crossed_typed_views_and_lowers_an_unrelated_sibling() {
     use filament_contract_codegen::{
@@ -6849,7 +6849,7 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
     );
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-189")]
 #[test]
 fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
     use filament_contract_codegen::{
@@ -6908,7 +6908,9 @@ fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
         source.contains(":: filament_user_crate :: Audit :: Tripped => 1"),
         "{source}"
     );
-    assert!(source.contains("compare_native_enum"), "{source}");
+    assert!(source.contains("compare_admitted_enum_ranks"), "{source}");
+    assert!(!source.contains("compare_native_enum"), "{source}");
+    assert!(!source.contains("Meter :: new"), "{source}");
     assert_eq!(frame.identity.typed_values.len(), 1);
     assert!(frame
         .identity
@@ -6935,7 +6937,7 @@ fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
     );
 }
 
-#[trace("FR-015-AC-181", "FR-049-AC-12")]
+#[trace("FR-015-AC-189", "FR-049-AC-12")]
 #[test]
 fn linked_record_compares_pre_and_observed_enum_field() {
     use filament_contract_codegen::{
@@ -7024,7 +7026,9 @@ fn linked_record_compares_pre_and_observed_enum_field() {
     let source = &harness.rust.contents;
     assert_eq!(source.matches("kani::any()").count(), 50, "{source}");
     assert_eq!(source.matches("Account::deposit").count(), 1, "{source}");
-    assert!(source.contains("compare_native_enum"), "{source}");
+    assert!(source.contains("compare_admitted_enum_ranks"), "{source}");
+    assert!(!source.contains("compare_native_enum"), "{source}");
+    assert!(!source.contains("Meter :: new"), "{source}");
     assert!(source.contains("Audit :: Empty => 0"), "{source}");
     assert!(
         source.contains("0 => :: filament_user_crate :: Audit :: Empty"),
@@ -7434,7 +7438,7 @@ fn variant_audit_view(
     }
 }
 
-#[trace("FR-015-AC-181", "FR-025-AC-20")]
+#[trace("FR-015-AC-189", "FR-025-AC-20")]
 #[test]
 fn linked_frame_constructs_one_direct_enum_parameter_from_its_rank() {
     use filament_contract_codegen::kani::generate::frame::ClauseShape;
@@ -7752,7 +7756,9 @@ impl Account {
         1,
         "{source}"
     );
-    assert!(source.contains("compare_native_enum"), "{source}");
+    assert!(source.contains("compare_admitted_enum_ranks"), "{source}");
+    assert!(!source.contains("compare_native_enum"), "{source}");
+    assert!(!source.contains("Meter :: new"), "{source}");
     assert!(source.contains("subject_result: i64"), "{source}");
 
     use filament_contract_codegen::{
@@ -10613,7 +10619,7 @@ abstraction Bindings using links {
         )
     }
 
-    #[trace("FR-015-AC-181")]
+    #[trace("FR-015-AC-189")]
     #[test]
     fn checked_invariant_preserves_direct_enum_fields_and_parameters() {
         use filament_contract_codegen::{InvariantSide, TypedValueSlot};
@@ -10651,7 +10657,9 @@ abstraction Bindings using links {
                 if transfer { 4 } else { 3 },
                 "{source}"
             );
-            assert!(source.contains("compare_native_enum"), "{source}");
+            assert!(source.contains("compare_admitted_enum_ranks"), "{source}");
+            assert!(!source.contains("compare_native_enum"), "{source}");
+            assert!(!source.contains("Meter :: new"), "{source}");
             assert!(source.contains("Audit :: Tripped => 1"), "{source}");
             let inputs = &harness.preservation_link().unwrap().inputs;
             assert!(inputs
@@ -10687,7 +10695,7 @@ abstraction Bindings using links {
         ));
     }
 
-    #[trace("FR-015-AC-181")]
+    #[trace("FR-015-AC-189")]
     #[test]
     #[ignore = "kani lane: run through ix-build with installed Kani"]
     fn invariant_enum_mutation_preserves_the_selected_operation_and_replays_members() {

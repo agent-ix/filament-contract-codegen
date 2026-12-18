@@ -39,12 +39,53 @@ fn main() {
         let body = composite_equality_step_obligation(&expression);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
     }
+    source.push_str(&format!(
+        "#[kani::proof]\nfn {}() {{ {} }}\n",
+        table::ENUM_RANK_AGREEMENT,
+        enum_rank_agreement_obligation()
+    ));
 
     std::fs::write(
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("proofs.rs"),
         source,
     )
     .unwrap();
+}
+
+fn enum_rank_agreement_obligation() -> String {
+    r#"
+        let operator_index: u8 = kani::any();
+        kani::assume(operator_index < 6);
+        let operator = match operator_index {
+            0 => ComparisonOperator::Equal,
+            1 => ComparisonOperator::NotEqual,
+            2 => ComparisonOperator::Less,
+            3 => ComparisonOperator::LessOrEqual,
+            4 => ComparisonOperator::Greater,
+            _ => ComparisonOperator::GreaterOrEqual,
+        };
+        let ordered: bool = kani::any();
+        kani::assume(ordered || !operator.is_ordering());
+        let left_rank: u32 = kani::any();
+        let right_rank: u32 = kani::any();
+        kani::assume(left_rank < 3);
+        kani::assume(right_rank < 3);
+        let left = NativeEnum::from_index(77, ordered, left_rank, 3)
+            .expect("left rank belongs to its admitted enum");
+        let right = NativeEnum::from_index(77, ordered, right_rank, 3)
+            .expect("right rank belongs to its admitted enum");
+        let direct = direct_enum_rank_comparison(operator, left, right);
+        let mut meter = std::mem::ManuallyDrop::new(meter());
+        let exact = compare_native_enum(operator, &left, &right, &mut meter);
+        let exact = std::mem::ManuallyDrop::new(exact);
+        assert!(
+            matches!(&*exact, Ok(Outcome::Completed(value)) if *value == direct),
+            "linked rule rank comparison agrees with Exact"
+        );
+        kani::cover!(left_rank == 0);
+        kani::cover!(left_rank == 2);
+    "#
+    .to_owned()
 }
 
 fn composite_equality_step_obligation(expression: &str) -> String {

@@ -62,3 +62,30 @@ fn truth(exact: Outcome<bool>, plain: bool, invert: bool) {
     kani::cover!(plain);
     kani::cover!(!plain);
 }
+
+/// The compiler's linked-rule rank mapping, expressed without Rust `Ord`.
+fn direct_enum_rank_comparison(
+    operator: ComparisonOperator,
+    left: NativeEnum,
+    right: NativeEnum,
+) -> bool {
+    if left.declaration() != right.declaration()
+        || left.member_count() != right.member_count()
+        || left.is_ordered() != right.is_ordered()
+    {
+        panic!("enum operands must have the same admitted declaration");
+    }
+    if operator.is_ordering() && !left.is_ordered() {
+        panic!("ordering requires an admitted ordered enum");
+    }
+    let left = left.index();
+    let right = right.index();
+    match operator {
+        ComparisonOperator::Equal => left == right,
+        ComparisonOperator::NotEqual => left != right,
+        ComparisonOperator::Less => left < right,
+        ComparisonOperator::LessOrEqual => left <= right,
+        ComparisonOperator::Greater => left > right,
+        ComparisonOperator::GreaterOrEqual => left >= right,
+    }
+}

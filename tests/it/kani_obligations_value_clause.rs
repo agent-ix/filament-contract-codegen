@@ -154,7 +154,7 @@ impl Fixture {
     }
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-189")]
 #[test]
 fn ordered_value_clause_compares_admitted_enum_ranks() {
     use filament_contract_codegen::{
@@ -203,8 +203,24 @@ fn ordered_value_clause_compares_admitted_enum_ranks() {
     };
     let source = &harness.rust.contents;
     assert_eq!(source.matches("kani::any()").count(), 1, "{source}");
-    assert!(source.contains("compare_native_enum"), "{source}");
+    assert!(source.contains("compare_admitted_enum_ranks"), "{source}");
+    assert!(!source.contains("compare_native_enum"), "{source}");
+    assert!(!source.contains("Meter :: new"), "{source}");
     assert!(source.contains("LessOrEqual"), "{source}");
+    for branch in [
+        "ComparisonOperator :: Equal => left == right",
+        "ComparisonOperator :: NotEqual => left != right",
+        "ComparisonOperator :: Less => left < right",
+        "ComparisonOperator :: LessOrEqual => left <= right",
+        "ComparisonOperator :: Greater => left > right",
+        "ComparisonOperator :: GreaterOrEqual => left >= right",
+    ] {
+        assert!(
+            source.contains(branch),
+            "missing rank branch {branch}: {source}"
+        );
+    }
+    assert!(!source.contains(". cmp ("), "{source}");
     assert_eq!(harness.identity.typed_values.len(), 1);
     assert_eq!(
         (

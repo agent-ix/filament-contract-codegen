@@ -47,6 +47,20 @@ projection of bounded integer leaves: `Integer::as_big()` may allocate or
 populate a cache without the caller's funding callback, so it cannot be used
 for that extraction. This block does not change Exact or add such an API.
 
+`enum_rank_comparison_agrees_with_exact` is the independent Kani equivalence
+proof used by FR-049-AC-12 (IR-1677). It constructs two `NativeEnum` values
+with the same declaration, ordered flag and three-member domain, ranges both
+ranks over every admitted member, and checks the linked-rule generator's
+explicit six-operator rank mapping against Exact's `compare_native_enum`.
+Ordering operators are admitted only for an ordered domain; equality and
+inequality are checked for both ordered and unordered domains. The proof's
+only assumptions are those rank bounds, the finite operator selector, and
+that ordering/domain compatibility. The generated user-rule harness does not
+import this proof as an assumption: its rank bounds and declaration/member
+identity come from checked admission, and its constructor refuses an invalid
+rank. The comparison branch table is implemented in
+`crates/kani-gen/src/kani/generate/enum_value.rs`.
+
 Measure the first step with the same solver and unwind bound:
 
 ```sh

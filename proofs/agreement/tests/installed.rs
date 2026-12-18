@@ -31,6 +31,7 @@ fn every_selector_names_a_generated_proof() {
         .chain([
             table::COMPOSITE_EQUALITY_STEP,
             table::COMPOSITE_EQUALITY_STEP_CONTROL,
+            table::ENUM_RANK_AGREEMENT,
         ])
     {
         assert!(functions.remove(name), "missing or duplicate proof {name}");
@@ -49,6 +50,7 @@ fn installed_agreement() {
         .chain([
             (table::COMPOSITE_EQUALITY_STEP, false),
             (table::COMPOSITE_EQUALITY_STEP_CONTROL, true),
+            (table::ENUM_RANK_AGREEMENT, false),
         ])
     {
         eprintln!("Checking {name}");

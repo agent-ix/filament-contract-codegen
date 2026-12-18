@@ -37,7 +37,7 @@ pub trait EnumRustAdapter {
 
 impl EnumRustAdapter for EnumDomain {
     /// Render a checked comparison between two ranks of this exact declaration.
-    #[implements("FR-015-AC-181")]
+    #[implements("FR-015-AC-189", "FR-049-AC-12")]
     fn compare_ranks(
         &self,
         operator: ComparisonOperator,
@@ -58,14 +58,14 @@ impl EnumRustAdapter for EnumDomain {
         Ok(quote::quote! {
             compare_admitted_enum_ranks(
                 ::filament_exact::ComparisonOperator::#operator, #ordered, #count,
-                (#left) as u32, (#right) as u32,
+                #left, #right,
             )
         }
         .to_string())
     }
 
     /// Render the explicit finite-rank-to-Rust constructor adapter for one symbolic input.
-    #[implements("FR-015-AC-181")]
+    #[implements("FR-015-AC-189")]
     fn rust_value_for_rank(
         &self,
         rust_type: &str,
@@ -96,7 +96,7 @@ impl EnumRustAdapter for EnumDomain {
     }
 
     /// Render the explicit Rust-variant-to-finite-rank adapter for a linked result or field.
-    #[implements("FR-015-AC-181")]
+    #[implements("FR-015-AC-189")]
     fn rank_for_rust_value(
         &self,
         rust_type: &str,
@@ -126,7 +126,7 @@ impl EnumRustAdapter for EnumDomain {
     }
 
     /// Validate the exact linked Rust enum declaration selected for this value view.
-    #[implements("FR-015-AC-181")]
+    #[implements("FR-015-AC-189")]
     fn validate_rust_enum(&self, item: &syn::ItemEnum) -> Result<(), EnumValueViewRefusal> {
         use filament_codegen_rule_function::RustEnumRefusal;
         use EnumValueViewRefusal as Refusal;
@@ -143,12 +143,6 @@ impl EnumRustAdapter for EnumDomain {
 }
 
 pub(super) fn enum_comparison_helper() -> String {
-    use crate::kani::abi::{scalar_limit_fields, SCALAR_HARNESS_LIMITS};
-
-    let limits = scalar_limit_fields(&SCALAR_HARNESS_LIMITS).map(|(name, limit)| {
-        let field = quote::format_ident!("{name}");
-        quote::quote! { #field: #limit }
-    });
     quote::quote! {
         fn enum_rank_out_of_domain() -> ! {
             panic!("the enum rank must be within its admitted domain")
@@ -156,22 +150,35 @@ pub(super) fn enum_comparison_helper() -> String {
 
         fn compare_admitted_enum_ranks(
             operator: ::filament_exact::ComparisonOperator,
-            ordered: bool, count: u32, left: u32, right: u32,
+            ordered: bool, count: u32, left: i64, right: i64,
         ) -> bool {
-            use ::filament_exact as enum_exact;
-            let left = enum_exact::NativeEnum::from_index(0, ordered, left, count)
+            let left = ::filament_exact::NativeEnum::from_index(
+                0, ordered, u32::try_from(left).expect("the enum rank is nonnegative"), count,
+            )
                 .expect("the left enum rank belongs to the admitted declaration");
-            let right = enum_exact::NativeEnum::from_index(0, ordered, right, count)
+            let right = ::filament_exact::NativeEnum::from_index(
+                0, ordered, u32::try_from(right).expect("the enum rank is nonnegative"), count,
+            )
                 .expect("the right enum rank belongs to the admitted declaration");
-            let mut meter = enum_exact::Meter::new(enum_exact::ScalarLimits { #(#limits,)* });
-            let outcome = enum_exact::compare_native_enum(operator, &left, &right, &mut meter);
-            let comparison = match &outcome {
-                Ok(enum_exact::Outcome::Completed(value)) => *value,
-                _ => panic!("the admitted enum comparison did not complete"),
-            };
-            core::mem::forget(outcome);
-            core::mem::forget(meter);
-            comparison
+            if left.declaration() != right.declaration()
+                || left.member_count() != right.member_count()
+                || left.is_ordered() != right.is_ordered()
+            {
+                panic!("enum operands must have the same admitted declaration");
+            }
+            if operator.is_ordering() && !left.is_ordered() {
+                panic!("ordering requires an admitted ordered enum");
+            }
+            let left = left.index();
+            let right = right.index();
+            match operator {
+                ::filament_exact::ComparisonOperator::Equal => left == right,
+                ::filament_exact::ComparisonOperator::NotEqual => left != right,
+                ::filament_exact::ComparisonOperator::Less => left < right,
+                ::filament_exact::ComparisonOperator::LessOrEqual => left <= right,
+                ::filament_exact::ComparisonOperator::Greater => left > right,
+                ::filament_exact::ComparisonOperator::GreaterOrEqual => left >= right,
+            }
         }
     }
     .to_string()

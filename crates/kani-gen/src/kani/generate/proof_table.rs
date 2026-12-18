@@ -58,3 +58,7 @@ pub const COMPOSITE_EQUALITY_STEP: &str = "composite_eq_step";
     reason = "operator-level evidence does not enable composite equality"
 )]
 pub const COMPOSITE_EQUALITY_STEP_CONTROL: &str = "composite_eq_step_drop_last";
+
+/// Exact agreement proof for the linked-rule enum rank comparator.
+#[allow(dead_code, reason = "the standalone proof supports FR-049-AC-12")]
+pub const ENUM_RANK_AGREEMENT: &str = "enum_rank_comparison_agrees_with_exact";
