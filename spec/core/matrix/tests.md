@@ -62,4 +62,4 @@ column is marked `⚠️` or `🚧` in the table that owns it, that table govern
 | TC-052 | Verify checked-package fixture identity ownership | Integration | P0 | FR-037-AC-6, FR-037-AC-7, FR-037-AC-8, FR-037-AC-9, FR-037-AC-10 | 🚧 Planned |
 | TC-053 | Verify production decisions from one admitted ContractPackage | Integration | P0 | FR-039-AC-1, FR-039-AC-2, FR-039-AC-3, FR-039-AC-6, FR-039-AC-8, FR-039-AC-11, FR-039-AC-9, FR-039-AC-10, FR-039-AC-12 | 🚧 AC-10 and AC-12 covered by tagged tests; AC-9 partially covered pending source-bound V2-to-V1 controls; other criteria planned |
 | TC-054 | Verify exact local protocol-target consumption | Integration | P0 | FR-039-AC-4 | 🚧 Planned; reader controls feasible now, QSL-764 prerequisite for source-to-CG controls |
-| TC-074 | Verify policy-bound AOT artifacts and checkpoint identity | Integration | P0 | FR-060-AC-1, FR-060-AC-2, FR-060-AC-3, FR-060-AC-4, FR-060-AC-5 | 🚧 Planned |
+| TC-074 | Verify accounting-bound AOT artifacts and checkpoint identity | Integration | P0 | FR-060-AC-1, FR-060-AC-2, FR-060-AC-3, FR-060-AC-4, FR-060-AC-5 | 🚧 Planned |
