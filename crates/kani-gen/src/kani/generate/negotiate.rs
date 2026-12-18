@@ -3224,6 +3224,7 @@ abstraction Bindings using link {
         };
         let KaniObligationOutcome::Emitted {
             v2_clause_harnesses,
+            records,
             ..
         } = generate(Some(link.as_link()))
         else {
@@ -3470,7 +3471,15 @@ abstraction Bindings using link {
         let harness = v2_clause_harnesses
             .iter()
             .find(|harness| harness.identity.clause == clause)
-            .expect("the selected linked precondition harness is emitted");
+            .unwrap_or_else(|| {
+                panic!(
+                    "the selected linked precondition harness is emitted: clause={clause:?}, records={records:?}, harnesses={:?}",
+                    v2_clause_harnesses
+                        .iter()
+                        .map(|harness| &harness.identity.clause)
+                        .collect::<Vec<_>>()
+                )
+            });
         let context_node = package
             .resolved_graph()
             .nodes
