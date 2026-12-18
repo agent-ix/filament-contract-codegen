@@ -508,11 +508,19 @@ fn an_unsupported_body_is_its_own_typed_refusal() {
     ));
 }
 
-#[trace("FR-015-AC-119", "FR-015-AC-151", "FR-021-AC-45", "FR-021-AC-46", "TC-025")]
+#[trace(
+    "FR-015-AC-119",
+    "FR-015-AC-151",
+    "FR-021-AC-45",
+    "FR-021-AC-46",
+    "TC-025"
+)]
 #[test]
 fn the_admitted_amount_implication_renders_subject_and_exact_function_oracle() {
     let fixture = Fixture::new(AMOUNT_IMPLICATION);
-    let harness = fixture.generate("deposit").expect("the selected function generates");
+    let harness = fixture
+        .generate("deposit")
+        .expect("the selected function generates");
     let library = library(&harness);
     assert!(library.contains("pub mod body_deposit"), "{library}");
     assert!(library.contains("pub mod subject"), "{library}");
@@ -523,7 +531,9 @@ fn the_admitted_amount_implication_renders_subject_and_exact_function_oracle() {
         .find(|artifact| artifact.path == "src/subject.rs")
         .expect("the checked subject source is staged");
     assert!(
-        subject.contents.contains("implies_short_circuit((amount < 1000_i64), || ((amount + 1_i64) <= 1000_i64))"),
+        subject.contents.contains(
+            "implies_short_circuit((amount < 1000_i64), || ((amount + 1_i64) <= 1000_i64))"
+        ),
         "{}",
         subject.contents
     );
@@ -534,7 +544,10 @@ fn the_admitted_amount_implication_renders_subject_and_exact_function_oracle() {
         .split("/// Apply this generated body")
         .next()
         .expect("oracle body section");
-    assert!(oracle.contains("exact::evaluate_integer_arithmetic"), "{oracle}");
+    assert!(
+        oracle.contains("exact::evaluate_integer_arithmetic"),
+        "{oracle}"
+    );
     assert!(oracle.contains("exact::order_numbers"), "{oracle}");
 }
 

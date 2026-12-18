@@ -437,10 +437,11 @@ pub fn oracle_crate_manifest(crate_name: &str) -> String {
 
 /// The concrete function oracle's checked-closure facade and direct leaf dependencies.
 #[implements("FR-021-AC-32")]
-pub fn function_oracle_crate_manifest(crate_name: &str) -> String {
+pub fn function_oracle_crate_manifest(crate_name: &str, codegen_source: &str) -> String {
     format!(
         concat!(
             "[package]\nname = \"{crate_name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"src/lib.rs\"\n\n[dependencies]\n",
+            "filament-contract-codegen = {{ {CODEGEN_DEPENDENCY_SOURCE} }}\n",
             "filament-canonical = {{ {CANONICAL_DEPENDENCY_SOURCE} }}\n",
             "filament-contract-model = {{ {MODEL_DEPENDENCY_SOURCE} }}\nfsl-replay = {{ {FSL_REPLAY_DEPENDENCY_SOURCE} }}\n",
             "fsl-package = {{ {FSL_PACKAGE_DEPENDENCY_SOURCE} }}\nfilament-eval = {{ {EVAL_DEPENDENCY_SOURCE} }}\n",
@@ -453,8 +454,10 @@ pub fn function_oracle_crate_manifest(crate_name: &str) -> String {
             "{ORACLE_KANI_METADATA}[workspace]\n"
         ),
         crate_name = crate_name,
+        CODEGEN_DEPENDENCY_SOURCE = codegen_source,
         CANONICAL_DEPENDENCY_SOURCE = CANONICAL_DEPENDENCY_SOURCE,
         MODEL_DEPENDENCY_SOURCE = MODEL_DEPENDENCY_SOURCE,
+        RUNTIME_DEPENDENCY_SOURCE = RUNTIME_DEPENDENCY_SOURCE,
         FSL_REPLAY_DEPENDENCY_SOURCE = FSL_REPLAY_DEPENDENCY_SOURCE,
         FSL_PACKAGE_DEPENDENCY_SOURCE = FSL_PACKAGE_DEPENDENCY_SOURCE,
         EVAL_DEPENDENCY_SOURCE = EVAL_DEPENDENCY_SOURCE,
@@ -470,6 +473,17 @@ pub fn function_oracle_crate_manifest(crate_name: &str) -> String {
         SEMANTIC_VALUE_DEPENDENCY_SOURCE = SEMANTIC_VALUE_DEPENDENCY_SOURCE,
         ORACLE_KANI_METADATA = ORACLE_KANI_METADATA,
     )
+}
+
+/// The exact workspace path for a local Codegen build that stages generated oracle crates.
+/// Published callers supply their resolved Cargo.lock source/revision to the manifest builder.
+pub fn local_codegen_dependency_source() -> String {
+    // This module compiles as the `filament-codegen-core` workspace member; the generated
+    // crate must point at its Codegen caller at the workspace root, not at `crates/core`.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path = serde_json::to_string(&root.to_string_lossy())
+        .expect("the Codegen manifest path serializes as a string");
+    format!("path = {path}")
 }
 
 /// The equality ABI needs the public admitted-context facade and FSL identity types.
@@ -492,16 +506,14 @@ pub fn scalar_observer_manifest() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        EXACT_DEPENDENCY_SOURCE, FSL_PACKAGE_DEPENDENCY_SOURCE, FSL_REPLAY_DEPENDENCY_SOURCE,
-        FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE, RUNTIME_DEPENDENCY_SOURCE,
         equality_oracle_crate_manifest, function_oracle_crate_manifest, oracle_crate_manifest,
-        scalar_observer_manifest, CANONICAL_DEPENDENCY_SOURCE, EXACT_DEPENDENCY_SOURCE,
-        FSL_FOUNDATION_DEPENDENCY_SOURCE, FSL_MODEL_INTAKE_DEPENDENCY_SOURCE,
-        FSL_PACKAGE_DEPENDENCY_SOURCE, FSL_REPLAY_BASE_DEPENDENCY_SOURCE,
-        FSL_REPLAY_DEPENDENCY_SOURCE, FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE,
-        FSL_REPLAY_SPINE_DEPENDENCY_SOURCE, FSL_SEMANTICS_DEPENDENCY_SOURCE,
-        FSL_SEMANTICS_MODEL_DEPENDENCY_SOURCE, RUNTIME_DEPENDENCY_SOURCE,
-        seed_exact_lockfile,
+        scalar_observer_manifest, seed_exact_lockfile, CANONICAL_DEPENDENCY_SOURCE,
+        EXACT_DEPENDENCY_SOURCE, FSL_FOUNDATION_DEPENDENCY_SOURCE,
+        FSL_MODEL_INTAKE_DEPENDENCY_SOURCE, FSL_PACKAGE_DEPENDENCY_SOURCE,
+        FSL_REPLAY_BASE_DEPENDENCY_SOURCE, FSL_REPLAY_DEPENDENCY_SOURCE,
+        FSL_REPLAY_ENGINE_DEPENDENCY_SOURCE, FSL_REPLAY_SPINE_DEPENDENCY_SOURCE,
+        FSL_SEMANTICS_DEPENDENCY_SOURCE, FSL_SEMANTICS_MODEL_DEPENDENCY_SOURCE,
+        RUNTIME_DEPENDENCY_SOURCE,
     };
     use ix_trace_rs::trace;
 
@@ -570,7 +582,11 @@ mod tests {
     #[trace("FR-021-AC-32", "TC-031")]
     #[test]
     fn function_manifest_uses_the_checked_closure_facade_and_direct_leaves() {
-        let function = function_oracle_crate_manifest("function-probe");
+        let codegen_source = "git = \"https://github.com/agent-ix/filament-contract-codegen\", rev = \"0123456789abcdef0123456789abcdef01234567\"";
+        let function = function_oracle_crate_manifest("function-probe", codegen_source);
+        assert!(function.contains(&format!(
+            "filament-contract-codegen = {{ {codegen_source} }}"
+        )));
         for dependency in [
             "filament-contract-runtime",
             "filament-canonical",
@@ -622,22 +638,16 @@ mod tests {
             .expect("Exact's owner lock is complete");
         assert!(seeded.starts_with("version = 4\n"));
         let packages = super::locked_packages(&seeded).expect("seeded lock parses");
-        assert!(
-            packages
-                .iter()
-                .any(|package| package.name == "caller-lock-entry")
-        );
-        assert!(
-            packages
-                .iter()
-                .any(|package| package.name == "filament-exact")
-        );
+        assert!(packages
+            .iter()
+            .any(|package| package.name == "caller-lock-entry"));
+        assert!(packages
+            .iter()
+            .any(|package| package.name == "filament-exact"));
         assert!(packages.iter().any(|package| package.name == "ix-trace-rs"));
-        assert!(
-            packages
-                .iter()
-                .any(|package| package.name == "generated-seed-crate")
-        );
+        assert!(packages
+            .iter()
+            .any(|package| package.name == "generated-seed-crate"));
         assert_eq!(
             seed_exact_lockfile(Some(&seeded), &manifest, None).expect("seeding is repeatable"),
             seeded

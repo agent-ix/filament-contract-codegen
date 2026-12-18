@@ -1678,7 +1678,10 @@ impl Twin {
             .expect("account type");
         let mut enabled = field(&account_type(), "enabled");
         enabled["typeRef"] = json!("ix://filament/native/Boolean");
-        account["fields"].as_array_mut().expect("fields").push(enabled);
+        account["fields"]
+            .as_array_mut()
+            .expect("fields")
+            .push(enabled);
         self.domain = domain.to_string().into_bytes();
         self
     }
@@ -2695,7 +2698,10 @@ impl Twin {
             "post BalanceNeverDrops using v on Bank::Account::deposit { result = amount }",
             "pre EnumAndBoolean using v on Bank::Account::deposit { amount = Bank::Kind::A and enabled }",
         );
-        assert_ne!(changed, source, "the enum/Boolean precondition replaces the postcondition");
+        assert_ne!(
+            changed, source,
+            "the enum/Boolean precondition replaces the postcondition"
+        );
         self.unit = changed.into_bytes();
         self
     }
@@ -2739,7 +2745,10 @@ impl Twin {
             "post BalanceNeverDrops using v on Bank::Account::deposit { result = amount }",
             "post BalanceNeverDrops using v on Bank::Account::deposit { result = ((case amount { A: true; B: false; C: true; }) and other = Bank::OtherKind::A) }",
         );
-        assert_ne!(changed, source, "the mixed enum/union condition replaces the postcondition");
+        assert_ne!(
+            changed, source,
+            "the mixed enum/union condition replaces the postcondition"
+        );
         self.unit = changed.into_bytes();
         self
     }

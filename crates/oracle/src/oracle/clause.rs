@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use crate::core::ir::clause::{
-    ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
-    read_clause,
+    read_clause, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf,
+    ClauseTerm,
 };
 use crate::core::source_map::SourceProbe;
 
@@ -1182,6 +1182,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
             ClauseTerm::Boolean(_)
             | ClauseTerm::Integer(_)
             | ClauseTerm::Input(_)
+            | ClauseTerm::Enum { .. }
             | ClauseTerm::Binder { .. }
             | ClauseTerm::OptionValue { .. } => term.clone(),
             ClauseTerm::RecursionBound { .. } => term.clone(),
@@ -2053,14 +2054,12 @@ mod tests {
             .unwrap_or_else(|_| panic!("{value} is inside [{low}, {high}]"));
             assert!(matches!(&edge[0].term, StepTerm::Integer(kept) if kept == value));
         }
-        assert!(
-            lower(
-                &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
-                &BTreeMap::new(),
-                &mut Vec::new()
-            )
-            .is_err()
-        );
+        assert!(lower(
+            &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
+            &BTreeMap::new(),
+            &mut Vec::new()
+        )
+        .is_err());
 
         for refused in [
             narrow("-1", Some((0, 1000))),

@@ -107,7 +107,7 @@ use crate::core::contract_package::{
 use crate::core::ir::checked_term::aggregate_members;
 use crate::core::ir::frame::application_identity;
 use crate::core::naming::{bounded_readable_component, unique_names};
-use crate::core::profile::function_oracle_crate_manifest;
+use crate::core::profile::{function_oracle_crate_manifest, local_codegen_dependency_source};
 use crate::oracle::checked_graph::{CheckedGraph, GraphBody};
 use crate::oracle::claim::{ClaimDisposition, ClaimMap, OracleGenerationError, UpstreamBlocker};
 use crate::oracle::equality::EqualityOperatorKind;
@@ -3466,7 +3466,10 @@ pub fn generate_exact_function_oracles(
         artifacts: vec![
             Artifact::new(
                 "Cargo.toml",
-                function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
+                function_oracle_crate_manifest(
+                    EXACT_FUNCTION_CRATE_NAME,
+                    &local_codegen_dependency_source(),
+                ),
             ),
             Artifact::new("src/lib.rs", lib),
             Artifact::new(
