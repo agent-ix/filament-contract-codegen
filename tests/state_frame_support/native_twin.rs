@@ -1207,6 +1207,12 @@ impl Twin {
                 .expect("account type");
             for field in account["fields"].as_array_mut().expect("fields") {
                 field["typeRef"] = json!("ix://filament/native/Integer");
+                let (line, column) = match field["name"].as_str() {
+                    Some("balance") => (3, 1),
+                    Some("audit") => (4, 1),
+                    other => panic!("unexpected account field: {other:?}"),
+                };
+                field["origin"] = source_origin(line, column);
             }
             let deposit = account["operations"]
                 .as_array_mut()
