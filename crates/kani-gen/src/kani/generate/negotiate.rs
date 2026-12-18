@@ -3495,7 +3495,11 @@ abstraction Bindings using link {
             })
             .map(|node| node.node_id.clone())
             .collect::<Vec<_>>();
-        assert_eq!(context_nodes.len(), 2, "both checked context premises are selected");
+        assert_eq!(
+            context_nodes.len(),
+            2,
+            "both checked context premises are selected"
+        );
         let crate::kani::identity::KaniAssumptionList::Entries(entries) = harness.assumption_list()
         else {
             panic!("linked precondition exposes its typed assumption census");
@@ -3510,12 +3514,33 @@ abstraction Bindings using link {
             })
             .collect::<Vec<_>>();
         assert_eq!(premise_assumptions, context_nodes);
-        let stop_loci = harness
-            .stop_assertion_markers()
+        assert!(
+            harness.stop_assertion_markers().is_empty(),
+            "total context predicates do not fabricate stop properties"
+        );
+        let marker_source = concat!(
+            "assert!(false, \"kani-inconclusive-stop:capacity:native_clause_stop: first\");\n",
+            "assert!(false, \"kani-inconclusive-stop:refusal:native_clause_stop: second\");\n",
+        );
+        let markers = crate::kani::identity::map_stop_marker_contexts(
+            marker_source,
+            context_nodes.clone(),
+            "linked::precondition".to_owned(),
+            Some(0),
+        )
+        .expect("one marker context is supplied for each generated stop property");
+        let stop_loci = markers
             .iter()
-            .map(|marker| marker.locus.clone().expect("generated stop has premise locus"))
+            .map(|marker| marker.locus.clone().expect("mapped stop has premise locus"))
             .collect::<Vec<_>>();
-        assert_eq!(stop_loci, context_nodes, "stop assertions follow premise source order");
+        assert_eq!(
+            stop_loci, context_nodes,
+            "stop properties map in source order"
+        );
+        assert!(markers.iter().all(|marker| {
+            marker.harness_path.as_deref() == Some("linked::precondition")
+                && marker.draw_count == Some(0)
+        }));
         assert!(harness.rust.contents.contains("linked_state"));
         assert!(harness.has_valid_provenance());
     }

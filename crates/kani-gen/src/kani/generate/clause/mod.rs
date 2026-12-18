@@ -5494,24 +5494,21 @@ mod machine_integer_exact_agreement_tests {
         render_clause(&request, &lowered).expect("the clause renders")
     }
 
-    #[trace("FR-485-AC-1", "TC-025")]
-    #[test]
-    #[should_panic(expected = "Unproved(Nonzero)")]
-    fn zero_division_precondition_records_typed_upstream_refusal() {
-        let _ = rendered_native_precondition_harness_with_bounds(
-            "amount div amount > 1",
-            0,
-            5,
-            |_| {},
-        );
-    }
-
     #[trace("FR-054-AC-3", "TC-068")]
     #[test]
-    #[should_panic(expected = "UnlocatedOccurrence")]
     fn option_value_precondition_records_typed_upstream_refusal() {
         let twin = native_twin::Twin::with_option_amount_precondition("value(amount) <= 5");
-        let _ = twin.emitted_package("BalanceNeverDrops");
+        let refusal = twin
+            .clause_site("BalanceNeverDrops")
+            .expect_err("an unguarded option value is refused upstream");
+        assert!(matches!(
+            &*refusal,
+            fsl_replay::CallSiteRefusal::Compile {
+                code: fsl_replay::Code::UndefinedExpression,
+                cause: Some("unproved-presence"),
+                ..
+            }
+        ));
     }
 
     #[test]

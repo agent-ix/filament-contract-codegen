@@ -869,7 +869,7 @@ impl KaniV2ClauseObligationHarness {
 
     /// Attach the checked clause locus to each premise stop emitted by this V2 clause harness.
     pub(crate) fn with_premise_stop_context(
-        mut self,
+        self,
         locus: CheckedNodeId,
         harness_path: String,
     ) -> Self {
@@ -894,11 +894,8 @@ impl KaniV2ClauseObligationHarness {
             .len()
             .checked_add(self.identity.boolean_draws.len())
             .and_then(|count| count.checked_add(self.identity.state_fields.len()));
-        for (marker, locus) in self.stop_assertion_markers.iter_mut().zip(loci) {
-            marker.locus = Some(locus);
-            marker.harness_path = Some(harness_path.clone());
-            marker.draw_count = draw_count;
-        }
+        self.stop_assertion_markers =
+            map_stop_marker_contexts(&self.rust.contents, loci, harness_path, draw_count)?;
         self.generated_stop_assertion_markers = self.stop_assertion_markers.clone();
         Some(self)
     }
@@ -1104,6 +1101,26 @@ fn premise_stop_markers(source: &str) -> Vec<KaniPremiseStopMarker> {
                 })
         })
         .collect()
+}
+
+/// Join the generated stop properties to their checked premise identities in source order.
+/// This is shared by the generator-owned sealing path and its mapping control.
+pub(crate) fn map_stop_marker_contexts(
+    source: &str,
+    loci: Vec<CheckedNodeId>,
+    harness_path: String,
+    draw_count: Option<usize>,
+) -> Option<Vec<KaniPremiseStopMarker>> {
+    let mut markers = premise_stop_markers(source);
+    if markers.len() != loci.len() {
+        return None;
+    }
+    for (marker, locus) in markers.iter_mut().zip(loci) {
+        marker.locus = Some(locus);
+        marker.harness_path = Some(harness_path.clone());
+        marker.draw_count = draw_count;
+    }
+    Some(markers)
 }
 
 fn has_union_payload_layout(identity: &V2ClauseObligationIdentity) -> bool {
