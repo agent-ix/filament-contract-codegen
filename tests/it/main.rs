@@ -359,6 +359,7 @@ pub(crate) fn function_source_observation(
     }
 }
 
+mod aot_metadata;
 mod admitted_composite_equality;
 #[path = "../admitted_composite_support/fixture.rs"]
 mod admitted_composite_fixture;

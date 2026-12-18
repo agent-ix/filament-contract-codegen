@@ -7,11 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use filament_contract_model::{
-    CheckedJson, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageV2,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractFeatureRecordV1,
-    ContractPackageV1, ContractReachedClosureV1, ContractReachedNodeV1, ContractRootViewError,
-    ContractRootViewV1, ContractSourceKeyV1, ContractSourceV1, ExpressionForm, FunctionForm,
-    ScalarTypeForm, ValueForm,
+    BoundedDomainForm, CheckedJson, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
+    CheckedPackageV2, CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm,
+    ContractFeatureRecordV1, ContractPackageV1, ContractReachedClosureV1, ContractReachedNodeV1,
+    ContractRootViewError, ContractRootViewV1, ContractSourceKeyV1, ContractSourceV1,
+    ExpressionForm, FunctionForm, ScalarTypeForm, ValueForm,
 };
 use fsl_eval::execution::{PrepareFailure, PrepareMeter};
 use ix_trace_rs::implements;
@@ -489,6 +489,7 @@ fn scalar_type(kind: CheckedNodeKind) -> bool {
     matches!(
         kind,
         CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean | ScalarTypeForm::Integer)
+            | CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)
     )
 }
 
@@ -514,7 +515,9 @@ fn qualify<'a>(
     };
     let scalar = semantic_type.is_some_and(|node| scalar_type(node.kind));
     let supported = match reached.kind {
-        CheckedNodeKind::ScalarType(_) => scalar_type(reached.kind),
+        CheckedNodeKind::ScalarType(_) | CheckedNodeKind::BoundedDomain(_) => {
+            scalar_type(reached.kind)
+        }
         CheckedNodeKind::Value(ValueForm::Literal | ValueForm::Parameter)
         | CheckedNodeKind::Function(FunctionForm::PureFunction | FunctionForm::Predicate)
         | CheckedNodeKind::Expression(ExpressionForm::Reference) => scalar,
