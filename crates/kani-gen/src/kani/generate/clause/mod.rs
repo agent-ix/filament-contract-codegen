@@ -2601,7 +2601,9 @@ fn premise_stop_conditions(outcome: &str, native: bool) -> Vec<(&'static str, St
         ),
         (
             "refusal",
-            format!("matches!(&{outcome}, Ok(rt::Outcome::Refused(reason)) if !matches!(reason, rt::Refusal::IntegerOutOfDomain {{ .. }}))"),
+            format!(
+                "matches!(&{outcome}, Ok(rt::Outcome::Refused(_))) && !matches!(&{outcome}, Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ .. }})))"
+            ),
         ),
         (
             "internal_fault",
