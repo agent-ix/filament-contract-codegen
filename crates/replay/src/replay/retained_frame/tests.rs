@@ -70,7 +70,11 @@ fn node(name: &str) -> NodeKey {
 fn request() -> ReplayRequestWire {
     ReplayRequestWire {
         // Only metadata helpers are under test, not package admission.
-        package: ReplayPackage::read(b"{}", 2).unwrap(),
+        package: ReplayPackage::read(
+            br#"{"accounting_identity":"filament.value.accounting/v2","contract_version":"filament.checked-package/v3","name":"retained-component"}"#,
+            256,
+        )
+        .unwrap(),
         profile_selections: vec![
             ProfileSelection::new("profile-z".to_owned(), "second".to_owned()),
             ProfileSelection::new("profile-a".to_owned(), "first".to_owned()),
@@ -102,6 +106,26 @@ fn request() -> ReplayRequestWire {
         byte_provision: Vec::new(),
         documents: Vec::new(),
     }
+}
+
+#[trace("FR-024-AC-81")]
+#[test]
+fn checked_package_root_identity_stays_in_the_package_while_frame_identity_is_separate() {
+    let request = request();
+    let package: serde_json::Value = serde_json::from_slice(request.package.bytes()).unwrap();
+    assert_eq!(
+        package["accounting_identity"],
+        serde_json::Value::String(ACCOUNTING_IDENTITY.to_owned())
+    );
+    assert_eq!(
+        package["contract_version"],
+        serde_json::Value::String("filament.checked-package/v3".to_owned())
+    );
+    assert!(package.get("accounting_policy").is_none());
+    assert_eq!(
+        frame_binding(&request).accounting_identity,
+        ACCOUNTING_IDENTITY
+    );
 }
 
 fn metadata_packet(request: &ReplayRequestWire) -> WitnessPacket<FrameCounterexample> {
