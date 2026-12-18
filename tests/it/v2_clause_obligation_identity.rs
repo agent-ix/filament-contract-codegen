@@ -5,6 +5,7 @@ use filament_contract_codegen::{
     generate_checked_rule, CheckedRuleGenerationError, KaniObligationOutcome,
     ObligationDisposition, UnsupportedObligation,
 };
+use fsl_package::ProofInputError;
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_contract_codegen::EntryValueDifference;
 use ix_trace_rs::trace;
@@ -227,18 +228,22 @@ fn a_producer_occurrence_not_present_in_the_admitted_package_is_refused() {
         Twin::with_two_bounded_parameter_precondition().emitted_package("TwoParameters");
     let foreign = crate::common::v2_claim::claim_for(&foreign_package, &foreign_clause);
 
-    let outcome = generate_crossed(target_package.package(), &foreign, &target);
+    let job = crate::common::v2_claim::PreparedProofJob::crossed_job(
+        target_package.package(),
+        &foreign,
+        &target,
+    );
+    let error = generate_checked_rule(
+        crate::generation_context::generation_context!(),
+        &job,
+        None,
+        crate::common::proof_ceilings::proof_ceilings(),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    )
+    .expect_err("a foreign producer occurrence is not present in the admitted package");
     assert!(matches!(
-        &outcome.records()[0].disposition,
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::CheckedRule { .. }
-                | UnsupportedObligation::ProofEntryProjectionMismatch { .. }
-        }
-    ), "{:#?}", outcome.records()[0].disposition);
-    assert!(matches!(
-        &outcome,
-        KaniObligationOutcome::Emitted { v2_clause_harnesses, .. }
-            if v2_clause_harnesses.is_empty()
+        error,
+        CheckedRuleGenerationError::Input(ProofInputError::ProjectionUnavailable(_))
     ));
 }
 
