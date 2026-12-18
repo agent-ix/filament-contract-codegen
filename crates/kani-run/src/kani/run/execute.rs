@@ -3141,6 +3141,7 @@ mod tests {
     fn step(x: u8) -> u8 {{ {implementation} }}
 
     #[kani::proof_for_contract(step)]
+    #[kani::cover(x > 0)]
     fn proof_contract() {{
         let x: u8 = kani::any();
         step(x);
@@ -3148,6 +3149,7 @@ mod tests {
 
     #[kani::proof]
     #[kani::stub_verified(step)]
+    #[kani::cover(x > 0)]
     fn caller() {{
         let x: u8 = kani::any();
         kani::assume(x < u8::MAX - 1);
@@ -3155,6 +3157,7 @@ mod tests {
     }}
 
     #[kani::proof]
+    #[kani::cover(true)]
     fn unrelated() {{
         assert!(true);
     }}
