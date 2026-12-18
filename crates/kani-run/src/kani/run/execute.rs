@@ -1598,6 +1598,8 @@ pub struct KaniContractRunSetIdentity {
     pub generated_crate: String,
     /// Fresh producer-issued identity for this one launch.
     pub invocation: String,
+    // Prevent external callers from constructing run-set identities by self-attestation.
+    producer_seal: (),
 }
 
 /// How a member participates in a paired contract run.
@@ -1635,6 +1637,8 @@ pub struct KaniContractRunSetMember {
     pub checked_identity: String,
     /// The harness's role in the contract/caller proof relationship.
     pub role: KaniContractRunSetMemberRole,
+    // Only the in-crate generated-input producer may create inventory entries.
+    producer_seal: (),
 }
 
 /// A complete generated-crate Kani run that joins contract proofs to their callers.
@@ -1645,6 +1649,8 @@ pub struct KaniContractRunSetRequest<'a> {
     pub members: &'a [KaniContractRunSetMember],
     /// Execution inputs corresponding one-for-one and in the same order as `members`.
     pub requests: &'a [KaniExecutionRequest<'a>],
+    // Keep request assembly inside the trusted producer boundary.
+    producer_seal: (),
 }
 
 /// Why a complete contract run set was not accepted for execution or classification.
@@ -1914,6 +1920,10 @@ fn validate_contract_run_set(
     run_set: &KaniContractRunSetRequest<'_>,
 ) -> Result<(), KaniContractRunSetRefusal> {
     let invalid = |invalidity| KaniContractRunSetRefusal { invalidity };
+    let _producer_seals = (
+        run_set.producer_seal,
+        run_set.identity.producer_seal,
+    );
     let identity = &run_set.identity;
     if [
         &identity.checked_source,
@@ -1934,6 +1944,7 @@ fn validate_contract_run_set(
     let mut proof_by_contract = HashMap::new();
     let mut has_caller = false;
     for (member, request) in run_set.members.iter().zip(run_set.requests) {
+        let _producer_seal = member.producer_seal;
         if member.harness_path.is_empty() || member.checked_identity.is_empty() {
             return Err(invalid(KaniContractRunSetInvalidity::EmptyIdentity));
         }
@@ -2069,9 +2080,17 @@ fn contract_run_set_launch_command(
 ) -> (Vec<String>, Command) {
     let view = first.harness.view();
     let mut arguments = vec!["kani".to_owned()];
-    // This is a complete crate run: remove its required per-harness selector and issue no other
-    // harness selector. Kani 0.68 then checks contract proofs before dependent callers.
-    arguments.extend(without_selection(view.phase_options(Phase::Proof)));
+    // The regular harness recipe uses `--unwind`, which Kani 0.68 treats as
+    // requiring a selected harness. A complete crate run uses the equivalent
+    // default bound instead, so contract prerequisites are not filtered out.
+    arguments.extend(default_unwind_options(&without_selection(
+        view.phase_options(Phase::Proof),
+    )));
+    if let Ok(seconds) = u32::try_from(whole_seconds(view.ceilings.wall_clock)) {
+        arguments.extend(["--harness-timeout".to_owned(), seconds.to_string()]);
+    }
+    // This is a complete crate run: issue no harness selector. Kani 0.68 then checks contract
+    // proofs before dependent callers, and each harness receives its declared wall-clock cap.
     arguments.extend([
         "-Z".to_owned(),
         "unstable-options".to_owned(),
@@ -2084,6 +2103,19 @@ fn contract_run_set_launch_command(
         .env("CARGO_TARGET_DIR", first.target_directory)
         .current_dir(first.crate_directory);
     (arguments, command)
+}
+
+fn default_unwind_options(options: &[String]) -> Vec<String> {
+    options
+        .iter()
+        .map(|option| {
+            if option == "--unwind" {
+                "--default-unwind".to_owned()
+            } else {
+                option.clone()
+            }
+        })
+        .collect()
 }
 
 fn run_set_memory_exhausted(
@@ -3035,6 +3067,7 @@ mod tests {
             rust_target: "target-path/kind/triple/instance".into(),
             generated_crate: "generated-crate-digest".into(),
             invocation: invocation.into(),
+            producer_seal: (),
         }
     }
 
@@ -3071,6 +3104,7 @@ mod tests {
                         },
                     ],
                 },
+                producer_seal: (),
             },
             KaniContractRunSetMember {
                 harness_path: proof_b_path,
@@ -3078,11 +3112,13 @@ mod tests {
                 role: KaniContractRunSetMemberRole::ContractProof {
                     contract_identity: "exact-contract-b".into(),
                 },
+                producer_seal: (),
             },
             KaniContractRunSetMember {
                 harness_path: path(unrelated),
                 checked_identity: "unrelated-generated-harness".into(),
                 role: KaniContractRunSetMemberRole::Other,
+                producer_seal: (),
             },
             KaniContractRunSetMember {
                 harness_path: proof_a_path,
@@ -3090,6 +3126,7 @@ mod tests {
                 role: KaniContractRunSetMemberRole::ContractProof {
                     contract_identity: "exact-contract-a".into(),
                 },
+                producer_seal: (),
             },
         ]
     }
@@ -3175,6 +3212,7 @@ mod tests {
                         proof_harness: path(proof),
                     }],
                 },
+                producer_seal: (),
             },
             KaniContractRunSetMember {
                 harness_path: path(proof),
@@ -3182,11 +3220,13 @@ mod tests {
                 role: KaniContractRunSetMemberRole::ContractProof {
                     contract_identity: contract_identity.to_owned(),
                 },
+                producer_seal: (),
             },
             KaniContractRunSetMember {
                 harness_path: path(unrelated),
                 checked_identity: "unrelated harness in generated crate".into(),
                 role: KaniContractRunSetMemberRole::Other,
+                producer_seal: (),
             },
         ]
     }
@@ -3201,6 +3241,7 @@ mod tests {
             rust_target: "x86_64-unknown-linux-gnu/library/contract_fixture".into(),
             generated_crate: source.to_owned(),
             invocation: invocation.to_owned(),
+            producer_seal: (),
         }
     }
 
@@ -3226,10 +3267,10 @@ mod tests {
 
     /// The actual pinned cargo-kani plugin validates the paired full-run control, the mixed
     /// caller-success/contract-failure mutant, and the caller-only selected-harness limitation.
-    #[trace("FR-017-AC-77", "FR-058-AC-1", "FR-058-AC-2", "FR-058-AC-3", "TC-072")]
+    #[trace("FR-017-AC-77", "FR-060-AC-1", "FR-060-AC-2", "FR-060-AC-3", "TC-074")]
     #[test]
     #[ignore = "explicit installed Kani 0.68 control; run with --ignored"]
-    fn tc_072_installed_kani_contract_run_set_controls() {
+    fn tc_074_installed_kani_contract_run_set_controls() {
         let installation = KaniInstallation::discover().expect("installed Kani 0.68");
         let contract_identity = "step:checked-contract-and-generated-bytes";
         for (mutant, expected_gate) in [
@@ -3291,6 +3332,7 @@ mod tests {
                 ),
                 members: &members,
                 requests: &requests,
+                producer_seal: (),
             };
             let evidence = execute_kani_contract_run_set(&run_set)
                 .expect("Kani 0.68 reports every harness in an unfiltered run");
@@ -3317,6 +3359,7 @@ mod tests {
                     ),
                     members: &members[..1],
                     requests: &requests[..1],
+                    producer_seal: (),
                 };
                 assert!(matches!(
                     execute_kani_contract_run_set(&caller_only_set),
@@ -3336,7 +3379,7 @@ mod tests {
         }
     }
 
-    #[trace("FR-017-AC-77", "FR-058-AC-1", "FR-058-AC-2", "TC-072")]
+    #[trace("FR-017-AC-77", "FR-060-AC-1", "FR-060-AC-2", "TC-074")]
     #[test]
     fn contract_run_set_joins_two_proofs_and_the_caller_without_harness_selection() {
         let caller = member("caller", "run", 4);
@@ -3365,6 +3408,7 @@ mod tests {
             identity: contract_run_set_identity("healthy-invocation"),
             members: &identity,
             requests: &requests,
+            producer_seal: (),
         };
 
         let evidence = execute_kani_contract_run_set(&run_set)
@@ -3390,7 +3434,7 @@ mod tests {
         assert!(calls[0].contains(&"--export-json".to_owned()));
     }
 
-    #[trace("FR-017-AC-77", "FR-058-AC-2", "FR-058-AC-3", "TC-072")]
+    #[trace("FR-017-AC-77", "FR-060-AC-2", "FR-060-AC-3", "TC-074")]
     #[test]
     fn contract_run_set_blocks_successful_caller_when_a_contract_proof_fails() {
         let caller = member("caller_fail", "run", 4);
@@ -3422,6 +3466,7 @@ mod tests {
             identity: contract_run_set_identity("failed-proof-invocation"),
             members: &identity,
             requests: &requests,
+            producer_seal: (),
         };
 
         let evidence = execute_kani_contract_run_set(&run_set)
@@ -3445,7 +3490,7 @@ mod tests {
         );
     }
 
-    #[trace("FR-017-AC-77", "FR-058-AC-3", "TC-072")]
+    #[trace("FR-017-AC-77", "FR-060-AC-3", "TC-074")]
     #[test]
     fn contract_run_set_rejects_caller_only_and_mismatched_callsite_before_launch() {
         let caller = member("caller_only", "run", 4);
@@ -3460,6 +3505,7 @@ mod tests {
             identity: contract_run_set_identity("filtered-caller-invocation"),
             members: &members[..1],
             requests: std::slice::from_ref(&request),
+            producer_seal: (),
         };
         assert!(matches!(
             execute_kani_contract_run_set(&only_caller),
@@ -3489,6 +3535,7 @@ mod tests {
             identity: contract_run_set_identity("wrong-proof-invocation"),
             members: &members,
             requests: &requests,
+            producer_seal: (),
         };
         assert!(matches!(
             execute_kani_contract_run_set(&wrong_binding),
@@ -3504,22 +3551,33 @@ mod tests {
         );
     }
 
-    #[trace("FR-017-AC-77", "FR-058-AC-3", "TC-072")]
+    #[trace("FR-017-AC-77", "FR-060-AC-3", "TC-074")]
     #[test]
     fn contract_run_set_removes_selected_harness_vector_from_complete_arguments() {
         let caller = member("complete_selection", "run", 4);
         let exact = caller;
-        assert!(contract_selection_is_exact(&KaniExecutionRequest {
+        let request = KaniExecutionRequest {
             cancel: &Cancel::new(),
             installation: &KaniInstallation::new("unused"),
             harness: (&exact).into(),
             crate_directory: Path::new("."),
             target_directory: Path::new("."),
             home_directory: None,
-        }));
+        };
+        assert!(contract_selection_is_exact(&request));
         let options = without_selection(exact.identity.options.as_slice());
         assert!(!options.contains(&"--harness".to_owned()));
         assert!(!options.contains(&"--exact".to_owned()));
+
+        let (arguments, _) = contract_run_set_launch_command(&request, Path::new("report.json"));
+        assert!(!arguments.iter().any(|argument| argument == "--harness"));
+        assert!(!arguments.iter().any(|argument| argument == "--unwind"));
+        assert!(arguments
+            .windows(2)
+            .any(|pair| pair == ["--default-unwind", "4"]));
+        assert!(arguments
+            .windows(2)
+            .any(|pair| pair == ["--harness-timeout", "30"]));
     }
 
     #[trace("TC-025")]
