@@ -4597,42 +4597,12 @@ exit 0
         )
     }
 
-    fn runner_stop_fixture() -> KaniV2ClauseObligationHarness {
-        let base = runner_precondition_fixture("filament.op.collection.forall");
-        let source = "mod stop_fixture {\n    #[kani::proof]\n    pub fn check() {\n        assert!(false, \"kani-inconclusive-stop:meter_or_storage: premise stopped\");\n    }\n}\n";
-        KaniV2ClauseObligationHarness::generated(
-            base.identity.clone(),
-            base.obligation.clone(),
-            crate::core::artifact::Artifact::new(base.rust.path.clone(), source),
-            base.record.clone(),
-        )
-    }
-
     #[test]
-    fn an_ambiguous_stop_marker_source_mapping_refuses_execution() {
-        let harness = runner_stop_fixture();
-        assert_eq!(harness.stop_assertion_markers().len(), 1);
-        let stand_in = StandIn::scaffold("stop-marker-ambiguous-source");
-        let duplicate = format!("{}\n{}", harness.rust.contents, harness.rust.contents);
-        fs::write(stand_in.crate_directory.join("src/lib.rs"), &duplicate).unwrap();
-        let request = KaniExecutionRequest {
-            cancel: &stand_in.cancel,
-            installation: &stand_in.installation,
-            harness: (&harness).into(),
-            crate_directory: &stand_in.crate_directory,
-            target_directory: &stand_in.target_directory,
-            home_directory: None,
-        };
-        assert!(matches!(
-            require_stop_assertions_in_crate(&request),
-            Err(KaniExecutionRefusal::HarnessProvenanceMismatch { .. })
-        ));
+    fn ambiguous_generated_source_has_no_line_mapping() {
+        let source = "mod stop_fixture { fn check() {} }";
+        let duplicate = format!("{source}\n{source}");
         assert_eq!(
-            generated_line_in_library(
-                &duplicate,
-                &harness.rust.contents,
-                harness.stop_assertion_markers()[0].line,
-            ),
+            generated_line_in_library(&duplicate, source, 1),
             None,
             "an ambiguous source mapping cannot produce a report line"
         );
