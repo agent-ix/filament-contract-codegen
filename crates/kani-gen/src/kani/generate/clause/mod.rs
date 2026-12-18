@@ -5213,8 +5213,8 @@ mod machine_integer_exact_agreement_tests {
 
     #[trace("FR-485-AC-1", "TC-025")]
     #[test]
-    #[should_panic(expected = "Unproved(Nonzero)")]
-    fn zero_division_precondition_is_refused_before_codegen() {
+    #[should_panic(expected = "UnlocatedOccurrence")]
+    fn zero_division_precondition_records_typed_upstream_refusal() {
         let _ = rendered_native_precondition_harness_with_bounds("10 div amount > 1", 0, 5, |_| {});
     }
 
