@@ -1201,7 +1201,11 @@ impl LinkedClause {
                             || draw.clone(),
                             |width| cast_argument(draw.clone(), &format!("i{width}")),
                         );
-                        format!("{}: {value}", field.rust)
+                        let absent = if field.width.is_some() { "0" } else { "false" };
+                        format!(
+                            "{}: if parameter_{model}_present_current {{ {value} }} else {{ {absent} }}",
+                            field.rust
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -1221,9 +1225,12 @@ impl LinkedClause {
                     .map(|(position, ty)| {
                         let draw = format!("parameter_{model}_value_{position}_current");
                         if *ty == "bool" {
-                            draw
+                            format!("if parameter_{model}_present_current {{ {draw} }} else {{ false }}")
                         } else {
-                            cast_argument(draw, ty)
+                            format!(
+                                "if parameter_{model}_present_current {{ {} }} else {{ 0 }}",
+                                cast_argument(draw, ty)
+                            )
                         }
                     })
                     .collect::<Vec<_>>()
@@ -1244,7 +1251,7 @@ impl LinkedClause {
             {
                 let value = cast_argument(format!("parameter_{model}_value_current"), payload);
                 arguments.push(format!(
-                    "parameter_{model}_present_current.then_some({value})"
+                    "parameter_{model}_present_current.then_some(if parameter_{model}_present_current {{ {value} }} else {{ 0 }})"
                 ));
                 continue;
             }
