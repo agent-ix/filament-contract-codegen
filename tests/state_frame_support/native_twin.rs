@@ -598,6 +598,20 @@ impl Twin {
         twin
     }
 
+    /// A source-authored Account field precondition in a model that also admits Vault's
+    /// independent `balance` declaration, for checked owner-comparison controls.
+    pub fn with_vault_balance_precondition() -> Self {
+        let mut twin = Self::new().with_vault_declaring_balance();
+        let source = String::from_utf8(twin.unit).expect("native unit");
+        let changed = source.replace(
+            "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }",
+            "pre BalanceAboveFloor using v on Bank::Account::deposit { self.balance >= 0 }",
+        );
+        assert_ne!(changed, source, "the precondition selects Account while Vault is admitted");
+        twin.unit = changed.into_bytes();
+        twin
+    }
+
     /// FSL-emitted postcondition package whose operation declares one `other` parameter.
     pub fn with_deposit_parameter() -> Self {
         Self::with_deposit_declaration(true, false)

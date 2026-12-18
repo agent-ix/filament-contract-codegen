@@ -249,12 +249,31 @@ fn a_producer_occurrence_not_present_in_the_admitted_package_is_refused() {
 
 #[trace("FR-015-AC-48", "TC-025")]
 #[test]
-fn foreign_field_declaration_outside_the_admitted_closure_is_refused() {
+fn independently_produced_field_owner_mismatch_is_named() {
+    let (target_package, target_clause) =
+        Twin::with_vault_balance_precondition().emitted_package("BalanceAboveFloor");
+    let target = crate::common::v2_claim::claim_for(&target_package, &target_clause);
+    let (source_package, source_clause) =
+        Twin::with_vault_balance_invariant().emitted_package("BalanceNonnegative");
+    let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
+
+    let outcome = generate_crossed(target_package.package(), &target, &source);
+    assert_eq!(
+        projection_difference(&outcome),
+        &EntryValueDifference::FieldOwner,
+        "{:#?}",
+        outcome.records()[0].disposition
+    );
+}
+
+#[trace("FR-015-AC-48", "TC-025")]
+#[test]
+fn a_field_declaration_outside_the_admitted_closure_is_refused() {
     let (target_package, target_clause) =
         Twin::with_balance_field_precondition().emitted_package("BalanceAboveFloor");
     let target = crate::common::v2_claim::claim_for(&target_package, &target_clause);
     let (source_package, source_clause) =
-        Twin::with_audit_field_precondition().emitted_package("BalanceAboveFloor");
+        Twin::with_vault_balance_invariant().emitted_package("BalanceNonnegative");
     let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
 
     let outcome = generate_crossed(target_package.package(), &target, &source);

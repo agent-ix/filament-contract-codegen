@@ -1310,9 +1310,6 @@ fn resolve_declaration_occurrence<'a>(
         context
             .work(request_index, "resolve checked declaration package", 1)
             .map_err(EntryValueCheckError::Stopped)?;
-        if package.name() != declaration.package.as_ref() {
-            continue;
-        }
         for node in &package.resolved_graph().nodes {
             context
                 .work(request_index, "resolve checked declaration node", 1)
