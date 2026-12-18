@@ -195,7 +195,7 @@ pub fn decode_v2_clause_falsification(
 ///
 /// Returns [`DecodeFailure`] if the views or package differ from the sealed identity, or the
 /// playback is invalid for the clause's draw order and admitted domains.
-#[implements("FR-015-AC-181")]
+#[implements("FR-015-AC-189")]
 pub fn decode_v2_clause_falsification_with_typed_values(
     harness: &KaniV2ClauseObligationHarness,
     playback: &Playback<'_>,

@@ -1,4 +1,4 @@
-//! Shared enum value mapping for linked user-rule generators (FR-015-AC-181).
+//! Shared enum value mapping for linked user-rule generators.
 
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
 use filament_exact::{EnumMember, EnumShape, VariantId};
@@ -98,7 +98,7 @@ impl EnumValueView {
     /// Join the typed value view to the exact checked package's enum declaration and retain its
     /// declaration order. The owner is reconstructed from the admitted package itself; callers
     /// cannot supply or mint an `OwnerEnum` as evidence.
-    #[implements("FR-015-AC-181")]
+    #[implements("FR-015-AC-189")]
     pub fn admit(&self, package: &CheckedPackageV2) -> Result<EnumDomain, EnumValueViewRefusal> {
         let selected_key = package
             .structural_key(&self.declaration)
@@ -207,7 +207,7 @@ impl EnumValueView {
 
 impl EnumDomain {
     /// Build the replay identity from the exact selected declaration and map.
-    #[implements("FR-015-AC-181")]
+    #[implements("FR-015-AC-189")]
     pub fn identity(&self) -> EnumDomainIdentity {
         EnumDomainIdentity {
             declaration: self.declaration.clone(),
@@ -336,7 +336,7 @@ mod tests {
         }
     }
 
-    #[trace("FR-015-AC-181")]
+    #[trace("FR-015-AC-189")]
     #[test]
     fn explicit_map_order_is_joined_by_identity_then_reordered_to_fsl_rank() {
         let owner = owner();
@@ -364,7 +364,7 @@ mod tests {
         );
     }
 
-    #[trace("FR-015-AC-181")]
+    #[trace("FR-015-AC-189")]
     #[test]
     fn distinct_typed_views_produce_distinct_rank_mappings() {
         let owner = owner();
@@ -394,7 +394,7 @@ mod tests {
         assert_eq!(swapped_domain.variant_for_rank(0), Some("Deep"));
     }
 
-    #[trace("FR-015-AC-181")]
+    #[trace("FR-015-AC-189")]
     #[test]
     fn mapping_must_be_a_total_bijection() {
         let owner = owner();

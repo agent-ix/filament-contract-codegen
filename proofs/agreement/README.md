@@ -47,19 +47,23 @@ projection of bounded integer leaves: `Integer::as_big()` may allocate or
 populate a cache without the caller's funding callback, so it cannot be used
 for that extraction. This block does not change Exact or add such an API.
 
-`enum_rank_comparison_agrees_with_exact` is the independent Kani equivalence
-proof used by FR-049-AC-12 (IR-1677). It constructs two `NativeEnum` values
-with the same declaration, ordered flag and three-member domain, ranges both
-ranks over every admitted member, and checks the linked-rule generator's
-explicit six-operator rank mapping against Exact's `compare_native_enum`.
-Ordering operators are admitted only for an ordered domain; equality and
-inequality are checked for both ordered and unordered domains. The proof's
-only assumptions are those rank bounds, the finite operator selector, and
-that ordering/domain compatibility. The generated user-rule harness does not
-import this proof as an assumption: its rank bounds and declaration/member
-identity come from checked admission, and its constructor refuses an invalid
-rank. The comparison branch table is implemented in
-`crates/kani-gen/src/kani/generate/enum_value.rs`.
+`enum_rank_comparison_agrees_with_exact` is the standalone Kani equivalence
+proof for FR-049-AC-12. It compiles the same comparison helper the linked-rule
+generator emits. The two operands share one declaration tag, a symbolic
+`u32` member count and a symbolic ordered flag. Both symbolic ranks must be
+below that count, so every nonempty representable count and every admitted
+rank pair is covered. The symbolic operator ranges over all six comparisons
+for ordered enums and over equality and inequality for unordered enums.
+The proof asserts that the pinned Exact comparator completes on a fresh
+meter with its two occurrence reads and one retained result funded. It then
+asserts equality with the emitted helper's result. The covers exercise true
+and false results. `enum_rank_comparison_swapped_order` swaps the two ranks
+only when calling the emitted helper and must fail the agreement assertion.
+Both use unwind 3 with unwind checks enabled, allowing the pinned Exact
+meter's two-slot charge scan and the loop exit.
+The generator's checked admission supplies the declaration and member mapping
+before it renders this helper. The proof covers the rank comparison within
+that admitted domain.
 
 Measure the first step with the same solver and unwind bound:
 

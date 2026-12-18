@@ -62,3 +62,14 @@ pub const COMPOSITE_EQUALITY_STEP_CONTROL: &str = "composite_eq_step_drop_last";
 /// Exact agreement proof for the linked-rule enum rank comparator.
 #[allow(dead_code, reason = "the standalone proof supports FR-049-AC-12")]
 pub const ENUM_RANK_AGREEMENT: &str = "enum_rank_comparison_agrees_with_exact";
+
+/// The same proof with the two inputs swapped only on the generated side.
+#[allow(
+    dead_code,
+    reason = "negative control for the standalone agreement proof"
+)]
+pub const ENUM_RANK_AGREEMENT_CONTROL: &str = "enum_rank_comparison_swapped_order";
+
+/// Exact's common charge path examines two request slots, then exits the loop.
+#[allow(dead_code, reason = "used by the installed agreement runner")]
+pub const ENUM_RANK_AGREEMENT_UNWIND: &str = "3";

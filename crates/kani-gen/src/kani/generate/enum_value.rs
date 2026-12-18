@@ -143,43 +143,7 @@ impl EnumRustAdapter for EnumDomain {
 }
 
 pub(super) fn enum_comparison_helper() -> String {
-    quote::quote! {
-        fn enum_rank_out_of_domain() -> ! {
-            panic!("the enum rank must be within its admitted domain")
-        }
-
-        fn compare_admitted_enum_ranks(
-            operator: ::filament_exact::ComparisonOperator,
-            ordered: bool, count: u32, left: i64, right: i64,
-        ) -> bool {
-            let left = ::filament_exact::NativeEnum::from_index(
-                0, ordered, u32::try_from(left).expect("the enum rank is nonnegative"), count,
-            )
-                .expect("the left enum rank belongs to the admitted declaration");
-            let right = ::filament_exact::NativeEnum::from_index(
-                0, ordered, u32::try_from(right).expect("the enum rank is nonnegative"), count,
-            )
-                .expect("the right enum rank belongs to the admitted declaration");
-            if left.declaration() != right.declaration()
-                || left.member_count() != right.member_count()
-                || left.is_ordered() != right.is_ordered()
-            {
-                panic!("enum operands must have the same admitted declaration");
-            }
-            if operator.is_ordering() && !left.is_ordered() {
-                panic!("ordering requires an admitted ordered enum");
-            }
-            let left = left.index();
-            let right = right.index();
-            match operator {
-                ::filament_exact::ComparisonOperator::Equal => left == right,
-                ::filament_exact::ComparisonOperator::NotEqual => left != right,
-                ::filament_exact::ComparisonOperator::Less => left < right,
-                ::filament_exact::ComparisonOperator::LessOrEqual => left <= right,
-                ::filament_exact::ComparisonOperator::Greater => left > right,
-                ::filament_exact::ComparisonOperator::GreaterOrEqual => left >= right,
-            }
-        }
-    }
-    .to_string()
+    let helper = syn::parse_file(include_str!("enum_value/rank_comparison.rs"))
+        .expect("the shared enum rank comparator is valid Rust");
+    quote::quote!(#helper).to_string()
 }

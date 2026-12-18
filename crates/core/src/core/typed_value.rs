@@ -209,7 +209,7 @@ pub fn selected_views_work(views: &[TypedValueView]) -> u128 {
 }
 
 /// Check all views against the package and occurrence before selecting any slot.
-#[implements("FR-015-AC-181", "FR-015-AC-189")]
+#[implements("FR-015-AC-189")]
 pub fn validate_selected_views(
     views: &[TypedValueView],
     package: &CheckedPackageV2,
@@ -228,7 +228,7 @@ pub fn validate_selected_views(
 }
 
 /// Join one required view to a slot and its independently selected checked domain.
-#[implements("FR-015-AC-181", "FR-015-AC-189")]
+#[implements("FR-015-AC-189")]
 pub fn admit_typed_value(
     views: &[TypedValueView],
     package: &CheckedPackageV2,

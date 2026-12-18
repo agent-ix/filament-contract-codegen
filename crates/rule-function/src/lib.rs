@@ -286,7 +286,7 @@ pub fn resolve_in_crate_for_preservation(
 
 /// Resolve a linked operation with the exact expected variants of its admitted enum slots.
 /// Non-enum slots retain the ordinary linked ABI checks.
-#[implements("FR-015-AC-181")]
+#[implements("FR-015-AC-189")]
 pub fn resolve_in_crate_with_enum_abi(
     bound: &BoundItem,
     user_crate: &Path,

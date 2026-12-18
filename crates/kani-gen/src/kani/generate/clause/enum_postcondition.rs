@@ -6,7 +6,7 @@ use crate::oracle::clause::{
     interval_bits, ClauseOracleInput, ClauseOracleStateField, V2ClauseDescriptor,
 };
 
-#[implements("FR-015-AC-181", "FR-015-AC-189")]
+#[implements("FR-015-AC-189")]
 pub(super) fn lower<'a>(
     view: &ClauseGraphView<'a>,
     clause: &CheckedNodeId,

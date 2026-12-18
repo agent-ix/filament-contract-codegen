@@ -32,6 +32,7 @@ fn every_selector_names_a_generated_proof() {
             table::COMPOSITE_EQUALITY_STEP,
             table::COMPOSITE_EQUALITY_STEP_CONTROL,
             table::ENUM_RANK_AGREEMENT,
+            table::ENUM_RANK_AGREEMENT_CONTROL,
         ])
     {
         assert!(functions.remove(name), "missing or duplicate proof {name}");
@@ -41,7 +42,7 @@ fn every_selector_names_a_generated_proof() {
 
 #[test]
 #[ignore = "requires installed Kani and CaDiCaL"]
-#[trace("FR-038-AC-4")]
+#[trace("FR-038-AC-4", "FR-049-AC-12")]
 fn installed_agreement() {
     for (name, control) in PROOFS
         .iter()
@@ -51,9 +52,16 @@ fn installed_agreement() {
             (table::COMPOSITE_EQUALITY_STEP, false),
             (table::COMPOSITE_EQUALITY_STEP_CONTROL, true),
             (table::ENUM_RANK_AGREEMENT, false),
+            (table::ENUM_RANK_AGREEMENT_CONTROL, true),
         ])
     {
         eprintln!("Checking {name}");
+        let unwind = match name {
+            table::ENUM_RANK_AGREEMENT | table::ENUM_RANK_AGREEMENT_CONTROL => {
+                table::ENUM_RANK_AGREEMENT_UNWIND
+            }
+            _ => "8",
+        };
         let output = std::process::Command::new(env!("CARGO"))
             .args([
                 "kani",
@@ -65,7 +73,7 @@ fn installed_agreement() {
                 "--solver",
                 "cadical",
                 "--unwind",
-                "8",
+                unwind,
                 "--output-format",
                 "regular",
             ])

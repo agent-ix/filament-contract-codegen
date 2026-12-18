@@ -39,11 +39,17 @@ fn main() {
         let body = composite_equality_step_obligation(&expression);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
     }
-    source.push_str(&format!(
-        "#[kani::proof]\nfn {}() {{ {} }}\n",
-        table::ENUM_RANK_AGREEMENT,
-        enum_rank_agreement_obligation()
-    ));
+    for (name, left, right) in [
+        (table::ENUM_RANK_AGREEMENT, "left_rank", "right_rank"),
+        (
+            table::ENUM_RANK_AGREEMENT_CONTROL,
+            "right_rank",
+            "left_rank",
+        ),
+    ] {
+        let body = enum_rank_agreement_obligation(left, right);
+        source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
+    }
 
     std::fs::write(
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("proofs.rs"),
@@ -52,40 +58,44 @@ fn main() {
     .unwrap();
 }
 
-fn enum_rank_agreement_obligation() -> String {
-    r#"
+fn enum_rank_agreement_obligation(left: &str, right: &str) -> String {
+    format!(
+        r#"
         let operator_index: u8 = kani::any();
         kani::assume(operator_index < 6);
-        let operator = match operator_index {
+        let operator = match operator_index {{
             0 => ComparisonOperator::Equal,
             1 => ComparisonOperator::NotEqual,
             2 => ComparisonOperator::Less,
             3 => ComparisonOperator::LessOrEqual,
             4 => ComparisonOperator::Greater,
             _ => ComparisonOperator::GreaterOrEqual,
-        };
+        }};
         let ordered: bool = kani::any();
         kani::assume(ordered || !operator.is_ordering());
+        let count: u32 = kani::any();
         let left_rank: u32 = kani::any();
         let right_rank: u32 = kani::any();
-        kani::assume(left_rank < 3);
-        kani::assume(right_rank < 3);
-        let left = NativeEnum::from_index(77, ordered, left_rank, 3)
+        kani::assume(left_rank < count && right_rank < count);
+        let left = NativeEnum::from_index(0, ordered, left_rank, count)
             .expect("left rank belongs to its admitted enum");
-        let right = NativeEnum::from_index(77, ordered, right_rank, 3)
+        let right = NativeEnum::from_index(0, ordered, right_rank, count)
             .expect("right rank belongs to its admitted enum");
-        let direct = direct_enum_rank_comparison(operator, left, right);
-        let mut meter = std::mem::ManuallyDrop::new(meter());
-        let exact = compare_native_enum(operator, &left, &right, &mut meter);
-        let exact = std::mem::ManuallyDrop::new(exact);
-        assert!(
-            matches!(&*exact, Ok(Outcome::Completed(value)) if *value == direct),
-            "linked rule rank comparison agrees with Exact"
+        let direct = compare_admitted_enum_ranks(
+            operator, ordered, count, i64::from({left}), i64::from({right}),
         );
-        kani::cover!(left_rank == 0);
-        kani::cover!(left_rank == 2);
+        let mut meter = std::mem::ManuallyDrop::new(enum_agreement_meter());
+        let exact = std::mem::ManuallyDrop::new(
+            compare_native_enum(operator, &left, &right, &mut meter)
+        );
+        let Ok(Outcome::Completed(expected)) = &*exact else {{
+            panic!("Exact completes every admitted enum comparison");
+        }};
+        assert!(*expected == direct, "machine agrees with Exact");
+        kani::cover!(direct);
+        kani::cover!(!direct);
     "#
-    .to_owned()
+    )
 }
 
 fn composite_equality_step_obligation(expression: &str) -> String {

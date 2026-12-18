@@ -1061,7 +1061,7 @@ fn a_field_edge_and_a_relationship_end_reachability_are_separate_items() {
     ));
 }
 
-#[trace("FR-015-AC-181")]
+#[trace("FR-015-AC-189")]
 #[test]
 fn reachability_with_an_enum_predicate_has_a_named_refusal() {
     let authored = authored_declarations(

@@ -173,7 +173,7 @@ yield no harness.
 21. For a linked postcondition result union, verify that the returned tagged value is the scrutinee,
     is not drawn, and stays distinct from the independent case expectation. A changed returned tag or
      payload falsifies the clause, and a wrong result declaration or component is refused (FR-025-AC-23).
-21. PARTIAL (IR-1677). For each direct enum input position of FR-015-AC-181, construct the Rust subject argument from the selected rank and map, then observe each produced enum result or selected direct field through the same map. Use an asymmetric declaration where FSL declaration order, exported map order and Rust source order differ. A changed mapping, invalid rank and missing or foreign binding refuse or falsify at their typed boundary; a swapped adapter fails; the exact retained view rejects replay against an equal declaration and rank bounds with a different map. No result draw or range assumption is present (FR-025-AC-20).
+21. PARTIAL (IR-1677). For each direct enum input position of FR-015-AC-189, construct the Rust subject argument from the selected rank and map, then observe each produced enum result or selected direct field through the same map. Use an asymmetric declaration where FSL declaration order, exported map order and Rust source order differ. A changed mapping, invalid rank and missing or foreign binding refuse or falsify at their typed boundary; a swapped adapter fails; the exact retained view rejects replay against an equal declaration and rank bounds with a different map. No result draw or range assumption is present (FR-025-AC-20).
 
 ## Status
 

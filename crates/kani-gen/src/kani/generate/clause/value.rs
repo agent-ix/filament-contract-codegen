@@ -792,7 +792,7 @@ fn typed_value_parameters(
     Ok(selected)
 }
 
-#[implements("FR-015-AC-181", "FR-015-AC-189")]
+#[implements("FR-015-AC-189")]
 fn plan_enum_clause(
     view: &ClauseGraphView<'_>,
     declaration: &CheckedNodeId,

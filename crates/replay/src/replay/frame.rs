@@ -785,7 +785,7 @@ impl FrameReplay {
 
     /// Prepare a typed frame replay using independently selected owner views in frame draw order.
     /// The selected views must match the proving harness before any replay values are decoded.
-    #[implements("FR-015-AC-181")]
+    #[implements("FR-015-AC-189")]
     pub fn new_with_typed_values(
         inputs: FrameReplayInputs<'_>,
         selected_values: &[TypedValueIdentity],

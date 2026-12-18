@@ -6,7 +6,7 @@ use crate::kani::generate::typed_value::{
 };
 use crate::oracle::clause::{ClauseOracleInput, ClauseOracleStateField, V2ClauseDescriptor};
 
-#[implements("FR-015-AC-181", "FR-015-AC-189", "FR-049-AC-12")]
+#[implements("FR-015-AC-189", "FR-049-AC-12")]
 pub(super) fn lower(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,

@@ -79,7 +79,7 @@ pub enum RustEnumRefusal {
 }
 
 /// Verify that the linked Rust declaration is exactly the mapped unit-variant set.
-#[implements("FR-015-AC-181")]
+#[implements("FR-015-AC-189")]
 pub fn validate(item: &syn::ItemEnum, expected: &[String]) -> Result<(), RustEnumRefusal> {
     use RustEnumRefusal as Refusal;
     if !matches!(item.vis, syn::Visibility::Public(_))

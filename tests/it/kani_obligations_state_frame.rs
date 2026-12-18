@@ -6849,7 +6849,7 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
     );
 }
 
-#[trace("FR-015-AC-189")]
+#[trace("FR-015-AC-189", "FR-025-AC-20", "TC-036")]
 #[test]
 fn linked_frame_retains_and_observes_one_rank_for_an_enum_field() {
     use filament_contract_codegen::{
