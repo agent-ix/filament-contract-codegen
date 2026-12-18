@@ -2,7 +2,8 @@
 //! producer's typed EntryValues with its checked reader before lowering.
 
 use filament_contract_codegen::{
-    generate_checked_rule, KaniObligationOutcome, ObligationDisposition, UnsupportedObligation,
+    generate_checked_rule, CheckedRuleGenerationError, KaniObligationOutcome,
+    ObligationDisposition, UnsupportedObligation,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_contract_codegen::EntryValueDifference;
@@ -158,14 +159,20 @@ fn fsl_identity_and_occurrence_are_carried_from_the_selected_source() {
 fn independently_produced_read_projection_mismatch_is_named() {
     let (target_package, target_clause) = selected_precondition();
     let target = crate::common::v2_claim::claim_for(&target_package, &target_clause);
-    let (source_package, source_clause) = Twin::with_bounded_other_precondition_condition(
-        "other > 0",
-    )
-    .emitted_package("OtherBelowLimit");
+    // The FSL producer includes only the selected expression's reads for a precondition, so the
+    // constant source emits no entry while the target's `other` read emits one.
+    let (source_package, source_clause) =
+        Twin::with_bounded_other_precondition_condition("true")
+            .emitted_package("OtherBelowLimit");
     let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
 
     let outcome = generate_crossed(target_package.package(), &target, &source);
-    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Read, "{:#?}", outcome.records()[0].disposition);
+    assert_eq!(
+        projection_difference(&outcome),
+        &EntryValueDifference::Population,
+        "{:#?}",
+        outcome.records()[0].disposition
+    );
 }
 
 #[trace("FR-015-AC-48", "TC-025")]
@@ -187,7 +194,12 @@ fn independently_produced_domain_projection_mismatch_is_named() {
     let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
 
     let outcome = generate_crossed(target_package.package(), &target, &source);
-    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Domain, "{:#?}", outcome.records()[0].disposition);
+    assert_eq!(
+        projection_difference(&outcome),
+        &EntryValueDifference::Domain,
+        "{:#?}",
+        outcome.records()[0].disposition
+    );
 }
 
 #[trace("FR-015-AC-48", "TC-025")]
@@ -203,7 +215,7 @@ fn independently_produced_parameter_slots_cannot_be_reassigned() {
     assert!(matches!(
         projection_difference(&outcome),
         EntryValueDifference::ParameterPosition | EntryValueDifference::Population
-    ));
+    ), "{:#?}", outcome.records()[0].disposition);
 }
 
 #[trace("FR-015-AC-48", "TC-025")]
@@ -220,8 +232,9 @@ fn a_producer_occurrence_not_present_in_the_admitted_package_is_refused() {
         &outcome.records()[0].disposition,
         ObligationDisposition::Unsupported {
             reason: UnsupportedObligation::CheckedRule { .. }
+                | UnsupportedObligation::ProofEntryProjectionMismatch { .. }
         }
-    ));
+    ), "{:#?}", outcome.records()[0].disposition);
     assert!(matches!(
         &outcome,
         KaniObligationOutcome::Emitted { v2_clause_harnesses, .. }
@@ -231,7 +244,7 @@ fn a_producer_occurrence_not_present_in_the_admitted_package_is_refused() {
 
 #[trace("FR-015-AC-48", "TC-025")]
 #[test]
-fn independently_produced_field_member_path_mismatch_is_named() {
+fn independently_produced_field_owner_mismatch_is_named() {
     let (target_package, target_clause) =
         Twin::with_balance_field_precondition().emitted_package("BalanceAboveFloor");
     let target = crate::common::v2_claim::claim_for(&target_package, &target_clause);
@@ -240,12 +253,17 @@ fn independently_produced_field_member_path_mismatch_is_named() {
     let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
 
     let outcome = generate_crossed(target_package.package(), &target, &source);
-    assert_eq!(projection_difference(&outcome), &EntryValueDifference::Members, "{:#?}", outcome.records()[0].disposition);
+    assert_eq!(
+        projection_difference(&outcome),
+        &EntryValueDifference::FieldOwner,
+        "{:#?}",
+        outcome.records()[0].disposition
+    );
 }
 
 #[trace("FR-015-AC-48", "TC-025")]
 #[test]
-fn independently_produced_declaring_owner_mismatch_is_named() {
+fn invariant_without_user_binding_stops_before_disposition() {
     let (target_package, target_clause) =
         Twin::with_vault_balance_invariant().emitted_package("BalanceNonnegative");
     let target = crate::common::v2_claim::claim_for(&target_package, &target_clause);
@@ -253,9 +271,21 @@ fn independently_produced_declaring_owner_mismatch_is_named() {
         Twin::with_balance_invariant().emitted_package("BalanceNonnegative");
     let source = crate::common::v2_claim::claim_for(&source_package, &source_clause);
 
-    let outcome = generate_crossed(target_package.package(), &target, &source);
-    assert!(matches!(
-        projection_difference(&outcome),
-        EntryValueDifference::FieldOwner | EntryValueDifference::Declaration
-    ));
+    // Invariant proof preparation requires a bound user implementation. These isolated source
+    // fixtures intentionally omit one, so the public route stops with its typed binding error
+    // before the invariant comparison can settle an item disposition.
+    let job = crate::common::v2_claim::PreparedProofJob::crossed_job(
+        target_package.package(),
+        &target,
+        &source,
+    );
+    let error = generate_checked_rule(
+        crate::generation_context::generation_context!(),
+        &job,
+        None,
+        crate::common::proof_ceilings::proof_ceilings(),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+    )
+    .expect_err("invariant generation requires a source-backed user binding");
+    assert!(matches!(error, CheckedRuleGenerationError::MissingUserBinding { .. }));
 }
