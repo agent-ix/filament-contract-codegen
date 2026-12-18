@@ -971,7 +971,7 @@ pub(super) fn read_codegen_entries<'a>(
                 context,
                 request_index,
                 package,
-                selected,
+                occurrence,
                 &declaration,
             )?)
         } else {
@@ -1077,7 +1077,7 @@ pub(super) fn read_codegen_entries<'a>(
                 context,
                 request_index,
                 package,
-                selected,
+                occurrence,
                 declaration,
             )?;
             let (owner, occurrence) = resolve_declaration_occurrence(
