@@ -191,7 +191,19 @@ fn fixture() -> KaniV2ClauseObligationHarness {
 
 fn fixture_with_ceilings(ceilings: ProofCeilings) -> KaniV2ClauseObligationHarness {
     let twin = Twin::with_bounded_amount_implication_condition(IR917_MIXED_CONDITION);
-    fixture_with_link_and_ceilings(twin, "BalanceNeverDrops", ceilings)
+    fixture_with_relation_and_ceilings(
+        twin,
+        "BalanceNeverDrops",
+        ceilings,
+        r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means Int[0, 1000]);
+}
+"#,
+    )
 }
 
 fn fixture_of(twin: Twin, clause_name: &str) -> KaniV2ClauseObligationHarness {
@@ -232,14 +244,27 @@ fn fixture_with_link_and_ceilings(
     clause_name: &str,
     ceilings: ProofCeilings,
 ) -> KaniV2ClauseObligationHarness {
-    let relation = r#"
+    fixture_with_relation_and_ceilings(
+        twin,
+        clause_name,
+        ceilings,
+        r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
     type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
 }
-"#;
+"#,
+    )
+}
+
+fn fixture_with_relation_and_ceilings(
+    twin: Twin,
+    clause_name: &str,
+    ceilings: ProofCeilings,
+    relation: &str,
+) -> KaniV2ClauseObligationHarness {
     let link = super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
         &twin,
         clause_name,
@@ -434,6 +459,7 @@ fn copy_directory(from: &Path, to: &Path) {
 /// isolated, mutated owner checkout.
 pub(crate) struct ScratchCrate {
     pub(crate) directory: TemporaryDirectory,
+    _generated_function_oracle: Option<TemporaryDirectory>,
 }
 
 impl ScratchCrate {
@@ -454,7 +480,10 @@ impl ScratchCrate {
         .expect("write the native scratch build script");
         fs::write(directory.path.join("src/lib.rs"), lib).expect("write the native scratch source");
         resolve_seeded_lock(&directory.path);
-        Self { directory }
+        Self {
+            directory,
+            _generated_function_oracle: None,
+        }
     }
 
     pub(crate) fn new(label: &str, lib: &str, owner: Option<&OwnerMutation>) -> Self {
@@ -505,7 +534,10 @@ impl ScratchCrate {
                 mutation.package
             );
         }
-        Self { directory }
+        Self {
+            directory,
+            _generated_function_oracle: None,
+        }
     }
 
     /// `cargo test` of this crate on the host, returning its stdout.
@@ -915,6 +947,13 @@ fn the_fsl_authored_operation_subject_stages_with_an_offline_locked_function_ora
         ),
         "the staged subject is rendered from the selected operation function: {subject}"
     );
+    let lib = fs::read_to_string(stage.path.join("src/lib.rs")).unwrap();
+    assert!(lib.contains("#[path = \"subject.rs\"]\npub mod subject;"));
+    assert!(subject.contains("pub fn check(amount: i64) -> bool"));
+    assert!(
+        !subject.contains("pub mod subject"),
+        "the path module must expose check directly: {subject}"
+    );
     let manifest = fs::read_to_string(stage.path.join("Cargo.toml")).unwrap();
     assert!(manifest.contains("filament-contract-codegen = { path ="));
     assert!(stage.path.join("Cargo.lock").is_file());
@@ -1067,9 +1106,8 @@ fn generated_kani_crate(
     let harness = fixture_with_ceilings(FUNCTION_PIPELINE_CEILINGS);
     let (stage, package) =
         stage_function_oracle(&format!("{label}-function-oracle"), subject_mutant);
-    let crate_name = package.replace('-', "_");
     let lib = format!(
-        "{}pub mod subject {{ pub use {crate_name}::subject::check; }}\n{}",
+        "{}pub mod subject {{ pub use ir1548_function_oracle::subject::check; }}\n{}",
         harness.rust.contents,
         linked_account_module()
     );
@@ -1086,7 +1124,45 @@ fn generated_kani_crate(
     );
     fs::write(&manifest_path, manifest).expect("link the generated function oracle crate");
     resolve_seeded_lock(&scratch.directory.path);
+    let mut scratch = scratch;
+    scratch._generated_function_oracle = Some(stage);
     (scratch, harness)
+}
+
+#[trace("FR-015-AC-119", "FR-015-AC-151", "TC-025")]
+#[test]
+fn the_pipeline_subject_links_bounded_receiver_and_parameter_views() {
+    let (scratch, _) = generated_kani_crate("ir1548-linked-value-views", None, false);
+    let manifest = fs::read_to_string(scratch.directory.path.join("Cargo.toml"))
+        .expect("the Kani subject fixture manifest is staged");
+    assert!(
+        manifest.contains("ir1548_function_oracle = {"),
+        "{manifest}"
+    );
+    assert!(scratch.directory.path.join("Cargo.lock").is_file());
+    let lib = fs::read_to_string(scratch.directory.path.join("src/lib.rs"))
+        .expect("the consumer crate imports the generated subject");
+    assert!(
+        lib.contains("pub use ir1548_function_oracle::subject::check;"),
+        "the consumer uses the generated crate's public subject API: {lib}"
+    );
+
+    let build = lock_agreement_build();
+    let output = Command::new(env!("CARGO"))
+        .args(["check", "--locked", "--offline", "-j4"])
+        .env("CARGO_TARGET_DIR", agreement_target())
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .current_dir(&scratch.directory.path)
+        .output()
+        .expect("compile the generated consumer and function-oracle crate");
+    drop(build);
+    assert!(
+        output.status.success(),
+        "generated subject module path must compile: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 pub(crate) struct InstalledRun {

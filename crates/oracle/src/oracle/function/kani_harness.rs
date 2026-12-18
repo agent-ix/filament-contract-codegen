@@ -358,7 +358,7 @@ fn amount_implication_subject(
         return Err(unsupported(KaniUnsupportedReason::BodyShape));
     }
     Ok(format!(
-        "pub mod subject {{ pub fn check(amount: i64) -> bool {{ {expression} }} }}"
+        "pub fn check(amount: i64) -> bool {{ {expression} }}"
     ))
 }
 
