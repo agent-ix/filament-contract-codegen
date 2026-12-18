@@ -16,6 +16,12 @@ the exact run-set report, generated identities, checked target and typed
 assumption manifest. A Kani process result or a successful caller entry alone
 does not settle the contract proof obligation.
 
+Exercise the production Codegen Kani execution subsystem in
+`crates/kani-run/src/kani/run/execute.rs`, including its pinned-version probe,
+bounded launcher, capture, report parser and classification. The contract
+run-set path is a mode in that subsystem, not a hand-run Kani command, launcher
+stand-in or loop over selected-harness requests.
+
 ## Test Procedure
 
 1. **Healthy complete run set (AC-1, AC-2).** Build two checked callees with
@@ -50,23 +56,27 @@ does not settle the contract proof obligation.
    entry; omit the second same-target call-site occurrence from the sealed
    inventory; and add an unaccounted same-target occurrence. Each invalidates
    the aggregate and yields no caller `Verified`.
-5. **Stale evidence and identity mutations (AC-3).** Supply an otherwise
+5. **Stale evidence and identity mutations (AC-3, FR-015-AC-191).** Supply an otherwise
    successful matching contract result from another invocation, changing only
    the invocation identity; assert the join refuses it. Independently change
-   the checked package, source owner/bytes, dependency lock, declaration,
-   contract occurrence, caller/call-site, ordered signature or Rust target;
+   the checked package, source owner/bytes, checked source-package lock,
+   generated `Cargo.lock` digest, declaration, contract occurrence,
+   caller/call-site, ordered signature, Rust target path/kind/triple/instance;
    and attempt trusted, prior-run or externally supplied proof evidence. Each
    must fail closed without caller `Verified`.
 6. **Assumption classification (AC-4, AC-5).** Include an in-domain caller
    argument violating `requires`, run the candidate stub, and observe the
    generated call-site assertion fail on that value. Assert no assumption
-   filters it out. Inspect the generated assertion and typed manifest:
-   `requires` is an assertion; `ensures` and allowed havoc type-validity
-   constraints are assumptions bound to checked clause, type, target and write
-   set. Remove an assumption row and separately mutate its kind, clause, type,
-   target and write set; each mutation prevents caller `Verified`. Before
-   manifest integration, assert the call remains inline or receives the
-   existing typed unsupported/refusal result.
+   filters it out, and retain the checked `requires` clause and generated
+   assertion identities outside the assumption entries. Inspect the typed
+   manifest: every `ensures` predicate and each Kani-generated validity
+   assumption for the havoced result and write-set state is bound to its
+   checked clause, type, target and checked `modifies` write set; `modifies`
+   identifies the write set but is not itself an assumption. Remove an
+   assumption row and separately mutate its kind, clause, type, target and
+   write set; each mutation prevents caller `Verified`. Before manifest or
+   runner integration is qualified, assert the call remains inline or receives
+   the existing typed unsupported/refusal result.
 7. **Paired resource comparison (AC-6).** On one representative supported
    multi-call or recursive fixture, record one inline and one eligible
    contract run serially with the same toolchain, target, source identities,
