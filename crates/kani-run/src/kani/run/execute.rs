@@ -1920,10 +1920,7 @@ fn validate_contract_run_set(
     run_set: &KaniContractRunSetRequest<'_>,
 ) -> Result<(), KaniContractRunSetRefusal> {
     let invalid = |invalidity| KaniContractRunSetRefusal { invalidity };
-    let _producer_seals = (
-        run_set.producer_seal,
-        run_set.identity.producer_seal,
-    );
+    let _producer_seals = (run_set.producer_seal, run_set.identity.producer_seal);
     let identity = &run_set.identity;
     if [
         &identity.checked_source,
@@ -3298,7 +3295,7 @@ mod tests {
             fs::create_dir_all(&target_directory).unwrap();
             fs::write(
                 crate_directory.join("Cargo.toml"),
-                "[package]\nname = \"kani-contract-run-set\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+                "[package]\nname = \"kani-contract-run-set\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
             )
             .unwrap();
             let source = installed_kani_contract_source(mutant);
