@@ -4517,7 +4517,7 @@ exit 0
     /// A minimal collection-precondition harness, built by hand for the runner: a module whose
     /// one proof function holds the totality assertion on a known line, and the identity naming
     /// that line. The runner reads the identity and the source, never how they were generated.
-    fn runner_precondition_fixture(quantifier: &str) -> KaniV2ClauseObligationHarness {
+    pub(super) fn runner_precondition_fixture(quantifier: &str) -> KaniV2ClauseObligationHarness {
         use crate::{
             core::{
                 artifact::Artifact,

@@ -45,7 +45,7 @@ fn report_at(harness: &str, status: &str, checks: &[(&str, &str, &str)]) -> Vec<
 #[trace("FR-017-AC-63", "TC-027")]
 #[test]
 fn premise_stop_without_witness_playback_runs_witness_then_retains_refusal() {
-    let mut identity = super::runner_precondition_fixture("forall").identity;
+    let mut identity = batch_tests::runner_precondition_fixture("forall").identity;
     identity.collection_precondition = None;
     identity.collection_operation = None;
     let module = identity.module_symbol.to_string();
