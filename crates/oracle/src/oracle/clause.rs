@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use crate::core::ir::clause::{
-    ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
-    read_clause,
+    read_clause, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf,
+    ClauseTerm,
 };
 use crate::core::source_map::SourceProbe;
 
@@ -918,6 +918,7 @@ pub fn admitted_literal_narrow(term: &ClauseTerm) -> Option<&ClauseTerm> {
         identity,
         arguments,
         result_bound: Some((minimum, maximum)),
+        ..
     } = term
     else {
         return None;
@@ -1157,6 +1158,7 @@ fn lower_in(
             identity,
             arguments,
             result_bound,
+            ..
         } => {
             if let Some(literal) = admitted_literal_narrow(term) {
                 return lower_in(literal, names, plan, scope);
@@ -1270,10 +1272,12 @@ fn substitute_function_parameters(
             (*substitutions[input.name.as_str()]).clone()
         }
         ClauseTerm::Operation {
+            node_id,
             identity,
             arguments,
             result_bound,
         } => ClauseTerm::Operation {
+            node_id: node_id.clone(),
             identity: identity.clone(),
             arguments: arguments
                 .iter()
@@ -1731,6 +1735,7 @@ mod tests {
     #[test]
     fn a_literal_narrow_is_elided_only_when_its_value_is_inside_the_target() {
         let narrow = |value: &str, bound| ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.numeric.narrow".to_owned(),
             arguments: vec![ClauseTerm::Integer(value.to_owned())],
             result_bound: bound,
@@ -1762,14 +1767,12 @@ mod tests {
             .unwrap_or_else(|_| panic!("{value} is inside [{low}, {high}]"));
             assert!(matches!(&edge[0].term, StepTerm::Integer(kept) if kept == value));
         }
-        assert!(
-            lower(
-                &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
-                &BTreeMap::new(),
-                &mut Vec::new()
-            )
-            .is_err()
-        );
+        assert!(lower(
+            &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
+            &BTreeMap::new(),
+            &mut Vec::new()
+        )
+        .is_err());
 
         for refused in [
             narrow("-1", Some((0, 1000))),
@@ -1777,16 +1780,19 @@ mod tests {
             narrow("0", None),
             narrow("outside-i128", Some((0, 1000))),
             ClauseTerm::Operation {
+                node_id: None,
                 identity: "filament.op.numeric.narrow".to_owned(),
                 arguments: Vec::new(),
                 result_bound: Some((0, 1000)),
             },
             ClauseTerm::Operation {
+                node_id: None,
                 identity: "filament.op.numeric.narrow".to_owned(),
                 arguments: vec![ClauseTerm::Boolean(true)],
                 result_bound: Some((0, 1000)),
             },
             ClauseTerm::Operation {
+                node_id: None,
                 identity: "filament.op.quantity.convert".to_owned(),
                 arguments: vec![ClauseTerm::Integer("0".to_owned())],
                 result_bound: Some((0, 1000)),
@@ -1825,6 +1831,7 @@ mod tests {
         let mut plan = Vec::new();
         let root = lower(
             &ClauseTerm::Operation {
+                node_id: None,
                 identity: "filament.op.numeric.narrow".to_owned(),
                 arguments: vec![ClauseTerm::Input(input)],
                 result_bound: Some((0, 9)),

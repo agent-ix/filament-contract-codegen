@@ -11,7 +11,7 @@ use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, ClauseRef, ContractSourceV1, DependencyIdentity, SourceSpan,
 };
 use ix_trace_rs::implements;
-use serde::{Deserialize, Serialize, ser::SerializeStruct};
+use serde::{ser::SerializeStruct, Deserialize, Serialize};
 
 use fsl_package::ObligationIdentity;
 
@@ -871,19 +871,34 @@ impl KaniV2ClauseObligationHarness {
         locus: CheckedNodeId,
         harness_path: String,
     ) -> Self {
+        let loci = vec![locus; self.stop_assertion_markers.len()];
+        self.with_premise_stop_contexts(loci, harness_path)
+            .expect("one locus was supplied for every generated stop assertion")
+    }
+
+    /// Attach the checked premise identity for each generated stop assertion, in rendered order.
+    /// A marker without one-to-one checked provenance stays invalid for execution.
+    pub(crate) fn with_premise_stop_contexts(
+        mut self,
+        loci: Vec<CheckedNodeId>,
+        harness_path: String,
+    ) -> Option<Self> {
+        if loci.len() != self.stop_assertion_markers.len() {
+            return None;
+        }
         let draw_count = self
             .identity
             .arguments
             .len()
             .checked_add(self.identity.boolean_draws.len())
             .and_then(|count| count.checked_add(self.identity.state_fields.len()));
-        for marker in &mut self.stop_assertion_markers {
-            marker.locus = Some(locus.clone());
+        for (marker, locus) in self.stop_assertion_markers.iter_mut().zip(loci) {
+            marker.locus = Some(locus);
             marker.harness_path = Some(harness_path.clone());
             marker.draw_count = draw_count;
         }
         self.generated_stop_assertion_markers = self.stop_assertion_markers.clone();
-        self
+        Some(self)
     }
 
     /// Checked expression loci for generated own-item undefined-evaluation assertions.

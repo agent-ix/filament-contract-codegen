@@ -2175,12 +2175,10 @@ fn unsupported_condition_operator<'a>(
                                     ..
                                 })
                             ),
-                            [
-                                CheckedTerm::Literal {
-                                    value_kind: LiteralKind::Integer,
-                                    ..
-                                },
-                            ] => true,
+                            [CheckedTerm::Literal {
+                                value_kind: LiteralKind::Integer,
+                                ..
+                            }] => true,
                             _ => false,
                         };
                     if !view.integer_conversion_in(current.package, arguments, result_type)
@@ -3347,10 +3345,12 @@ pub(in crate::kani::generate) fn render_clause(
                     ),
                 });
             }
-            body.push(Statement::Assert {
-                condition: ExprText::new(format!("!({undefined})"))?,
-                message: "undefined-evaluation: the V2 precondition is undefined".to_owned(),
-            });
+            if lowered.undefined_locus.is_some() {
+                body.push(Statement::Assert {
+                    condition: ExprText::new(format!("!({undefined})"))?,
+                    message: "undefined-evaluation: the V2 precondition is undefined".to_owned(),
+                });
+            }
         }
         if invariant {
             body.push(Statement::Assert {
@@ -3539,23 +3539,39 @@ fn seal_clause_with_assumptions(
         }
         _ => harness,
     };
-    // A selected own precondition's evaluator and stop assertions refer to its innermost
-    // checked partial operation when one exists. The clause root remains the locus for
-    // post-call goals and for total preconditions.
-    let stop_locus = if lowered.kind == ObligationKind::Precondition {
-        lowered
-            .undefined_locus
-            .clone()
-            .unwrap_or_else(|| lowered.node_id.clone())
-    } else {
-        lowered.node_id.clone()
-    };
+    // The stop property names the checked premise. A8 derives the reached operation site by
+    // reevaluating that premise against its decoded inputs.
+    let stop_locus = lowered.node_id.clone();
     harness
         .with_premise_stop_context(
             stop_locus,
             format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
         )
         .with_assumption_list(assumption_list)
+}
+
+fn seal_clause_with_stop_contexts(
+    lowered: &LoweredV2Clause,
+    identity: V2ClauseObligationIdentity,
+    rust: crate::core::artifact::Artifact,
+    record: crate::core::artifact::Artifact,
+    assumption_list: crate::kani::identity::KaniAssumptionList,
+    stop_loci: Vec<CheckedNodeId>,
+) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
+    let harness = seal_clause(lowered, identity, rust, record);
+    let harness = match (lowered.kind, lowered.undefined_locus.clone()) {
+        (ObligationKind::Precondition, Some(locus)) => {
+            harness.with_undefined_evaluation_locus(locus)
+        }
+        _ => harness,
+    };
+    harness
+        .with_premise_stop_contexts(
+            stop_loci,
+            format!("{}::{}", lowered.module_symbol, lowered.harness_symbol),
+        )
+        .ok_or(UnsupportedObligation::RenderFailed)
+        .map(|harness| harness.with_assumption_list(assumption_list))
 }
 
 fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation> {
@@ -4092,6 +4108,7 @@ fn render_state_postcondition(
         return Err(refusal());
     }
     let mut body = Vec::new();
+    let mut stop_loci = Vec::new();
     let mut arguments = Vec::new();
     let linked = lowered.linked()?;
     let state_fields = linked.draw_fields(&mut body, &state.reads);
@@ -4181,6 +4198,7 @@ fn render_state_postcondition(
                                 premise_stop_payload_tag(cause, native)
                             ),
                         });
+                        stop_loci.push(require.precondition.clone());
                     }
                 }
                 body.push(Statement::BoundAssume {
@@ -4230,7 +4248,12 @@ fn render_state_postcondition(
     linked.assert_type_invariants(&mut body)?;
     linked.bind_union_result(&mut body)?;
     // The expectation reads the produced state, so it follows the call.
+    let stop_count_before_goal = super::spec::premise_stop_assertion_count(&body);
     let completed_prefix = append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
+    let goal_stop_count = super::spec::premise_stop_assertion_count(&body)
+        .checked_sub(stop_count_before_goal)
+        .ok_or(UnsupportedObligation::RenderFailed)?;
+    stop_loci.extend(std::iter::repeat(lowered.node_id.clone()).take(goal_stop_count));
     let (condition, message) = if state.compare_boolean_result {
         (
             "subject_result == expected",
@@ -4353,13 +4376,7 @@ fn render_state_postcondition(
     };
     validate_union_draws(lowered, &identity, &spec, &rust.contents)?;
     let record = linked.record(&lowered.module_symbol, &identity, &rust)?;
-    Ok(seal_clause_with_assumptions(
-        lowered,
-        identity,
-        rust,
-        record,
-        assumption_list,
-    ))
+    seal_clause_with_stop_contexts(lowered, identity, rust, record, assumption_list, stop_loci)
 }
 
 #[implements("FR-038-AC-4")]
@@ -4855,10 +4872,16 @@ fn integer_division_locus(term: &ClauseTerm) -> Option<CheckedNodeId> {
             dividend,
             divisor,
             ..
-        } => node_id
-            .clone()
-            .or_else(|| integer_division_locus(dividend))
-            .or_else(|| integer_division_locus(divisor)),
+        } => {
+            if clause_term_may_be_zero(divisor) {
+                node_id
+                    .clone()
+                    .or_else(|| integer_division_locus(dividend))
+                    .or_else(|| integer_division_locus(divisor))
+            } else {
+                integer_division_locus(dividend).or_else(|| integer_division_locus(divisor))
+            }
+        }
         ClauseTerm::Operation { arguments, .. } => {
             arguments.iter().find_map(integer_division_locus)
         }
@@ -4884,6 +4907,28 @@ fn integer_division_locus(term: &ClauseTerm) -> Option<CheckedNodeId> {
         | ClauseTerm::Input(_)
         | ClauseTerm::OptionValue { .. }
         | ClauseTerm::Binder { .. } => None,
+    }
+}
+
+fn clause_term_may_be_zero(term: &ClauseTerm) -> bool {
+    match term {
+        ClauseTerm::Boolean(_) => false,
+        ClauseTerm::Integer(value) => value.parse::<i128>().map_or(true, |value| value == 0),
+        ClauseTerm::Input(input) => input.lower <= 0 && 0 <= input.upper,
+        ClauseTerm::Operation {
+            result_bound: Some((lower, upper)),
+            ..
+        } => *lower <= 0 && 0 <= *upper,
+        ClauseTerm::Operation { .. }
+        | ClauseTerm::FunctionCall { .. }
+        | ClauseTerm::IntegerDivision { .. }
+        | ClauseTerm::OptionValue { .. }
+        | ClauseTerm::Binder { .. } => true,
+        ClauseTerm::Let { body, .. } => clause_term_may_be_zero(body),
+        ClauseTerm::If { then, other, .. } => {
+            clause_term_may_be_zero(then) || clause_term_may_be_zero(other)
+        }
+        ClauseTerm::Case { arms, .. } => arms.iter().any(|arm| clause_term_may_be_zero(&arm.body)),
     }
 }
 #[cfg(test)]
@@ -5044,6 +5089,7 @@ mod machine_integer_exact_agreement_tests {
 
     fn binary(identity: &str) -> ClauseTerm {
         ClauseTerm::Operation {
+            node_id: None,
             identity: identity.to_owned(),
             arguments: vec![
                 ClauseTerm::Input(ClauseInput {
@@ -5168,12 +5214,7 @@ mod machine_integer_exact_agreement_tests {
     #[test]
     #[should_panic(expected = "Unproved(Nonzero)")]
     fn zero_division_precondition_is_refused_before_codegen() {
-        let _ = rendered_native_precondition_harness_with_bounds(
-            "amount div amount >= 1",
-            0,
-            5,
-            |_| {},
-        );
+        let _ = rendered_native_precondition_harness_with_bounds("10 div amount > 1", 0, 5, |_| {});
     }
 
     #[test]
@@ -5181,25 +5222,23 @@ mod machine_integer_exact_agreement_tests {
         let false_completed =
             rendered_native_precondition_harness_with_bounds("false", 1, 5, |_| {});
         assert!(false_completed.undefined_evaluation_markers().is_empty());
-        assert!(
-            !false_completed
-                .rust
-                .contents
-                .contains("undefined-evaluation:")
-        );
+        assert!(!false_completed
+            .rust
+            .contents
+            .contains("undefined-evaluation:"));
         assert!(!false_completed.rust.contents.contains("assert!("));
         assert!(false_completed.rust.contents.contains("kani::cover!("));
         assert!(false_completed.has_valid_provenance());
     }
 
     #[test]
-    fn general_division_precondition_seals_its_undefined_locus() {
+    fn constant_division_precondition_seals_its_own_premise_locus() {
         use crate::core::requirement::RequirementOccurrence;
         use crate::kani::identity::V2ClauseObligationRecord;
         use std::num::NonZeroU64;
 
-        // Source-located model facts let the selected division law retain both the finite input
-        // range and its checked operation node.
+        // A constant nonzero divisor cannot produce Undefined. The stop property belongs to the
+        // selected precondition; A8 resolves a dynamic operation site when it reevaluates it.
         let condition = "amount div 2 >= 1";
         let twin = native_twin::Twin::with_sourced_amount_precondition_condition(condition);
         let point = filament_contract_model::ExecutionPoint::Pre {
@@ -5225,8 +5264,7 @@ mod machine_integer_exact_agreement_tests {
                 package.term(&clause),
             )
         });
-        let expected_locus = integer_division_locus(&condition.term)
-            .expect("the checked division node is retained");
+        assert!(integer_division_locus(&condition.term).is_none());
         let claim = V2ClauseObligationClaim {
             obligation: crate::kani::test_support::fixture_obligation(),
             record: V2ClauseObligationRecord {
@@ -5260,24 +5298,47 @@ mod machine_integer_exact_agreement_tests {
             unwind: crate::kani::abi::KaniUnwind::Explicit(3),
         };
         let harness = render_clause(&request, &lowered).expect("the general harness renders");
-        assert_eq!(harness.undefined_evaluation_markers().len(), 1);
-        assert_eq!(
-            harness.undefined_evaluation_markers()[0].locus,
-            expected_locus
-        );
+        assert!(harness.undefined_evaluation_markers().is_empty());
+        assert!(!harness.rust.contents.contains("undefined-evaluation:"));
         assert!(!harness.stop_assertion_markers().is_empty());
         assert!(harness.stop_assertion_markers().iter().all(|marker| {
-            marker.locus.as_ref() == Some(&expected_locus)
-                && marker.harness_path.as_deref().is_some_and(|path| path.contains("::"))
-                    && matches!(
-                        &marker.generation_facts,
-                        Some(crate::kani::identity::KaniAssumptionList::Entries(entries))
-                            if !entries.is_empty()
-                    )
+            marker.locus.as_ref() == Some(&clause)
+                && marker
+                    .harness_path
+                    .as_deref()
+                    .is_some_and(|path| path.contains("::"))
+                && matches!(
+                    &marker.generation_facts,
+                    Some(crate::kani::identity::KaniAssumptionList::Entries(entries))
+                        if !entries.is_empty()
+                )
                 && marker.draw_count == Some(1)
         }));
-        assert!(harness.rust.contents.contains("undefined-evaluation:"));
         assert!(harness.has_valid_provenance());
+    }
+
+    #[test]
+    fn checked_operation_keeps_its_checked_node_in_the_clause_term() {
+        let twin = native_twin::Twin::with_bounded_amount_condition("amount + 1 >= 1");
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let view = ClauseGraphView::new(&package);
+        let condition = read_clause(&clause, &view).expect("the checked clause reads");
+        fn addition(term: &ClauseTerm) -> Option<&CheckedNodeId> {
+            match term {
+                ClauseTerm::Operation {
+                    node_id: Some(node),
+                    identity,
+                    ..
+                } if identity == "filament.op.integer.add" => Some(node),
+                ClauseTerm::Operation { arguments, .. } => arguments.iter().find_map(addition),
+                _ => None,
+            }
+        }
+        let node = addition(&condition.term).expect("the add occurrence remains checked");
+        assert!(
+            package.term(node).is_some(),
+            "the identity names an admitted node"
+        );
     }
 
     #[test]
@@ -5285,12 +5346,10 @@ mod machine_integer_exact_agreement_tests {
         let harness = rendered_native_precondition_harness("true", |_| {});
         assert!(harness.undefined_evaluation_markers().is_empty());
         assert!(!harness.rust.contents.contains("undefined-evaluation:"));
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("the V2 precondition is satisfiable within admitted input bounds")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("the V2 precondition is satisfiable within admitted input bounds"));
         assert!(harness.has_valid_provenance());
     }
 
@@ -5298,6 +5357,7 @@ mod machine_integer_exact_agreement_tests {
     #[test]
     fn precondition_cover_requires_bounded_arithmetic_to_complete() {
         let addition = ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.integer.add".to_owned(),
             arguments: vec![
                 ClauseTerm::Input(ClauseInput {
@@ -5356,11 +5416,13 @@ mod machine_integer_exact_agreement_tests {
             upper: 100,
         });
         let addition = ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.integer.add".to_owned(),
             arguments: vec![input, ClauseTerm::Integer("1".to_owned())],
             result_bound: Some((0, 100)),
         };
         let multiply = ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.integer.mul".to_owned(),
             arguments: vec![addition, ClauseTerm::Integer("2".to_owned())],
             result_bound: Some((0, 200)),
@@ -5585,6 +5647,7 @@ mod machine_integer_exact_agreement_tests {
     #[test]
     fn generated_negation_and_boolean_operations_match_exact_boundary_cases() {
         let negated = ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.integer.negate".to_owned(),
             arguments: vec![ClauseTerm::Input(ClauseInput {
                 side: ClauseInputSide::Parameter,
@@ -5630,6 +5693,7 @@ mod machine_integer_exact_agreement_tests {
                 })
             };
             let term = ClauseTerm::Operation {
+                node_id: None,
                 identity: identity.to_owned(),
                 arguments: vec![boolean("left"), boolean("right")],
                 result_bound: None,
@@ -5679,6 +5743,7 @@ mod machine_integer_exact_agreement_tests {
             upper: 1,
         });
         let not_term = ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.boolean.not".to_owned(),
             arguments: vec![not_input],
             result_bound: None,
@@ -5791,6 +5856,7 @@ mod unsupported_operator_tests {
 
         for identity in cases {
             let term = ClauseTerm::Operation {
+                node_id: None,
                 identity: identity.to_owned(),
                 arguments: Vec::new(),
                 result_bound: None,
@@ -5807,9 +5873,11 @@ mod unsupported_operator_tests {
     #[test]
     fn nested_absolute_value_names_its_exact_operator() {
         let term = ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.integer.ge".to_owned(),
             arguments: vec![
                 ClauseTerm::Operation {
+                    node_id: None,
                     identity: "filament.op.integer.abs".to_owned(),
                     arguments: vec![ClauseTerm::Integer("-2".to_owned())],
                     result_bound: None,
@@ -6070,6 +6138,7 @@ mod native_probe_tests {
     #[test]
     fn native_clause_expectation_accepts_only_in_range_literal_narrows() {
         let narrow = |value: &str| ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.numeric.narrow".to_owned(),
             arguments: vec![ClauseTerm::Integer(value.to_owned())],
             result_bound: Some((0, 1000)),
@@ -6098,6 +6167,7 @@ mod native_probe_tests {
         let wide = |value: &str, lower: i128, upper: i128| {
             native_term(
                 &ClauseTerm::Operation {
+                    node_id: None,
                     identity: "filament.op.numeric.narrow".to_owned(),
                     arguments: vec![ClauseTerm::Integer(value.to_owned())],
                     result_bound: Some((lower, upper)),
@@ -6302,6 +6372,7 @@ mod control_expectation_tests {
     fn a_binder_read_resolves_to_the_innermost_binding() {
         let amount = ClauseTerm::Input(input("amount", 999));
         let add = |left: ClauseTerm, right: &str| ClauseTerm::Operation {
+            node_id: None,
             identity: "filament.op.integer.add".to_owned(),
             arguments: vec![left, integer(right)],
             result_bound: None,
@@ -6346,6 +6417,7 @@ mod control_expectation_tests {
         let max = (1_i128 << 62) - 1;
         let amount = || ClauseTerm::Input(input("amount", max));
         let op = |key: &str, a, b, result_bound| ClauseTerm::Operation {
+            node_id: None,
             identity: format!("filament.op.integer.{key}"),
             arguments: vec![a, b],
             result_bound,
@@ -6399,6 +6471,7 @@ mod control_expectation_tests {
     fn a_branch_probe_is_guarded_by_its_selection() {
         let amount = || ClauseTerm::Input(input("amount", 1000));
         let operation = |identity: &str, right: &str| ClauseTerm::Operation {
+            node_id: None,
             identity: identity.to_owned(),
             arguments: vec![amount(), integer(right)],
             result_bound: None,

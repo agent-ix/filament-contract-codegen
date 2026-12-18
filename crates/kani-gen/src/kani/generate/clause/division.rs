@@ -319,6 +319,7 @@ fn visit(
             identity,
             arguments,
             result_bound,
+            ..
         } => {
             if identity == "filament.op.numeric.narrow" {
                 if let Some(literal) = crate::oracle::clause::admitted_literal_narrow(term) {
@@ -484,7 +485,7 @@ fn visit(
                                 *overflow = Some(identity.clone());
                                 return None;
                             };
-                            let corners = [corners.0.0, corners.0.1, corners.1.0, corners.1.1];
+                            let corners = [corners.0 .0, corners.0 .1, corners.1 .0, corners.1 .1];
                             ("Multiply", (*corners.iter().min()?, *corners.iter().max()?))
                         }
                         _ => return None,
@@ -544,6 +545,7 @@ mod tests {
     fn unproved_nested_division_cannot_enter_a_plain_clause() {
         for name in ["div", "rem", "mod"] {
             let apply = |left| ClauseTerm::Operation {
+                node_id: None,
                 identity: format!("filament.op.integer.{name}"),
                 arguments: vec![left, ClauseTerm::Integer("2".to_owned())],
                 result_bound: None,

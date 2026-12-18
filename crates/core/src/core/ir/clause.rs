@@ -65,6 +65,8 @@ pub enum ClauseTerm {
     Integer(String),
     Input(ClauseInput),
     Operation {
+        /// Checked operation occurrence retained for premise-local stop attribution.
+        node_id: Option<CheckedNodeId>,
         identity: String,
         arguments: Vec<ClauseTerm>,
         result_bound: Option<(i128, i128)>,
@@ -1394,6 +1396,7 @@ impl Reader<'_, '_> {
                             .map(|arg| self.term(arg, side))
                             .collect::<Option<Vec<_>>>()?;
                         Some(ClauseTerm::Operation {
+                            node_id: self.current_node_id.clone(),
                             identity: identity.to_owned(),
                             arguments,
                             result_bound,

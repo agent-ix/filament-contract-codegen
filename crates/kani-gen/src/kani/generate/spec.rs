@@ -254,6 +254,19 @@ pub(super) enum Statement {
     },
 }
 
+/// Count generated premise-stop checks in the same recursive order used by the renderer.
+pub(super) fn premise_stop_assertion_count(body: &[Statement]) -> usize {
+    body.iter()
+        .map(|statement| match statement {
+            Statement::Assert { message, .. } if message.starts_with("kani-inconclusive-stop:") => {
+                1
+            }
+            Statement::ConditionalProbe { body, .. } => premise_stop_assertion_count(body),
+            _ => 0,
+        })
+        .sum()
+}
+
 pub(super) fn assumption_list(
     body: &[Statement],
 ) -> Result<KaniAssumptionList, UnsupportedObligation> {
