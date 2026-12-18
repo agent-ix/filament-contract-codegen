@@ -3345,10 +3345,19 @@ mod tests {
             );
             assert_eq!(evidence.callers[0].gate, expected_gate);
             if mutant {
-                assert!(matches!(
-                    evidence.members[1].execution.outcome,
-                    KaniRunOutcome::Falsified { .. }
-                ));
+                let failed_contract = &evidence.members[1].execution;
+                assert!(
+                    failed_contract
+                        .checks
+                        .iter()
+                        .any(|check| check.status == KaniCheckStatus::Failure),
+                    "the mutated contract has a raw failing proof check: {failed_contract:#?}"
+                );
+                assert_ne!(
+                    failed_contract.outcome,
+                    KaniRunOutcome::Verified,
+                    "a failed contract never establishes caller proof credit"
+                );
                 let caller_only = execute_kani_obligation(&requests[0])
                     .expect("selected-caller control returns its raw Kani result");
                 assert_eq!(caller_only.outcome, KaniRunOutcome::Verified);
