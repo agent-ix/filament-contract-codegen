@@ -46,7 +46,11 @@ fn linked_option_twin(condition: &str) -> Twin {
 }
 
 fn option_link(twin: &Twin, method: &str) -> filament_contract_codegen::OwnedRuleFunctionLink {
-    rule_link(twin, method, "amount to \"amount\"")
+    rule_link(
+        twin,
+        method,
+        "amount to \"amount\" means Option<Int[0, 1000]>",
+    )
 }
 
 fn rule_link(
