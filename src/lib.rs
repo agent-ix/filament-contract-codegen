@@ -56,6 +56,8 @@ mod kani_terminal_private;
 // file it shadows the extern `core` crate, so `crate::core::` is the explicit spelling.
 pub use filament_codegen_core::core;
 pub use filament_codegen_core::publication;
+/// AOT capability negotiation and static translation metadata.
+pub mod aot;
 /// Roadmap tool choices and source-derived proof status for the FSL catalog.
 pub mod proof_coverage;
 /// Kani harness generation, execution, and output reading.
