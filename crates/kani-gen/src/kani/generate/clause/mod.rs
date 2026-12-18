@@ -221,6 +221,19 @@ fn checked_expression_occurrence(
     occurrences.next().is_none().then_some(occurrence)
 }
 
+fn checked_premise_occurrence(
+    view: &ClauseGraphView<'_>,
+    node: &CheckedNodeId,
+) -> Option<CheckedOccurrence> {
+    let semantic = view.node(node)?;
+    let mut occurrences = semantic
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.role == CheckedOccurrenceRole::Claim);
+    let occurrence = occurrences.next()?.clone();
+    occurrences.next().is_none().then_some(occurrence)
+}
+
 fn checked_state_clause_context(
     package: &CheckedPackageV2,
     clause: &CheckedNodeId,
@@ -391,24 +404,22 @@ pub(super) fn lower(
                     continue;
                 }
                 let condition = read_clause(&node.node_id, view).ok_or_else(|| {
-                    #[cfg(test)]
-                    eprintln!("selected context invariant does not read as a clause: {:?}", node.node_id);
                     ClauseLoweringError::Refused(
                         UnsupportedObligation::V2ClauseConditionNotRendered {
                             node_id: node.node_id.clone(),
                         },
                     )
                 })?;
-                let occurrence =
-                    checked_expression_occurrence(view, &node.node_id).ok_or_else(|| {
-                        #[cfg(test)]
-                        eprintln!("selected context invariant has no unique expression occurrence: {:?}, node={:?}", node.node_id, view.node(&node.node_id));
-                        ClauseLoweringError::Refused(
-                            UnsupportedObligation::V2ClauseConditionNotRendered {
-                                node_id: node.node_id.clone(),
-                            },
-                        )
-                    })?;
+                // The state-clause node is the typed premise identity. Its Claim occurrence is
+                // unique, while its Boolean expression may be shared by multiple clauses and
+                // therefore have several Expression occurrences with no owner mapping.
+                let occurrence = checked_premise_occurrence(view, &node.node_id).ok_or_else(|| {
+                    ClauseLoweringError::Refused(
+                        UnsupportedObligation::V2ClauseConditionNotRendered {
+                            node_id: node.node_id.clone(),
+                        },
+                    )
+                })?;
                 let owned_bytes = std::mem::size_of::<ContextInvariantPlan>()
                     .saturating_add(node_label(&node.node_id).to_string().len())
                     .saturating_add(
@@ -3152,7 +3163,7 @@ pub(in crate::kani::generate) fn render_clause(
         && lowered
             .result_postcondition
             .as_ref()
-            .is_some_and(|signature| signature.result.is_none())
+            .is_some_and(|signature| signature.result_node_id.is_none())
         && !lowered.context_invariants.is_empty()
     {
         // Context premises cannot be silently omitted when the model context needs a Rust field
@@ -3236,7 +3247,7 @@ pub(in crate::kani::generate) fn render_clause(
         && lowered
             .result_postcondition
             .as_ref()
-            .is_some_and(|signature| signature.result.is_none()))
+            .is_some_and(|signature| signature.result_node_id.is_none()))
     .then_some(lowered.linked.as_ref())
     .flatten();
     if let Some(linked) = linked_precondition {
@@ -3458,12 +3469,6 @@ pub(in crate::kani::generate) fn render_clause(
                         linked.field_access("linked_state", declaring, &input.name, input.boolean)
                     })
                     .ok_or_else(|| {
-                        #[cfg(test)]
-                        eprintln!(
-                            "context invariant field lookup failed: node={:?}, input={input:?}, fields={:?}",
-                            plan.node_id,
-                            state_fields
-                        );
                         UnsupportedObligation::V2ClauseConditionNotRendered {
                             node_id: plan.node_id.clone(),
                         }
@@ -3493,13 +3498,6 @@ pub(in crate::kani::generate) fn render_clause(
             let expectation = lowered_term
                 .and_then(NativeTerm::boolean)
                 .ok_or_else(|| {
-                    #[cfg(test)]
-                    eprintln!(
-                        "context invariant term lowering failed: node={:?}, term={:?}, inputs={:?}, slots={slots:?}",
-                        plan.node_id,
-                        plan.condition.term,
-                        plan.condition.inputs
-                    );
                     UnsupportedObligation::V2ClauseConditionNotRendered {
                         node_id: plan.node_id.clone(),
                     }
