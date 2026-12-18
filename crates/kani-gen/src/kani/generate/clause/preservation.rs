@@ -363,6 +363,7 @@ fn lower(
             condition: expression(format!("({completed}) && ({expectation})"))?,
             assumption: KaniAssumption::ContextInvariant {
                 operation_identity: operation_identity.clone(),
+                node_id: node.clone(),
                 occurrence: occurrence.clone(),
                 object: InvariantPreservationObject::Receiver,
             },
@@ -376,6 +377,7 @@ fn lower(
                 condition: expression(format!("({completed}) && ({expectation})"))?,
                 assumption: KaniAssumption::ContextInvariant {
                     operation_identity: operation_identity.clone(),
+                    node_id: node.clone(),
                     occurrence,
                     object: InvariantPreservationObject::Other,
                 },

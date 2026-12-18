@@ -3470,14 +3470,28 @@ abstraction Bindings using link {
         let [harness] = v2_clause_harnesses.as_slice() else {
             panic!("one linked precondition harness is emitted");
         };
+        let context_node = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| {
+                matches!(
+                    package.term(&node.node_id),
+                    Some(CheckedTerm::Application { operation, .. })
+                        if operation.state_clause_kind().ok().flatten()
+                            == Some(StateClauseKind::Invariant)
+                )
+            })
+            .map(|node| node.node_id.clone())
+            .expect("the selected context invariant has a checked node");
         let crate::kani::identity::KaniAssumptionList::Entries(entries) = harness.assumption_list()
         else {
             panic!("linked precondition exposes its typed assumption census");
         };
         assert!(entries.iter().any(|entry| matches!(
             entry,
-            crate::kani::identity::KaniAssumption::ContextInvariant { occurrence, .. }
-                if occurrence.node_id != clause
+            crate::kani::identity::KaniAssumption::ContextInvariant { node_id, .. }
+                if node_id == &context_node
         )));
         assert!(harness.rust.contents.contains("linked_state"));
         assert!(harness.has_valid_provenance());

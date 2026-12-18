@@ -434,6 +434,8 @@ pub enum KaniAssumption {
     ContextInvariant {
         /// Canonical checked operation identity.
         operation_identity: String,
+        /// Exact checked invariant clause that supplies this context premise.
+        node_id: CheckedNodeId,
         /// Checked occurrence of the admitted invariant.
         occurrence: CheckedOccurrence,
         /// Which symbolic context object this premise constrains.

@@ -3487,6 +3487,7 @@ pub(in crate::kani::generate) fn render_clause(
                 condition: expression(format!("({completed}) && ({expectation})"))?,
                 assumption: crate::kani::identity::KaniAssumption::ContextInvariant {
                     operation_identity: lowered.operation_identity.clone(),
+                    node_id: plan.node_id.clone(),
                     occurrence: plan.occurrence.clone(),
                     object: crate::kani::identity::InvariantPreservationObject::Receiver,
                 },

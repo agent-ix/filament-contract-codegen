@@ -1007,6 +1007,13 @@ mod tests {
         };
         let invariant = KaniAssumption::ContextInvariant {
             operation_identity: "checked-operation".into(),
+            node_id: filament_contract_model::CheckedNodeId {
+                package: "fixture".into(),
+                path: vec![filament_contract_model::CheckedNodePathSegment::Name(
+                    "invariant".into(),
+                )],
+                ordinal: 0,
+            },
             occurrence: filament_contract_model::CheckedOccurrence {
                 role: filament_contract_model::CheckedOccurrenceRole::Expression,
                 ordinal: 0,
