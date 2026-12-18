@@ -72,8 +72,10 @@ is ineligible and this requirement receives no substitution credit.
   occurrence and caller, package/source/lock, ordered types, generated harness
   identities, exact `Cargo.lock` digest and Rust target path/kind/triple/instance.
   It also records that the non-vacuous
-  contract-proof premises and input domain cover every receiver and argument
-  value that can reach each associated call site.
+  contract-proof premises and input domain cover the complete joint set of
+  receiver, argument and relevant pre-call-state valuations that can reach each
+  associated call site. Coverage of each argument's marginal values alone is
+  insufficient.
 - The aggregate grants caller `Verified` only if exactly one successful
   report entry exists for every expected caller and required contract proof,
   all affected call-site occurrences are accounted for, all entries came from
@@ -127,9 +129,11 @@ is ineligible and this requirement receives no substitution credit.
   Rust target path/kind/triple/instance. A
   mismatch or a non-unique join SHALL fail closed. For the exact call site,
   the proof obligation's non-vacuous premises and input domain SHALL
-  cover every receiver and argument value reachable under the caller's checked
-  domains and premises after its `requires` assertion passes. A narrower or
-  vacuous proof scope SHALL not authorize the caller.
+  cover the complete joint set of receiver, argument and relevant pre-call-state
+  valuations reachable under the caller's checked domains and premises after
+  its `requires` assertion passes. Per-argument marginal coverage alone is
+  insufficient. A narrower or vacuous proof scope SHALL not authorize the
+  caller.
 - The run-set classifier SHALL require one attributable report entry for
   every expected caller and contract proof. Kani process success or a caller
   `Success` entry does not prove a contract prerequisite; if a contract proof
@@ -159,8 +163,8 @@ is ineligible and this requirement receives no substitution credit.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-058-AC-1 | A candidate caller and its exact `proof_for_contract` obligation run in one complete generated-crate Kani invocation, without harness filtering. The sealed inventory includes every proof, caller and call-site occurrence affected by target-level stubbing. After all expected report entries are available, the aggregate reports caller `Verified` only when each required caller and contract entry appears once and succeeds, and binds the result to the exact package/source lock, declaration, contract occurrence and canonical generated contract bytes, every caller/call-site, ordered signature, generated identities, Rust target, and a non-vacuous proof domain covering every checked caller-reachable argument and receiver state. A successful caller report alone, a prior or external proof, a trusted proof, or a name-only match never establishes caller `Verified`. | Test |
-| FR-058-AC-2 | For a healthy contract/caller run set whose contract-proof domains cover all associated callers' reachable arguments and premises, the aggregate MUST report caller `Verified` only after every exact required contract and caller entry succeeds in that same invocation. A body-only mutant that violates an unchanged postcondition yields a failed contract proof and no affected caller `Verified`, even if Kani reports that caller `Success`. | Test |
+| FR-058-AC-1 | A candidate caller and its exact `proof_for_contract` obligation run in one complete generated-crate Kani invocation, without harness filtering. The sealed inventory includes every proof, caller and call-site occurrence affected by target-level stubbing. After all expected report entries are available, the aggregate reports caller `Verified` only when each required caller and contract entry appears once and succeeds, and binds the result to the exact package/source lock, declaration, contract occurrence and canonical generated contract bytes, every caller/call-site, ordered signature, generated identities, Rust target, and a non-vacuous proof domain covering the complete joint set of checked caller-reachable receiver, argument and relevant pre-call-state valuations. Per-argument marginal coverage alone is insufficient. A successful caller report alone, a prior or external proof, a trusted proof, or a name-only match never establishes caller `Verified`. | Test |
+| FR-058-AC-2 | For a healthy contract/caller run set whose contract-proof domains cover every complete joint valuation reachable by each associated caller, the aggregate MUST report caller `Verified` only after every exact required contract and caller entry succeeds in that same invocation. A body-only mutant that violates an unchanged postcondition yields a failed contract proof and no affected caller `Verified`, even if Kani reports that caller `Success`. | Test |
 | FR-058-AC-3 | A filtered invocation, successful stale result from another invocation (including one differing only in invocation identity), missing/duplicated/extra/ambiguous report entry, unaccounted affected call site, target or checked-identity mismatch, mutated generated contract with unchanged harness identities, narrower or vacuous proof scope, failed prerequisite, or trusted mode never yields caller `Verified`; the call remains inline or produces its existing typed non-success/refusal. | Test |
 | FR-058-AC-4 | At each abstracted call, checked `requires` predicates remain call-site assertions, with their checked-clause and generated-assertion identities retained outside the assumption entries. A reachable in-domain argument that violates `requires` fails that assertion and is not removed by an assumption. Every `ensures` predicate and Kani-generated validity assumption for the havoced result and write-set state is recorded in the existing typed assumption manifest with its checked clause, type, target and `modifies` write-set identities; `modifies` identifies the write set but is not itself an assumption. Omission or wrong-kind, wrong-clause, wrong-type, wrong-target or wrong-write-set mutations prevent caller `Verified`. No parallel manifest is emitted. | Test |
 | FR-058-AC-5 | Until the typed assumption manifest producer is integrated, generated callers remain inline or receive the existing typed unsupported/refusal result; no contract stub is eligible for proof credit. | Test |
