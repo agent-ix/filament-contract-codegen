@@ -1268,6 +1268,12 @@ impl Twin {
         twin
     }
 
+    /// A source-located Option amount on an authored precondition, for undefined-value refusal
+    /// controls.
+    pub fn with_option_amount_precondition(condition: &str) -> Self {
+        Self::with_sourced_amount_precondition_condition(condition).with_option_amount()
+    }
+
     /// The same twin with `declaration` appended to its unit source, whose header profile is
     /// replaced by the model profile an operation body needs.
     pub fn with_model_profile_declaration(mut self, declaration: &str) -> Self {

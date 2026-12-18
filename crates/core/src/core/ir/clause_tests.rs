@@ -18,7 +18,7 @@ fn reader<'a, 'view>(
     package: &'a CheckedPackageV2,
     nodes: &'view ClauseGraphView<'a>,
     allowed: &[&CheckedNodeId],
-    scopes: Vec<(String, usize)>,
+    scopes: Vec<(String, Option<CheckedNodeId>, usize)>,
 ) -> Reader<'a, 'view> {
     Reader {
         package,
@@ -193,7 +193,7 @@ fn a_parameter_read_resolves_to_the_innermost_binder_of_its_declared_name() {
     let view = ClauseGraphView::new(&package);
     let pick = case_arguments(&package, "pick");
     let parameter = read_node(&pick[0]);
-    let resolve = |scopes: Vec<(String, usize)>| {
+    let resolve = |scopes: Vec<(String, Option<CheckedNodeId>, usize)>| {
         reader(&package, &view, &[parameter], scopes).binder(parameter)
     };
     assert_eq!(
@@ -201,16 +201,16 @@ fn a_parameter_read_resolves_to_the_innermost_binder_of_its_declared_name() {
         None,
         "no enclosing let: the parameter itself"
     );
-    assert_eq!(resolve(vec![("k".to_owned(), 5)]), Some(5));
+    assert_eq!(resolve(vec![("k".to_owned(), None, 5)]), Some(5));
     assert_eq!(
-        resolve(vec![("k".to_owned(), 5), ("k".to_owned(), 7)]),
+        resolve(vec![("k".to_owned(), None, 5), ("k".to_owned(), None, 7)]),
         Some(7),
         "the innermost binder wins"
     );
     assert_eq!(
-        resolve(vec![("k".to_owned(), 5), ("other".to_owned(), 7)]),
+        resolve(vec![("k".to_owned(), None, 5), ("other".to_owned(), None, 7)]),
         Some(5),
         "a binder of another name does not hide it"
     );
-    assert_eq!(resolve(vec![("other".to_owned(), 1)]), None);
+    assert_eq!(resolve(vec![("other".to_owned(), None, 1)]), None);
 }

@@ -3419,7 +3419,8 @@ abstraction Bindings using link {
     fn linked_precondition_retains_scalar_result_abi_and_context_invariant() {
         let twin = linked_twin::Twin::with_bounded_result_precondition()
             .with_model_profile_declaration(
-            "invariant BalanceContext using v on Bank::Account at current { self.balance >= 0 }\n",
+            "invariant BalanceContext using v on Bank::Account at current { self.balance + self.audit >= 0 }\n\
+             invariant AuditContext using v on Bank::Account at current { self.balance - self.audit >= -1000 }\n",
         );
         let user = tempfile::tempdir().unwrap();
         std::fs::create_dir(user.path().join("src")).unwrap();
@@ -3480,11 +3481,11 @@ abstraction Bindings using link {
                         .collect::<Vec<_>>()
                 )
             });
-        let context_node = package
+        let context_nodes = package
             .resolved_graph()
             .nodes
             .iter()
-            .find(|node| {
+            .filter(|node| {
                 matches!(
                     package.term(&node.node_id),
                     Some(CheckedTerm::Application { operation, .. })
@@ -3493,16 +3494,28 @@ abstraction Bindings using link {
                 )
             })
             .map(|node| node.node_id.clone())
-            .expect("the selected context invariant has a checked node");
+            .collect::<Vec<_>>();
+        assert_eq!(context_nodes.len(), 2, "both checked context premises are selected");
         let crate::kani::identity::KaniAssumptionList::Entries(entries) = harness.assumption_list()
         else {
             panic!("linked precondition exposes its typed assumption census");
         };
-        assert!(entries.iter().any(|entry| matches!(
-            entry,
-            crate::kani::identity::KaniAssumption::ContextInvariant { node_id, .. }
-                if node_id == &context_node
-        )));
+        let premise_assumptions = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                crate::kani::identity::KaniAssumption::ContextInvariant { node_id, .. } => {
+                    Some(node_id.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(premise_assumptions, context_nodes);
+        let stop_loci = harness
+            .stop_assertion_markers()
+            .iter()
+            .map(|marker| marker.locus.clone().expect("generated stop has premise locus"))
+            .collect::<Vec<_>>();
+        assert_eq!(stop_loci, context_nodes, "stop assertions follow premise source order");
         assert!(harness.rust.contents.contains("linked_state"));
         assert!(harness.has_valid_provenance());
     }
