@@ -39,9 +39,8 @@ use crate::{
         clause::{
             CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
             ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE, OptionLeaf, OptionShape, option_payload, option_payload_in, option_shape,
-            read_clause, union_members,
-            union_payload_scalar,
+            OPTION_VALUE, OptionLeaf, OptionShape, TuplePosition, TupleShape, option_payload,
+            option_payload_in, option_shape, read_clause, union_members, union_payload_scalar,
         },
     },
     kani::{
@@ -176,6 +175,10 @@ enum MachineScalar {
         declaration: CheckedNodeId,
         reference: bool,
     },
+    Tuple {
+        declaration: CheckedNodeId,
+        shape: TupleShape,
+    },
     Union {
         declaration: CheckedNodeId,
     },
@@ -301,6 +304,82 @@ fn draw_option(
     Ok(())
 }
 
+fn draw_tuple_parameter(
+    native: bool,
+    name: &str,
+    shape: &TupleShape,
+    body: &mut Vec<Statement>,
+    arguments: &mut Vec<ScalarObligationArgument>,
+    oracle_bindings: &mut BTreeSet<String>,
+) -> Result<(), UnsupportedObligation> {
+    let refusal = || UnsupportedObligation::RenderFailed;
+    let mut components = Vec::with_capacity(shape.positions.len());
+    for (position, member) in shape.positions.iter().enumerate() {
+        let symbolic = format!("parameter_{name}_position_{position}_current");
+        let oracle = format!("parameter_{name}_position_{position}");
+        if syn::parse_str::<syn::Ident>(&symbolic).is_err()
+            || syn::parse_str::<syn::Ident>(&oracle).is_err()
+        {
+            return Err(refusal());
+        }
+        let (ty, domain, value) = match member {
+            TuplePosition::Boolean => (KaniPrimitiveType::Boolean, (0, 1), symbolic.clone()),
+            TuplePosition::Integer { lower, upper } => {
+                let lower = i64::try_from(*lower).map_err(|_| refusal())?;
+                let upper = i64::try_from(*upper).map_err(|_| refusal())?;
+                if lower > upper {
+                    return Err(refusal());
+                }
+                (
+                    KaniPrimitiveType::I64,
+                    (i128::from(lower), i128::from(upper)),
+                    symbolic.clone(),
+                )
+            }
+            TuplePosition::Unbounded(_) => (
+                KaniPrimitiveType::I64,
+                (i128::from(i64::MIN), i128::from(i64::MAX)),
+                symbolic.clone(),
+            ),
+            TuplePosition::Unsupported(_) => return Err(refusal()),
+        };
+        let oracle_value = if ty == KaniPrimitiveType::I64 && !native {
+            format!("rt::Integer::from({value})")
+        } else {
+            value
+        };
+        body.push(Statement::Input {
+            name: symbolic.clone(),
+            ty,
+            domain,
+            then: vec![LetBinding {
+                name: oracle.clone(),
+                ty: None,
+                mutable: false,
+                init: Init::Expression(expression(oracle_value)?),
+            }],
+        });
+        arguments.push(ScalarObligationArgument {
+            identifier: symbolic.clone(),
+            minimum: i64::try_from(domain.0).map_err(|_| refusal())?,
+            maximum: i64::try_from(domain.1).map_err(|_| refusal())?,
+        });
+        oracle_bindings.insert(oracle);
+        components.push(symbolic);
+    }
+    let tuple = if components.len() == 1 {
+        format!("({},)", components[0])
+    } else {
+        format!("({})", components.join(", "))
+    };
+    body.push(binding(
+        &format!("parameter_{name}_current"),
+        Init::Expression(expression(tuple)?),
+        false,
+    ));
+    Ok(())
+}
+
 fn payload_path(leaf: &ClauseLeaf) -> &str {
     match leaf {
         ClauseLeaf::Payload(path) => path,
@@ -322,6 +401,7 @@ struct StateRead {
     field_name: String,
     minimum: i64,
     maximum: i64,
+    tuple: Option<TupleShape>,
     /// The drawn pre-state.
     pre: String,
     /// The state the subject produced.
@@ -333,6 +413,7 @@ struct StateParameter {
     minimum: i64,
     maximum: i64,
     drawn: String,
+    tuple: Option<TupleShape>,
 }
 
 /// A same-anchor precondition assumed through its own native oracle, embedded in a nested module.
@@ -580,15 +661,20 @@ fn lower_with_census<'a>(
     // An option operand is drawn as a presence and its payload leaves only for a Boolean-result
     // postcondition (FR-054); a precondition, invariant or state postcondition reading one is
     // not rendered.
-    if condition.inputs.iter().any(|input| {
-        !matches!(
-            input.leaf,
-            ClauseLeaf::Whole | ClauseLeaf::UnionPayload { .. }
-        )
-    }) && !result_postcondition
-        .as_ref()
-        .is_some_and(|signature| matches!(signature.result, Some(MachineScalar::Boolean)))
-    {
+    if condition.inputs.iter().any(|input| match &input.leaf {
+        ClauseLeaf::Whole | ClauseLeaf::UnionPayload { .. } => false,
+        ClauseLeaf::TuplePosition { .. }
+            if matches!(input.side, ClauseInputSide::Current | ClauseInputSide::Pre)
+                && input.declaring_node_id.is_some() =>
+        {
+            false
+        }
+        ClauseLeaf::Presence | ClauseLeaf::Payload(_) | ClauseLeaf::TuplePosition { .. } => {
+            !result_postcondition
+                .as_ref()
+                .is_some_and(|signature| matches!(signature.result, Some(MachineScalar::Boolean)))
+        }
+    }) {
         return Err(refusal().into());
     }
     let mut function_helpers = FunctionHelpers::default();
@@ -910,7 +996,7 @@ fn refuse_clause_features(
     }
 }
 
-/// The declared operation parameters of a state-reading postcondition, each an integer.
+/// The declared scalar and supported tuple operation parameters of a state-reading postcondition.
 fn state_parameters(signature: &ResultPostcondition) -> Option<Vec<StateParameter>> {
     signature
         .parameters
@@ -922,22 +1008,31 @@ fn state_parameters(signature: &ResultPostcondition) -> Option<Vec<StateParamete
             )
         })
         .map(|parameter| {
-            let MachineScalar::Integer { minimum, maximum } = parameter.scalar else {
-                return None;
-            };
             let drawn = format!("parameter_{}_current", parameter.name);
             syn::parse_str::<syn::Ident>(&drawn).ok()?;
+            let (minimum, maximum, tuple) = match &parameter.scalar {
+                MachineScalar::Integer { minimum, maximum } => (*minimum, *maximum, None),
+                MachineScalar::Tuple { shape, .. } => (0, 0, Some(shape.clone())),
+                _ => return None,
+            };
             Some(StateParameter {
                 name: parameter.name.clone(),
                 minimum,
                 maximum,
                 drawn,
+                tuple,
             })
         })
         .collect()
 }
 
-type StateFieldDomains = BTreeMap<(String, CheckedNodeId), (i64, i64)>;
+#[derive(Clone)]
+enum StateFieldDomain {
+    Scalar { minimum: i64, maximum: i64 },
+    Tuple(TupleShape),
+}
+
+type StateFieldDomains = BTreeMap<(String, CheckedNodeId), StateFieldDomain>;
 
 /// Admit one clause input: a state field read on the pre or current side with one `i64` integer
 /// domain per field, or a declared integer parameter read over its declared domain.
@@ -946,27 +1041,74 @@ fn record_state_input(
     parameters: &[StateParameter],
     input: &ClauseInput,
 ) -> Option<()> {
-    if input.boolean {
-        return None;
-    }
     match (input.side, &input.declaring_node_id) {
         (ClauseInputSide::Pre | ClauseInputSide::Current, Some(declaring)) => {
-            let bounds = (
-                i64::try_from(input.lower).ok()?,
-                i64::try_from(input.upper).ok()?,
-            );
-            if bounds.0 > bounds.1 {
-                return None;
+            let key = (input.name.clone(), declaring.clone());
+            if let ClauseLeaf::TuplePosition {
+                declaration,
+                position,
+            } = &input.leaf
+            {
+                let node = fields.get(&key);
+                let shape = node.and_then(|domain| match domain {
+                    StateFieldDomain::Tuple(shape) => Some(shape.clone()),
+                    StateFieldDomain::Scalar { .. } => None,
+                });
+                let shape = shape?;
+                let member = shape.positions.get(*position)?;
+                let matches = match member {
+                    TuplePosition::Boolean => input.boolean && (input.lower, input.upper) == (0, 1),
+                    TuplePosition::Integer { lower, upper } => {
+                        !input.boolean && (input.lower, input.upper) == (*lower, *upper)
+                    }
+                    TuplePosition::Unbounded(_) | TuplePosition::Unsupported(_) => false,
+                };
+                if !matches {
+                    return None;
+                }
+                Some(())
+            } else {
+                if input.boolean {
+                    return None;
+                }
+                let minimum = i64::try_from(input.lower).ok()?;
+                let maximum = i64::try_from(input.upper).ok()?;
+                if minimum > maximum {
+                    return None;
+                }
+                match fields.get(&key) {
+                    Some(StateFieldDomain::Scalar {
+                        minimum: old_min,
+                        maximum: old_max,
+                    }) if (*old_min, *old_max) == (minimum, maximum) => Some(()),
+                    None => {
+                        fields.insert(key, StateFieldDomain::Scalar { minimum, maximum });
+                        Some(())
+                    }
+                    _ => None,
+                }
             }
-            let previous = fields
-                .entry((input.name.clone(), declaring.clone()))
-                .or_insert(bounds);
-            (*previous == bounds).then_some(())
         }
         (ClauseInputSide::Parameter, None) => {
             let declared = parameters
                 .iter()
                 .find(|parameter| parameter.name == input.name)?;
+            if let ClauseLeaf::TuplePosition { position, .. } = &input.leaf {
+                let shape = declared.tuple.as_ref()?;
+                return match shape.positions.get(*position)? {
+                    TuplePosition::Boolean
+                        if input.boolean && (input.lower, input.upper) == (0, 1) =>
+                    {
+                        Some(())
+                    }
+                    TuplePosition::Integer { lower, upper }
+                        if !input.boolean && (input.lower, input.upper) == (*lower, *upper) =>
+                    {
+                        Some(())
+                    }
+                    _ => None,
+                };
+            }
             ((input.lower, input.upper) == (declared.minimum.into(), declared.maximum.into()))
                 .then_some(())
         }
@@ -974,10 +1116,41 @@ fn record_state_input(
     }
 }
 
+fn record_state_tuple_input(
+    view: &ClauseGraphView<'_>,
+    fields: &mut StateFieldDomains,
+    input: &ClauseInput,
+) -> Option<()> {
+    let ClauseLeaf::TuplePosition {
+        declaration,
+        position,
+    } = &input.leaf
+    else {
+        return None;
+    };
+    let declaring = input.declaring_node_id.as_ref()?;
+    let key = (input.name.clone(), declaring.clone());
+    let shape = view.tuple_shape(declaration)?;
+    if let Some(StateFieldDomain::Tuple(previous)) = fields.get(&key) {
+        if previous != &shape {
+            return None;
+        }
+    } else if fields.contains_key(&key) {
+        return None;
+    } else {
+        fields.insert(key, StateFieldDomain::Tuple(shape));
+    }
+    record_state_input(fields, &[], input)
+}
+
 /// The drawn state fields in field-name order. Two fields of one name would share their draws.
 fn state_reads(fields: StateFieldDomains) -> Option<Vec<StateRead>> {
     let mut reads: Vec<StateRead> = Vec::new();
-    for ((field_name, declaring_node_id), (minimum, maximum)) in fields {
+    for ((field_name, declaring_node_id), domain) in fields {
+        let (minimum, maximum, tuple) = match domain {
+            StateFieldDomain::Scalar { minimum, maximum } => (minimum, maximum, None),
+            StateFieldDomain::Tuple(shape) => (0, 0, Some(shape)),
+        };
         let (pre, post) = (
             format!("pre_{field_name}_current"),
             format!("post_{field_name}_current"),
@@ -994,6 +1167,7 @@ fn state_reads(fields: StateFieldDomains) -> Option<Vec<StateRead>> {
             field_name,
             minimum,
             maximum,
+            tuple,
             pre,
             post,
         });
@@ -1051,6 +1225,7 @@ fn read_state_postcondition(
                 Some(
                     MachineScalar::Option { .. }
                     | MachineScalar::Aggregate { .. }
+                    | MachineScalar::Tuple { .. }
                     | MachineScalar::Union { .. },
                 )
                 | None => false,
@@ -1059,24 +1234,50 @@ fn read_state_postcondition(
                 return Err(refusal());
             }
         } else if input.side == ClauseInputSide::Parameter && input.leaf != ClauseLeaf::Whole {
-            let (_, leaves, _) = options
-                .iter()
-                .find(|(name, _, _)| *name == &input.name)
-                .ok_or_else(refusal)?;
             let admitted = match &input.leaf {
                 ClauseLeaf::Presence => input.boolean && (input.lower, input.upper) == (0, 1),
-                ClauseLeaf::Payload(path) => leaves.iter().any(|leaf| {
-                    leaf.path == *path
-                        && leaf.boolean == input.boolean
-                        && (leaf.lower, leaf.upper) == (input.lower, input.upper)
-                }),
+                ClauseLeaf::Payload(path) => options
+                    .iter()
+                    .find(|(name, _, _)| *name == &input.name)
+                    .is_some_and(|(_, leaves, _)| {
+                        leaves.iter().any(|leaf| {
+                            leaf.path == *path
+                                && leaf.boolean == input.boolean
+                                && (leaf.lower, leaf.upper) == (input.lower, input.upper)
+                        })
+                    }),
+                ClauseLeaf::TuplePosition {
+                    declaration,
+                    position,
+                } => parameters
+                    .iter()
+                    .find(|parameter| parameter.name == input.name)
+                    .and_then(|parameter| parameter.tuple.as_ref())
+                    .filter(|parameter_shape| {
+                        view.tuple_shape(declaration).as_ref() == Some(parameter_shape)
+                    })
+                    .and_then(|shape| shape.positions.get(*position))
+                    .is_some_and(|member| match member {
+                        TuplePosition::Boolean => {
+                            input.boolean && (input.lower, input.upper) == (0, 1)
+                        }
+                        TuplePosition::Integer { lower, upper } => {
+                            !input.boolean && (input.lower, input.upper) == (*lower, *upper)
+                        }
+                        TuplePosition::Unbounded(_) | TuplePosition::Unsupported(_) => false,
+                    }),
                 ClauseLeaf::Whole | ClauseLeaf::UnionPayload { .. } => false,
             };
             if !admitted {
                 return Err(refusal());
             }
         } else {
-            record_state_input(&mut fields, &parameters, input).ok_or_else(refusal)?;
+            let admitted = if matches!(&input.leaf, ClauseLeaf::TuplePosition { .. }) {
+                record_state_tuple_input(view, &mut fields, input)
+            } else {
+                record_state_input(&mut fields, &parameters, input)
+            };
+            admitted.ok_or_else(refusal)?;
         }
     }
     let siblings = super::negotiate::same_anchor_preconditions(view.package(), clause);
@@ -1090,7 +1291,12 @@ fn read_state_postcondition(
             if input.side == ClauseInputSide::Pre {
                 return Err(not_rendered());
             }
-            record_state_input(&mut fields, &parameters, input).ok_or_else(not_rendered)?;
+            let admitted = if matches!(&input.leaf, ClauseLeaf::TuplePosition { .. }) {
+                record_state_tuple_input(view, &mut fields, input)
+            } else {
+                record_state_input(&mut fields, &parameters, input)
+            };
+            admitted.ok_or_else(not_rendered)?;
         }
     }
     let reads = state_reads(fields).ok_or_else(refusal)?;
@@ -1117,6 +1323,52 @@ fn read_state_postcondition(
         }) {
             bindings.push(NativeBinding::parameter(&parameter.name, &parameter.drawn));
         }
+    }
+    let tuple_input_symbols = condition
+        .inputs
+        .iter()
+        .filter_map(|input| match (&input.side, &input.leaf) {
+            (ClauseInputSide::Parameter, ClauseLeaf::TuplePosition { position, .. }) => Some((
+                input,
+                format!("parameter_{}_position_{}_current", input.name, position),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (input, symbolic) in &tuple_input_symbols {
+        bindings.push(NativeBinding {
+            side: input.side,
+            name: &input.name,
+            leaf: input.leaf.clone(),
+            symbolic,
+        });
+    }
+    let field_tuple_symbols = condition
+        .inputs
+        .iter()
+        .filter_map(|input| {
+            let ClauseLeaf::TuplePosition { position, .. } = &input.leaf else {
+                return None;
+            };
+            let declaring = input.declaring_node_id.as_ref()?;
+            let read = reads.iter().find(|read| {
+                read.field_name == input.name && &read.declaring_node_id == declaring
+            })?;
+            let base = match input.side {
+                ClauseInputSide::Pre => &read.pre,
+                ClauseInputSide::Current => &read.post,
+                ClauseInputSide::Parameter | ClauseInputSide::Result => return None,
+            };
+            Some((input, format!("{base}.{position}")))
+        })
+        .collect::<Vec<_>>();
+    for (input, symbolic) in &field_tuple_symbols {
+        bindings.push(NativeBinding {
+            side: input.side,
+            name: &input.name,
+            leaf: input.leaf.clone(),
+            symbolic,
+        });
     }
     bindings.extend(condition.inputs.iter().filter_map(|input| {
         Some(NativeBinding {
@@ -1350,6 +1602,7 @@ fn binder_matches_scalar(
                 &node.semantic_type == declaration
             }
         }
+        MachineScalar::Tuple { declaration, .. } => &node.semantic_type == declaration,
         MachineScalar::Option { leaves, .. } => matches!(
             option_shape(view, &node.semantic_type),
             Some(OptionShape::Leaves(actual)) if actual.as_ref() == leaves.as_ref()
@@ -1553,6 +1806,19 @@ fn validate_signature_binders(
             MachineScalar::Integer {
                 minimum: 0,
                 maximum,
+            }
+        } else if let CheckedMemberType::Tuple(declaration) = member {
+            let node = view.node(id).ok_or_else(mismatch)?;
+            if &node.semantic_type != declaration {
+                return Err(mismatch());
+            }
+            let shape = view.tuple_shape(declaration).ok_or_else(mismatch)?;
+            if shape.positions.is_empty() {
+                return Err(mismatch());
+            }
+            MachineScalar::Tuple {
+                declaration: declaration.clone(),
+                shape,
             }
         } else if matches!(member, CheckedMemberType::Option(_)) {
             let node = view.node(id).ok_or_else(mismatch)?;
@@ -2010,9 +2276,8 @@ fn unsupported_checked_clause_operator(
     unsupported_condition_operator(view, condition, None, &parameters, false)
 }
 
-/// True only for an admitted tuple-position projection whose operand is the value of an
-/// Option parameter with this same tuple declaration as its payload. Other tuple projections
-/// remain on the generic unsupported-operator path.
+/// True for an admitted tuple-position projection of an Option payload whose declaration is
+/// the same tuple type named by the checked projection operation.
 #[implements("FR-054-AC-24")]
 fn option_tuple_projection(
     package: &CheckedPackageV2,
@@ -2053,6 +2318,145 @@ fn option_tuple_projection(
         return false;
     };
     option_payload_in(package, view, &option_node.semantic_type) == Some(declaration)
+}
+
+fn plain_tuple_parameter_projection(
+    view: &ClauseGraphView<'_>,
+    operation: &filament_contract_model::CheckedApplicationOperation,
+    arguments: &[CheckedTerm],
+) -> bool {
+    let Some(CheckedOperationMember::Position {
+        declaration,
+        position,
+    }) = operation.read().ok().and_then(|read| read.member)
+    else {
+        return false;
+    };
+    let Ok(position) = usize::try_from(position.to_u64().unwrap_or(u64::MAX)) else {
+        return false;
+    };
+    let [operand] = arguments else {
+        return false;
+    };
+    let Some(target) = tuple_parameter_target(view.package(), operand, &declaration) else {
+        return false;
+    };
+    let Some(node) = view.node(&target) else {
+        return false;
+    };
+    if node.semantic_type != *declaration
+        || &*node.node_tag != "value"
+        || &*node.semantic_form != "parameter"
+    {
+        return false;
+    }
+    let Some(position) = view
+        .tuple_shape(&declaration)
+        .and_then(|shape| shape.positions.get(position).cloned())
+    else {
+        return false;
+    };
+    matches!(
+        position,
+        TuplePosition::Boolean | TuplePosition::Integer { .. }
+    )
+}
+
+fn tuple_parameter_target(
+    package: &CheckedPackageV2,
+    operand: &CheckedTerm,
+    declaration: &CheckedNodeId,
+) -> Option<CheckedNodeId> {
+    if let Some(target) = reference(operand) {
+        return Some(target.clone());
+    }
+    let read = match operand {
+        CheckedTerm::Reference { target } => package.term(target)?,
+        other => other,
+    };
+    let CheckedTerm::Application {
+        operation,
+        arguments,
+        result_type,
+        ..
+    } = read
+    else {
+        return None;
+    };
+    if operation.identity()? != "filament.op.model.deref" || result_type != declaration {
+        return None;
+    }
+    let [subject] = arguments.as_slice() else {
+        return None;
+    };
+    reference(subject).cloned()
+}
+
+fn tuple_field_projection(
+    package: &CheckedPackageV2,
+    view: &ClauseGraphView<'_>,
+    operation: &filament_contract_model::CheckedApplicationOperation,
+    arguments: &[CheckedTerm],
+) -> bool {
+    let Some(CheckedOperationMember::Position {
+        declaration,
+        position,
+    }) = operation.read().ok().and_then(|read| read.member)
+    else {
+        return false;
+    };
+    let Ok(position) = usize::try_from(position.to_u64().unwrap_or(u64::MAX)) else {
+        return false;
+    };
+    let Some(slot) = view
+        .tuple_shape(&declaration)
+        .and_then(|shape| shape.positions.get(position).cloned())
+    else {
+        return false;
+    };
+    if !matches!(slot, TuplePosition::Boolean | TuplePosition::Integer { .. }) {
+        return false;
+    }
+    let [operand] = arguments else {
+        return false;
+    };
+    let Some(mut tuple_field) = (match operand {
+        CheckedTerm::Reference { target } => package.term(target).cloned(),
+        other => Some(other.clone()),
+    }) else {
+        return false;
+    };
+    if let CheckedTerm::Application {
+        operation,
+        arguments,
+        ..
+    } = &tuple_field
+    {
+        if operation.identity() == Some("filament.op.state.pre") {
+            let [field] = arguments.as_slice() else {
+                return false;
+            };
+            tuple_field = match field {
+                CheckedTerm::Reference { target } => match package.term(target) {
+                    Some(field) => field.clone(),
+                    None => return false,
+                },
+                other => other.clone(),
+            };
+        }
+    }
+    let CheckedTerm::Application {
+        operation: field_operation,
+        arguments,
+        result_type,
+        ..
+    } = &tuple_field
+    else {
+        return false;
+    };
+    result_type == declaration
+        && field_operation.projection_field().ok().flatten().is_some()
+        && arguments.len() == 1
 }
 
 #[implements("FR-015-AC-190", "FR-015-AC-183")]
@@ -2200,7 +2604,9 @@ fn unsupported_condition_operator<'a>(
                     continue;
                 }
                 if identity == "filament.op.tuple.project"
-                    && option_tuple_projection(current.package, view, operation, arguments)
+                    && (option_tuple_projection(current.package, view, operation, arguments)
+                        || plain_tuple_parameter_projection(view, operation, arguments)
+                        || tuple_field_projection(current.package, view, operation, arguments))
                 {
                     for term in arguments.iter().rev() {
                         push_term(
@@ -3025,7 +3431,9 @@ impl LoweredV2Clause {
                     let (minimum, maximum) = match parameter.scalar {
                         MachineScalar::Boolean | MachineScalar::Option { .. } => (0, 1),
                         MachineScalar::Integer { minimum, maximum } => (minimum, maximum),
-                        MachineScalar::Aggregate { .. } | MachineScalar::Union { .. } => continue,
+                        MachineScalar::Aggregate { .. }
+                        | MachineScalar::Tuple { .. }
+                        | MachineScalar::Union { .. } => continue,
                     };
                     selection.parameters.push(V2ClauseParameter {
                         name: parameter.name.clone(),
@@ -3221,6 +3629,28 @@ pub(super) fn render_clause_with_context(
             lowered.oracle.source.len().div_ceil(256) as u128,
         )
         .map_err(super::outcome::KaniObligationError::Stopped)?;
+    let tuple_render_work = lowered
+        .result_postcondition
+        .as_ref()
+        .map_or(0, |signature| {
+            signature
+                .parameters
+                .iter()
+                .filter_map(|parameter| match &parameter.scalar {
+                    MachineScalar::Tuple { shape, .. } => Some(shape.positions.len() as u128),
+                    _ => None,
+                })
+                .fold(0u128, u128::saturating_add)
+        })
+        .saturating_add(
+            lowered
+                .linked
+                .as_ref()
+                .map_or(0, link::LinkedClause::tuple_field_render_work),
+        );
+    context
+        .work(index, form, tuple_render_work)
+        .map_err(super::outcome::KaniObligationError::Stopped)?;
     context.render(index, form, || render_clause(request, lowered))
 }
 
@@ -3415,7 +3845,7 @@ pub(in crate::kani::generate) fn render_clause(
                         component.draw,
                     ),
                     SymbolicBounds::Sequence { .. } => {
-                        return Err(UnsupportedObligation::RenderFailed)
+                        return Err(UnsupportedObligation::RenderFailed);
                     }
                 };
                 body.push(Statement::Assume {
@@ -3752,6 +4182,17 @@ fn render_result_postcondition(
         if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
             continue;
         }
+        if let MachineScalar::Tuple { shape, .. } = &parameter.scalar {
+            draw_tuple_parameter(
+                lowered.native_integer,
+                &parameter.name,
+                shape,
+                &mut body,
+                &mut arguments,
+                &mut oracle_bindings,
+            )?;
+            continue;
+        }
         let oracle_name = format!("parameter_{}", parameter.name);
         let symbolic = format!("{oracle_name}_current");
         if syn::parse_str::<syn::Ident>(&symbolic).is_err() {
@@ -3771,6 +4212,7 @@ fn render_result_postcondition(
         let (ty, domain, then) = match &parameter.scalar {
             MachineScalar::Option { .. }
             | MachineScalar::Aggregate { .. }
+            | MachineScalar::Tuple { .. }
             | MachineScalar::Union { .. } => return Err(refusal()),
             MachineScalar::Boolean => (
                 KaniPrimitiveType::Boolean,
@@ -3811,10 +4253,12 @@ fn render_result_postcondition(
         oracle_bindings.insert(oracle_name);
     }
     let result_domain = match signature.result {
-        Some(MachineScalar::Boolean | MachineScalar::Aggregate { .. }) => None,
+        Some(
+            MachineScalar::Boolean | MachineScalar::Aggregate { .. } | MachineScalar::Tuple { .. },
+        ) => None,
         Some(MachineScalar::Integer { minimum, maximum }) => Some((minimum, maximum)),
         Some(MachineScalar::Option { .. } | MachineScalar::Union { .. }) | None => {
-            return Err(refusal())
+            return Err(refusal());
         }
     };
     linked.init_receiver(&mut body, &state_fields)?;
@@ -3843,6 +4287,7 @@ fn render_result_postcondition(
                 Some(
                     MachineScalar::Option { .. }
                     | MachineScalar::Aggregate { .. }
+                    | MachineScalar::Tuple { .. }
                     | MachineScalar::Union { .. },
                 )
                 | None => return Err(refusal()),
@@ -4015,6 +4460,17 @@ fn render_result_postcondition_machine(
         if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
             continue;
         }
+        if let MachineScalar::Tuple { shape, .. } = &parameter.scalar {
+            draw_tuple_parameter(
+                true,
+                &parameter.name,
+                shape,
+                &mut body,
+                &mut arguments,
+                &mut native_aliases,
+            )?;
+            continue;
+        }
         if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
             draw_option(
                 true,
@@ -4035,6 +4491,7 @@ fn render_result_postcondition_machine(
             ),
             MachineScalar::Option { .. }
             | MachineScalar::Aggregate { .. }
+            | MachineScalar::Tuple { .. }
             | MachineScalar::Union { .. } => return Err(refusal()),
         };
         body.push(Statement::Input {
@@ -4057,10 +4514,10 @@ fn render_result_postcondition_machine(
     }
     let (result_domain, is_boolean_result) = match signature.result {
         Some(MachineScalar::Boolean) => (None, true),
-        Some(MachineScalar::Aggregate { .. }) => (None, false),
+        Some(MachineScalar::Aggregate { .. } | MachineScalar::Tuple { .. }) => (None, false),
         Some(MachineScalar::Integer { minimum, maximum }) => (Some((minimum, maximum)), false),
         Some(MachineScalar::Option { .. } | MachineScalar::Union { .. }) | None => {
-            return Err(refusal())
+            return Err(refusal());
         }
     };
     linked.init_receiver(&mut body, &state_fields)?;
@@ -4204,6 +4661,22 @@ fn render_state_postcondition(
         if linked.draw_union_argument(&parameter.name, &mut body, &mut arguments)? {
             continue;
         }
+        let state_parameter = state
+            .parameters
+            .iter()
+            .find(|field| field.name == parameter.name)
+            .ok_or_else(refusal)?;
+        if let Some(shape) = &state_parameter.tuple {
+            draw_tuple_parameter(
+                true,
+                &parameter.name,
+                shape,
+                &mut body,
+                &mut arguments,
+                &mut BTreeSet::new(),
+            )?;
+            continue;
+        }
         if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
             continue;
         }
@@ -4218,21 +4691,19 @@ fn render_state_postcondition(
             )?;
             continue;
         }
-        let parameter = state
-            .parameters
-            .iter()
-            .find(|field| field.name == parameter.name)
-            .ok_or_else(refusal)?;
         body.push(Statement::Input {
-            name: parameter.drawn.clone(),
+            name: state_parameter.drawn.clone(),
             ty: KaniPrimitiveType::I64,
-            domain: (i128::from(parameter.minimum), i128::from(parameter.maximum)),
+            domain: (
+                i128::from(state_parameter.minimum),
+                i128::from(state_parameter.maximum),
+            ),
             then: Vec::new(),
         });
         arguments.push(ScalarObligationArgument {
-            identifier: parameter.drawn.clone(),
-            minimum: parameter.minimum,
-            maximum: parameter.maximum,
+            identifier: state_parameter.drawn.clone(),
+            minimum: state_parameter.minimum,
+            maximum: state_parameter.maximum,
         });
     }
     let mut sibling_meters = Vec::new();
@@ -4304,7 +4775,10 @@ fn render_state_postcondition(
             init: Init::Expression(expression(call)?),
         })),
         Some(
-            MachineScalar::Boolean | MachineScalar::Aggregate { .. } | MachineScalar::Union { .. },
+            MachineScalar::Boolean
+            | MachineScalar::Aggregate { .. }
+            | MachineScalar::Tuple { .. }
+            | MachineScalar::Union { .. },
         ) => {
             append_linked_result(&mut body, call, None)?;
         }
@@ -6053,6 +6527,7 @@ mod state_postcondition_shape_tests {
             minimum: 0,
             maximum: 100,
             drawn: "parameter_balance_current".to_owned(),
+            tuple: None,
         }]
     }
 
@@ -6431,6 +6906,61 @@ mod tuple_option_budget_tests {
         ));
         assert_eq!(one_short.consumed().work, exact.work);
         assert!(one_short.consumed().storage < exact.storage);
+    }
+
+    #[trace("FR-015-AC-177", "FR-054-AC-24", "TC-068")]
+    #[test]
+    fn retained_tuple_shape_snapshot_uses_the_same_caller_allowance() {
+        let twin = native_twin::Twin::with_bounded_amount_implication_condition(
+            "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
+        )
+        .with_tuple_option_amount();
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let locus = GenerationContext::locus(1, "read Kani option record");
+        let cancel = Cancel::new();
+
+        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
+        let retained = {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut funded, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect("the tuple shape is prepared through the original ledger");
+            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
+                .expect("the cached shape copy is funded")
+                .expect("the small retained tuple snapshot allocates")
+        };
+        assert!(!retained.is_empty());
+        let exact = funded.consumed();
+
+        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
+        {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut exact_budget, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect("the exact allowance funds preparation");
+            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
+                .expect("the exact allowance funds the retained copy")
+                .expect("the exact funded snapshot allocates");
+        }
+        assert_eq!(exact_budget.consumed(), exact);
+
+        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let denied = {
+            let view = ClauseGraphView::new(&package);
+            let mut generation = GenerationContext::new(&mut one_short, &cancel);
+            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
+                .expect("preparation itself fits the one-short snapshot allowance");
+            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
+                .expect_err("the one-short allowance refuses the cached shape copy")
+        };
+        assert!(matches!(
+            denied,
+            CheckedTraversalBudgetError::Exhausted {
+                denied,
+                locus: denied_at,
+                ..
+            } if denied_at == locus && denied.kind == NativeJoinChargeKind::Storage
+        ));
     }
 
     #[trace("FR-054-AC-24", "TC-068")]

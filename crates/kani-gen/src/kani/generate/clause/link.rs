@@ -17,7 +17,7 @@ use super::union::{self, NominalUnion};
 use super::{
     binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
     MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
-    UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
+    TuplePosition, TupleShape, UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
 };
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
@@ -52,6 +52,7 @@ struct ArgumentInvariants {
 struct Parameter {
     model: String,
     rust_type: String,
+    tuple_types: Option<Vec<String>>,
     aggregate: Option<Aggregate>,
     optional_record: Option<Aggregate>,
     optional_tuple: bool,
@@ -70,6 +71,8 @@ struct Field {
     rust: String,
     range: IntegerRange,
     width: Option<u32>,
+    tuple: Option<TupleShape>,
+    tuple_types: Option<Vec<String>>,
 }
 
 fn refuse(code: ResolveCode, name: &str) -> UnsupportedObligation {
@@ -83,6 +86,7 @@ impl LoweredV2Clause {
     pub(in crate::kani::generate) fn bind_link_with_budget(
         &mut self,
         package: &CheckedPackageV2,
+        tuple_shapes: &[(CheckedNodeId, TupleShape)],
         claim: &V2ClauseObligationClaim,
         link: Option<RuleFunctionLink<'_>>,
         budget: &mut NativeJoinBudget,
@@ -101,6 +105,7 @@ impl LoweredV2Clause {
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, &signature.operation))?;
         self.linked = Some(LinkedClause::bind(
             package,
+            tuple_shapes,
             signature,
             (&self.argument_groups, self.result_union.as_ref()),
             budget,
@@ -119,6 +124,7 @@ impl LoweredV2Clause {
 impl LinkedClause {
     pub(super) fn bind(
         package: &CheckedPackageV2,
+        tuple_shapes: &[(CheckedNodeId, TupleShape)],
         signature: &ResultPostcondition,
         (union_parameters, union_result): (
             &[V2ClauseArgumentGroup],
@@ -211,16 +217,34 @@ impl LinkedClause {
                     .iter()
                     .find(|rust| rust.model_name == field.name())
                     .ok_or_else(|| refuse(ResolveCode::InvalidField, field.name()))?;
-                let range = match (field.member_type(), rust.rust_width, rust.model_range) {
-                    (Some(CheckedMemberType::Boolean), None, _) if rust.rust_type == "bool" => {
-                        IntegerRange { lower: 0, upper: 1 }
+                let (tuple, tuple_types) = match field.member_type() {
+                    Some(CheckedMemberType::Tuple(declaration)) => {
+                        let shape = tuple_shapes
+                            .iter()
+                            .find(|(candidate, _)| candidate == declaration)
+                            .map(|(_, shape)| shape.clone())
+                            .ok_or_else(|| refuse(ResolveCode::InvalidField, field.name()))?;
+                        let types = tuple_shape_rust_types(&shape, &rust.rust_type, budget)
+                            .map_err(invariant_refused)?
+                            .ok_or_else(|| refuse(ResolveCode::InvalidField, field.name()))?;
+                        (Some(shape), Some(types))
                     }
-                    (Some(CheckedMemberType::IntRange { .. }), Some(width), Some(range))
-                        if fits_width(range, width) =>
-                    {
-                        range
+                    _ => (None, None),
+                };
+                let range = if tuple.is_some() {
+                    IntegerRange { lower: 0, upper: 0 }
+                } else {
+                    match (field.member_type(), rust.rust_width, rust.model_range) {
+                        (Some(CheckedMemberType::Boolean), None, _) if rust.rust_type == "bool" => {
+                            IntegerRange { lower: 0, upper: 1 }
+                        }
+                        (Some(CheckedMemberType::IntRange { .. }), Some(width), Some(range))
+                            if fits_width(range, width) =>
+                        {
+                            range
+                        }
+                        _ => return Err(refuse(ResolveCode::InvalidDomain, field.name())),
                     }
-                    _ => return Err(refuse(ResolveCode::InvalidDomain, field.name())),
                 };
                 Ok(Field {
                     declaring: field.declaring_node_id().clone(),
@@ -228,6 +252,8 @@ impl LinkedClause {
                     rust: rust.rust_name.clone(),
                     range,
                     width: rust.rust_width,
+                    tuple,
+                    tuple_types,
                 })
             })
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
@@ -314,8 +340,17 @@ impl LinkedClause {
                     &parameter.scalar,
                     MachineScalar::Option { tuple: Some(_), .. }
                 );
+                let tuple_types = match &parameter.scalar {
+                    MachineScalar::Tuple { shape, .. } => Some(
+                        tuple_shape_rust_types(shape, &rust.rust_type, budget)
+                            .map_err(invariant_refused)?
+                            .ok_or_else(|| refuse(ResolveCode::InvalidDomain, &parameter.name))?,
+                    ),
+                    _ => None,
+                };
                 let valid = match &parameter.scalar {
                     MachineScalar::Aggregate { .. } => aggregate.is_some(),
+                    MachineScalar::Tuple { .. } => tuple_types.is_some(),
                     MachineScalar::Boolean => rust.rust_type == "bool",
                     MachineScalar::Integer { .. } if parameter.union.is_some() => {
                         union.is_some() || rust.rust_type == "i64"
@@ -385,6 +420,7 @@ impl LinkedClause {
                 Ok(Parameter {
                     model: parameter.name.clone(),
                     rust_type: rust.rust_type.clone(),
+                    tuple_types,
                     aggregate,
                     optional_record,
                     optional_tuple,
@@ -403,7 +439,7 @@ impl LinkedClause {
                 return Err(refuse(
                     ResolveCode::UnsupportedResultAbi,
                     &signature.operation,
-                ))
+                ));
             }
         };
         let result = match (&signature.result, resolved.return_type.as_deref()) {
@@ -954,18 +990,67 @@ impl LinkedClause {
             .iter()
             .enumerate()
             .map(|(index, field)| {
-                let name = reads
-                    .iter()
-                    .find(|read| {
-                        read.declaring_node_id == field.declaring && read.field_name == field.model
-                    })
-                    .map_or_else(|| format!("{prefix}_{index}"), |read| read.pre.clone());
-                body.push(Statement::Input {
-                    name: name.clone(),
-                    ty: KaniPrimitiveType::I64,
-                    domain: (i128::from(field.range.lower), i128::from(field.range.upper)),
-                    then: Vec::new(),
+                let read = reads.iter().find(|read| {
+                    read.declaring_node_id == field.declaring && read.field_name == field.model
                 });
+                let name =
+                    read.map_or_else(|| format!("{prefix}_{index}"), |read| read.pre.clone());
+                if let Some(shape) = &field.tuple {
+                    let mut components = Vec::with_capacity(shape.positions.len());
+                    for (position, member) in shape.positions.iter().enumerate() {
+                        let symbolic = format!("{prefix}_{index}_position_{position}");
+                        let (ty, domain) = match member {
+                            TuplePosition::Boolean => (KaniPrimitiveType::Boolean, (0, 1)),
+                            TuplePosition::Integer { lower, upper } => (
+                                KaniPrimitiveType::I64,
+                                (
+                                    i128::from(i64::try_from(*lower).expect("linked tuple bound")),
+                                    i128::from(i64::try_from(*upper).expect("linked tuple bound")),
+                                ),
+                            ),
+                            TuplePosition::Unbounded(_) => (
+                                KaniPrimitiveType::I64,
+                                (i128::from(i64::MIN), i128::from(i64::MAX)),
+                            ),
+                            TuplePosition::Unsupported(_) => {
+                                unreachable!("tuple link rejects unsupported member types")
+                            }
+                        };
+                        body.push(Statement::Input {
+                            name: symbolic.clone(),
+                            ty,
+                            domain,
+                            then: Vec::new(),
+                        });
+                        let rust_type = field
+                            .tuple_types
+                            .as_ref()
+                            .and_then(|types| types.get(position))
+                            .expect("a linked tuple field retains its checked Rust member ABI");
+                        components.push(if rust_type == "bool" {
+                            symbolic
+                        } else {
+                            cast_argument(symbolic, rust_type)
+                        });
+                    }
+                    let tuple_value = if components.len() == 1 {
+                        format!("({},)", components[0])
+                    } else {
+                        format!("({})", components.join(", "))
+                    };
+                    body.push(binding(
+                        &name,
+                        Init::Expression(expression(tuple_value).expect("tuple draw is valid")),
+                        false,
+                    ));
+                } else {
+                    body.push(Statement::Input {
+                        name: name.clone(),
+                        ty: KaniPrimitiveType::I64,
+                        domain: (i128::from(field.range.lower), i128::from(field.range.upper)),
+                        then: Vec::new(),
+                    });
+                }
                 V2ClauseStateField {
                     declaring_node_id: field.declaring.clone(),
                     field_name: field.model.clone(),
@@ -998,10 +1083,14 @@ impl LinkedClause {
             .zip(draws)
             .map(|(field, draw)| {
                 let value = &draw.identifier;
-                let native = match field.width {
-                    None => format!("{value} != 0"),
-                    Some(64) => value.clone(),
-                    Some(width) => format!("{value} as i{width}"),
+                let native = if field.tuple.is_some() {
+                    value.clone()
+                } else {
+                    match field.width {
+                        None => format!("{value} != 0"),
+                        Some(64) => value.clone(),
+                        Some(width) => format!("{value} as i{width}"),
+                    }
                 };
                 format!("{}: {native}", field.rust)
             })
@@ -1028,6 +1117,7 @@ impl LinkedClause {
                 optional_record,
                 optional_tuple,
                 union,
+                ..
             } = parameter;
             if let Some(union) = union {
                 arguments.push(union.argument()?);
@@ -1040,6 +1130,12 @@ impl LinkedClause {
                     AggregatePassing::Mutable => "&mut ",
                 };
                 arguments.push(format!("{borrow}linked_argument_{index}"));
+                continue;
+            }
+            if let Some(types) = &parameter.tuple_types {
+                let name =
+                    argument(model).ok_or_else(|| refuse(ResolveCode::InvalidFunction, model))?;
+                arguments.push(tuple_argument(&name, types));
                 continue;
             }
             if let Some(record) = optional_record {
@@ -1112,6 +1208,37 @@ impl LinkedClause {
         reads: &[StateRead],
     ) -> Result<(), UnsupportedObligation> {
         for field in &self.fields {
+            if let Some(shape) = &field.tuple {
+                for (position, member) in shape.positions.iter().enumerate() {
+                    if let TuplePosition::Integer { lower, upper } = member {
+                        let value =
+                            format!("i128::from(linked_state.{}.{} )", field.rust, position);
+                        body.push(Statement::ProducedResultDomainAssert {
+                            condition: expression(format!(
+                                "{value} >= {}_i128 && {value} <= {}_i128",
+                                lower, upper
+                            ))?,
+                            message:
+                                "the produced V2 tuple state position lies in its admitted domain"
+                                    .to_owned(),
+                        });
+                    }
+                }
+                if let Some(read) = reads.iter().find(|read| {
+                    read.declaring_node_id == field.declaring && read.field_name == field.model
+                }) {
+                    body.push(Statement::Let(LetBinding {
+                        name: read.post.clone(),
+                        ty: None,
+                        mutable: false,
+                        init: Init::Expression(expression(format!(
+                            "linked_state.{}.clone()",
+                            field.rust
+                        ))?),
+                    }));
+                }
+                continue;
+            }
             if field.width.is_none() {
                 continue;
             }
@@ -1202,6 +1329,99 @@ fn option_tuple_types(rust_type: &str) -> Option<Vec<&str>> {
         types.pop();
     }
     (!types.is_empty()).then_some(types)
+}
+
+fn tuple_types(rust_type: &str) -> Option<Vec<&str>> {
+    let tuple = rust_type.strip_prefix('(')?.strip_suffix(')')?;
+    let mut types = tuple.split(',').map(str::trim).collect::<Vec<_>>();
+    if types.last() == Some(&"") {
+        types.pop();
+    }
+    (!types.is_empty()).then_some(types)
+}
+
+fn tuple_shape_rust_types(
+    shape: &TupleShape,
+    rust_type: &str,
+    budget: &mut Budget<'_>,
+) -> Result<Option<Vec<String>>, TypeInvariantRefusal> {
+    let locus = NativeJoinLocus {
+        source: NativeJoinLocusSource::Package,
+        form: "kani_link_tuple_shape_abi",
+    };
+    let work = (rust_type.len() as u128).saturating_add(shape.positions.len() as u128);
+    invariant::work(budget, locus, work)?;
+    let max_types = rust_type.len().saturating_add(1) / 2;
+    let bytes = max_types.saturating_mul(std::mem::size_of::<&str>());
+    invariant::reserve(budget, locus, bytes)?;
+    invariant::own(budget, locus, bytes)?;
+    let Some(types) = tuple_types(rust_type) else {
+        return Ok(None);
+    };
+    if types.len() != shape.positions.len()
+        || !shape
+            .positions
+            .iter()
+            .zip(types.iter())
+            .all(|(position, ty)| match position {
+                TuplePosition::Boolean => *ty == "bool",
+                TuplePosition::Integer { lower, upper } => ty
+                    .strip_prefix('i')
+                    .and_then(|width| width.parse::<u32>().ok())
+                    .and_then(|width| {
+                        i64::try_from(*lower)
+                            .ok()
+                            .zip(i64::try_from(*upper).ok())
+                            .map(|(lower, upper)| (width, lower, upper))
+                    })
+                    .is_some_and(|(width, lower, upper)| {
+                        fits_width(IntegerRange { lower, upper }, width)
+                    }),
+                TuplePosition::Unbounded(_) => *ty == "i64",
+                TuplePosition::Unsupported(_) => false,
+            })
+    {
+        return Ok(None);
+    }
+    let retained_bytes = types.iter().fold(
+        std::mem::size_of::<String>().saturating_mul(types.len()),
+        |bytes, ty| bytes.saturating_add(ty.len()),
+    );
+    invariant::reserve(budget, locus, retained_bytes)?;
+    invariant::own(budget, locus, retained_bytes)?;
+    Ok(Some(types.into_iter().map(str::to_owned).collect()))
+}
+
+fn tuple_argument(name: &str, types: &[String]) -> String {
+    let components = types
+        .iter()
+        .enumerate()
+        .map(|(position, rust_type)| {
+            let name = format!("{name}.{position}");
+            if rust_type == "bool" {
+                name
+            } else {
+                cast_argument(name, rust_type)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if types.len() == 1 {
+        format!("({components},)")
+    } else {
+        format!("({components})")
+    }
+}
+
+impl LinkedClause {
+    pub(super) fn tuple_field_render_work(&self) -> u128 {
+        self.fields
+            .iter()
+            .filter_map(|field| field.tuple.as_ref())
+            .fold(0u128, |work, shape| {
+                work.saturating_add(shape.positions.len() as u128)
+            })
+    }
 }
 
 impl Aggregate {
@@ -1389,6 +1609,8 @@ fn aggregate_fields(
             rust: rust_field.rust_name.clone(),
             range,
             width: rust_field.rust_width,
+            tuple: None,
+            tuple_types: None,
         });
     }
     Ok(Some(fields))

@@ -84,6 +84,25 @@ fn tuple_twin(condition: &str) -> Twin {
     Twin::with_bounded_amount_implication_condition(condition).with_tuple_option_amount()
 }
 
+fn boolean_tuple_twin(condition: &str) -> Twin {
+    Twin::with_bounded_amount_implication_condition(condition).with_boolean_tuple_option_amount()
+}
+
+fn plain_boolean_tuple_twin(condition: &str) -> Twin {
+    Twin::with_bounded_amount_implication_condition(condition).with_boolean_tuple_amount()
+}
+
+fn plain_tuple_parameter_twin(swapped: bool) -> Twin {
+    let positions = if swapped {
+        "amount[1] implies amount[0]"
+    } else {
+        "amount[0] implies amount[1]"
+    };
+    plain_boolean_tuple_twin(&format!(
+        "result = (({positions}) and self.balance >= pre(self.balance))"
+    ))
+}
+
 fn selected_option_tuple(package: &filament_contract_model::CheckedPackageV2) -> CheckedNodeId {
     let view = ClauseGraphView::new(package);
     package
@@ -186,11 +205,309 @@ fn direct_oracle_source(twin: &Twin) -> String {
 }
 
 fn scalar_subject(body: &str) -> String {
-    format!("\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_option(&mut self, amount: Option<i64>) -> bool {{ let present = amount.is_some(); let value = amount.unwrap_or_default(); {body} }} }}\n")
+    format!(
+        "\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_option(&mut self, amount: Option<i64>) -> bool {{ let present = amount.is_some(); let value = amount.unwrap_or_default(); {body} }} }}\n"
+    )
 }
 
 fn tuple_subject(bound: &str) -> String {
-    format!("\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_tuple_option(&mut self, amount: Option<(i64, bool)>) -> bool {{ amount.map_or(true, |(n, flag)| n {bound} 1000 && flag) }} }}\n")
+    format!(
+        "\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_tuple_option(&mut self, amount: Option<(i64, bool)>) -> bool {{ amount.map_or(true, |(n, flag)| n {bound} 1000 && flag) }} }}\n"
+    )
+}
+
+fn boolean_tuple_subject(swap_positions: bool) -> String {
+    let body = if swap_positions {
+        "!second || first"
+    } else {
+        "!first || second"
+    };
+    format!(
+        "\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_boolean_tuple_option(&mut self, amount: Option<(bool, bool)>) -> bool {{ amount.map_or(true, |(first, second)| {body}) }} }}\n"
+    )
+}
+
+fn plain_boolean_tuple_subject(swap_positions: bool) -> String {
+    let body = if swap_positions {
+        "!second || first"
+    } else {
+        "!first || second"
+    };
+    format!(
+        "\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn check_boolean_tuple(&mut self, amount: (bool, bool)) -> bool {{ let (first, second) = amount; {body} }} }}\n"
+    )
+}
+
+fn linked_plain_boolean_tuple_subject(swap_positions: bool) -> String {
+    let body = if swap_positions {
+        "!second || first"
+    } else {
+        "!first || second"
+    };
+    format!(
+        "\nextern crate self as filament_user_crate;\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn deposit_by_boolean_tuple(&mut self, amount: (bool, bool)) -> bool {{ let (first, second) = amount; {body} }} }}\n"
+    )
+}
+
+fn linked_integer_tuple_subject() -> String {
+    "\nextern crate self as filament_user_crate;\npub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit_by_integer_tuple(&mut self, amount: (i32, i32)) -> bool { amount.0 <= 1000 && amount.1 <= 1000 } }\n".to_owned()
+}
+
+const HOST_KANI_COMPILE_STUB: &str = r#"
+mod kani {
+    pub fn any<T: Default>() -> T { T::default() }
+    pub fn assume(_: bool) {}
+    macro_rules! cover { ($($tokens:tt)*) => {}; }
+    pub(crate) use cover;
+}
+"#;
+
+fn host_compile_generated_harness(
+    label: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    subject: &str,
+) {
+    let source = harness
+        .rust
+        .contents
+        .replace("#[cfg(kani)]\n", "")
+        .replace("#[kani::proof]\n", "");
+    let scratch = ScratchCrate::new(
+        label,
+        &format!("{HOST_KANI_COMPILE_STUB}\n{source}\n{subject}"),
+        None,
+    );
+    let (compiled, output) = scratch.host_check();
+    assert!(
+        compiled,
+        "generated linked harness failed host type-check:\n{output}\nsource:\n{source}"
+    );
+}
+
+fn fsl_boolean_tuple_projection(
+    first: bool,
+    second: bool,
+    option_payload: bool,
+    swap_positions: bool,
+) -> bool {
+    let expression = match (option_payload, swap_positions) {
+        (true, false) => "present(amount) implies (value(amount)[0] implies value(amount)[1])",
+        (true, true) => "present(amount) implies (value(amount)[1] implies value(amount)[0])",
+        (false, false) => "amount[0] implies amount[1]",
+        (false, true) => "amount[1] implies amount[0]",
+    };
+    let parameter_type = if option_payload { "Option<Duo>" } else { "Duo" };
+    let source = format!(
+        "language \"ix:native\" edition \"1-draft\";\n\
+         profile v = \"filament.value.complete/v1\";\n\
+         tuple Duo(Boolean, Boolean);\n\
+         function tuple_projection using v(amount: {parameter_type}): Boolean pure {{ {expression} }}\n"
+    );
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        fsl_foundation::SourceIdentity::new("ir-1683", "tuple-projection.native"),
+        "tuple-projection.native",
+        source.as_bytes(),
+        fsl_cst::SyntaxLimits::default(),
+    )
+    .expect("the FSL tuple projection fixture parses");
+    let unit = fsl_forms::build_unit(&parsed).expect("the tuple projection unit builds");
+    let declarations = fsl_semantics::check::PackageDeclarations::assemble(
+        parsed.source().reference().clone(),
+        "ir-1683-tuple-projection".to_owned(),
+        unit,
+        fsl_semantics::model::intake::SelectedModels::default(),
+        Vec::new(),
+    )
+    .expect("the tuple projection declarations assemble");
+    let graph = declarations
+        .check(
+            filament_semantic_value::checking::CheckMode::Linked,
+            filament_semantic_value::checking::CheckingLimits::default(),
+            &fsl_eval::value::S6aRewardEvaluator,
+        )
+        .expect("the tuple projection source checks");
+    let tuple_type_key = graph
+        .scope()
+        .types()
+        .composites()
+        .find(|declaration| declaration.name() == "Duo")
+        .expect("the checked FSL graph retains Duo")
+        .key();
+    let package = fsl_package::CheckedPackage::link(graph);
+    let tuple_value = filament_exact::from_admitted_slots(
+        tuple_type_key.clone(),
+        vec![
+            filament_exact::FieldValue::Present(filament_exact::Value::Boolean(first)),
+            filament_exact::FieldValue::Present(filament_exact::Value::Boolean(second)),
+        ]
+        .into_boxed_slice(),
+    );
+    let exact_projection = match &tuple_value {
+        filament_exact::Value::Composite(tuple) => {
+            let [filament_exact::FieldValue::Present(filament_exact::Value::Boolean(first)), filament_exact::FieldValue::Present(filament_exact::Value::Boolean(second))] =
+                tuple.slots()
+            else {
+                panic!("the exact Duo slots retain their checked positions")
+            };
+            if swap_positions {
+                !*second || *first
+            } else {
+                !*first || *second
+            }
+        }
+        other => panic!("the exact tuple is composite: {other:?}"),
+    };
+    let input = if option_payload {
+        filament_exact::OptionValue::present(
+            filament_exact::ValueType::Composite(tuple_type_key),
+            tuple_value,
+        )
+        .expect("the checked tuple is admitted by Option<Duo>")
+    } else {
+        tuple_value
+    };
+    let mut meter = filament_exact::Meter::new(filament_exact::ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+        projection_bytes: u64::MAX,
+    });
+    let evaluated = fsl_eval::value::CheckedPackageEvaluation::call(
+        &package,
+        &fsl_foundation::QualifiedName::unqualified("tuple_projection")
+            .expect("the checked function name is valid"),
+        vec![input],
+        &fsl_semantics::model::object_environment::ObjectEnvironment::default(),
+        &mut meter,
+    )
+    .expect("the FSL evaluator runs the checked tuple projection");
+    let fsl_projection = match evaluated.outcome {
+        filament_eval::FamilyOutcome::Evaluated(filament_exact::Outcome::Completed(
+            filament_exact::Value::Boolean(value),
+        )) => value,
+        other => panic!("the FSL evaluator returns a Boolean: {other:?}"),
+    };
+    assert_eq!(fsl_projection, exact_projection);
+    fsl_projection
+}
+
+fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) -> (bool, bool) {
+    let expression = if swap_positions {
+        "amount[1] >= amount[0]"
+    } else {
+        "amount[0] >= amount[1]"
+    };
+    let source = format!(
+        "language \"ix:native\" edition \"1-draft\";\n\
+         profile v = \"filament.value.complete/v1\";\n\
+         tuple Duo(Integer, Integer);\n\
+         function tuple_field_projection using v(amount: Duo): Boolean pure {{ {expression} }}\n"
+    );
+    let parsed = fsl_cst::parse(
+        &fsl_cst::ParserContext::new(),
+        fsl_foundation::SourceIdentity::new("ir-1683", "tuple-field-projection.native"),
+        "tuple-field-projection.native",
+        source.as_bytes(),
+        fsl_cst::SyntaxLimits::default(),
+    )
+    .expect("the tuple-field parity fixture parses");
+    let unit = fsl_forms::build_unit(&parsed).expect("the tuple-field unit builds");
+    let declarations = fsl_semantics::check::PackageDeclarations::assemble(
+        parsed.source().reference().clone(),
+        "ir-1683-tuple-field-projection".to_owned(),
+        unit,
+        fsl_semantics::model::intake::SelectedModels::default(),
+        Vec::new(),
+    )
+    .expect("the tuple-field declarations assemble");
+    let graph = declarations
+        .check(
+            filament_semantic_value::checking::CheckMode::Linked,
+            filament_semantic_value::checking::CheckingLimits::default(),
+            &fsl_eval::value::S6aRewardEvaluator,
+        )
+        .expect("the tuple-field source checks");
+    let tuple_type_key = graph
+        .scope()
+        .types()
+        .composites()
+        .find(|declaration| declaration.name() == "Duo")
+        .expect("the checked FSL graph retains Duo")
+        .key();
+    let package = fsl_package::CheckedPackage::link(graph);
+    let exact_tuple = |slots: [i64; 2]| {
+        filament_exact::from_admitted_slots(
+            tuple_type_key.clone(),
+            slots
+                .into_iter()
+                .map(|value| {
+                    filament_exact::FieldValue::Present(filament_exact::Value::Integer(
+                        filament_exact::Integer::from(value),
+                    ))
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        )
+    };
+    let tuple_value = exact_tuple(values);
+    let exact_integer = |value: &filament_exact::Value, position: usize| {
+        let filament_exact::Value::Composite(tuple) = value else {
+            panic!("the tuple field is a checked Exact composite: {value:?}")
+        };
+        let Some(filament_exact::FieldValue::Present(filament_exact::Value::Integer(value))) =
+            tuple.slots().get(position)
+        else {
+            panic!("the selected tuple position is an admitted Exact integer")
+        };
+        value.clone()
+    };
+    let (first, second) = (
+        exact_integer(&tuple_value, 0),
+        exact_integer(&tuple_value, 1),
+    );
+    let exact_projection = if swap_positions {
+        second >= first
+    } else {
+        first >= second
+    };
+    let mut meter = filament_exact::Meter::new(filament_exact::ScalarLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+        work_units: u64::MAX,
+        result_units: u64::MAX,
+        projection_bytes: u64::MAX,
+    });
+    let evaluated = fsl_eval::value::CheckedPackageEvaluation::call(
+        &package,
+        &fsl_foundation::QualifiedName::unqualified("tuple_field_projection")
+            .expect("the checked tuple-field function name is valid"),
+        vec![tuple_value],
+        &fsl_semantics::model::object_environment::ObjectEnvironment::default(),
+        &mut meter,
+    )
+    .expect("the FSL evaluator runs the checked tuple-field projection");
+    let fsl_projection = match evaluated.outcome {
+        filament_eval::FamilyOutcome::Evaluated(filament_exact::Outcome::Completed(
+            filament_exact::Value::Boolean(value),
+        )) => value,
+        other => panic!("the FSL tuple-field evaluator returns Boolean: {other:?}"),
+    };
+    assert_eq!(fsl_projection, exact_projection);
+    (fsl_projection, exact_projection)
 }
 
 // ---- the draw: a presence bool and native payload leaves (FR-054-AC-1, AC-2, AC-9) -----------
@@ -1528,6 +1845,341 @@ fn tc_068_installed_tuple_option_mutant_falsifies_at_the_inclusive_bound() {
         &tuple_subject("<"),
         &[vec![1], payload(1000), vec![1]],
     );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_068_installed_same_typed_tuple_positions_agree_with_the_exact_clause() {
+    let twin = boolean_tuple_twin(
+        "result = (present(amount) implies (value(amount)[0] implies value(amount)[1]))",
+    );
+    let harness = linked_harness(&twin, "check_boolean_tuple_option");
+    let scratch = ScratchCrate::new(
+        "ir1683-tuple-position-healthy",
+        &format!("{}{}", harness.rust.contents, boolean_tuple_subject(false)),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied"),
+        "the exact clause is satisfiable over the checked tuple positions"
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani`"]
+fn tc_068_installed_swapped_tuple_positions_are_falsified() {
+    let twin = boolean_tuple_twin(
+        "result = (present(amount) implies (value(amount)[0] implies value(amount)[1]))",
+    );
+    let harness = linked_harness(&twin, "check_boolean_tuple_option");
+    let scratch = ScratchCrate::new(
+        "ir1683-tuple-position-swapped-mutant",
+        &format!("{}{}", harness.rust.contents, boolean_tuple_subject(true)),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    let counterexample = assert_two_phase_structure(&run, &harness, RESULT_CHECK);
+    let playback = counterexample
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("vec![") && !line.contains("concrete_vals"))
+        .map(|line| {
+            line.trim_start_matches("vec![")
+                .split(']')
+                .next()
+                .unwrap()
+                .split(',')
+                .map(|byte| byte.trim().parse::<u8>().expect("a playback byte"))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let [_, _, presence, first, second] = playback.as_slice() else {
+        panic!("{counterexample}")
+    };
+    assert_eq!(presence, &[1]);
+    assert_eq!(first, &[1]);
+    assert_eq!(second, &[0]);
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani` after IR-1458 A1–A10"]
+fn tc_068_installed_plain_tuple_parameter_claim_verifies() {
+    let twin = plain_tuple_parameter_twin(false);
+    let harness =
+        linked_harness_with_parameters(&twin, "deposit_by_boolean_tuple", "amount to \"amount\"");
+    let scratch = ScratchCrate::new(
+        "ir1683-plain-tuple-parameter-healthy",
+        &format!(
+            "{}{}",
+            harness.rust.contents,
+            linked_plain_boolean_tuple_subject(false)
+        ),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied"),
+        "the plain tuple parameter clause is satisfied"
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani` after IR-1458 A1–A10"]
+fn tc_068_installed_swapped_plain_tuple_parameter_is_falsified() {
+    let twin = plain_tuple_parameter_twin(true);
+    let harness =
+        linked_harness_with_parameters(&twin, "deposit_by_boolean_tuple", "amount to \"amount\"");
+    let scratch = ScratchCrate::new(
+        "ir1683-plain-tuple-parameter-swapped-mutant",
+        &format!(
+            "{}{}",
+            harness.rust.contents,
+            linked_plain_boolean_tuple_subject(false)
+        ),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    let counterexample = assert_two_phase_structure(&run, &harness, RESULT_CHECK);
+    assert!(counterexample.contains("vec!["), "{counterexample}");
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani` after IR-1458 A1–A10"]
+fn tc_068_installed_tuple_state_field_claim_verifies() {
+    let twin = Twin::new().with_integer_tuple_balance();
+    let harness = tuple_state_field_harness(&twin);
+    let scratch = ScratchCrate::new(
+        "ir1683-tuple-state-field-healthy",
+        &format!("{}{}", harness.rust.contents, tuple_state_field_subject()),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied"),
+        "the tuple field clause is satisfied"
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+#[ignore = "kani lane: run serially through `make kani` after IR-1458 A1–A10"]
+fn tc_068_installed_swapped_tuple_state_field_is_falsified() {
+    let twin = Twin::new()
+        .with_integer_tuple_balance()
+        .with_integer_tuple_balance_swapped();
+    let harness = tuple_state_field_harness(&twin);
+    let scratch = ScratchCrate::new(
+        "ir1683-tuple-state-field-swapped-mutant",
+        &format!("{}{}", harness.rust.contents, tuple_state_field_subject()),
+        None,
+    );
+    let run = run_installed(&scratch, &harness);
+    let counterexample = assert_two_phase_structure(&run, &harness, RESULT_CHECK);
+    assert!(counterexample.contains("vec!["), "{counterexample}");
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_plain_tuple_parameter_projects_each_checked_position() {
+    let twin = plain_boolean_tuple_twin(
+        "result = ((amount[0] implies amount[1]) and self.balance >= pre(self.balance))",
+    );
+    let harness = try_linked_harness_with_parameters(
+        &twin,
+        "deposit_by_boolean_tuple",
+        "amount to \"amount\"",
+    )
+    .unwrap_or_else(|refusal| panic!("plain tuple harness refusal: {refusal:?}"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("parameter_amount_position_0_current"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("parameter_amount_position_1_current"));
+    let healthy = plain_boolean_tuple_subject(false);
+    let mutant = plain_boolean_tuple_subject(true);
+    assert_ne!(healthy, mutant);
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_linked_plain_tuple_parameter_harnesses_compile_for_bool_and_i32_members() {
+    let boolean_twin = plain_tuple_parameter_twin(false);
+    let boolean_harness = try_linked_harness_with_parameters(
+        &boolean_twin,
+        "deposit_by_boolean_tuple",
+        "amount to \"amount\"",
+    )
+    .expect("the checked Boolean tuple links");
+    host_compile_generated_harness(
+        "ir1683-plain-bool-tuple-compile",
+        &boolean_harness,
+        &linked_plain_boolean_tuple_subject(false),
+    );
+
+    let integer_twin = Twin::with_bounded_amount_implication_condition(
+        "result = ((amount[0] <= 1000 and amount[1] <= 1000) and self.balance >= pre(self.balance))",
+    )
+    .with_integer_tuple_amount();
+    let integer_harness = try_linked_harness_with_parameters(
+        &integer_twin,
+        "deposit_by_integer_tuple",
+        "amount to \"amount\"",
+    )
+    .expect("the checked bounded-integer tuple links");
+    host_compile_generated_harness(
+        "ir1683-plain-i32-tuple-compile",
+        &integer_harness,
+        &linked_integer_tuple_subject(),
+    );
+}
+
+fn tuple_state_field_harness_source(twin: &Twin) -> String {
+    tuple_state_field_harness(twin).rust.contents
+}
+
+fn tuple_state_field_harness(twin: &Twin) -> KaniV2ClauseObligationHarness {
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = capture_recipe::bound_link::link_for(
+        twin,
+        "BalanceNeverDrops",
+        &r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "TupleAccount" { balance to "balance"; audit to "audit"AUDIT_VIEW; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "TupleAccount::deposit" receiver "self" ();
+}
+"#
+        .replace("AUDIT_VIEW", &twin.integer_field_view("audit")),
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    );
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
+        dependencies: None,
+    };
+    let result = negotiate_kani_native_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+                std::time::Duration::from_secs(30 * 60),
+            ),
+            items: &[item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+        },
+    )
+    .unwrap();
+    let KaniObligationOutcome::Emitted {
+        mut v2_clause_harnesses,
+        records,
+        ..
+    } = result
+    else {
+        panic!("tuple field request refused: {:?}", result.records());
+    };
+    assert_eq!(v2_clause_harnesses.len(), 1, "{records:?}");
+    v2_clause_harnesses.remove(0)
+}
+
+fn tuple_state_field_subject() -> &'static str {
+    "\nextern crate self as filament_user_crate;\npub struct TupleAccount { pub balance: (i32, i32), pub audit: i64 }\nimpl TupleAccount { pub fn deposit(&mut self) {} }\n"
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_tuple_state_field_projects_each_checked_position() {
+    let twin = Twin::new().with_integer_tuple_balance();
+    let source = tuple_state_field_harness_source(&twin);
+    assert!(source.contains("pre_balance_current . 0"), "{source}");
+    assert!(source.contains("linked_state.balance.1"), "{source}");
+    let (fsl, exact) = fsl_integer_tuple_field_projection([1, 0], false);
+    assert!(fsl, "the lower tuple position exceeds the upper position");
+    assert_eq!(fsl, exact);
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_tuple_state_field_wrong_position_is_detected_by_fsl_and_exact() {
+    let mutant = Twin::new()
+        .with_integer_tuple_balance()
+        .with_integer_tuple_balance_swapped();
+    let source = tuple_state_field_harness_source(&mutant);
+    assert!(
+        source.contains("post_balance_current . 1) >= i128 :: from (pre_balance_current . 0"),
+        "{source}"
+    );
+    let (fsl, exact) = fsl_integer_tuple_field_projection([1, 0], true);
+    assert!(
+        !fsl,
+        "the wrong-position mutant differs on asymmetric tuple values"
+    );
+    assert_eq!(fsl, exact);
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_tuple_state_field_i32_linked_harness_compiles() {
+    let twin = Twin::new().with_integer_tuple_balance();
+    let harness = tuple_state_field_harness(&twin);
+    host_compile_generated_harness(
+        "ir1683-state-i32-tuple-compile",
+        &harness,
+        tuple_state_field_subject(),
+    );
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_fsl_tuple_projection_matches_exact_composite_slots() {
+    for (first, second) in [(false, false), (false, true), (true, false), (true, true)] {
+        let fsl_result = fsl_boolean_tuple_projection(first, second, true, false);
+        assert_eq!(fsl_result, !first || second);
+    }
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_fsl_plain_tuple_projection_matches_exact_composite_slots() {
+    for (first, second) in [(false, false), (false, true), (true, false), (true, true)] {
+        let fsl_result = fsl_boolean_tuple_projection(first, second, false, false);
+        assert_eq!(fsl_result, !first || second);
+    }
+}
+
+#[trace("FR-054-AC-24", "TC-068")]
+#[test]
+fn tc_068_fsl_swapped_tuple_projection_is_a_distinct_exact_mutant() {
+    let (first, second) = (true, false);
+    let healthy = fsl_boolean_tuple_projection(first, second, false, false);
+    let swapped = fsl_boolean_tuple_projection(first, second, false, true);
+    assert!(!healthy);
+    assert!(swapped);
 }
 
 fn panic_text(panic: Box<dyn std::any::Any + Send>) -> String {

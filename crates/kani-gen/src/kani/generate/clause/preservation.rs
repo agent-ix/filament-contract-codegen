@@ -125,15 +125,22 @@ fn lower(
     };
     let linked = {
         let mut budget = context.traversal();
-        super::link::LinkedClause::bind(package, &signature, (&[], None), &mut budget, |facts| {
-            entry.link.resolve_for_operation(
-                package,
-                entry.operation,
-                operation,
-                operation.context(),
-                facts,
-            )
-        })?
+        super::link::LinkedClause::bind(
+            package,
+            &[],
+            &signature,
+            (&[], None),
+            &mut budget,
+            |facts| {
+                entry.link.resolve_for_operation(
+                    package,
+                    entry.operation,
+                    operation,
+                    operation.context(),
+                    facts,
+                )
+            },
+        )?
     };
     let mut body = Vec::new();
     let mut arguments = Vec::new();
@@ -169,9 +176,9 @@ fn lower(
             MachineScalar::Integer { minimum, maximum } => (minimum, maximum),
             MachineScalar::Boolean => (0, 1),
             MachineScalar::Aggregate { .. } => continue,
-            MachineScalar::Option { .. } | MachineScalar::Union { .. } => {
-                return Err(refuse(entry.operation))
-            }
+            MachineScalar::Option { .. }
+            | MachineScalar::Tuple { .. }
+            | MachineScalar::Union { .. } => return Err(refuse(entry.operation)),
         };
         let identifier = format!("preservation_argument_{position}");
         body.push(Statement::Input {
@@ -207,6 +214,7 @@ fn lower(
             MachineScalar::Boolean => Some(format!("({identifier} != 0)")),
             MachineScalar::Aggregate { .. }
             | MachineScalar::Option { .. }
+            | MachineScalar::Tuple { .. }
             | MachineScalar::Union { .. } => None,
         }
     };

@@ -17,6 +17,16 @@ pub struct Account {
     pub audit: i64,
 }
 
+/// Tuple-valued state carrier for Codegen tuple projection fixtures.
+pub struct TupleAccount {
+    pub balance: (i32, i32),
+    pub audit: i64,
+}
+
+impl TupleAccount {
+    pub fn deposit(&mut self) {}
+}
+
 pub enum PayloadKind {
     A(i64),
     B(bool),
@@ -66,6 +76,15 @@ impl Account {
 
     pub fn deposit_by_amount(&mut self, amount: i64) {
         self.balance = self.balance.saturating_add(amount).min(1000);
+    }
+
+    pub fn deposit_by_boolean_tuple(&mut self, amount: (bool, bool)) -> bool {
+        let (first, second) = amount;
+        !first || second
+    }
+
+    pub fn deposit_by_integer_tuple(&mut self, amount: (i32, i32)) -> bool {
+        amount.0 <= 1000 && amount.1 <= 1000
     }
 
     pub fn deposit_by_amount_result(&mut self, amount: i64) -> bool {

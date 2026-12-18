@@ -500,6 +500,26 @@ impl ScratchCrate {
             text,
         )
     }
+
+    /// Type-check generated source on the host with Kani's proof-only surface stubbed out.
+    pub(crate) fn host_check(&self) -> (bool, String) {
+        let build = lock_agreement_build();
+        let output = Command::new(env!("CARGO"))
+            .args(["check", "--locked", "--offline", "-j4", "--lib"])
+            .env("CARGO_TARGET_DIR", agreement_target())
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .current_dir(&self.directory.path)
+            .output()
+            .expect("type-check the host-compiled generated harness");
+        drop(build);
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    }
 }
 
 fn locked_resolution(directory: &Path, package: &str) -> PathBuf {

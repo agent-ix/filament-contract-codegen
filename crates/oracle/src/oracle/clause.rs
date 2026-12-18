@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use crate::core::ir::clause::{
-    ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
-    read_clause,
+    read_clause, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf,
+    ClauseTerm,
 };
 use crate::core::source_map::SourceProbe;
 
@@ -476,6 +476,7 @@ fn plan_condition(
                 ClauseLeaf::Presence => "_present".to_owned(),
                 ClauseLeaf::Payload(path) if path.is_empty() => "_value".to_owned(),
                 ClauseLeaf::Payload(path) => format!("_value_{path}"),
+                ClauseLeaf::TuplePosition { position, .. } => format!("_position_{position}"),
                 ClauseLeaf::UnionPayload {
                     member, component, ..
                 } => {
@@ -2049,14 +2050,12 @@ mod tests {
             .unwrap_or_else(|_| panic!("{value} is inside [{low}, {high}]"));
             assert!(matches!(&edge[0].term, StepTerm::Integer(kept) if kept == value));
         }
-        assert!(
-            lower(
-                &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
-                &BTreeMap::new(),
-                &mut Vec::new()
-            )
-            .is_err()
-        );
+        assert!(lower(
+            &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
+            &BTreeMap::new(),
+            &mut Vec::new()
+        )
+        .is_err());
 
         for refused in [
             narrow("-1", Some((0, 1000))),
