@@ -3224,7 +3224,6 @@ abstraction Bindings using link {
         };
         let KaniObligationOutcome::Emitted {
             v2_clause_harnesses,
-            records,
             ..
         } = generate(Some(link.as_link()))
         else {
@@ -3400,6 +3399,7 @@ abstraction Bindings using link {
         .unwrap();
         let KaniObligationOutcome::Emitted {
             v2_clause_harnesses,
+            records,
             ..
         } = outcome
         else {
