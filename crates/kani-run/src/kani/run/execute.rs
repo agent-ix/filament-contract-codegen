@@ -1535,25 +1535,29 @@ fn run_single(
     stop_assertion_lines: &[crate::kani::identity::KaniPremiseStopMarker],
     undefined_evaluation_markers: &[crate::kani::identity::KaniUndefinedEvaluationMarker],
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
-    let proof = run_phase_single(
-        request,
-        Phase::Proof,
-        library_only,
-        totality_line,
-        stop_assertion_lines,
-        undefined_evaluation_markers,
-    )?;
+    run_two_phase(|phase| {
+        run_phase_single(
+            request,
+            phase,
+            library_only,
+            totality_line,
+            stop_assertion_lines,
+            undefined_evaluation_markers,
+        )
+    })
+}
+
+/// Runs the proof phase and, when its checks require it, the witness phase. Keeping the phase
+/// runner injectable lets the scheduler's error path be tested without requiring host memory
+/// enforcement or launching a backend.
+fn run_two_phase(
+    mut run_phase: impl FnMut(Phase) -> Result<KaniExecutionEvidence, KaniExecutionRefusal>,
+) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
+    let proof = run_phase(Phase::Proof)?;
     if !wants_witness(&proof) {
         return Ok(proof);
     }
-    match run_phase_single(
-        request,
-        Phase::Witness,
-        library_only,
-        totality_line,
-        stop_assertion_lines,
-        undefined_evaluation_markers,
-    ) {
+    match run_phase(Phase::Witness) {
         Ok(witness) => Ok(conclude_witness(proof, witness)),
         Err(refusal) => Err(witness_refused(refusal, vec![proof])),
     }

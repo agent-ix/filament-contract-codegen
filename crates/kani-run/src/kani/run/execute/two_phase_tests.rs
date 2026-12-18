@@ -12,7 +12,8 @@ use super::{
     *,
 };
 use crate::kani::{
-    identity::{KaniPremiseStopMarker, KaniV2ClauseObligationHarness, StateFrameHarness},
+    classify::{KaniPremiseStopEvidence, KaniPremiseStopPlayback},
+    identity::{KaniPremiseStopMarker, StateFrameHarness},
     test_support::{COVER_OK, PASSED, batch_report, write_launcher},
 };
 
@@ -40,85 +41,112 @@ fn report_at(harness: &str, status: &str, checks: &[(&str, &str, &str)]) -> Vec<
     .unwrap()
 }
 
-/// A failed premise-stop property enters the ordinary witness phase even when the proof
-/// transcript has no playback. If witness also prints none, the typed playback refusal survives.
+/// A proof premise-stop with no playback still schedules witness. When witness also has no
+/// playback, its typed refusal remains incomplete terminal evidence.
 #[trace("FR-017-AC-63", "TC-027")]
 #[test]
 fn premise_stop_without_witness_playback_runs_witness_then_retains_refusal() {
     let mut identity = batch_tests::runner_precondition_fixture("forall").identity;
     identity.collection_precondition = None;
     identity.collection_operation = None;
-    let module = identity.module_symbol.to_string();
-    let harness_path = format!("{module}::check");
-    let source = format!(
-        "mod {module} {{\n    #[kani::proof]\n    pub fn check() {{\n        assert!(false, \"kani-inconclusive-stop:capacity:native_clause_stop\");\n    }}\n}}\n"
-    );
-    let harness = KaniV2ClauseObligationHarness::generated_for_test(
-        identity.clone(),
-        crate::kani::test_support::fixture_obligation(),
-        crate::core::artifact::Artifact::new(
-            format!("src/generated/{module}.rs"),
-            source.clone(),
-        ),
-        crate::core::artifact::Artifact::new(format!("kani-obligations/{module}.json"), "{}"),
-    );
-    let report = serde_json::to_vec(&serde_json::json!({
-        "metadata": { "version": "1.0" },
-        "verification_results": { "results": [{
-            "harness_id": harness_path,
-            "status": "Failure",
-            "checks": [{
-                "id": 1,
-                "status": "Failure",
-                "category": "assertion",
-                "location": { "file": "src/lib.rs", "line": "4", "column": "5" }
-            }]
-        }] }
-    }))
+    let mut phases = Vec::new();
+    let evidence = run_two_phase(|phase| {
+        phases.push(phase);
+        Ok(premise_stop_run_evidence(
+            &identity,
+            "m::check",
+            KaniPremiseStopPlayback::Refused {
+                code: crate::kani::output::playback::PlaybackRefusalCode::ConcreteValuesMissing,
+                source_id: "m::check".to_owned(),
+                context: "missing playback control".to_owned(),
+            },
+        ))
+    })
     .unwrap();
-    let stand_in = StandIn::scaffold("premise-stop-no-witness-playback");
-    fs::write(stand_in.crate_directory.join("src/lib.rs"), source).unwrap();
-    let proof = answer(&stand_in, "proof", Some(&report), "", 1);
-    let witness = answer(&stand_in, "witness", Some(&report), "", 1);
-    stand_in.install(&format!(
-        "if [ \"$witness\" = yes ]; then\n{witness}\nelse\n{proof}\nfi\n"
-    ));
-    let marker = KaniPremiseStopMarker {
-        line: 4,
-        cause: crate::kani::identity::KaniPremiseStopCause::Capacity,
-        payload_kind: crate::kani::identity::KaniPremiseStopPayloadKind::NativeClauseStop,
-        assertion_message: "kani-inconclusive-stop:capacity:native_clause_stop".to_owned(),
-        locus: Some(identity.clause),
-        harness_path: Some(harness_path),
-        generation_facts: Some(crate::kani::identity::KaniAssumptionList::Entries(
-            Vec::new(),
-        )),
-        draw_count: Some(0),
-    };
-    let request = KaniExecutionRequest {
-        cancel: &stand_in.cancel,
-        installation: &stand_in.installation,
-        harness: (&harness).into(),
-        crate_directory: &stand_in.crate_directory,
-        target_directory: &stand_in.target_directory,
-        home_directory: None,
-    };
-
-    let evidence = run_single(&request, false, None, &[marker], &[]).unwrap();
-    assert_eq!(stand_in.calls().len(), 2, "proof stop launches witness");
+    assert_eq!(phases, [Phase::Proof, Phase::Witness]);
+    assert!(evidence.proof_phase.is_some());
     let KaniRunOutcome::Inconclusive {
         reason: KaniInconclusiveReason::PremiseStopped { evidence: stop },
-    } = evidence.outcome
+    } = &evidence.outcome
     else {
         panic!("the missing playback remains a typed premise-stop result")
     };
     assert!(matches!(
-        stop.playback,
+        &stop.playback,
         crate::kani::classify::KaniPremiseStopPlayback::Refused {
             code: crate::kani::output::playback::PlaybackRefusalCode::ConcreteValuesMissing,
             ..
         }
     ));
+    assert!(matches!(
+        crate::kani::terminal::kani_run_terminal_value(&evidence, None),
+        Err(crate::kani::terminal::TerminalPairError::IncompletePremiseStopEvidence)
+    ));
+}
+
+fn premise_stop_run_evidence(
+    identity: &crate::kani::identity::V2ClauseObligationIdentity,
+    harness_path: &str,
+    playback: KaniPremiseStopPlayback,
+) -> KaniExecutionEvidence {
+    use crate::kani::{
+        abi::KaniSolver,
+        classify::{KaniInconclusiveReason, KaniRunOutcome},
+        identity::{KaniAssumptionList, KaniPremiseStopCause, KaniPremiseStopPayloadKind},
+        output::report::{KaniCheckClass, KaniCheckLocation, KaniCheckResult, KaniCheckStatus},
+        run::{memory::MemoryObservation, versions::KaniToolVersionsAbsence},
+    };
+
+    KaniExecutionEvidence {
+        ceilings: identity.ceilings,
+        memory: MemoryObservation::default(),
+        symbolic_arguments: Vec::new(),
+        value_clause: None,
+        kind: None,
+        harness_path: harness_path.to_owned(),
+        launcher_path: "test-stand-in".to_owned(),
+        arguments: Vec::new(),
+        unwind: 1.into(),
+        solver: KaniSolver::Cadical,
+        tool_versions: KaniToolVersions::Unreported {
+            reason: KaniToolVersionsAbsence::NotProbed,
+        },
+        exit_code: Some(1),
+        outcome: KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::PremiseStopped {
+                evidence: KaniPremiseStopEvidence {
+                    marker: KaniPremiseStopMarker {
+                        line: 4,
+                        cause: KaniPremiseStopCause::Capacity,
+                        payload_kind: KaniPremiseStopPayloadKind::NativeClauseStop,
+                        assertion_message:
+                            "kani-inconclusive-stop:capacity:native_clause_stop".to_owned(),
+                        locus: Some(identity.clause.clone()),
+                        harness_path: Some(harness_path.to_owned()),
+                        generation_facts: Some(KaniAssumptionList::Entries(Vec::new())),
+                        draw_count: Some(0),
+                    },
+                    playback,
+                },
+            },
+        },
+        undefined_evaluation: None,
+        success_checks: 0,
+        checks: vec![KaniCheckResult {
+            id: 1,
+            class: KaniCheckClass::from("assertion".to_owned()),
+            location: KaniCheckLocation {
+                file: "src/lib.rs".to_owned(),
+                line: Some(4),
+            },
+            status: KaniCheckStatus::Failure,
+        }],
+        batch: None,
+        diagnostics: None,
+        failure_cause: None,
+        proof_phase: None,
+        shadow_size: None,
+    }
 }
 
 /// One check of a report: status, category and line.
