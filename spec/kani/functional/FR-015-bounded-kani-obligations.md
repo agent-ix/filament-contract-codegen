@@ -368,13 +368,16 @@ installed-backend or independent native-replay proof credit.
   request, then the generator shall refuse the obligation with a typed reason
   naming that precondition and emit no harness, rather than proving the
   obligation under fewer assumptions than the contract states.
-- The generator shall lower every obligation against the `cadical` solver and
+- The generator shall lower every ordinary obligation against the `cadical` solver and
   without stubbing, and shall record the solver and both complete ordered option
   vectors, proof and witness (FR-015-AC-9), in the harness identity. For an
   explicit unwind value, each vector carries the existing `--unwind N` option;
   for `toolchain_default`, neither vector carries an unwind option. No option
-  enabling stubbing is emitted, because a stub is an assumption this
-  requirement does not admit.
+  enabling stubbing is emitted in either vector. A contract-call candidate
+  governed by FR-058 is the sole exception: it does not use either per-harness
+  vector and may use `stub_verified` only in the complete run-set path specified
+  by FR-017-AC-77, with its exact generated contract and typed assumptions. No
+  other stubbing option or execution path is admitted.
 - The generator shall bound every symbolic argument by an inclusive assumption
   taken from its IR `bounded_domain`, and shall require a bounded-integer
   post-state result to remain inside the same domain before the clause can

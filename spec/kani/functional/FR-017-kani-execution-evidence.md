@@ -49,6 +49,12 @@ vector (the rules after the verified, cover-unsatisfied and falsified rules in B
 FR-017-AC-63). "The run" below is the two-phase run; a statement about "the proof phase" or "the
 witness phase" is about that launch alone.
 
+FR-058 contract-call abstraction uses a separate complete run-set mode
+(FR-017-AC-77). It invokes the generated crate without harness selection,
+`--exact` or another harness filter, then classifies the exact producer-declared
+inventory only after all required contract and caller reports are admitted. It
+does not change the ordinary single-harness or batch paths below.
+
 FR-015 and FR-035 emit harnesses and typed refusals and assert nothing about
 whether one ever ran; this requirement owns the run and everything read back
 from it. The FR-035 caller-ingress harness is a distinct executable kind, separate
@@ -70,6 +76,11 @@ Text-admission identity rather than claiming a checked node or contract role.
 - For a batch, the list of such harnesses, each with the request fields below. The
   caller passes the list to the batch entry `execute_kani_obligations` in `kani/run/execute.rs`;
   that entry, not the caller, forms the groups.
+- For FR-058 complete run-set mode, one producer-issued inventory of every
+  generated contract proof, caller harness and call-site occurrence in the
+  staged crate that is affected by `stub_verified`, with exact generated
+  contract identities and typed assumption-manifest entries. The inventory is
+  bound to the staged crate bytes and one invocation identity.
 - A Kani installation: the `cargo-kani` launcher to invoke. Before a proof starts, its version
   probe must report the Kani and CBMC releases in the shared executable policy
   `tools/kani-toolchain.mk`.
@@ -104,6 +115,12 @@ Text-admission identity rather than claiming a checked node or contract role.
   Text-admission harness, neither of which has a contract role. Caller
   Text-admission evidence carries its typed caller-ingress identity so it
   cannot be attributed to a checked-package scalar claim.
+- For FR-058 complete run-set mode, one aggregate bound to the staged crate,
+  invocation and exact producer-issued inventory. It retains one admitted
+  backend outcome per expected contract proof and caller harness, and associates
+  each caller harness with every affected call-site occurrence and exact
+  generated contract. No partial per-member evidence from an incomplete or
+  invalid inventory establishes caller `Verified`.
 - For a `NoVerdict` run only, a diagnostic record in that evidence: a typed failure phase and a
   bounded, redacted tail excerpt of each of the launcher's stdout and stderr (see NoVerdict
   diagnostics below).
@@ -968,6 +985,7 @@ only when the user snapshot still matches the staged inputs.
 | FR-017-AC-74 | The user-library Kani entry executes the generated harness from a separate package. Cargo resolves `::filament_user_crate` exclusively to the copied dependency, independently of the original package name, library target name and any colliding declarations in the user's source. A present lock seeds the separate proof package, and its copy in the snapshot remains unchanged. Snapshot failure prevents launch, and a changed snapshot yields a typed run refusal without evidence. | Test (TC-027) |
 | FR-017-AC-75 | A generated proof of a user's library runs only inside a Linux filesystem and network boundary: writes are permitted in the staged proof package and its target directory, all other visible filesystem paths are read-only, and network access is unavailable. The existing bounded process-group memory, timeout and cancellation controls remain in force around that launch. If the boundary cannot be established, the run is refused with a typed cause before Kani starts. User-library proofs are supported on Linux; other platforms refuse them before launch. | Test (TC-027) |
 | FR-017-AC-76 | A concrete function-run report states the named trust assumption `user_code_runs_as_written`: the linked user's code is the subject and runs as written; runtime controls protect the machine and against mistakes, not deliberate deception. The runner accepts an observation only after normal function return and a single complete bounded JSON record tied to the parent-chosen run value; it never treats stdout or stderr as result data. Missing, malformed, partial, repeated, stale, or mismatched records and every abnormal process outcome yield no observation. Timeout, memory, output-limit and cancellation outcomes identify `prepare`, `build` or `run`; only `run` communicates that the user's function did not complete, while the earlier phases make no such assertion. Panic and exit without a record have distinct typed outcomes. The runner returns concrete observed values and makes no rule verdict; only the later Driver join may classify them. | Test (TC-027) |
+| FR-017-AC-77 | The FR-058 contract-call path runs one complete generated crate with no `--harness`, `--exact` or other harness filter, under the existing installation, wall-clock, memory, output, cancellation and report bounds. Before launch, its sealed inventory names every generated contract proof, caller harness and call-site occurrence affected by `stub_verified`, the exact generated contract identities, typed assumptions and staged crate bytes. After launch, each expected contract proof and caller has exactly one report entry from that invocation and target; the report contains no missing, duplicate, ambiguous or unaccounted harness. Every call occurrence affected by a target-level stub is joined to its checked caller/call-site and exact generated contract, including repeated same-target occurrences. The aggregate grants caller `Verified` only when every required contract proof succeeds and every affected caller entry succeeds, all identities and typed assumption entries match, and each contract proof has non-vacuous premises covering all values and receiver states reachable at each associated call site. A failed prerequisite, wrong generated contract, stale or cross-invocation result, extra or absent report, filtered run, target/identity mismatch or incomplete occurrence inventory grants no caller `Verified`; ordinary per-harness and batch behavior remains unchanged. | Test (TC-072) |
 
 ## Dependencies
 
