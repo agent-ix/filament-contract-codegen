@@ -39,9 +39,14 @@ stand-in or loop over selected-harness requests.
    `Verified`.
 2. **Narrower proof scope (AC-1, AC-3).** Narrow only one contract-proof
    domain so it omits a value or receiver state reachable at its associated
-   call site. Also test a vacuous proof scope. Neither may authorize any
-   affected caller, even when the other contract proof and caller report
-   succeed.
+   call site. Also test relational narrowing: for two Boolean arguments, use
+   a contract-proof premise `a == b` while the caller reaches `(false, true)`.
+   Confirm that each argument's individual values remain covered, the raw
+   contract proof and caller reports succeed, and the complete joint valuation
+   is caller-reachable; the aggregate must withhold credit specifically because
+   the pair is omitted. A vacuous proof scope also grants no credit. Neither
+   marginal coverage nor success of the other prerequisite authorizes an
+   affected caller when the joint set is incomplete.
 3. **Wrong-contract and later-prerequisite mutants (AC-2).** First change only
    the second callee body so it violates its unchanged postcondition; require
    the first contract proof to pass, the second to fail, and the raw caller
@@ -90,9 +95,11 @@ stand-in or loop over selected-harness requests.
 - The healthy complete run grants caller `Verified` only after both exact
   contract proofs and the caller succeed in the same run set, all three
   affected call-site occurrences are accounted for, and each non-vacuous proof
-  scope covers every caller-reachable value and receiver state.
+  scope covers the complete joint set of caller-reachable receiver, argument
+  and relevant pre-call-state valuations.
 - A later prerequisite failure with an earlier proof passing, the raw caller
-  `Success`, narrower/vacuous scope, body or generated-contract mutant,
+  `Success`, unary or relational narrowing despite successful raw reports,
+  vacuous scope, body or generated-contract mutant,
   caller-only selection, stale result, incomplete occurrence inventory and
   each evidence/identity mutant grant no caller `Verified`.
 - The typed assumption manifest distinguishes checked preconditions from
