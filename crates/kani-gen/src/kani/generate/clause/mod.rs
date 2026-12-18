@@ -3453,8 +3453,16 @@ pub(in crate::kani::generate) fn render_clause(
                     .and_then(|declaring| {
                         linked.field_access("linked_state", declaring, &input.name, input.boolean)
                     })
-                    .ok_or_else(|| UnsupportedObligation::V2ClauseConditionNotRendered {
-                        node_id: plan.node_id.clone(),
+                    .ok_or_else(|| {
+                        #[cfg(test)]
+                        eprintln!(
+                            "context invariant field lookup failed: node={:?}, input={input:?}, fields={:?}",
+                            plan.node_id,
+                            state_fields
+                        );
+                        UnsupportedObligation::V2ClauseConditionNotRendered {
+                            node_id: plan.node_id.clone(),
+                        }
                     })?;
                 slots.push(symbolic);
             }
@@ -3471,17 +3479,27 @@ pub(in crate::kani::generate) fn render_clause(
                 })
                 .collect::<Vec<_>>();
             let mut arithmetic = Vec::new();
-            let expectation = native_term(
+            let lowered_term = native_term(
                 &plan.condition.term,
                 &bindings,
                 &[],
                 &mut arithmetic,
                 &mut None,
-            )
-            .and_then(NativeTerm::boolean)
-            .ok_or_else(|| UnsupportedObligation::V2ClauseConditionNotRendered {
-                node_id: plan.node_id.clone(),
-            })?;
+            );
+            let expectation = lowered_term
+                .and_then(NativeTerm::boolean)
+                .ok_or_else(|| {
+                    #[cfg(test)]
+                    eprintln!(
+                        "context invariant term lowering failed: node={:?}, term={:?}, inputs={:?}, slots={slots:?}",
+                        plan.node_id,
+                        plan.condition.term,
+                        plan.condition.inputs
+                    );
+                    UnsupportedObligation::V2ClauseConditionNotRendered {
+                        node_id: plan.node_id.clone(),
+                    }
+                })?;
             let mut stop_checks = Vec::new();
             let completed = append_arithmetic_probes(&mut stop_checks, &arithmetic)?;
             premise_stop_loci.extend(
