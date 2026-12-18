@@ -5221,7 +5221,7 @@ mod machine_integer_exact_agreement_tests {
     #[test]
     fn completed_false_precondition_emits_only_an_unsatisfied_cover() {
         let false_completed =
-            rendered_native_precondition_harness_with_bounds("false", 1, 5, |_| {});
+            rendered_native_precondition_harness_with_bounds("false", 0, 5, |_| {});
         assert!(false_completed.undefined_evaluation_markers().is_empty());
         assert!(false_completed.stop_assertion_markers().is_empty());
         assert!(!false_completed
