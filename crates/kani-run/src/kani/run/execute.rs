@@ -31,7 +31,7 @@ use serde::Serialize;
 use crate::kani::{
     abi::KaniSolver,
     classify::{
-        classify_kani_run, classify_member, ClassifiedRun, KaniInconclusiveReason, KaniRunOutcome,
+        ClassifiedRun, KaniInconclusiveReason, KaniRunOutcome,
     },
     identity::ObligationKind,
     output::{
@@ -2474,7 +2474,7 @@ fn launch_command(
 /// pair [`KaniExecutionEvidence`] stores, exactly as `execute_kani_obligation` does. `report` is
 /// the exported report's bytes, `None` when the run exported none; a timed-out run is killed
 /// before it can, so its report is not consulted. `kind` is the harness's contract role (`None`
-/// for an exact-scalar harness); see [`classify_kani_run`] for how it affects the zero-checks
+/// for an exact-scalar harness); see [`crate::kani::classify::classify_kani_run`] for how it affects the zero-checks
 /// rule. Kept as its own pure function so the mapping is tested directly with a value rather than
 /// a real subprocess.
 ///
@@ -6416,7 +6416,7 @@ fn kani_concrete_playback_check_1077496887511954657() {
         assert_eq!(evidence[0].success_checks, 0);
         assert_eq!(evidence[1].outcome, KaniRunOutcome::Verified);
         // The same harness alone, with the same console, is falsified with that same block.
-        let alone = classify_kani_run(
+        let alone = crate::kani::classify::classify_kani_run(
             false,
             Some(&batch_report_single_two()),
             select_counterexample(TWO_FAILED_CHECKS_CONSOLE, None),
