@@ -175,6 +175,7 @@ fn lower(
         operation: operation.name().to_owned(),
         operation_identity: operation.identity().to_owned(),
         result,
+        abi_result: None,
         result_node_id: None,
         parameters,
     };

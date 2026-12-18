@@ -3434,7 +3434,7 @@ pub(in crate::kani::generate) fn render_clause(
             crate::kani::identity::InvariantPreservationObject::Receiver,
         )?;
         for plan in &lowered.context_invariants {
-            let mut bindings = Vec::with_capacity(plan.condition.inputs.len());
+            let mut slots = Vec::with_capacity(plan.condition.inputs.len());
             for input in &plan.condition.inputs {
                 if input.side != ClauseInputSide::Current || input.leaf != ClauseLeaf::Whole {
                     return Err(UnsupportedObligation::V2ClauseConditionNotRendered {
@@ -3450,12 +3450,20 @@ pub(in crate::kani::generate) fn render_clause(
                     .ok_or_else(|| UnsupportedObligation::V2ClauseConditionNotRendered {
                         node_id: plan.node_id.clone(),
                     })?;
-                bindings.push(NativeBinding {
+                slots.push(symbolic);
+            }
+            let bindings = plan
+                .condition
+                .inputs
+                .iter()
+                .zip(&slots)
+                .map(|(input, symbolic)| NativeBinding {
                     side: input.side,
                     name: &input.name,
                     leaf: input.leaf.clone(),
                     symbolic,
-                });
+                })
+                .collect::<Vec<_>>();
             }
             let mut arithmetic = Vec::new();
             let expectation = native_term(
