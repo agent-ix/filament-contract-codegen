@@ -3287,7 +3287,7 @@ abstraction Bindings using link {
         let relation = r#"
 profile link = "filament.model.complete/v1";
 abstraction Bindings using link {
-    type Bank::Account to "Ledger" { balance to "cents"; audit to "audit"; };
+    type Bank::Account to "Ledger" { balance to "cents" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Ledger::result" receiver "self" ();
 }
@@ -3377,7 +3377,7 @@ abstraction Bindings using link {
         let relation = r#"
 profile link = "filament.model.complete/v1";
 abstraction Bindings using link {
-    type Bank::Account to "Ledger" { balance to "cents"; audit to "audit"; };
+    type Bank::Account to "Ledger" { balance to "cents" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Ledger::result" receiver "self" ();
 }
