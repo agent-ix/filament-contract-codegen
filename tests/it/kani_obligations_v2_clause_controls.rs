@@ -82,6 +82,7 @@ mod kani {
     pub fn any<T: Arbitrary>() -> T {
         QUEUE.with(|queue| T::from_bytes(&queue.borrow_mut().remove(0)))
     }
+    pub fn assert(condition: bool, message: &str) { assert!(condition, "{message}"); }
     pub fn assume(condition: bool) { assert!(condition, "kani::assume failed"); }
     pub fn concrete_playback_run(values: Vec<Vec<u8>>, proof: fn()) {
         QUEUE.with(|queue| *queue.borrow_mut() = values);
@@ -356,6 +357,39 @@ impl Account {
     }
 }
 "#
+}
+
+fn linked_account_module_with_factory() -> String {
+    r#"
+extern crate self as filament_user_crate;
+pub struct Account { pub balance: i64, pub audit: i64 }
+impl Account {
+    pub fn deposit_by_amount_result(&mut self, amount: i64) -> bool {
+        self.balance = self.balance.saturating_add(amount).min(1000);
+        #[cfg(kani)] {
+            use filament_exact::{LimitKind, Meter, Outcome, ScalarLimits, Value};
+            let limits = ScalarLimits {
+                integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,
+                result_units: u64::MAX, projection_bytes: u64::MAX,
+            };
+            let mut meter = Meter::new(limits);
+            let result = ir1548_function_oracle::subject::apply(amount, &mut meter)
+                .expect("the checked operation BodyFactory applies");
+            assert!(meter.consumed(LimitKind::WorkUnits) > 0, "the caller meter funds the body");
+            match result {
+                Outcome::Completed(Value::Boolean(value)) => value,
+                other => panic!("the checked operation returns a typed Boolean Value: {other:?}"),
+            }
+        }
+        #[cfg(not(kani))] {
+            crate::subject::check(amount)
+        }
+    }
+}
+"#
+    .to_owned()
 }
 
 pub(crate) fn subject_module(body: &str) -> String {
@@ -949,7 +983,13 @@ fn the_fsl_authored_operation_subject_stages_with_an_offline_locked_function_ora
     );
     let lib = fs::read_to_string(stage.path.join("src/lib.rs")).unwrap();
     assert!(lib.contains("#[path = \"subject.rs\"]\npub mod subject;"));
+    assert!(lib.contains("pub mod body_deposit"), "{lib}");
+    assert!(lib.contains("kani_factory_deposit()"), "{lib}");
+    assert!(lib.contains("impl BodyFactory for Factory"), "{lib}");
     assert!(subject.contains("pub fn check(amount: i64) -> bool"));
+    assert!(subject.contains("pub fn apply(amount: i64, meter: &mut Meter)"));
+    assert!(subject.contains("factory.begin()"));
+    assert!(subject.contains("meter)?"));
     assert!(
         !subject.contains("pub mod subject"),
         "the path module must expose check directly: {subject}"
@@ -957,6 +997,79 @@ fn the_fsl_authored_operation_subject_stages_with_an_offline_locked_function_ora
     let manifest = fs::read_to_string(stage.path.join("Cargo.toml")).unwrap();
     assert!(manifest.contains("filament-contract-codegen = { path ="));
     assert!(stage.path.join("Cargo.lock").is_file());
+    run_function_oracle_body_factory_probe(&stage);
+}
+
+fn run_function_oracle_body_factory_probe(stage: &TemporaryDirectory) {
+    let library = stage.path.join("src/lib.rs");
+    let mut source = fs::read_to_string(&library).expect("generated function-oracle library");
+    source.push_str(HOST_KANI);
+    source.push_str(
+        r#"
+#[cfg(kani)]
+#[test]
+fn kani_probe() {
+    use filament_exact::{LimitKind, Meter, Outcome, ScalarLimits, Value};
+    let limits = ScalarLimits {
+        integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,
+        result_units: u64::MAX, projection_bytes: u64::MAX,
+    };
+    let mut caller_meter = Meter::new(limits);
+    let outcome = subject::apply(999, &mut caller_meter).expect("BodyFactory application");
+    assert!(matches!(outcome, Outcome::Completed(Value::Boolean(true))), "{outcome:?}");
+    assert!(caller_meter.consumed(LimitKind::WorkUnits) > 0, "the shared caller meter funds the body");
+}
+"#,
+    );
+    fs::write(&library, source).expect("append the BodyFactory application probe");
+
+    let build = lock_agreement_build();
+    let compiled = Command::new(env!("CARGO"))
+        .args([
+            "rustc",
+            "--lib",
+            "--profile",
+            "test",
+            "--locked",
+            "--offline",
+            "--message-format=json",
+            "--",
+            "--cfg",
+            "kani",
+            "--check-cfg",
+            "cfg(kani)",
+        ])
+        .env("CARGO_TARGET_DIR", agreement_target())
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .current_dir(&stage.path)
+        .output()
+        .expect("compile the emitted BodyFactory under the Kani configuration");
+    assert!(
+        compiled.status.success(),
+        "the emitted BodyFactory compiles with cfg(kani):\n{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let executable = String::from_utf8_lossy(&compiled.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .filter(|message| message["profile"]["test"] == true)
+        .find_map(|message| message["executable"].as_str().map(str::to_owned))
+        .expect("the BodyFactory probe test executable");
+    let run = Command::new(executable)
+        .args(["--nocapture", "--test-threads=1", "kani_probe"])
+        .output()
+        .expect("run the emitted BodyFactory probe");
+    drop(build);
+    assert!(
+        run.status.success(),
+        "the BodyFactory returns a typed Value and charges the caller meter:\n{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
 }
 
 fn kani_crate(
@@ -1045,15 +1158,20 @@ fn stage_function_oracle(label: &str, subject_mutant: bool) -> (TemporaryDirecto
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create generated artifact directory");
         }
-        let contents = if subject_mutant && artifact.path == "src/subject.rs" {
+        let contents = if subject_mutant && artifact.path == "src/lib.rs" {
             assert_eq!(
-                artifact.contents.matches("(amount + 1_i64)").count(),
+                artifact
+                    .contents
+                    .matches("let one = exact::Integer::from(1_i64);")
+                    .count(),
                 1,
-                "the generated subject contains one increment"
+                "the generated BodyFactory contains one increment literal"
             );
-            artifact
-                .contents
-                .replacen("(amount + 1_i64)", "(amount + 2_i64)", 1)
+            artifact.contents.replacen(
+                "let one = exact::Integer::from(1_i64);",
+                "let one = exact::Integer::from(2_i64);",
+                1,
+            )
         } else {
             artifact.contents.clone()
         };
@@ -1107,9 +1225,9 @@ fn generated_kani_crate(
     let (stage, package) =
         stage_function_oracle(&format!("{label}-function-oracle"), subject_mutant);
     let lib = format!(
-        "{}pub mod subject {{ pub use ir1548_function_oracle::subject::check; }}\n{}",
+        "{}#[cfg(not(kani))]\npub mod subject {{ pub use ir1548_function_oracle::subject::check; }}\n{}",
         harness.rust.contents,
-        linked_account_module()
+        linked_account_module_with_factory()
     );
     let scratch = ScratchCrate::new(label, &lib, owner);
     let manifest_path = scratch.directory.path.join("Cargo.toml");
@@ -1143,8 +1261,8 @@ fn the_pipeline_subject_links_bounded_receiver_and_parameter_views() {
     let lib = fs::read_to_string(scratch.directory.path.join("src/lib.rs"))
         .expect("the consumer crate imports the generated subject");
     assert!(
-        lib.contains("pub use ir1548_function_oracle::subject::check;"),
-        "the consumer uses the generated crate's public subject API: {lib}"
+        lib.contains("ir1548_function_oracle::subject::apply(amount, &mut meter)"),
+        "the proof consumer applies the generated BodyFactory with its caller meter: {lib}"
     );
 
     let build = lock_agreement_build();

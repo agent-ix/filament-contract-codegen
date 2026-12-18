@@ -417,29 +417,30 @@ let antecedent = match exact::order_numbers(
     Outcome::Refused(value) => return Outcome::Refused(value),
     Outcome::Incomplete(value) => return Outcome::Incomplete(value),
 };
-if !antecedent {
-    return Outcome::Completed(Value::Boolean(true));
-}
-let one = exact::Integer::from(1_i64);
-let incremented = match exact::evaluate_integer_arithmetic(
-    exact::IntegerArithmetic::Add(amount, &one), None, meter,
-) {
-    Outcome::Completed(value) => value,
-    Outcome::Undefined(value) => return Outcome::Undefined(value),
-    Outcome::Refused(value) => return Outcome::Refused(value),
-    Outcome::Incomplete(value) => return Outcome::Incomplete(value),
-};
-let consequent = match exact::order_numbers(
-    exact::OrderingOperator::LessOrEqual,
-    exact::OrderedOperands::Integers(&incremented, &limit),
-    meter,
-) {
-    Outcome::Completed(value) => value,
-    Outcome::Undefined(value) => return Outcome::Undefined(value),
-    Outcome::Refused(value) => return Outcome::Refused(value),
-    Outcome::Incomplete(value) => return Outcome::Incomplete(value),
-};
-Outcome::Completed(Value::Boolean(consequent))"#;
+let mut stopped = None;
+let implication = filament_contract_runtime::operators::implies_short_circuit(antecedent, || {
+    let one = exact::Integer::from(1_i64);
+    let incremented = match exact::evaluate_integer_arithmetic(
+        exact::IntegerArithmetic::Add(amount, &one), None, meter,
+    ) {
+        Outcome::Completed(value) => value,
+        Outcome::Undefined(value) => { stopped = Some(Outcome::Undefined(value)); return false; }
+        Outcome::Refused(value) => { stopped = Some(Outcome::Refused(value)); return false; }
+        Outcome::Incomplete(value) => { stopped = Some(Outcome::Incomplete(value)); return false; }
+    };
+    match exact::order_numbers(
+        exact::OrderingOperator::LessOrEqual,
+        exact::OrderedOperands::Integers(&incremented, &limit),
+        meter,
+    ) {
+        Outcome::Completed(value) => value,
+        Outcome::Undefined(value) => { stopped = Some(Outcome::Undefined(value)); false }
+        Outcome::Refused(value) => { stopped = Some(Outcome::Refused(value)); false }
+        Outcome::Incomplete(value) => { stopped = Some(Outcome::Incomplete(value)); false }
+    }
+});
+if let Some(outcome) = stopped { return outcome; }
+Outcome::Completed(Value::Boolean(implication))"#;
     render_item(symbol, function, body, result_origin)
 }
 

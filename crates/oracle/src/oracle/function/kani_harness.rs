@@ -10,7 +10,7 @@ use filament_contract_model::{
     ApplicationOperator, CheckedNodeId, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
     LiteralKind, OperationBody,
 };
-use filament_exact::Presence;
+use filament_exact::{Integer, IntegerInterval, Presence, ValueType};
 use fsl_replay_engine::application::NominalDeclaration;
 use ix_trace_rs::implements;
 
@@ -208,8 +208,56 @@ fn operation_subject_harness(
     let subject = amount_implication_subject(package, &request.function)?;
     let subject_node = crate::core::provenance::node_subject(&request.function);
     let symbol = bounded_readable_component(operation);
+    let body = owner_render::amount_implication_item(
+        &symbol,
+        &request.function,
+        &format!(
+            "sv::location::ExpressionOwner::Body {{ function: {operation:?}.to_owned(), index: 0 }}"
+        ),
+    )?;
+    let parameter = ValueType::Int(
+        IntegerInterval::new(Integer::from(0_i64), Integer::from(1000_i64))
+            .map_err(|_| OracleGenerationError::InvalidPlanState)?,
+    );
+    let parameter = value_type(&parameter)?;
+    let result = value_type(&ValueType::Boolean)?;
+    let resources = request.source.body_resources;
+    let factory = format!(
+        r#"
+#[cfg(any(kani, test))]
+fn descriptor_resources() -> CheckedFunctionResources {{
+    CheckedFunctionResources {{
+        environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps}, work_units: {work_units} }},
+        cancel: {cancel},
+    }}
+}}
+
+#[cfg(any(kani, test))]
+fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction {{
+    PreparedFunction::from_descriptors(
+        vec![],
+        vec![{parameter}],
+        {result},
+        sv::location::ExpressionLocation::root(sv::location::ExpressionOwner::Body {{ function: {operation:?}.to_owned(), index: 0 }}),
+        resources.environment_limits,
+        resources.cancel.clone(),
+    )
+}}
+
+#[cfg(kani)]
+pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
+    body_{symbol}::Factory(std::sync::Arc::new(descriptor_prepared(&descriptor_resources())))
+}}
+"#,
+        ancestor_steps = resources.ancestor_steps,
+        work_units = resources.work_units,
+        cancel = cancel_source(resources.cancelled),
+    );
     let lib = crate::core::provenance::with_rust_header(
-        "#[path = \"subject.rs\"]\npub mod subject;\n".to_owned(),
+        format!(
+            "{}\n{}\n{}\n#[path = \"subject.rs\"]\npub mod subject;\n",
+            HEADER, body, factory
+        ),
         std::iter::once(subject_node.as_str()),
     );
     if lib.len() > MAX_GENERATED_SOURCE_BYTES {
@@ -219,6 +267,22 @@ fn operation_subject_harness(
             setting: "cg.function.source_bytes",
         });
     }
+    let subject = format!(
+        "use super::*;\n#[cfg(not(kani))]\n{subject}\n\
+         #[cfg(kani)]\n         pub fn apply(amount: i64, meter: &mut Meter) -> Result<Outcome<Value>, eval::BodyFailure> {{\n\
+             let factory = super::kani_factory_{symbol}();\n\
+             let mut body = factory.begin();\n\
+             let input = Resume::Start(vec![Value::Integer(exact::Integer::from(amount))]);\n\
+             let transition = body.resume(input, &mut eval::LiveContext::new(u64::from(u32::MAX)), meter)?;\n\
+             let Transition::Done(evaluation) = transition else {{\n\
+                 return Err(sv::catalog::InternalFault::new(\"generated_function\", \"unexpected_call_transition\").into());\n\
+             }};\n\
+             match evaluation.outcome {{\n\
+                 eval::FamilyOutcome::Evaluated(outcome) => Ok(outcome),\n\
+                 _ => Err(sv::catalog::InternalFault::new(\"generated_function\", \"unexpected_family_outcome\").into()),\n\
+             }}\n\
+         }}\n"
+    );
     Ok(KaniFunctionHarness {
         symbol,
         artifacts: vec![
