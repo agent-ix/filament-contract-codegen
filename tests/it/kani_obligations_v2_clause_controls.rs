@@ -968,7 +968,7 @@ fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the
 
 // ---- kani lane ---------------------------------------------------------------------------
 
-#[trace("FR-015-AC-119", "FR-015-AC-151", "TC-025")]
+#[trace("FR-015-AC-119", "FR-015-AC-151", "FR-021-AC-44", "TC-025")]
 #[test]
 fn the_fsl_authored_operation_subject_stages_with_an_offline_locked_function_oracle() {
     let (stage, package) = stage_function_oracle("ir1548-function-oracle-stage", false);
