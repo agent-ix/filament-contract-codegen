@@ -3289,7 +3289,7 @@ profile link = "filament.model.complete/v1";
 abstraction Bindings using link {
     type Bank::Account to "Ledger" { balance to "cents" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Ledger::result" receiver "self" ();
+    operation Bank::Account::deposit to "Ledger::result" receiver "self" () result means Int[0, 1000];
 }
 "#;
         let generate = |twin: linked_twin::Twin| {
@@ -3379,7 +3379,7 @@ profile link = "filament.model.complete/v1";
 abstraction Bindings using link {
     type Bank::Account to "Ledger" { balance to "cents" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Ledger::result" receiver "self" ();
+    operation Bank::Account::deposit to "Ledger::result" receiver "self" () result means Int[0, 1000];
 }
 "#;
         let link = bound_link::link_for(&twin, "DepositResult", relation, user.path());
