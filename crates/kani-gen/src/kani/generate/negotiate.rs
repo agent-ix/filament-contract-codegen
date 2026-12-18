@@ -3467,9 +3467,10 @@ abstraction Bindings using link {
         else {
             panic!("linked precondition for a scalar-result operation emits");
         };
-        let [harness] = v2_clause_harnesses.as_slice() else {
-            panic!("one linked precondition harness is emitted");
-        };
+        let harness = v2_clause_harnesses
+            .iter()
+            .find(|harness| harness.identity.clause == clause)
+            .expect("the selected linked precondition harness is emitted");
         let context_node = package
             .resolved_graph()
             .nodes
