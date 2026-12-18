@@ -21,6 +21,7 @@ oracles, tri-state test harnesses, shaped proptest strategies, Kani obligations 
 
 - Library-first and CLI-driven deterministic generation.
 - Executable, property-test, proof, vacuity and source-map outputs.
+- Policy-bound AOT artifacts, capability declarations and source-occurrence checkpoints.
 - Explicit diagnostics for unsupported or unproved constructs.
 - Differential and cross-backend semantic conformance, with determinism checked by regeneration.
 
@@ -86,6 +87,7 @@ scalar proof qualification are distinct, both still required.
 | Checked-package fixture identity ownership | [FR-037](core/functional/FR-037-fixture-identity.md) application and nominal fixture identities | [TC-052](core/matrix/TC-052-fixture-identity.md) planned consumer regression |
 | Typed V2 operator selection | [FR-038](core/functional/FR-038-typed-operator-catalog.md) internal CG catalog over IR-admitted identities | Criterion-tagged V2 oracle and Kani consumer tests planned |
 | Production ContractPackage consumption | [FR-039](core/functional/FR-039-contract-package-consumption.md) one admitted FR-330 package for negotiation and generation | [TC-053](core/matrix/TC-053-contract-package-consumption.md) planned production integration checks |
+| Policy-bound AOT artifacts | [FR-060](core/functional/FR-060-policy-bound-aot-artifacts.md) per-entry policy-qualified capability admission, exact source-occurrence checkpoints, deterministic artifacts and fail-closed ABI/accounting identity checks | [TC-074](core/matrix/TC-074-policy-bound-aot-artifacts.md) planned |
 | Caller Text admission | [FR-035](oracle/functional/FR-035-caller-text-admission.md) proposed generated admission oracle and bounded proof; [FR-017](kani/functional/FR-017-kani-execution-evidence.md) planned caller-harness execution evidence | [TC-050](oracle/matrix/TC-050-caller-text-admission.md) planned runtime and real-Kani checks |
 | Boolean oracle integer arithmetic and comparison | FR-031 | TC-044 |
 | Kani obligations and execution | FR-015 generation, FR-017 execution, FR-025 subject ABI, FR-028 bounds and ceilings, [FR-040](kani/functional/FR-040-cancellation-producer.md) live caller cancellation producer | TC-025, TC-027, TC-036, TC-039, [TC-055](kani/matrix/TC-055-cancellation-producer.md) tagged cancellation path |
@@ -140,7 +142,7 @@ are in `assurance/`, decision records in `decisions/`, and every SpecReview in t
 
 | Subsystem | Path | Role | Owning crates/modules | ADs | Owner |
 | --- | --- | --- | --- | --- | --- |
-| Core | `spec/core/` | The stakeholder need, the library and CLI interface and publication conformance, and the reproducibility, atomic-publication and provenance-boundary properties every subsystem shares | `lib` (crate root), `publication`, `oracle` (the shared lowering core, imported by strategy, kani and oracle modules) | AD-001, filament-contract-ir:ADR-0056 | Contract codegen lane |
+| Core | `spec/core/` | The stakeholder need, the library and CLI interface and publication conformance, policy-bound AOT artifact generation, and the reproducibility, atomic-publication and provenance-boundary properties every subsystem shares | `lib` (crate root), `publication`, `oracle` (the shared lowering core, imported by strategy, kani and oracle modules) | AD-001, filament-contract-ir:ADR-0056 | Contract codegen lane |
 | Strategy | `spec/strategy/` | Tri-state proptest harnesses, bound numeric and state strategies, constructive populations, boundary campaigns and shrinking, and the strategy output consumable by Contract Runtime | `harness`, `strategy`, `bound`, `bound_strategy` | AD-001, ADR-001 | Contract codegen lane |
 | Oracle | `spec/oracle/` | Exact complete-V1 scalar, composite-equality and function-application oracle generation and its agreement with the runtime | `exact_scalar`, `composite_equality`, `exact_function`, `generation` | AD-001, ADR-001 | Contract codegen lane |
 | Kani | `spec/kani/` | Bounded Kani obligation generation, the generated subject ABI, proof ceilings, execution evidence, and the maps from a Kani run outcome and a Contract IR Kani outcome to FSL's terminal value | `src/kani/` (generation, finite-input lowerers, corpus, run, output and terminal maps) | AD-001, AD-003, AD-004, ADR-001 to ADR-005 | Contract codegen lane |
