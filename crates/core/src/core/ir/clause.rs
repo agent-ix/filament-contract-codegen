@@ -37,6 +37,13 @@ pub enum ClauseLeaf {
     Presence,
     /// A payload leaf of an option operand, by its path (empty for a scalar payload).
     Payload(String),
+    /// One scalar position of a checked tuple parameter.
+    TuplePosition {
+        /// Checked tuple declaration that owns this position.
+        declaration: CheckedNodeId,
+        /// Zero-based authored position within that declaration.
+        position: usize,
+    },
     /// One finite scalar payload slot of a union parameter, in checked member/component order.
     UnionPayload {
         /// Checked operation parameter that owns the union value.
@@ -193,6 +200,24 @@ pub struct OptionLeaf {
     pub boolean: bool,
     pub lower: i128,
     pub upper: i128,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TupleShape {
+    /// Checked tuple positions in the declaration's authored order.
+    pub positions: Arc<[TuplePosition]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TuplePosition {
+    /// A Boolean member with domain 0 through 1.
+    Boolean,
+    /// A bounded integer member.
+    Integer { lower: i128, upper: i128 },
+    /// An unbounded integer member whose caller must provide a finite operation domain.
+    Unbounded(CheckedNodeId),
+    /// A member type that this scalar Kani path cannot draw.
+    Unsupported(String),
 }
 
 /// What an option type's payload is.
@@ -472,6 +497,7 @@ pub struct ClauseGraphView<'a> {
     kinds: BTreeMap<&'a CheckedNodeId, CheckedNodeKind>,
     option_records: RefCell<BTreeMap<CheckedNodeId, OptionShape>>,
     option_tuples: RefCell<BTreeMap<CheckedNodeId, OptionShape>>,
+    tuple_shapes: RefCell<BTreeMap<CheckedNodeId, TupleShape>>,
     integer: Option<&'a CheckedNodeId>,
     direct: bool,
 }
@@ -487,6 +513,49 @@ impl CheckedTraversalBudget for DirectRead {
 }
 
 impl<'a> ClauseGraphView<'a> {
+    /// The funded scalar view of a checked tuple declaration, if its shape was prepared.
+    pub fn tuple_shape(&self, declaration: &CheckedNodeId) -> Option<TupleShape> {
+        self.tuple_shapes.borrow().get(declaration).cloned()
+    }
+
+    /// Clone the tuple shapes retained by funded preparation for link consumers.
+    ///
+    /// The resolver reads the cached rows only; this accounts for the caller-owned copy and
+    /// never revisits tuple member declarations.
+    pub fn prepared_tuple_shapes_with_budget<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<Option<Vec<(CheckedNodeId, TupleShape)>>, B::Error> {
+        let shapes = self.tuple_shapes.borrow();
+        let count = shapes.len();
+        let bytes = count
+            .checked_mul(size_of::<(CheckedNodeId, TupleShape)>())
+            .unwrap_or(usize::MAX);
+        budget.charge(CheckedTraversalCharge::Work {
+            units: count as u128,
+            locus,
+        })?;
+        budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })?;
+        budget.charge(CheckedTraversalCharge::Storage {
+            footprint: CheckedTraversalFootprint {
+                logical_units: count as u128,
+                owned_bytes: bytes as u128,
+            },
+            locus,
+        })?;
+        let mut retained = Vec::new();
+        if retained.try_reserve_exact(count).is_err() {
+            return Ok(None);
+        }
+        retained.extend(
+            shapes
+                .iter()
+                .map(|(declaration, shape)| (declaration.clone(), shape.clone())),
+        );
+        Ok(Some(retained))
+    }
+
     /// Whether the checked conversion has a single integer operand and an integer result.
     #[implements("FR-015-AC-182", "FR-015-AC-183", "FR-015-AC-190")]
     pub fn integer_conversion(&self, arguments: &[CheckedTerm], result: &CheckedNodeId) -> bool {
@@ -566,6 +635,7 @@ impl<'a> ClauseGraphView<'a> {
             kinds,
             option_records: RefCell::default(),
             option_tuples: RefCell::default(),
+            tuple_shapes: RefCell::default(),
             integer,
             direct: false,
         })
@@ -590,11 +660,36 @@ impl<'a> ClauseGraphView<'a> {
         else {
             return Ok(());
         };
+        prepare_tuple_projection_shapes(self, self.package, condition, 0, budget, locus)?;
         for term in members {
             budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
             let Some(parameter_id) = reference(term) else {
                 continue;
             };
+            if let Some(node) = self.node(parameter_id) {
+                if self.kind(&node.semantic_type)
+                    == Some(CheckedNodeKind::Model(ModelForm::TupleValueType))
+                    && !self.tuple_shapes.borrow().contains_key(&node.semantic_type)
+                {
+                    self.prepare_tuple_shape(&node.semantic_type, budget, locus)?;
+                    let name_bytes = self
+                        .package
+                        .parameter_declaration(parameter_id)
+                        .ok()
+                        .map_or(0, |parameter| parameter.name.len());
+                    let mut copies = TupleProjectionCopies::default();
+                    count_tuple_option_projection_copies(
+                        self.package,
+                        condition,
+                        parameter_id,
+                        0,
+                        &mut copies,
+                        budget,
+                        locus,
+                    )?;
+                    copies.charge(name_bytes, budget, locus)?;
+                }
+            }
             let Some(payload) = self
                 .node(parameter_id)
                 .and_then(|node| option_payload(self, &node.semantic_type))
@@ -725,6 +820,43 @@ impl<'a> ClauseGraphView<'a> {
         locus: NativeJoinLocus,
     ) -> Result<OptionShape, B::Error> {
         let unavailable = || OptionShape::NotScalar("tuple_value_type".to_owned());
+        let shape = self.prepare_tuple_shape(declaration, budget, locus)?;
+        let mut leaves = Vec::new();
+        if leaves.try_reserve_exact(shape.positions.len()).is_err() {
+            return Ok(unavailable());
+        }
+        for (index, position) in shape.positions.iter().enumerate() {
+            let (boolean, lower, upper) = match position {
+                TuplePosition::Boolean => (true, 0, 1),
+                TuplePosition::Integer { lower, upper } => (false, *lower, *upper),
+                TuplePosition::Unbounded(node) => return Ok(OptionShape::Unbounded(node.clone())),
+                TuplePosition::Unsupported(family) if family == "option" => {
+                    return Ok(OptionShape::Nested);
+                }
+                TuplePosition::Unsupported(family) => {
+                    return Ok(OptionShape::NotScalar(family.clone()));
+                }
+            };
+            leaves.push(OptionLeaf {
+                path: index.to_string(),
+                boolean,
+                lower,
+                upper,
+            });
+        }
+        budget.charge(CheckedTraversalCharge::AllocationReservation {
+            bytes: size_of::<usize>() * 2,
+            locus,
+        })?;
+        Ok(OptionShape::Leaves(leaves.into()))
+    }
+
+    fn read_tuple_shape<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        declaration: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<TupleShape, B::Error> {
         let positions = match self.package.model_tuple_positions_with_budget(
             declaration,
             budget,
@@ -735,75 +867,102 @@ impl<'a> ClauseGraphView<'a> {
                 CheckedModelTupleReadError::Budget(error)
                 | CheckedModelTupleReadError::Compare(CheckedNodeComparisonError::Budget(error)),
             ) => return Err(error),
-            _ => return Ok(unavailable()),
-        };
-        let mut leaves = Vec::new();
-        if !positions.positions().is_empty() {
-            let Some(bytes) = positions
-                .positions()
-                .len()
-                .checked_mul(size_of::<OptionLeaf>())
-            else {
-                return Ok(unavailable());
-            };
-            budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })?;
-            if leaves
-                .try_reserve_exact(positions.positions().len())
-                .is_err()
-            {
-                return Ok(unavailable());
+            _ => {
+                return Ok(TupleShape {
+                    positions: Arc::new([]),
+                });
             }
+        };
+        let Some(bytes) = positions
+            .positions()
+            .len()
+            .checked_mul(size_of::<TuplePosition>())
+        else {
+            return Ok(TupleShape {
+                positions: Arc::new([]),
+            });
+        };
+        budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })?;
+        let mut slots = Vec::new();
+        if slots
+            .try_reserve_exact(positions.positions().len())
+            .is_err()
+        {
+            return Ok(TupleShape {
+                positions: Arc::new([]),
+            });
         }
-        let mut unbounded = None;
         for position in positions.positions() {
-            let Some(member) = position.member_type() else {
-                return Ok(OptionShape::NotScalar("tuple_position_unmapped".to_owned()));
-            };
-            let (boolean, lower, upper) = match member {
-                CheckedMemberType::Boolean => (true, 0, 1),
-                CheckedMemberType::IntRange { lower, upper } => (false, *lower, *upper),
-                CheckedMemberType::Integer => {
-                    unbounded = self.integer.cloned();
-                    if unbounded.is_none() {
-                        return Ok(unavailable());
+            budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
+            let slot = match position.member_type() {
+                Some(CheckedMemberType::Boolean) => TuplePosition::Boolean,
+                Some(CheckedMemberType::IntRange { lower, upper }) if lower <= upper => {
+                    TuplePosition::Integer {
+                        lower: *lower,
+                        upper: *upper,
                     }
-                    continue;
                 }
-                CheckedMemberType::Option(_) => return Ok(OptionShape::Nested),
-                unsupported => {
-                    return Ok(OptionShape::NotScalar(checked_option_member_family(
-                        unsupported,
-                    )));
+                Some(CheckedMemberType::Option(_)) => {
+                    TuplePosition::Unsupported("option".to_owned())
                 }
+                Some(CheckedMemberType::Integer) => self
+                    .integer
+                    .cloned()
+                    .map(TuplePosition::Unbounded)
+                    .unwrap_or_else(|| TuplePosition::Unsupported("integer".to_owned())),
+                Some(member) => {
+                    TuplePosition::Unsupported(checked_option_member_family(member).to_owned())
+                }
+                None => TuplePosition::Unsupported("tuple_position_unmapped".to_owned()),
             };
-            let path_bytes = decimal_digits(position.position());
             budget.charge(CheckedTraversalCharge::Storage {
                 footprint: CheckedTraversalFootprint {
                     logical_units: 1,
-                    owned_bytes: path_bytes as u128,
+                    owned_bytes: match &slot {
+                        TuplePosition::Unsupported(family) => family.len() as u128,
+                        _ => 0,
+                    },
                 },
                 locus,
             })?;
-            let path = position.position().to_string();
-            leaves.push(OptionLeaf {
-                path,
-                boolean,
-                lower,
-                upper,
-            });
+            slots.push(slot);
         }
-        // The accessor returns positions in declaration order. A `Leaves` shape is only returned
-        // when every position is scalar; unsupported, optional, or unbounded members return a
-        // refusal shape instead of skipping a position. Therefore leaf index equals checked
-        // tuple position, including positions 2 through 9 before position 10.
-        if let Some(node) = unbounded {
-            return Ok(OptionShape::Unbounded(node));
+        Ok(TupleShape {
+            positions: slots.into(),
+        })
+    }
+
+    fn prepare_tuple_shape<B: CheckedTraversalBudget + ?Sized>(
+        &self,
+        declaration: &CheckedNodeId,
+        budget: &mut B,
+        locus: NativeJoinLocus,
+    ) -> Result<TupleShape, B::Error> {
+        if let Some(shape) = self.tuple_shapes.borrow().get(declaration) {
+            return Ok(shape.clone());
         }
-        budget.charge(CheckedTraversalCharge::AllocationReservation {
-            bytes: size_of::<usize>() * 2,
+        let shape = self.read_tuple_shape(declaration, budget, locus)?;
+        let member_bytes = shape.positions.iter().fold(0u128, |sum, position| {
+            sum.saturating_add(match position {
+                TuplePosition::Unsupported(family) => family.len() as u128,
+                _ => 0,
+            })
+        });
+        let owned_bytes = (shape.positions.len() as u128)
+            .saturating_mul(size_of::<TuplePosition>() as u128)
+            .saturating_add(size_of::<TupleShape>() as u128)
+            .saturating_add(member_bytes);
+        budget.charge(CheckedTraversalCharge::Storage {
+            footprint: CheckedTraversalFootprint {
+                logical_units: (shape.positions.len() as u128).saturating_add(1),
+                owned_bytes,
+            },
             locus,
         })?;
-        Ok(OptionShape::Leaves(leaves.into()))
+        self.tuple_shapes
+            .borrow_mut()
+            .insert(declaration.clone(), shape.clone());
+        Ok(shape)
     }
 
     pub fn package(&self) -> &'a CheckedPackageV2 {
@@ -1028,6 +1187,55 @@ fn count_tuple_option_projection_copies<B: CheckedTraversalBudget + ?Sized>(
     Ok(())
 }
 
+fn prepare_tuple_projection_shapes<B: CheckedTraversalBudget + ?Sized>(
+    view: &ClauseGraphView<'_>,
+    package: &CheckedPackageV2,
+    term: &CheckedTerm,
+    depth: usize,
+    budget: &mut B,
+    locus: NativeJoinLocus,
+) -> Result<(), B::Error> {
+    if depth > MAX_CONDITION_TERMS {
+        return Ok(());
+    }
+    budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
+    match term {
+        CheckedTerm::Reference { target } => {
+            if let Some(body) = package.term(target) {
+                prepare_tuple_projection_shapes(view, package, body, depth + 1, budget, locus)?;
+            }
+        }
+        CheckedTerm::Application {
+            operation,
+            arguments,
+            ..
+        } => {
+            if operation.identity() == Some("filament.op.tuple.project") {
+                if let Some(CheckedOperationMember::Position { declaration, .. }) =
+                    operation.read().ok().and_then(|read| read.member)
+                {
+                    if !view.tuple_shapes.borrow().contains_key(declaration) {
+                        view.prepare_tuple_shape(&declaration, budget, locus)?;
+                    }
+                }
+            }
+            for argument in arguments {
+                prepare_tuple_projection_shapes(view, package, argument, depth + 1, budget, locus)?;
+            }
+        }
+        CheckedTerm::Aggregate { members, .. } => {
+            for member in members {
+                prepare_tuple_projection_shapes(view, package, member, depth + 1, budget, locus)?;
+            }
+        }
+        CheckedTerm::Binding { value, .. } => {
+            prepare_tuple_projection_shapes(view, package, value, depth + 1, budget, locus)?
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn tuple_option_projection_parameter<'a>(
     package: &'a CheckedPackageV2,
     operation: &filament_contract_model::CheckedApplicationOperation,
@@ -1043,10 +1251,13 @@ fn tuple_option_projection_parameter<'a>(
     let [deref] = arguments else {
         return None;
     };
-    let read = match deref {
-        CheckedTerm::Reference { target } => package.term(target)?,
-        other => other,
+    let CheckedTerm::Reference { target } = deref else {
+        return None;
     };
+    if package.parameter_declaration(target).is_ok() {
+        return Some((target, position));
+    }
+    let read = package.term(target)?;
     let CheckedTerm::Application {
         operation,
         arguments,
@@ -1264,7 +1475,12 @@ impl Reader<'_, '_> {
                         self.field(value, &args[0], side)
                     }
                     "filament.op.tuple.project" if args.len() == 1 => {
-                        self.option_tuple_leaf_read(value, &args[0], side)?
+                        match self.option_tuple_leaf_read(value, &args[0], side) {
+                            Some(Some(read)) => Some(read),
+                            Some(None) | None => {
+                                self.tuple_parameter_leaf_read(value, &args[0], side)
+                            }
+                        }
                     }
                     OPTION_PRESENT if args.len() == 1 => {
                         let option = self.option_operand(&args[0], side)?;
@@ -1591,8 +1807,8 @@ impl Reader<'_, '_> {
         }))
     }
 
-    /// `filament.op.tuple.project` of `filament.op.option.value` of an option parameter: the
-    /// payload leaf at the admitted tuple position. Other tuple projections remain unsupported.
+    /// Resolve a tuple projection whose operand is an Option payload read. Plain parameters and
+    /// tuple-valued state fields use `tuple_parameter_leaf_read` instead.
     #[implements("FR-054-AC-24")]
     fn option_tuple_leaf_read(
         &mut self,
@@ -1649,6 +1865,203 @@ impl Reader<'_, '_> {
             presence: option.presence.clone(),
             payload,
         }))
+    }
+
+    fn tuple_parameter_leaf_read(
+        &mut self,
+        project: &CheckedTerm,
+        operand: &CheckedTerm,
+        side: ClauseInputSide,
+    ) -> Option<ClauseTerm> {
+        let CheckedTerm::Application { operation, .. } = project else {
+            return None;
+        };
+        let Some(CheckedOperationMember::Position {
+            declaration,
+            position,
+        }) = operation.read().ok()?.member
+        else {
+            return None;
+        };
+        let position = usize::try_from(position.to_u64()?).ok()?;
+        let tuple = self.nodes.tuple_shapes.borrow().get(declaration)?.clone();
+        let (boolean, lower, upper) = match tuple.positions.get(position)? {
+            TuplePosition::Boolean => (true, 0, 1),
+            TuplePosition::Integer { lower, upper } => (false, *lower, *upper),
+            TuplePosition::Unbounded(_) | TuplePosition::Unsupported(_) => return None,
+        };
+        if side == ClauseInputSide::Current {
+            let parameter_id = reference(operand).cloned().or_else(|| {
+                let deref = self.term_body(operand)?;
+                let CheckedTerm::Application {
+                    operation,
+                    arguments,
+                    result_type,
+                    ..
+                } = deref
+                else {
+                    return None;
+                };
+                if operation.identity()? != "filament.op.model.deref" || result_type != *declaration
+                {
+                    return None;
+                }
+                let [subject] = arguments.as_slice() else {
+                    return None;
+                };
+                reference(subject).cloned()
+            });
+            if let Some(parameter_id) = parameter_id.filter(|id| {
+                self.package.parameter_declaration(id).is_ok()
+                    && self.node(id).is_some_and(|node| {
+                        node.semantic_type == *declaration
+                            && &*node.node_tag == "value"
+                            && &*node.semantic_form == "parameter"
+                    })
+            }) {
+                let input = ClauseInput {
+                    name: self
+                        .package
+                        .parameter_declaration(&parameter_id)
+                        .ok()?
+                        .name
+                        .to_string(),
+                    leaf: ClauseLeaf::TuplePosition {
+                        declaration: declaration.clone(),
+                        position,
+                    },
+                    side: ClauseInputSide::Parameter,
+                    declaring_node_id: None,
+                    boolean,
+                    lower,
+                    upper,
+                };
+                self.inputs.insert(input.clone());
+                return Some(ClauseTerm::Input(input));
+            }
+        }
+        let (name, side, declaring_node_id) = match side {
+            ClauseInputSide::Parameter => {
+                // The checked value is commonly wrapped by `model.deref(parameter)` even
+                // though the projection's source is still the exact parameter binder.
+                // Admit only that one wrapper and retain the binder for identity checks.
+                let parameter_id = reference(operand).cloned().or_else(|| {
+                    let deref = self.term_body(operand)?;
+                    let CheckedTerm::Application {
+                        operation,
+                        arguments,
+                        result_type,
+                        ..
+                    } = deref
+                    else {
+                        return None;
+                    };
+                    if operation.identity()? != "filament.op.model.deref"
+                        || result_type != *declaration
+                    {
+                        return None;
+                    }
+                    let [subject] = arguments.as_slice() else {
+                        return None;
+                    };
+                    reference(subject).cloned()
+                })?;
+                let node = self.node(&parameter_id)?;
+                if &node.semantic_type != declaration
+                    || &*node.node_tag != "value"
+                    || &*node.semantic_form != "parameter"
+                {
+                    return None;
+                }
+                (
+                    self.package
+                        .parameter_declaration(&parameter_id)
+                        .ok()?
+                        .name
+                        .to_string(),
+                    side,
+                    None,
+                )
+            }
+            ClauseInputSide::Current | ClauseInputSide::Pre => {
+                let mut field_read = self.term_body(operand)?;
+                let mut field_side = side;
+                if let CheckedTerm::Application {
+                    operation,
+                    arguments,
+                    ..
+                } = &field_read
+                {
+                    if operation.identity()? == "filament.op.state.pre" {
+                        let [value] = arguments.as_slice() else {
+                            return None;
+                        };
+                        field_read = self.term_body(value)?;
+                        field_side = ClauseInputSide::Pre;
+                    }
+                }
+                let CheckedTerm::Application {
+                    operation: field_operation,
+                    arguments,
+                    result_type,
+                    ..
+                } = &field_read
+                else {
+                    return None;
+                };
+                let (object_declaration, field_name) =
+                    field_operation.projection_field().ok().flatten()?;
+                if result_type != declaration {
+                    return None;
+                }
+                let [deref] = arguments.as_slice() else {
+                    return None;
+                };
+                let deref = self.term_body(deref)?;
+                let CheckedTerm::Application {
+                    operation: deref_operation,
+                    arguments,
+                    ..
+                } = &deref
+                else {
+                    return None;
+                };
+                if deref_operation.identity()? != "filament.op.model.deref" {
+                    return None;
+                }
+                let [subject] = arguments.as_slice() else {
+                    return None;
+                };
+                if reference(subject)? != self.self_id.as_ref()? {
+                    return None;
+                }
+                let object_fields = self.package.model_object_fields(object_declaration).ok()?;
+                let field = object_fields.field(field_name)?;
+                if field.member_type()? != &CheckedMemberType::Tuple(declaration.clone()) {
+                    return None;
+                }
+                (
+                    field_name.to_owned(),
+                    field_side,
+                    Some(field.declaring_node_id().clone()),
+                )
+            }
+            ClauseInputSide::Result => return None,
+        };
+        let input = ClauseInput {
+            name,
+            leaf: ClauseLeaf::TuplePosition {
+                declaration: declaration.clone(),
+                position,
+            },
+            side,
+            declaring_node_id,
+            boolean,
+            lower,
+            upper,
+        };
+        self.inputs.insert(input.clone());
+        Some(ClauseTerm::Input(input))
     }
 
     fn let_term(&mut self, args: &[CheckedTerm], side: ClauseInputSide) -> Option<ClauseTerm> {

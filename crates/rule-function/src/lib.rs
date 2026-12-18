@@ -815,6 +815,27 @@ fn parameter_abi(
     if let Some(abi) = method_abi(ty, verus_profile, items, modules) {
         return Some(abi);
     }
+    if !verus_profile {
+        if let Type::Tuple(tuple) = ty {
+            if tuple.elems.is_empty() {
+                return None;
+            }
+            let members = tuple
+                .elems
+                .iter()
+                .map(|element| {
+                    let (spelling, width) = abi_type(element, false, items)?;
+                    (spelling == "bool" || width.is_some()).then_some(spelling)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let spelling = if members.len() == 1 {
+                format!("({},)", members[0])
+            } else {
+                format!("({})", members.join(", "))
+            };
+            return Some((spelling, None, None));
+        }
+    }
     if verus_profile {
         return None;
     }
@@ -867,6 +888,27 @@ fn option_payload_type<'a>(path: &'a syn::Path, items: &[Item]) -> Option<&'a Ty
 }
 
 fn abi_type(ty: &Type, verus_profile: bool, items: &[Item]) -> Option<(String, Option<u32>)> {
+    if !verus_profile {
+        if let Type::Tuple(tuple) = ty {
+            if tuple.elems.is_empty() {
+                return None;
+            }
+            let members = tuple
+                .elems
+                .iter()
+                .map(|element| {
+                    let (spelling, width) = abi_type(element, false, items)?;
+                    (spelling == "bool" || width.is_some()).then_some(spelling)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let spelling = if members.len() == 1 {
+                format!("({},)", members[0])
+            } else {
+                format!("({})", members.join(", "))
+            };
+            return Some((spelling, None));
+        }
+    }
     let path = plain_type_path(ty)?;
     if path.leading_colon.is_none() && can_shadow_type(items, &path.segments.first()?.ident) {
         return None;

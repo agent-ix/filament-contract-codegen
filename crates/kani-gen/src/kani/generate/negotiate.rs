@@ -74,18 +74,18 @@ mod guard;
 
 use super::clause::value;
 use crate::kani::generate::graph::{
-    graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
-    LoweredGraph,
+    GraphRefusal, LoweredGraph, graph_kind, lower_graph, refusal as graph_refusal,
+    render_graph_with_context,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
-    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
-    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
+    ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
+    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
+    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError, CheckedTraversalFootprint,
+    ContractPackageV1, ContractSourceV1, StateClauseKind, compare_checked_node_ids,
 };
 
 use fsl_package::ObligationIdentity;
@@ -105,30 +105,30 @@ use crate::{
     core::naming::unique_names,
     core::requirement::{RequirementGuard, RequirementOccurrence},
     kani::census::{
-        normalize_dependencies, ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest,
-        ProofDependencyState,
+        ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
+        normalize_dependencies,
     },
     kani::generate::clause::{
-        lower as lower_v2_clause, render_clause_with_context as render_v2_clause_with_context,
-        ClauseLoweringError, LoweredV2Clause,
+        ClauseLoweringError, LoweredV2Clause, lower as lower_v2_clause,
+        render_clause_with_context as render_v2_clause_with_context,
     },
     kani::generate::collection::{
+        CollectionDomainRefusal, CollectionGraph, LoweredCollectionClaim,
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
         preconditions_by_anchor, render_collection_operation_with_context,
-        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
-        LoweredCollectionClaim,
+        render_collection_with_context,
     },
-    kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
+    kani::generate::frame::{StateFrameRequest, generate_state_frame_role_with_context},
     kani::generate::outcome::{
-        state_frame_disposition, CollectionUnsupportedReason, InvalidObligationItem,
-        InvariantConstraintSelectionReason, InvariantOperationLinkReason, KaniObligationError,
-        KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
-        ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
-        UnsupportedObligation, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+        CollectionUnsupportedReason, InvalidObligationItem, InvariantConstraintSelectionReason,
+        InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
+        KaniObligationRequest, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND, ObligationDisposition,
+        ObligationItem, ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
+        UnsupportedObligation, state_frame_disposition,
     },
     kani::generate::scalar::{
-        derive_domain, lower_scalar_claim, render_scalar, scalar_stem, unsatisfiable,
-        LoweredScalarClaim, ScalarLoweringRefusal,
+        LoweredScalarClaim, ScalarLoweringRefusal, derive_domain, lower_scalar_claim,
+        render_scalar, scalar_stem, unsatisfiable,
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
@@ -137,7 +137,7 @@ use crate::{
     oracle::checked_graph::CheckedGraph,
     oracle::claim::{ClaimDisposition, ClaimMap, UpstreamBlocker},
     oracle::scalar::{
-        lower::operand_ranges, ExactScalarClaim, ExactScalarRefusal, OperationProvenance,
+        ExactScalarClaim, ExactScalarRefusal, OperationProvenance, lower::operand_ranges,
     },
 };
 
@@ -2233,13 +2233,31 @@ fn classify_v2_clause<'a>(
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let native = route == IntegerRoute::Native;
-    let package = lookup.package;
+    // Keep the clause view borrowed independently from the lazily-built collection
+    // view. Tuple shapes are populated by lowering and must be snapshotted after
+    // that funded preparation pass, while collection fallback and occurrence
+    // checks still need access to their separate lookup caches.
+    let CheckedLookup {
+        package,
+        sources,
+        clause: clause_slot,
+        collection,
+        ..
+    } = lookup;
+    let package = *package;
     let CheckedClauseInputs {
         claim,
         link,
         dependencies,
     } = inputs;
-    let view = lookup.clause(context, index)?;
+    if clause_slot.is_none() {
+        #[cfg(test)]
+        request_lookup_work::clause_view();
+        *clause_slot = Some(ClauseGraphView::try_new(package, || {
+            index_entry(context, index, "index Kani clause node", 2)
+        })?);
+    }
+    let view = clause_slot.as_ref().expect("clause view initialized");
     admit_rule_terms(context, index, "traverse Kani clause", package, clause)?;
     let graph_node = view.node(clause);
     let kind = package
@@ -2289,8 +2307,13 @@ fn classify_v2_clause<'a>(
             }
             Some(kind) => match generator {
                 ClauseGenerator::Collection => {
+                    if collection.is_none() {
+                        *collection = Some(CollectionGraph::try_new(package, |form| {
+                            index_entry(context, index, form, 1)
+                        })?);
+                    }
                     match lower_collection_operation(
-                        lookup.collection(context, index)?,
+                        collection.as_ref().expect("collection view initialized"),
                         clause,
                         claim,
                     ) {
@@ -2328,7 +2351,15 @@ fn classify_v2_clause<'a>(
                             if matches!(generator, ClauseGenerator::Existing) && !native =>
                         {
                             match lower_collection_operation(
-                                lookup.collection(context, index)?,
+                                {
+                                    if collection.is_none() {
+                                        *collection = Some(CollectionGraph::try_new(
+                                            package,
+                                            |form| index_entry(context, index, form, 1),
+                                        )?);
+                                    }
+                                    collection.as_ref().expect("collection view initialized")
+                                },
                                 clause,
                                 claim,
                             ) {
@@ -2367,11 +2398,16 @@ fn classify_v2_clause<'a>(
         outcome = match selection {
             Err(reason) => Outcome::Unsupported(reason),
             Ok(selection) => {
-                let occurrence_selected = lookup.occurrences(clause).iter().any(|entry| {
-                    entry.node_id == claim.record.occurrence.node_id
-                        && entry.role == claim.record.occurrence.role
-                        && entry.ordinal == claim.record.occurrence.ordinal
-                });
+                let occurrence_selected = sources
+                    .get(clause)
+                    .into_iter()
+                    .flatten()
+                    .any(|entry| {
+                        let entry = *entry;
+                        entry.node_id == claim.record.occurrence.node_id
+                            && entry.role == claim.record.occurrence.role
+                            && entry.ordinal == claim.record.occurrence.ordinal
+                    });
                 let mismatch = if !occurrence_selected {
                     Some(V2ClauseClaimField::Occurrence)
                 } else {
@@ -2411,11 +2447,34 @@ fn classify_v2_clause<'a>(
     }
     // Resolve once per item and retain the result until rendering. Unsupported
     // links still participate in the normal sibling precondition accounting.
+    let (tuple_shapes, tuple_shape_snapshot_refusal) =
+        if link.is_some() && matches!(&outcome, Outcome::LoweredV2Clause(_)) {
+            let mut traversal = context.traversal();
+            match view.prepared_tuple_shapes_with_budget(
+                &mut traversal,
+                GenerationContext::locus(index, "read Kani option record"),
+            ) {
+                Ok(Some(shapes)) => (shapes, None),
+                Ok(None) => (Vec::new(), Some(UnsupportedObligation::RenderFailed)),
+                Err(stop) => return Err(KaniObligationError::Stopped(stop)),
+            }
+        } else {
+            (Vec::new(), None)
+        };
     match &mut outcome {
         Outcome::LoweredV2Clause(lowered) => {
-            lowered.link_refusal = lowered
-                .bind_link_with_budget(package, claim, link, context.budget, context.cancel)
-                .err();
+            lowered.link_refusal = tuple_shape_snapshot_refusal.or_else(|| {
+                lowered
+                    .bind_link_with_budget(
+                        package,
+                        &tuple_shapes,
+                        claim,
+                        link,
+                        context.budget,
+                        context.cancel,
+                    )
+                    .err()
+            });
         }
         Outcome::LoweredCollectionOperation(lowered) => {
             if let Err(refusal) =
@@ -2740,7 +2799,7 @@ pub fn classify_scalar_form<'a>(
     {
         Ok(items) => items,
         Err(_) => {
-            return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarPositionMismatch)
+            return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarPositionMismatch);
         }
     };
     if items.driver_node(request_index) != Some(node_id) {
@@ -3233,10 +3292,12 @@ abstraction Bindings using link {
             .iter()
             .find(|harness| harness.identity.clause == post)
             .unwrap();
-        assert!(harness
-            .rust
-            .contents
-            .contains("::filament_user_crate::Ledger { cents:"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("::filament_user_crate::Ledger { cents:")
+        );
         assert!(harness.rust.contents.contains(" as i16"));
         assert!(
             harness.rust.contents.contains(
@@ -3245,10 +3306,12 @@ abstraction Bindings using link {
             "{}",
             harness.rust.contents
         );
-        assert!(harness
-            .rust
-            .contents
-            .contains("i128::from(linked_state.cents)"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("i128::from(linked_state.cents)")
+        );
         let missing = generate(None);
         assert!(matches!(
             &missing.records()[1].disposition,
@@ -3527,7 +3590,10 @@ abstraction Bindings using link {
                 let second_disposition = &outcome.records()[second_index].disposition;
                 assert!(
                     if unsupported_second {
-                        matches!(second_disposition, ObligationDisposition::Unsupported { .. })
+                        matches!(
+                            second_disposition,
+                            ObligationDisposition::Unsupported { .. }
+                        )
                     } else {
                         matches!(second_disposition, ObligationDisposition::Supported { .. })
                     },
@@ -3729,7 +3795,9 @@ abstraction Bindings using link {
             let twin = native_twin::Twin::build(&model::GRANTED, &declarations, 0);
             let mut source = String::from_utf8(twin.unit.clone()).unwrap();
             for (index, name) in names.iter().enumerate() {
-                let original = format!("post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}");
+                let original = format!(
+                    "post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}"
+                );
                 let distinct = format!(
                     "post {name} using v on Bank::Account::deposit {{ self.balance >= {index} }}"
                 );
@@ -3815,7 +3883,9 @@ abstraction Bindings using link {
                 let graph_size = package.resolved_graph().nodes.len();
                 let source_size = package.source_map().len();
                 assert!(source_size > 0);
-                println!("IR276_WORK K={count} R={graph_size} S={source_size} source_visits={source_visits} clause_view_builds={clause_views}");
+                println!(
+                    "IR276_WORK K={count} R={graph_size} S={source_size} source_visits={source_visits} clause_view_builds={clause_views}"
+                );
                 assert_eq!(outcome.records().len(), count);
                 for (index, item) in items.iter().enumerate() {
                     let single_items = [*item];
@@ -4127,9 +4197,9 @@ abstraction Bindings using link {
                         }
                     ));
                     println!(
-                    "IR276_COLLECTION_WORK K={k} R={} constructors={constructions} reversed={reverse}",
-                    package.resolved_graph().nodes.len()
-                );
+                        "IR276_COLLECTION_WORK K={k} R={} constructors={constructions} reversed={reverse}",
+                        package.resolved_graph().nodes.len()
+                    );
                     if constructions != 1 {
                         excessive_constructions.push((
                             k,

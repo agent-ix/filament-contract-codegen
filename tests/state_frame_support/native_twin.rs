@@ -1302,8 +1302,23 @@ impl Twin {
     }
 
     pub fn with_tuple_option_amount(self) -> Self {
+        self.with_tuple_option_amount_positions([
+            range_type("balance"),
+            "ix://filament/native/Boolean".to_owned(),
+        ])
+    }
+
+    /// An option tuple whose equal-typed positions expose tuple-order mistakes in Kani.
+    pub fn with_boolean_tuple_option_amount(self) -> Self {
+        self.with_tuple_option_amount_positions([
+            "ix://filament/native/Boolean".to_owned(),
+            "ix://filament/native/Boolean".to_owned(),
+        ])
+    }
+
+    /// A plain tuple parameter whose equal-typed positions expose tuple-order mistakes in Kani.
+    pub fn with_boolean_tuple_amount(self) -> Self {
         let tuple = format!("ix://{PACKAGE}/Duo");
-        let option = format!("ix://{PACKAGE}/duo_option");
         let mut shape = construct(
             "tuple_value_type",
             "filament.meaning.model.tuple-value-type/v1",
@@ -1311,8 +1326,8 @@ impl Twin {
         shape["construct"]["shape"] = json!("tuple");
         shape["construct"]["members"] = json!({"positions": "required"});
         let positions = [
-            range_type("balance"),
-            "ix://filament/native/Boolean".to_owned(),
+            "ix://filament/native/Boolean",
+            "ix://filament/native/Boolean",
         ]
         .into_iter()
         .enumerate()
@@ -1321,6 +1336,138 @@ impl Twin {
             json!({"identity": identity, "origin": generated(&identity), "typeRef": type_ref})
         })
         .collect::<Vec<_>>();
+        self.with_amount_type(
+            vec![shape],
+            vec![json!({
+                "identity": tuple.clone(), "displayName": tuple.clone(),
+                "kind": {"module": PACKAGE, "name": "tuple_value_type"},
+                "roles": [], "origin": generated(&tuple), "constraints": [],
+                "extensions": [], "unknownPolicy": "reject",
+                "positions": positions,
+            })],
+            tuple,
+        )
+    }
+
+    /// A plain bounded-integer tuple parameter linked to an i32 Rust ABI.
+    pub fn with_integer_tuple_amount(self) -> Self {
+        let tuple = format!("ix://{PACKAGE}/IntegerDuo");
+        let mut shape = construct(
+            "tuple_value_type",
+            "filament.meaning.model.tuple-value-type/v1",
+        );
+        shape["construct"]["shape"] = json!("tuple");
+        shape["construct"]["members"] = json!({"positions": "required"});
+        let positions = (0..2)
+            .map(|index| {
+                let identity = format!("{tuple}/p{index}");
+                json!({
+                    "identity": identity,
+                    "origin": generated(&identity),
+                    "typeRef": range_type("balance"),
+                })
+            })
+            .collect::<Vec<_>>();
+        self.with_amount_type(
+            vec![shape],
+            vec![json!({
+                "identity": tuple.clone(), "displayName": tuple,
+                "kind": {"module": PACKAGE, "name": "tuple_value_type"},
+                "roles": [], "origin": generated(&tuple), "constraints": [],
+                "extensions": [], "unknownPolicy": "reject",
+                "positions": positions,
+            })],
+            tuple,
+        )
+    }
+
+    /// A tuple-valued `balance` field for tuple projection from current and pre-state.
+    pub fn with_integer_tuple_balance(mut self) -> Self {
+        let tuple = format!("ix://{PACKAGE}/BalancePair");
+        let mut shape = construct(
+            "tuple_value_type",
+            "filament.meaning.model.tuple-value-type/v1",
+        );
+        shape["construct"]["shape"] = json!("tuple");
+        shape["construct"]["members"] = json!({"positions": "required"});
+        let positions = (0..2)
+            .map(|index| {
+                let identity = format!("{tuple}/p{index}");
+                json!({
+                    "identity": identity,
+                    "origin": generated(&identity),
+                    "typeRef": range_type("balance"),
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        domain["constructs"]
+            .as_array_mut()
+            .expect("constructs")
+            .push(shape);
+        let types = domain["types"].as_array_mut().expect("types");
+        types.push(json!({
+            "identity": tuple,
+            "displayName": tuple,
+            "kind": {"module": PACKAGE, "name": "tuple_value_type"},
+            "roles": [],
+            "origin": generated(&tuple),
+            "constraints": [],
+            "extensions": [],
+            "unknownPolicy": "reject",
+            "positions": positions,
+        }));
+        let account = types
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let balance = account["fields"]
+            .as_array_mut()
+            .expect("fields")
+            .iter_mut()
+            .find(|field| field["name"] == "balance")
+            .expect("balance field");
+        balance["typeRef"] = json!(tuple);
+        self.domain = domain.to_string().into_bytes();
+        self.unit = unit_source(&[CLAUSES[0]], 0)
+            .replace(
+                "self.balance >= pre(self.balance)",
+                "self.balance[0] >= pre(self.balance)[0] and self.balance[1] >= pre(self.balance)[1]",
+            )
+            .into_bytes();
+        self
+    }
+
+    /// A wrong-position tuple-state projection control. The current tuple positions are crossed
+    /// with the pre-state positions while keeping the same checked tuple declaration.
+    pub fn with_integer_tuple_balance_swapped(mut self) -> Self {
+        let source = String::from_utf8(self.unit).expect("native unit");
+        let changed = source.replace(
+            "self.balance[0] >= pre(self.balance)[0] and self.balance[1] >= pre(self.balance)[1]",
+            "self.balance[1] >= pre(self.balance)[0] and self.balance[0] >= pre(self.balance)[1]",
+        );
+        assert_ne!(changed, source, "the tuple-state positions were swapped");
+        self.unit = changed.into_bytes();
+        self
+    }
+
+    fn with_tuple_option_amount_positions(self, member_types: [String; 2]) -> Self {
+        let tuple = format!("ix://{PACKAGE}/Duo");
+        let option = format!("ix://{PACKAGE}/duo_option");
+        let mut shape = construct(
+            "tuple_value_type",
+            "filament.meaning.model.tuple-value-type/v1",
+        );
+        shape["construct"]["shape"] = json!("tuple");
+        shape["construct"]["members"] = json!({"positions": "required"});
+        let positions = member_types
+            .into_iter()
+            .enumerate()
+            .map(|(index, type_ref)| {
+                let identity = format!("{tuple}/p{index}");
+                json!({"identity": identity, "origin": generated(&identity), "typeRef": type_ref})
+            })
+            .collect::<Vec<_>>();
         let declarations = vec![
             json!({
                 "identity": tuple, "displayName": tuple,
@@ -1984,8 +2131,7 @@ impl Twin {
             0,
         );
         let source = String::from_utf8(twin.unit).expect("native unit");
-        let original =
-            "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }";
+        let original = "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance >= pre(self.balance) }";
         let narrowed =
             "post BalanceNeverDrops using v on Bank::Account::deposit { self.balance = 0 }";
         let source = source.replace(original, narrowed);
@@ -2053,9 +2199,8 @@ impl Twin {
             let original = format!(
                 "post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}"
             );
-            let changed = format!(
-                "post {name} using v on Bank::Account::deposit {{ {condition} }}"
-            );
+            let changed =
+                format!("post {name} using v on Bank::Account::deposit {{ {condition} }}");
             let updated = source.replace(&original, &changed);
             assert_ne!(updated, source, "{name} condition changed");
             source = updated;
