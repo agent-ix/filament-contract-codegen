@@ -5222,13 +5222,67 @@ mod machine_integer_exact_agreement_tests {
         let false_completed =
             rendered_native_precondition_harness_with_bounds("false", 1, 5, |_| {});
         assert!(false_completed.undefined_evaluation_markers().is_empty());
+        assert!(false_completed.stop_assertion_markers().is_empty());
         assert!(!false_completed
             .rust
             .contents
             .contains("undefined-evaluation:"));
         assert!(!false_completed.rust.contents.contains("assert!("));
         assert!(false_completed.rust.contents.contains("kani::cover!("));
+        assert_eq!(
+            evaluate_rendered(
+                &rendered_cover_expression(&false_completed.rust.contents),
+                1
+            ),
+            Ok(Evaluated::Boolean(false)),
+            "a completed false precondition leaves its cover unsatisfied"
+        );
         assert!(false_completed.has_valid_provenance());
+    }
+
+    #[test]
+    fn own_precondition_capacity_stop_is_bound_to_its_checked_premise() {
+        let harness = rendered_native_precondition_harness(
+            "amount >= 100 and (amount + 1 > 100)",
+            |lowered| {
+                let add = lowered
+                    .arithmetic
+                    .iter_mut()
+                    .find(|probe| probe.operation == "Add")
+                    .expect("the checked precondition contains an Add");
+                // The selected intermediate domain is [0, 100], so amount=100 reaches the
+                // generated capacity stop for the checked Add at 101.
+                add.semantic_domain = Some((0, 100));
+            },
+        );
+        let [marker] = harness.stop_assertion_markers() else {
+            panic!("one capacity stop belongs to the own precondition")
+        };
+        assert_eq!(
+            marker.cause,
+            crate::kani::identity::KaniPremiseStopCause::Capacity
+        );
+        assert_eq!(
+            marker.payload_kind,
+            crate::kani::identity::KaniPremiseStopPayloadKind::NativeClauseStop
+        );
+        assert_eq!(marker.locus.as_ref(), Some(&harness.identity.clause));
+        assert!(matches!(
+            &marker.generation_facts,
+            Some(crate::kani::identity::KaniAssumptionList::Entries(entries))
+                if entries.iter().any(|entry| matches!(
+                    entry,
+                    crate::kani::identity::KaniAssumption::EffectiveRange {
+                        operation_identity,
+                        parameter_ordinal: Some(0),
+                        lower: 0,
+                        upper: 100,
+                        ..
+                    } if !operation_identity.is_empty()
+                ))
+        ));
+        assert!(harness.undefined_evaluation_markers().is_empty());
+        assert!(harness.has_valid_provenance());
     }
 
     #[test]
