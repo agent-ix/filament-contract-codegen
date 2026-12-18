@@ -47,6 +47,21 @@ stand-in or loop over selected-harness requests.
    the pair is omitted. A vacuous proof scope also grants no credit. Neither
    marginal coverage nor success of the other prerequisite authorizes an
    affected caller when the joint set is incomplete.
+   Keep that free-function control and add a bound-method control with a
+   relevant receiver pre-state. For example, use a stateful
+   `Gate { enabled: bool }` and `matches(&self, a: bool, b: bool) -> bool`, with
+   checked premise `self.enabled == (a == b)`, postcondition
+   `result == (a == b)`, and a body that returns `self.enabled`. The admitted
+   contract-proof tuples `(enabled, a, b)` are `(true, false, false)`,
+   `(false, false, true)`, `(false, true, false)`, and `(true, true, true)`;
+   every receiver pre-state and argument marginal still contains both Boolean
+   values. The caller can reach `(true, false, true)`, which the premise
+   excludes. Require the raw bound-method contract proof and caller entries to
+   succeed, and independently show that the checked caller domains and
+   premises reach `(enabled=true, a=false, b=true)`. The aggregate must
+   withhold caller proof credit specifically for that omitted joint
+   receiver/pre-state and argument tuple, not because a raw report failed or an
+   identity did not match.
 3. **Wrong-contract and later-prerequisite mutants (AC-2).** First change only
    the second callee body so it violates its unchanged postcondition; require
    the first contract proof to pass, the second to fail, and the raw caller
@@ -102,6 +117,10 @@ stand-in or loop over selected-harness requests.
   vacuous scope, body or generated-contract mutant,
   caller-only selection, stale result, incomplete occurrence inventory and
   each evidence/identity mutant grant no caller `Verified`.
+- The bound-method relational control has successful raw proof and caller
+  entries and full individual receiver/argument marginals, but no caller proof
+  credit because `(enabled=true, a=false, b=true)` is reachable at the call
+  site and omitted by the joint proof domain.
 - The typed assumption manifest distinguishes checked preconditions from
   postcondition and havoc assumptions. No assumptions are inferred from a
   successful caller report.
