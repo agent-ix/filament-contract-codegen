@@ -966,12 +966,23 @@ pub(super) fn read_codegen_entries<'a>(
                 continue;
             }
         };
+        let expected_occurrence = if position.is_some() {
+            Some(parameter_occurrence_for_clause(
+                context,
+                request_index,
+                package,
+                selected,
+                &declaration,
+            )?)
+        } else {
+            None
+        };
         let (owner, owner_occurrence) = resolve_declaration_occurrence(
             context,
             request_index,
             job,
             &declaration,
-            None,
+            expected_occurrence.as_ref(),
         )?;
         let leaf_members = match input.leaf {
             ClauseLeaf::Whole if declaring_type.is_some() => vec![input.name.clone()],
@@ -1062,12 +1073,19 @@ pub(super) fn read_codegen_entries<'a>(
                 }
                 _ => return Err(mismatch(EntryValueDifference::Domain, "checked parameter type is outside the scalar proof-entry domain")),
             };
+            let expected_occurrence = parameter_occurrence_for_clause(
+                context,
+                request_index,
+                package,
+                selected,
+                declaration,
+            )?;
             let (owner, occurrence) = resolve_declaration_occurrence(
                 context,
                 request_index,
                 job,
                 declaration,
-                None,
+                Some(&expected_occurrence),
             )?;
             let mut matching_input = None;
             for input in &input_facts {
@@ -1156,7 +1174,7 @@ pub(super) fn read_codegen_entries<'a>(
                 position: None,
                 anchor: None,
                 declaring_type: Some(declaring_type.clone()),
-                members: Vec::new(),
+                members: vec![name.clone()],
                 domain,
                 expression_read: expression_fields.contains(&(declaring_type, name)),
                 draw: true,
@@ -1191,6 +1209,93 @@ fn charge_codegen_entry(
             },
         )
         .map_err(EntryValueCheckError::Stopped)
+}
+
+/// Resolve a parameter's declaration occurrence within the selected checked clause's source
+/// region. Parameter identities are shared across clause uses, so a whole-document lookup is
+/// ambiguous; this mirrors FSL's source-owned selection without consulting the FSL EntryValues.
+fn parameter_occurrence_for_clause(
+    context: &mut GenerationContext<'_>,
+    request_index: usize,
+    package: &CheckedPackageV2,
+    selected: &RequirementOccurrence,
+    declaration: &CheckedNodeId,
+) -> Result<CheckedOccurrence, EntryValueCheckError> {
+    use filament_contract_model::CheckedOccurrenceRole;
+
+    let mismatch = |codegen_projection: String| EntryValueCheckError::Difference(EntryValueMismatch {
+        difference: EntryValueDifference::Declaration,
+        fsl_projection: format!("parameter declaration={declaration:?} at {:?}", selected.node_id),
+        codegen_projection,
+    });
+    if declaration.package.as_ref() != package.name() {
+        return Err(mismatch("parameter declaration is outside the selected clause owner".to_owned()));
+    }
+    let mut selected_regions = None;
+    for row in package.source_map() {
+        context
+            .work(request_index, "find selected clause source-map occurrence", 1)
+            .map_err(EntryValueCheckError::Stopped)?;
+        if row.node_id == selected.node_id
+            && row.role == selected.role
+            && row.ordinal == selected.ordinal
+        {
+            if selected_regions.replace(row.regions.as_slice()).is_some() {
+                return Err(mismatch("selected clause occurrence has duplicate source-map rows".to_owned()));
+            }
+        }
+    }
+    let selected_regions = selected_regions
+        .ok_or_else(|| mismatch("selected clause occurrence has no source-map row".to_owned()))?;
+    let mut selected_row: Option<&filament_contract_model::CheckedSourceMapEntry> = None;
+    for row in package.source_map() {
+        context
+            .work(request_index, "find parameter source-map occurrence", 1)
+            .map_err(EntryValueCheckError::Stopped)?;
+        if row.node_id != *declaration || row.role != CheckedOccurrenceRole::Expression {
+            continue;
+        }
+        let mut within_clause = true;
+        for region in &row.regions {
+            context
+                .work(request_index, "scope parameter occurrence to selected clause", 1)
+                .map_err(EntryValueCheckError::Stopped)?;
+            let mut contained = false;
+            for clause_region in selected_regions {
+                context
+                    .work(request_index, "compare parameter and clause source regions", 1)
+                    .map_err(EntryValueCheckError::Stopped)?;
+                if region.source == clause_region.source
+                    && region.start >= clause_region.start
+                    && region.end <= clause_region.end
+                {
+                    contained = true;
+                    break;
+                }
+            }
+            if !contained {
+                within_clause = false;
+                break;
+            }
+        }
+        if !within_clause {
+            continue;
+        }
+        match selected_row {
+            None => selected_row = Some(row),
+            Some(current) if row.ordinal < current.ordinal => selected_row = Some(row),
+            Some(current) if row.ordinal == current.ordinal => {
+                return Err(mismatch("multiple parameter occurrences share the selected ordinal".to_owned()));
+            }
+            Some(_) => {}
+        }
+    }
+    let row = selected_row
+        .ok_or_else(|| mismatch("parameter has no source occurrence within the selected clause".to_owned()))?;
+    Ok(CheckedOccurrence {
+        role: row.role.clone(),
+        ordinal: row.ordinal,
+    })
 }
 
 fn resolve_declaration_occurrence<'a>(
