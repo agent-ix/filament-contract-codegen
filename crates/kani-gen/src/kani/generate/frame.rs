@@ -61,7 +61,7 @@ use crate::{
     },
     kani::generate::render::render as render_spec,
     kani::generate::rule_function::{
-        RuleFunctionLink, check_receiver_object, crate_path, fits_width, link_error,
+        RuleFunctionLink, check_receiver_object, crate_path, link_error,
     },
     kani::generate::spec::{FrameAssertion, FrameField, FrameSpec, HarnessSpec},
     kani::identity::{
