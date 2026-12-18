@@ -34,7 +34,10 @@ fn reader<'a, 'view>(
         inputs: BTreeSet::new(),
         visiting: BTreeSet::new(),
         visits: 0,
-        scopes,
+        scopes: scopes
+            .into_iter()
+            .map(|(name, binder)| (name, None, binder))
+            .collect(),
         next_binder: 0,
     }
 }
