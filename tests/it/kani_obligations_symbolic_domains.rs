@@ -12,8 +12,7 @@ use filament_contract_codegen::{
     InvalidObligationItem, KaniCollectionObligationHarness, KaniExecutableHarness,
     KaniExecutionRequest, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
     KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
-    ProofCeilings, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
-    ProofReadiness, UnsupportedObligation,
+    ProofCeilings, UnsupportedObligation,
 };
 use filament_contract_model::{
     CheckedMemberType, CheckedModelObjectFields, CheckedNodeId, CheckedNodePathSegment,
@@ -280,6 +279,7 @@ fn source_unit_with_clause(declaration: &str, body: &str) -> String {
 
 struct Emitted {
     package: CheckedPackageV2,
+    proof_source: crate::common::v2_claim::SourceBackedPackage,
     function_key: filament_exact::NodeKey,
     object_type: CheckedNodeId,
     fields: CheckedModelObjectFields,
@@ -907,6 +907,15 @@ fn admit_emitted(
         "the admitted package has a name"
     );
     Ok(Emitted {
+        proof_source: crate::common::v2_claim::SourceBackedPackage::new(
+            package.clone(),
+            package_bytes,
+            "agent-ix",
+            "ir1091-clause.native",
+            "ir1091-clause.native",
+            unit.as_bytes().to_vec(),
+            document_bytes.clone(),
+        ),
         package,
         function_key,
         object_type: object_type.clone(),
@@ -2006,7 +2015,6 @@ fn precondition_fixture_with_model(document: Value, body: &str) -> Emitted {
 fn precondition_collection_outcome(
     fixture: &Emitted,
     unwind: u32,
-    dependencies: Option<&[ProofDependencyRequest<'_>]>,
 ) -> KaniObligationOutcome {
     let clause = fixture
         .package
@@ -2022,28 +2030,16 @@ fn precondition_collection_outcome(
         .expect("source-authored clause")
         .node_id
         .clone();
-    let item = ObligationItem::V2Clause {
-        package: &fixture.package,
-        clause: &clause,
-        claim: &crate::common::v2_claim::claim_for(&fixture.package, &clause),
-        link: None,
-        dependencies,
-    };
-    negotiate_kani_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-                Duration::from_secs(600),
-            ),
-            items: std::slice::from_ref(&item),
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
-        },
+    crate::common::v2_claim::generate(
+        &fixture.proof_source,
+        &clause,
+        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(Duration::from_secs(600)),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
     )
-    .expect("valid V2 item request")
 }
 
 fn precondition_collection_harness(fixture: &Emitted) -> KaniV2ClauseObligationHarness {
-    let outcome = precondition_collection_outcome(fixture, 8, None);
+    let outcome = precondition_collection_outcome(fixture, 8);
     let KaniObligationOutcome::Emitted {
         collection_harnesses,
         v2_clause_harnesses,
@@ -2558,50 +2554,13 @@ fn precondition_collection_source_controls_quantifier_element_and_census() {
         .contents
         .contains("let field_1_items: [bool; 2] = kani::any();"));
 
-    let required = [ProofDependencyRequest {
-        proof_id: "upstream-proof",
-        kind: ProofDependencyKind::Required,
-        state: ProofDependencyState::Missing,
-        original_path: None,
-        replacement_path: None,
-    }];
-    let outcome = precondition_collection_outcome(&exists, 8, Some(&required));
-    let KaniObligationOutcome::Emitted {
-        v2_clause_harnesses,
-        ..
-    } = outcome
-    else {
-        panic!("valid dependency census emits the clause");
-    };
-    let [harness] = v2_clause_harnesses.as_slice() else {
-        panic!("one clause");
-    };
-    assert_eq!(harness.identity.dependencies.len(), 1);
-    assert_eq!(harness.identity.dependencies[0].proof_id, "upstream-proof");
-    assert_eq!(harness.identity.readiness, ProofReadiness::Incomplete);
-    assert!(harness.record.contents.contains("upstream-proof"));
-    let invalid = [ProofDependencyRequest {
-        kind: ProofDependencyKind::Assumed,
-        state: ProofDependencyState::Assumed,
-        ..required[0]
-    }];
-    let rejected = precondition_collection_outcome(&exists, 8, Some(&invalid));
-    let KaniObligationOutcome::Rejected { records } = rejected else {
-        panic!("invalid dependency census exposes no collection precondition harness");
-    };
-    assert!(matches!(
-        records[0].disposition,
-        ObligationDisposition::InvalidRequest {
-            reason: InvalidObligationItem::NonRequiredProofDependency { index: 0 }
-        }
-    ));
 }
 
 #[trace("FR-015-AC-96", "FR-015-AC-101", "TC-025")]
 #[test]
 fn precondition_collection_source_refusals_emit_no_harness() {
     let fixture = precondition_collection_fixture("forall(item in self.items: item >= 0)");
-    let outcome = precondition_collection_outcome(&fixture, 2, None);
+    let outcome = precondition_collection_outcome(&fixture, 2);
     let KaniObligationOutcome::Emitted {
         records,
         v2_clause_harnesses,
@@ -2637,7 +2596,7 @@ fn precondition_collection_source_refusals_emit_no_harness() {
         .remove("upper");
     let unbounded =
         precondition_fixture_with_model(unbounded, "forall(item in self.items: item >= 0)");
-    let outcome = precondition_collection_outcome(&unbounded, 8, None);
+    let outcome = precondition_collection_outcome(&unbounded, 8);
     let KaniObligationOutcome::Emitted {
         records,
         v2_clause_harnesses,
@@ -2656,7 +2615,7 @@ fn precondition_collection_source_refusals_emit_no_harness() {
         model_document_with_step(),
         "forall(item in self.items: item >= 0) and true",
     );
-    let outcome = precondition_collection_outcome(&conjunct, 8, None);
+    let outcome = precondition_collection_outcome(&conjunct, 8);
     let KaniObligationOutcome::Emitted {
         records,
         v2_clause_harnesses,
@@ -2695,7 +2654,7 @@ fn precondition_collection_source_refusals_emit_no_harness() {
     }]);
     let extra_parameter =
         precondition_fixture_with_model(extra_parameter, "forall(item in self.items: item >= 0)");
-    let outcome = precondition_collection_outcome(&extra_parameter, 8, None);
+    let outcome = precondition_collection_outcome(&extra_parameter, 8);
     let KaniObligationOutcome::Emitted {
         records,
         v2_clause_harnesses,
@@ -2726,7 +2685,7 @@ fn precondition_collection_source_refusals_emit_no_harness() {
     items["typeRef"] = json!(NODE_ID);
     let unsupported =
         precondition_fixture_with_model(unsupported, "forall(item in self.items: true)");
-    let outcome = precondition_collection_outcome(&unsupported, 8, None);
+    let outcome = precondition_collection_outcome(&unsupported, 8);
     let KaniObligationOutcome::Emitted {
         records,
         v2_clause_harnesses,
@@ -4342,7 +4301,7 @@ fn collection_element_if_in_an_operation_precondition_is_refused_without_a_harne
         v2_clause_harnesses,
         collection_harnesses,
         ..
-    } = precondition_collection_outcome(&fixture, 8, None)
+    } = precondition_collection_outcome(&fixture, 8)
     else {
         panic!("the operation clause settles per item");
     };

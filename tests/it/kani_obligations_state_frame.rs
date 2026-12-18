@@ -936,184 +936,6 @@ fn ordinary_v2_clause_cannot_settle_as_a_collection_totality_failure() {
     assert_eq!(error.code, "cg_witness_not_collection_precondition");
 }
 
-/// A malformed declaration rejects the V2 request before any harness is exposed.
-#[trace("FR-015-AC-22", "FR-015-AC-44", "TC-005", "TC-025")]
-#[test]
-fn v2_clause_census_refuses_invalid_declared_dependencies() {
-    let (package, clause) =
-        Twin::with_bounded_other_precondition().emitted_package("OtherBelowLimit");
-    let required = ProofDependencyRequest {
-        proof_id: "proof_a",
-        kind: ProofDependencyKind::Required,
-        state: ProofDependencyState::Passed,
-        original_path: None,
-        replacement_path: None,
-    };
-    let evaluate = |dependencies: &[ProofDependencyRequest<'_>]| {
-        let item = [ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &crate::common::v2_claim::claim_for(&package, &clause),
-            link: None,
-            dependencies: Some(dependencies),
-        }];
-        negotiate_kani_obligations(
-            crate::generation_context::generation_context!(),
-            &KaniObligationRequest {
-                ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                items: &item,
-                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-            },
-        )
-        .expect("request shape")
-    };
-    let invalid = [
-        (
-            vec![ProofDependencyRequest {
-                proof_id: "",
-                ..required
-            }],
-            InvalidObligationItem::EmptyProofDependencyIdentity { index: 0 },
-        ),
-        (
-            vec![required, required],
-            InvalidObligationItem::DuplicateProofDependencyIdentity {
-                index: 1,
-                first_index: 0,
-            },
-        ),
-        (
-            vec![ProofDependencyRequest {
-                state: ProofDependencyState::Assumed,
-                ..required
-            }],
-            InvalidObligationItem::InconsistentProofDependency { index: 0 },
-        ),
-        (
-            vec![ProofDependencyRequest {
-                original_path: Some("crate::predicate"),
-                ..required
-            }],
-            InvalidObligationItem::InconsistentProofDependency { index: 0 },
-        ),
-        (
-            vec![ProofDependencyRequest {
-                kind: ProofDependencyKind::Assumed,
-                state: ProofDependencyState::Assumed,
-                original_path: Some("crate::predicate"),
-                ..required
-            }],
-            InvalidObligationItem::NonRequiredProofDependency { index: 0 },
-        ),
-    ];
-    for (dependencies, expected) in invalid {
-        let KaniObligationOutcome::Rejected { records } = evaluate(&dependencies) else {
-            panic!("invalid V2 census must expose no harness");
-        };
-        assert!(matches!(
-            &records[0].disposition,
-            ObligationDisposition::InvalidRequest { reason } if reason == &expected
-        ));
-    }
-}
-
-/// The normalized census is part of the sealed identity while generation has no run verdict.
-#[trace("FR-015-AC-25", "FR-015-AC-45", "TC-005", "TC-025")]
-#[test]
-fn v2_clause_census_is_order_independent_and_records_readiness() {
-    let (package, clause) =
-        Twin::with_bounded_other_precondition().emitted_package("OtherBelowLimit");
-    let dependency = |proof_id, state| ProofDependencyRequest {
-        proof_id,
-        kind: ProofDependencyKind::Required,
-        state,
-        original_path: None,
-        replacement_path: None,
-    };
-    let evaluate = |dependencies: &[ProofDependencyRequest<'_>]| {
-        let item = [ObligationItem::V2Clause {
-            package: &package,
-            clause: &clause,
-            claim: &crate::common::v2_claim::claim_for(&package, &clause),
-            link: None,
-            dependencies: Some(dependencies),
-        }];
-        let outcome = negotiate_kani_obligations(
-            crate::generation_context::generation_context!(),
-            &KaniObligationRequest {
-                ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                items: &item,
-                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-            },
-        )
-        .expect("request shape");
-        let KaniObligationOutcome::Emitted {
-            v2_clause_harnesses,
-            ..
-        } = outcome
-        else {
-            panic!("valid V2 census admits the clause");
-        };
-        let [harness] = v2_clause_harnesses.as_slice() else {
-            panic!("one V2 clause harness");
-        };
-        harness.clone()
-    };
-    let passed = [
-        dependency("proof_b", ProofDependencyState::Passed),
-        dependency("proof_a", ProofDependencyState::Passed),
-    ];
-    let reversed = [passed[1], passed[0]];
-    let ready = evaluate(&passed);
-    let reordered = evaluate(&reversed);
-    assert_eq!(ready, reordered);
-    assert_eq!(ready.identity.readiness, ProofReadiness::Ready);
-    assert_eq!(
-        ready.identity.proof_execution_state,
-        ProofExecutionState::NotRun
-    );
-    assert_eq!(ready.identity.dependencies[0].proof_id, "proof_a");
-    assert_eq!(ready.identity.dependencies[1].proof_id, "proof_b");
-    let persisted = |harness: &filament_contract_codegen::KaniV2ClauseObligationHarness| -> Value {
-        serde_json::from_str(&harness.record.contents).expect("persisted V2 identity record")
-    };
-    let assert_census = |record: &Value, first_state: &str, readiness: &str| {
-        assert_eq!(
-            record["identity"]["dependencies"],
-            json!([
-                {"proofId": "proof_a", "kind": "required", "state": first_state, "sourceSite": null},
-                {"proofId": "proof_b", "kind": "required", "state": "passed", "sourceSite": null}
-            ])
-        );
-        assert_eq!(record["identity"]["readiness"], readiness);
-        assert_eq!(record["identity"]["proofExecutionState"], "not_run");
-    };
-    let ready_record = persisted(&ready);
-    let reordered_record = persisted(&reordered);
-    assert_census(&ready_record, "passed", "ready");
-    assert_census(&reordered_record, "passed", "ready");
-    assert_eq!(ready_record, reordered_record);
-    for state in [ProofDependencyState::Missing, ProofDependencyState::Failed] {
-        let incomplete = evaluate(&[dependency("proof_a", state), passed[0]]);
-        assert_eq!(incomplete.identity.readiness, ProofReadiness::Incomplete);
-        assert_ne!(ready.identity, incomplete.identity);
-        assert_ne!(ready.record.contents, incomplete.record.contents);
-        assert_eq!(
-            incomplete.identity.proof_execution_state,
-            ProofExecutionState::NotRun
-        );
-        assert_census(
-            &persisted(&incomplete),
-            match state {
-                ProofDependencyState::Missing => "missing",
-                ProofDependencyState::Failed => "failed",
-                _ => unreachable!("the loop names only incomplete states"),
-            },
-            "incomplete",
-        );
-    }
-}
-
 #[trace("FR-015-AC-125", "TC-025")]
 #[test]
 fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
@@ -1788,81 +1610,28 @@ abstraction Bindings using links {
 
 #[trace("FR-015-AC-175", "TC-025")]
 #[test]
-fn checked_rule_clause_identity_unifies_request_forms_and_separates_occurrences() {
-    use filament_contract_codegen::{
-        CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
-        SelectedCheckedRule,
+fn checked_rule_clause_identity_comes_from_the_fsl_proof_job() {
+    let (package, clause) = Twin::with_bounded_other_precondition()
+        .emitted_package("OtherBelowLimit");
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &clause,
+        crate::common::proof_ceilings::proof_ceilings(),
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+    );
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        records,
+        ..
+    } = outcome
+    else {
+        panic!("the FSL-selected clause emits one checked harness");
     };
-    let names = ["First", "Second"];
-    let declarations = names.map(|name| (name, "deposit", "balance"));
-    let twin = Twin::build(&model::GRANTED, &declarations, 0);
-    let (package, clause) = twin.emitted_package(names[0]);
-    let links = names.map(|name| checked_rule_deposit_link(&twin, name));
-    let claims = links.each_ref().map(|link| {
-        let origin = link.bound.item.origin();
-        let mut claim = crate::common::v2_claim::claim_for(&package, &clause);
-        claim.record.occurrence.role =
-            filament_contract_model::CheckedOccurrenceRole::from_wire(origin.role().as_str())
-                .unwrap();
-        claim.record.occurrence.ordinal = origin.ordinal();
-        claim
-    });
-    assert_ne!(claims[0].record.occurrence, claims[1].record.occurrence);
-    let bound = |index: usize| {
-        SelectedCheckedRule {
-            package: &package,
-            occurrence: &claims[index].record.occurrence,
-            name: names[index],
-            kind: CheckedRuleKind::Condition,
-        }
-        .with_inputs(CheckedRuleInputs::Condition(CheckedClauseInputs {
-            claim: &claims[index],
-            link: Some(links[index].as_link()),
-            dependencies: None,
-        }))
+    let [harness] = v2_clause_harnesses.as_slice() else {
+        panic!("one ProofJob selects exactly one clause harness: {records:?}");
     };
-    let legacy = ObligationItem::V2Clause {
-        package: &package,
-        clause: &clause,
-        claim: &claims[0],
-        link: Some(links[0].as_link()),
-        dependencies: None,
-    };
-    let generate = |items: &[ObligationItem<'_>]| {
-        negotiate_kani_native_obligations(
-            crate::generation_context::generation_context!(),
-            &KaniObligationRequest {
-                ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                items,
-                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
-            },
-        )
-        .expect("the clause requests settle")
-    };
-    for items in [[legacy, bound(0)], [bound(0), legacy]] {
-        let duplicate = generate(&items);
-        assert!(matches!(&duplicate, KaniObligationOutcome::Rejected { .. }));
-        assert!(matches!(
-            duplicate.records()[1].disposition,
-            ObligationDisposition::InvalidRequest {
-                reason: InvalidObligationItem::DuplicateItem { first_index: 0 }
-            }
-        ));
-    }
-    let distinct = generate(&[bound(0), bound(1)]);
-    let (Some(CheckedRuleHarness::Condition(first)), Some(CheckedRuleHarness::Condition(second))) = (
-        distinct.checked_rule_harness(0),
-        distinct.checked_rule_harness(1),
-    ) else {
-        panic!(
-            "each supported occurrence retains its harness: {:?}",
-            distinct.records()
-        );
-    };
-    assert_eq!(first.identity.clause, second.identity.clause);
-    assert_ne!(first.identity.module_symbol, second.identity.module_symbol);
-    assert_ne!(first.rust.path, second.rust.path);
-    assert_ne!(first.record.path, second.record.path);
+    assert_eq!(harness.identity.clause, clause);
+    assert_eq!(records.len(), 1);
 }
 
 #[trace("FR-015-AC-177", "TC-025")]
@@ -2316,34 +2085,30 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
         ),
     ] {
         let (package, clause) = twin.emitted_package(clause_name);
-        let claim = crate::common::v2_claim::claim_for(&package, &clause);
         let generated = |unwind: u32, method: &str| {
-            let link = (kind == ObligationKind::Postcondition)
-                .then(|| capture_recipe::frame_link(&twin, clause_name, "deposit", method));
-            let item = ObligationItem::V2Clause {
-                package: &package,
-                clause: &clause,
-                claim: &claim,
-                link: link.as_ref().map(|link| link.as_link()),
-                dependencies: None,
-            };
-            let request = KaniObligationRequest {
-                ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                items: std::slice::from_ref(&item),
-                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
-            };
-            let outcome = if kind == ObligationKind::Precondition {
-                negotiate_kani_obligations(
-                    crate::generation_context::generation_context!(),
-                    &request,
+            let outcome = if kind == ObligationKind::Postcondition {
+                let method = match method {
+                    "deposit" => "deposit_by_amount",
+                    "deposit_debiting" => "deposit_by_amount_result",
+                    other => panic!("unexpected source method {other}"),
+                };
+                let bound = amount_bound_source(&twin, method);
+                let (bound_package, bound_clause) = bound.emitted_package(clause_name);
+                crate::common::v2_claim::generate_with_user(
+                    &bound_package,
+                    &bound_clause,
+                    &amount_source_user(),
+                    crate::common::proof_ceilings::proof_ceilings(),
+                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
                 )
             } else {
-                negotiate_kani_native_obligations(
-                    crate::generation_context::generation_context!(),
-                    &request,
+                crate::common::v2_claim::generate(
+                    &package,
+                    &clause,
+                    crate::common::proof_ceilings::proof_ceilings(),
+                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
                 )
-            }
-            .expect("valid clause request");
+            };
             let KaniObligationOutcome::Emitted {
                 v2_clause_harnesses,
                 records,
@@ -8388,70 +8153,43 @@ fn fsl_invariant_emitted_oracles_execute_healthy_mutant_and_two_field_conditions
     {
         let (package, clause) =
             Twin::with_balance_invariant_condition(condition).emitted_package("BalanceNonnegative");
-        for native in [false, true] {
-            let request = KaniObligationRequest {
-                ceilings: crate::common::proof_ceilings::proof_ceilings(),
-                items: &[ObligationItem::V2Clause {
-                    package: &package,
-                    clause: &clause,
-                    claim: &crate::common::v2_claim::claim_for(&package, &clause),
-                    link: None,
-                    dependencies: None,
-                }],
-                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
-            };
-            let outcome = if native {
-                negotiate_kani_native_obligations(
-                    crate::generation_context::generation_context!(),
-                    &request,
-                )
-            } else {
-                negotiate_kani_obligations(
-                    crate::generation_context::generation_context!(),
-                    &request,
-                )
-            }
-            .unwrap();
-            let KaniObligationOutcome::Emitted {
-                v2_clause_harnesses,
-                ..
-            } = outcome
-            else {
-                panic!("an invariant request is emitted");
-            };
-            let [harness] = v2_clause_harnesses.as_slice() else {
-                panic!("the bounded invariant must have one harness");
-            };
-            let carrier = if native {
-                "nx::NativeInteger::new(i128::from(value))"
-            } else {
-                "rt::Integer::from(value)"
-            };
-            let arguments = if index == 2 {
-                "&audit_value, &balance_value, "
-            } else {
-                "&balance_value, "
-            };
-            let expected = match index {
-                0 => "balance >= 0",
-                1 => "balance > 0",
-                2 => "balance <= audit",
-                3 => "true",
-                4 => "false",
-                _ => unreachable!(),
-            };
-            let evaluation = if index >= 3 {
-                format!("assert_eq!(oracle_clause(), {expected});")
-            } else {
-                let completed = if native {
-                    "Ok(actual)"
-                } else {
-                    "Ok(rt::Outcome::Completed(actual))"
-                };
-                format!("let outcome = oracle_clause({arguments}&mut meter); assert!(matches!(outcome, {completed} if actual == ({expected})), \"actual generated invariant oracle disagrees: {{outcome:?}}\");")
-            };
-            source.push_str(&format!(r#"
-mod case_{index}_{native} {{
+        let harness = crate::common::v2_claim::generate(
+            &package,
+            &clause,
+            crate::common::proof_ceilings::proof_ceilings(),
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+        );
+        let KaniObligationOutcome::Emitted {
+            v2_clause_harnesses,
+            ..
+        } = harness
+        else {
+            panic!("an invariant proof job is emitted");
+        };
+        let [harness] = v2_clause_harnesses.as_slice() else {
+            panic!("the bounded invariant must have one harness");
+        };
+        let carrier = "rt::Integer::from(value)";
+        let arguments = if index == 2 {
+            "&audit_value, &balance_value, "
+        } else {
+            "&balance_value, "
+        };
+        let expected = match index {
+            0 => "balance >= 0",
+            1 => "balance > 0",
+            2 => "balance <= audit",
+            3 => "true",
+            4 => "false",
+            _ => unreachable!(),
+        };
+        let evaluation = if index >= 3 {
+            format!("assert_eq!(oracle_clause(), {expected});")
+        } else {
+            format!("let outcome = oracle_clause({arguments}&mut meter); assert!(matches!(outcome, Ok(rt::Outcome::Completed(actual)) if actual == ({expected})), \"actual generated invariant oracle disagrees: {{outcome:?}}\");")
+        };
+        source.push_str(&format!(r#"
+mod case_{index} {{
 {artifact}
 pub fn check() {{
     let convert = |value: i64| {carrier};
@@ -8467,9 +8205,8 @@ pub fn check() {{
 }}
 }}
 "#, artifact = harness.rust.contents));
-        }
     }
-    source.push_str("fn main() { case_0_false::check(); case_0_true::check(); case_1_false::check(); case_1_true::check(); case_2_false::check(); case_2_true::check(); case_3_false::check(); case_3_true::check(); case_4_false::check(); case_4_true::check(); }\n");
+    source.push_str("fn main() { case_0::check(); case_1::check(); case_2::check(); case_3::check(); case_4::check(); }\n");
     let directory = super::scratch_crate::TemporaryDirectory::new("ir948-invariant-native-oracles");
     fs::write(directory.path.join("src/main.rs"), source).unwrap();
     super::scratch_crate::write_manifest(

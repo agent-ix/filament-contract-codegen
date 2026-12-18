@@ -3532,6 +3532,89 @@ mod tests {
 
     use super::*;
 
+    #[trace("FR-015-AC-22", "FR-015-AC-25", "FR-015-AC-44", "FR-015-AC-45")]
+    #[test]
+    fn lowerer_dependency_census_validates_normalizes_and_sets_readiness() {
+        let required = ProofDependencyRequest {
+            proof_id: "proof_a",
+            kind: ProofDependencyKind::Required,
+            state: ProofDependencyState::Passed,
+            original_path: None,
+            replacement_path: None,
+        };
+        let invalid = [
+            (
+                vec![ProofDependencyRequest { proof_id: "", ..required }],
+                InvalidObligationItem::EmptyProofDependencyIdentity { index: 0 },
+            ),
+            (
+                vec![required, required],
+                InvalidObligationItem::DuplicateProofDependencyIdentity {
+                    index: 1,
+                    first_index: 0,
+                },
+            ),
+            (
+                vec![ProofDependencyRequest {
+                    state: ProofDependencyState::Assumed,
+                    ..required
+                }],
+                InvalidObligationItem::InconsistentProofDependency { index: 0 },
+            ),
+            (
+                vec![ProofDependencyRequest {
+                    original_path: Some("crate::predicate"),
+                    ..required
+                }],
+                InvalidObligationItem::InconsistentProofDependency { index: 0 },
+            ),
+            (
+                vec![ProofDependencyRequest {
+                    kind: ProofDependencyKind::Assumed,
+                    state: ProofDependencyState::Assumed,
+                    original_path: Some("crate::predicate"),
+                    ..required
+                }],
+                InvalidObligationItem::NonRequiredProofDependency { index: 0 },
+            ),
+        ];
+        for (dependencies, expected) in invalid {
+            assert_eq!(validate_v2_dependencies(&dependencies), Err(expected));
+        }
+
+        let dependency = |proof_id, state| ProofDependencyRequest {
+            proof_id,
+            kind: ProofDependencyKind::Required,
+            state,
+            original_path: None,
+            replacement_path: None,
+        };
+        let passed = [
+            dependency("proof_b", ProofDependencyState::Passed),
+            dependency("proof_a", ProofDependencyState::Passed),
+        ];
+        let reordered = [passed[1], passed[0]];
+        let ready = validate_v2_dependencies(&passed).unwrap();
+        assert_eq!(ready, validate_v2_dependencies(&reordered).unwrap());
+        assert_eq!(
+            crate::kani::census::dependency_readiness(&ready),
+            ProofReadiness::Ready
+        );
+        assert_eq!(ready[0].proof_id, "proof_a");
+        assert_eq!(ready[1].proof_id, "proof_b");
+        for state in [ProofDependencyState::Missing, ProofDependencyState::Failed] {
+            let incomplete = validate_v2_dependencies(&[
+                dependency("proof_a", state),
+                dependency("proof_b", ProofDependencyState::Passed),
+            ])
+            .unwrap();
+            assert_eq!(
+                crate::kani::census::dependency_readiness(&incomplete),
+                ProofReadiness::Incomplete
+            );
+        }
+    }
+
     #[trace("FR-015-AC-77", "FR-015-AC-174", "FR-038-AC-4")]
     #[test]
     fn linked_withdraw_uses_narrow_receiver_field_and_parameter() {

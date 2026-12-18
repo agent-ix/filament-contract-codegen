@@ -307,22 +307,12 @@ fn an_intermediate_that_may_overflow_i128_is_typed_before_harness_emission() {
         INVARIANT,
     );
     let (package, clause) = twin.emitted_package("Debited");
-    let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&clause));
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: CEILINGS,
-            items: &[ObligationItem::V2Clause {
-                package: &package,
-                clause: &clause,
-                claim: &claims[0],
-                link: None,
-                dependencies: None,
-            }],
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
-        },
-    )
-    .expect("the request is structurally valid");
+    let outcome = crate::common::v2_claim::generate(
+        &package,
+        &clause,
+        CEILINGS,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
+    );
     let KaniObligationOutcome::Emitted {
         records,
         v2_clause_harnesses,
