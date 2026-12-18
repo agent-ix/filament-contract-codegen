@@ -986,6 +986,14 @@ fn the_fsl_authored_operation_subject_stages_with_an_offline_locked_function_ora
     assert!(lib.contains("pub mod body_deposit"), "{lib}");
     assert!(lib.contains("kani_factory_deposit()"), "{lib}");
     assert!(lib.contains("impl BodyFactory for Factory"), "{lib}");
+    assert!(
+        lib.contains("exact::Integer::from(1000_i128)"),
+        "bounded integer descriptor constants use the native constructor under Kani: {lib}"
+    );
+    assert!(
+        !lib.contains("\"1000\".parse::<exact::Integer>()"),
+        "the generated descriptor does not emit a runtime decimal parser for 1000: {lib}"
+    );
     assert!(subject.contains("pub fn check(amount: i64) -> bool"));
     assert!(subject.contains("pub fn apply(amount: i64, meter: &mut Meter)"));
     assert!(subject.contains("factory.begin()"));

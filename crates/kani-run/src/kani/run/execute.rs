@@ -49,7 +49,10 @@ use crate::kani::{
     run::{
         capture::{KaniLaunchCapture, KaniLaunchPhase as Phase},
         harness::{HarnessView, KaniExecutableHarness},
-        launch::{BoundedLaunch, CaptureStream, CapturedStreams, LaunchOutcome, MemoryStop},
+        launch::{
+            BoundedLaunch, CaptureStream, CapturedStreams, LaunchOutcome, MemoryStop, OutputPreview,
+            OUTPUT_PREVIEW_HEAD_BYTES, OUTPUT_PREVIEW_TAIL_BYTES,
+        },
         memory::MemoryObservation,
         report_file::{fresh_report_path, read_report, remove_stale_report},
         tool::{KaniInstallation, KaniTool, KaniToolError},
@@ -279,8 +282,8 @@ pub enum KaniExecutionRefusal {
     /// and decided nothing; the refusal is never an outcome.
     Report(KaniReportRefusal),
     /// A stream carried more than its limit, so the run was stopped and its process group killed
-    /// (stable code [`OUTPUT_OVER_LIMIT_CODE`], FR-017-AC-14). No text is retained and no outcome
-    /// is classified: a truncated stream is evidence nobody can vouch for.
+    /// (stable code [`OUTPUT_OVER_LIMIT_CODE`], FR-017-AC-14). The stream is never classified as
+    /// complete; only a fixed head/tail preview is retained for diagnosis.
     OutputOverLimit {
         /// The stream that carried too much.
         stream: CaptureStream,
@@ -288,6 +291,8 @@ pub enum KaniExecutionRefusal {
         limit: usize,
         /// How many harnesses the process ran.
         harnesses: usize,
+        /// Bounded bytes observed through the read that crossed the limit.
+        preview: OutputPreview,
     },
     /// A stream could not be read to its end (stable code [`OUTPUT_UNREAD_CODE`],
     /// FR-017-AC-25). An unread stream is not an empty one, so nothing is classified.
@@ -437,10 +442,16 @@ impl fmt::Display for KaniExecutionRefusal {
                 stream,
                 limit,
                 harnesses,
+                preview,
             } => write!(
                 formatter,
                 "{OUTPUT_OVER_LIMIT_CODE}: the launcher's {stream} carried more than {limit} \
-                 bytes for {harnesses} harness(es)"
+                 bytes for {harnesses} harness(es); retained up to {OUTPUT_PREVIEW_HEAD_BYTES} \
+                 head bytes and {OUTPUT_PREVIEW_TAIL_BYTES} observed-tail bytes (not the final \
+                 stream tail), observed {} bytes; head={}; observed-tail={}",
+                preview.observed_bytes,
+                preview.head.escape_ascii(),
+                preview.tail.escape_ascii()
             ),
             Self::OutputUnread { stream, detail } => write!(
                 formatter,
@@ -2155,10 +2166,12 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
             stream,
             limit,
             harnesses,
+            preview,
         } => Err(KaniExecutionRefusal::OutputOverLimit {
             stream,
             limit,
             harnesses,
+            preview,
         }),
         LaunchOutcome::OutputUnread { stream, detail } => {
             Err(KaniExecutionRefusal::OutputUnread { stream, detail })
@@ -3338,18 +3351,24 @@ mod tests {
                 stream: CaptureStream::Stderr,
                 limit: 16,
                 harnesses: 2,
+                preview: OutputPreview {
+                    head: b"head\n".to_vec(),
+                    tail: b"observed-tail\n".to_vec(),
+                    observed_bytes: 27,
+                },
             },
             None,
             None,
         )
         .unwrap_err();
         assert!(matches!(
-            over,
+            &over,
             KaniExecutionRefusal::OutputOverLimit {
                 stream: CaptureStream::Stderr,
                 limit: 16,
-                harnesses: 2
-            }
+                harnesses: 2,
+                preview,
+            } if preview.head == b"head\n" && preview.tail == b"observed-tail\n"
         ));
         assert_eq!(over.code(), Some("kani_output_over_limit"));
         let text = over.to_string();
@@ -3358,6 +3377,14 @@ mod tests {
                 && text.contains("stderr")
                 && text.contains("16")
                 && text.contains('2'),
+            "{text}"
+        );
+        assert!(
+            text.contains("1024 head bytes")
+                && text.contains("1024 observed-tail bytes")
+                && text.contains("observed 27 bytes")
+                && text.contains("head=head\\n")
+                && text.contains("observed-tail=observed-tail\\n"),
             "{text}"
         );
         let unread = launch_evidence(
@@ -4792,6 +4819,7 @@ exec sleep 45
                     stream: CaptureStream::Stdout,
                     limit: CAPTURE_LIMIT,
                     harnesses: 1,
+                    ..
                 })
             ),
             "unexpected result: {result:?}"
@@ -6187,7 +6215,8 @@ printf '%s' "$!" > "$CALLS.child"
             KaniExecutionRefusal::OutputOverLimit {
                 stream: CaptureStream::Stdout,
                 limit,
-                harnesses: 1
+                harnesses: 1,
+                ..
             } if limit == CAPTURE_LIMIT
         ));
         assert_eq!(single.code(), Some("kani_output_over_limit"));

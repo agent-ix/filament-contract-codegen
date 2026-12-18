@@ -2495,6 +2495,7 @@ mod tests {
                     stream: CaptureStream::Stdout,
                     limit: 1,
                     harnesses: 1,
+                    preview: filament_process_runner::launch::OutputPreview::default(),
                 }),
                 error: std::io::Error::other("capture table"),
             },
@@ -2524,6 +2525,7 @@ mod tests {
                 stream: CaptureStream::Stdout,
                 limit: 1,
                 harnesses: 1,
+                preview: filament_process_runner::launch::OutputPreview::default(),
             },
             KaniExecutionRefusal::PlaybackForNonMember {
                 harness: "table".into(),
@@ -2550,6 +2552,7 @@ mod tests {
                     stream: CaptureStream::Stdout,
                     limit: 8,
                     harnesses: 1,
+                    preview: filament_process_runner::launch::OutputPreview::default(),
                 }),
                 proof_evidence: Vec::new(),
             },

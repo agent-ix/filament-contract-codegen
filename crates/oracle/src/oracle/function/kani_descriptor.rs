@@ -12,6 +12,7 @@ use filament_exact::{
     PathSegment, Quantity, QuantityCarrier, RationalDomain, RoundingMode, TextProfile, UnitId,
     ValueType,
 };
+use ix_trace_rs::implements;
 
 use crate::oracle::claim::OracleGenerationError;
 
@@ -86,8 +87,19 @@ pub(super) fn node_key(key: &NodeKey) -> Rendered {
     }
 }
 
+#[implements("FR-021-AC-44")]
 fn integer(value: &Integer) -> String {
-    format!("rebuilt({:?}.parse::<exact::Integer>())", value.to_string())
+    let spelling = value.to_string();
+    if let Ok(value) = spelling.parse::<i128>() {
+        let literal = if value == i128::MIN {
+            "i128::MIN".to_owned()
+        } else {
+            format!("{value}_i128")
+        };
+        format!("exact::Integer::from({literal})")
+    } else {
+        format!("rebuilt({spelling:?}.parse::<exact::Integer>())")
+    }
 }
 
 fn interval(value: &IntegerInterval) -> String {
