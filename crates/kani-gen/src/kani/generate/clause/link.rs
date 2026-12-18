@@ -51,6 +51,7 @@ struct ArgumentInvariants {
 
 struct Parameter {
     model: String,
+    checked_position: usize,
     rust_type: String,
     aggregate: Option<Aggregate>,
     optional_record: Option<Aggregate>,
@@ -266,7 +267,7 @@ impl LinkedClause {
                         return Err(refuse(
                             ResolveCode::UnsupportedParameterAbi,
                             &parameter.name,
-                        ))
+                        ));
                     }
                 };
                 let aggregate = match &parameter.scalar {
@@ -384,6 +385,7 @@ impl LinkedClause {
                 }
                 Ok(Parameter {
                     model: parameter.name.clone(),
+                    checked_position: slot,
                     rust_type: rust.rust_type.clone(),
                     aggregate,
                     optional_record,
@@ -403,7 +405,7 @@ impl LinkedClause {
                 return Err(refuse(
                     ResolveCode::UnsupportedResultAbi,
                     &signature.operation,
-                ))
+                ));
             }
         };
         let result = match (&signature.result, resolved.return_type.as_deref()) {
@@ -658,6 +660,11 @@ impl LinkedClause {
                     ty: KaniPrimitiveType::Boolean,
                     ..
                 } => Some(name.clone()),
+                Statement::BoundConditionalInput {
+                    name,
+                    ty: KaniPrimitiveType::Boolean,
+                    ..
+                } => Some(name.clone()),
                 _ => None,
             })
             .collect();
@@ -677,6 +684,73 @@ impl LinkedClause {
             union::draw_argument(group, body, arguments)?;
         }
         Ok(group.is_some())
+    }
+
+    pub(super) fn draw_option_argument(
+        &self,
+        name: &str,
+        body: &mut Vec<Statement>,
+        arguments: &mut Vec<ScalarObligationArgument>,
+    ) -> Result<bool, UnsupportedObligation> {
+        let Some(V2ClauseArgumentGroup::Option { presence, payload, .. }) = self
+            .argument_groups
+            .iter()
+            .find(|group| matches!(group, V2ClauseArgumentGroup::Option { parameter, .. } if parameter == name))
+        else {
+            return Ok(false);
+        };
+        let position = self
+            .parameters
+            .iter()
+            .find(|parameter| parameter.model == name)
+            .map(|parameter| parameter.checked_position)
+            .ok_or(UnsupportedObligation::RenderFailed)?;
+        body.push(Statement::Input {
+            name: presence.clone(),
+            ty: KaniPrimitiveType::Boolean,
+            domain: (0, 1),
+            then: Vec::new(),
+        });
+        for leaf in payload {
+            match leaf.domain {
+                crate::kani::identity::SymbolicBounds::Boolean => body.push(Statement::Input {
+                    name: leaf.draw.clone(),
+                    ty: KaniPrimitiveType::Boolean,
+                    domain: (0, 1),
+                    then: Vec::new(),
+                }),
+                crate::kani::identity::SymbolicBounds::Integer { minimum, maximum } => {
+                    body.push(Statement::BoundConditionalInput {
+                        name: leaf.draw.clone(),
+                        ty: KaniPrimitiveType::I64,
+                        domain: (i128::from(minimum), i128::from(maximum)),
+                        condition: expression(presence.clone())?,
+                        assumption: KaniAssumption::EffectiveRange {
+                            operation_identity: self.resolved.function.model_operation.clone(),
+                            parameter_ordinal: Some(u32::try_from(position).map_err(|_| {
+                                UnsupportedObligation::TypeInvariant {
+                                    operation: self.resolved.function.model_operation.clone(),
+                                    reason: TypeInvariantRefusal::Provenance,
+                                }
+                            })?),
+                            declaring_node_id: None,
+                            member_path: leaf.path.split('.').map(str::to_owned).collect(),
+                            lower: minimum,
+                            upper: maximum,
+                        },
+                    });
+                    arguments.push(ScalarObligationArgument {
+                        identifier: leaf.draw.clone(),
+                        minimum,
+                        maximum,
+                    });
+                }
+                crate::kani::identity::SymbolicBounds::Sequence { .. } => {
+                    return Err(UnsupportedObligation::RenderFailed);
+                }
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn bind_union_result(
@@ -749,12 +823,14 @@ impl LinkedClause {
                     then: Vec::new(),
                     assumption: KaniAssumption::EffectiveRange {
                         operation_identity: self.resolved.function.model_operation.clone(),
-                        parameter_ordinal: Some(u32::try_from(index).map_err(|_| {
-                            UnsupportedObligation::TypeInvariant {
-                                operation: self.resolved.function.model_operation.clone(),
-                                reason: TypeInvariantRefusal::Provenance,
-                            }
-                        })?),
+                        parameter_ordinal: Some(
+                            u32::try_from(parameter.checked_position).map_err(|_| {
+                                UnsupportedObligation::TypeInvariant {
+                                    operation: self.resolved.function.model_operation.clone(),
+                                    reason: TypeInvariantRefusal::Provenance,
+                                }
+                            })?,
+                        ),
                         declaring_node_id: Some(field.declaring.clone()),
                         member_path: vec![field.model.clone()],
                         lower: field.range.lower,
@@ -789,7 +865,8 @@ impl LinkedClause {
                     u32::try_from(
                         self.parameters
                             .iter()
-                            .position(|parameter| &parameter.model == name)
+                            .find(|parameter| &parameter.model == name)
+                            .map(|parameter| parameter.checked_position)
                             .ok_or_else(|| UnsupportedObligation::TypeInvariant {
                                 operation: self.resolved.function.model_operation.clone(),
                                 reason: TypeInvariantRefusal::Unsupported(Box::new(
@@ -1032,7 +1109,7 @@ impl LinkedClause {
                         operation_identity: self.resolved.function.model_operation.clone(),
                         parameter_ordinal: None,
                         declaring_node_id: Some(field.declaring.clone()),
-                        member_path: Vec::new(),
+                        member_path: vec![field.model.clone()],
                         lower: field.range.lower,
                         upper: field.range.upper,
                     },
@@ -1099,6 +1176,7 @@ impl LinkedClause {
                 optional_record,
                 optional_tuple,
                 union,
+                ..
             } = parameter;
             if let Some(union) = union {
                 arguments.push(union.argument()?);

@@ -198,18 +198,6 @@ struct ResultPostcondition {
     parameters: Vec<ResultParameter>,
 }
 
-/// Draw one option parameter: a presence `bool` then each payload leaf as a native `Copy` value,
-/// with every leaf canonical (`0`, `false`) when absent and inside its bound when present
-/// (FR-054). Each draw is a harness argument in that order.
-fn refuse_option_encoding(lowered: &LoweredV2Clause) -> UnsupportedObligation {
-    UnsupportedObligation::OptionNotLowered {
-        node_id: lowered.node_id.clone(),
-        option_node_id: lowered.node_id.clone(),
-        reason: OptionNotLoweredReason::OptionEncodingAssumptionNotLowered,
-        detail: "absence canonicalization has no assumption-free typed encoding".to_owned(),
-    }
-}
-
 fn checked_expression_occurrence(
     view: &ClauseGraphView<'_>,
     node: &CheckedNodeId,
@@ -3655,9 +3643,8 @@ fn render_result_postcondition(
         if syn::parse_str::<syn::Ident>(&symbolic).is_err() {
             return Err(refusal());
         }
-        if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
-            let _ = leaves;
-            return Err(refuse_option_encoding(lowered));
+        if linked.draw_option_argument(&parameter.name, &mut body, &mut arguments)? {
+            continue;
         }
         let (ty, domain, then) = match &parameter.scalar {
             MachineScalar::Option { .. }
@@ -3915,9 +3902,8 @@ fn render_result_postcondition_machine(
         if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
             continue;
         }
-        if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
-            let _ = leaves;
-            return Err(refuse_option_encoding(lowered));
+        if linked.draw_option_argument(&parameter.name, &mut body, &mut arguments)? {
+            continue;
         }
         let symbolic = format!("parameter_{}_current", parameter.name);
         let (ty, domain) = match parameter.scalar {
@@ -4106,12 +4092,11 @@ fn render_state_postcondition(
         if linked.draw_union_argument(&parameter.name, &mut body, &mut arguments)? {
             continue;
         }
-        if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
+        if linked.draw_option_argument(&parameter.name, &mut body, &mut arguments)? {
             continue;
         }
-        if let MachineScalar::Option { leaves, .. } = &parameter.scalar {
-            let _ = leaves;
-            return Err(refuse_option_encoding(lowered));
+        if matches!(parameter.scalar, MachineScalar::Aggregate { .. }) {
+            continue;
         }
         let parameter = state
             .parameters

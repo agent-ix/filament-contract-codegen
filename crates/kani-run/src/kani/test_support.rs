@@ -9,7 +9,10 @@ use crate::{
     },
     kani::{
         abi::KaniSolver,
-        identity::{StateFrameHarness, StateFrameIdentity, StateFrameProperty, StateFrameScope},
+        identity::{
+            KaniAssumptionList, StateFrameHarness, StateFrameIdentity, StateFrameProperty,
+            StateFrameScope,
+        },
     },
 };
 
@@ -81,6 +84,7 @@ pub fn named_state_frame_harness(
             obligation: fixture_obligation(),
             state_fields: Vec::new(),
             domains: Vec::new(),
+            assumption_list: KaniAssumptionList::Entries(Vec::new()),
             unranged: Vec::new(),
             state_path: "crate::State".to_owned(),
             subject_path: "crate::operate".to_owned(),

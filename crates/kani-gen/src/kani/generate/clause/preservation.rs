@@ -112,7 +112,7 @@ fn bind_field_ranges(
                         operation_identity: operation_identity.to_owned(),
                         parameter_ordinal: None,
                         declaring_node_id: Some(field.declaring_node_id.clone()),
-                        member_path: Vec::new(),
+                        member_path: vec![field.field_name.clone()],
                         lower: field.minimum,
                         upper: field.maximum,
                     },
@@ -237,7 +237,7 @@ fn lower(
             MachineScalar::Boolean => (0, 1),
             MachineScalar::Aggregate { .. } => continue,
             MachineScalar::Option { .. } | MachineScalar::Union { .. } => {
-                return Err(refuse(entry.operation))
+                return Err(refuse(entry.operation));
             }
         };
         let identifier = format!("preservation_argument_{position}");

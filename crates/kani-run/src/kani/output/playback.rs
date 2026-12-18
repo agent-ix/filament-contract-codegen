@@ -120,6 +120,31 @@ pub(crate) fn preservation_counterexample(
         })
 }
 
+/// Selects only the playback whose failed assertion text is sealed with a generated stop line.
+pub(crate) fn premise_stop_counterexample(
+    blocks: &[PlaybackBlock<'_>],
+    harness: &str,
+    assertion_message: &str,
+) -> Option<CounterexamplePlayback> {
+    let mut matching = blocks.iter().filter(|block| {
+        if !block.counterexample || block.harness != harness {
+            return false;
+        }
+        check_clause(block.test, harness, "premise stop").is_ok_and(|(kind, text)| {
+            matches!(kind, CheckKind::Assertion)
+                && (text.starts_with(&format!(": \"\"{assertion_message}\"\""))
+                    || text.starts_with(&format!(": \"\"{{}}\",\n{assertion_message:?}\"")))
+        })
+    });
+    let block = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    Some(CounterexamplePlayback {
+        test: block.test.to_owned(),
+    })
+}
+
 const HARNESS_MARKER: &str = "/// Test generated for harness `";
 const CHECK_MARKER: &str = "/// Check for `";
 
@@ -555,8 +580,7 @@ mod tests {
         let cover = "Concrete playback unit test for `h`:\n```\n/// Check for `cover`: \"c\"\nfn t() { kani::concrete_playback_run(v, h); }\n```\n";
         let property = "Concrete playback unit test for `h`:\n```\n/// Check for `assertion`: \"a\"\nfn u() { kani::concrete_playback_run(v, h); }\n```\n";
         let no_entry = "Concrete playback unit test for `h`:\n```\nfn b() {}\n```\n";
-        let unterminated =
-            "Concrete playback unit test for `h`:\n```\nfn c() { kani::concrete_playback_run(v, h); }";
+        let unterminated = "Concrete playback unit test for `h`:\n```\nfn c() { kani::concrete_playback_run(v, h); }";
         assert_eq!(
             select_counterexample(&format!("{cover}{no_entry}{property}"), None)
                 .as_ref()
@@ -617,6 +641,34 @@ mod tests {
                 ("b::check", true),
                 ("c::check", false)
             ]
+        );
+    }
+
+    #[trace("FR-331-AC-4", "TC-027")]
+    #[test]
+    fn premise_stop_playback_joins_the_failed_property_and_rejects_crossed_or_ambiguous_blocks() {
+        let block = |message: &str, function: &str| {
+            format!(
+                "Concrete playback unit test for `m::h`:\n```\n/// Check for `assertion`: \"\"{message}\"\"\nlet concrete_vals: Vec<Vec<u8>> = vec![vec![1]];\nfn {function}() {{ kani::concrete_playback_run(v, h); }}\n```\n"
+            )
+        };
+        let stop = "kani-inconclusive-stop:capacity:incomplete: site-1";
+        let other = "ordinary assertion";
+        let crossed = format!("{}{}", block(other, "other"), block(stop, "stop"));
+        let blocks = playback_blocks(&crossed);
+        let selected = premise_stop_counterexample(&blocks, "m::h", stop)
+            .expect("the exact stop-property playback is found");
+        assert!(selected.test().contains("fn stop"));
+        assert!(!selected.test().contains("fn other"));
+
+        let wrong_only = playback_blocks(&block(other, "other"));
+        assert_eq!(premise_stop_counterexample(&wrong_only, "m::h", stop), None);
+
+        let duplicate = format!("{}{}", block(stop, "first"), block(stop, "second"));
+        assert_eq!(
+            premise_stop_counterexample(&playback_blocks(&duplicate), "m::h", stop),
+            None,
+            "two candidate valuations are ambiguous and cannot be selected by print order"
         );
     }
 }

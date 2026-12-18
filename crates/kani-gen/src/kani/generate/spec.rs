@@ -207,6 +207,14 @@ pub(super) enum Statement {
         then: Vec<LetBinding>,
         assumption: KaniAssumption,
     },
+    /// Input whose checked range applies only when its option member is present.
+    BoundConditionalInput {
+        name: String,
+        ty: KaniPrimitiveType,
+        domain: (i128, i128),
+        condition: ExprText,
+        assumption: KaniAssumption,
+    },
     Assume {
         condition: ExprText,
     },
@@ -256,6 +264,7 @@ pub(super) fn assumption_list(
         for statement in body {
             match statement {
                 Statement::BoundInput { assumption, .. }
+                | Statement::BoundConditionalInput { assumption, .. }
                 | Statement::BoundAssume { assumption, .. } => entries.push(assumption.clone()),
                 Statement::ConditionalProbe { body, .. } => collect(body, entries)?,
                 Statement::Input {
@@ -676,6 +685,24 @@ impl HarnessSpec {
                         }
                     }
                 }
+                Statement::BoundConditionalInput {
+                    name,
+                    ty,
+                    domain: (minimum, maximum),
+                    ..
+                } => {
+                    if called || covered {
+                        return Err(HarnessSpecError::InputAfterCall);
+                    }
+                    let (low, high) = match ty {
+                        KaniPrimitiveType::I64 => (i128::from(i64::MIN), i128::from(i64::MAX)),
+                        KaniPrimitiveType::Boolean => (0, 1),
+                    };
+                    if minimum > maximum || *minimum < low || *maximum > high {
+                        return Err(HarnessSpecError::InvalidDomain);
+                    }
+                    bind(&mut names, name)?;
+                }
                 Statement::Assume { .. } if called => {
                     return Err(HarnessSpecError::AssumeAfterCall);
                 }
@@ -947,6 +974,14 @@ mod tests {
             },
             object: crate::kani::identity::InvariantPreservationObject::Receiver,
         };
+        let optional_range = KaniAssumption::EffectiveRange {
+            operation_identity: "checked-operation".into(),
+            parameter_ordinal: Some(2),
+            declaring_node_id: None,
+            member_path: vec!["amount".into()],
+            lower: 1,
+            upper: 5,
+        };
         let body = vec![
             Statement::BoundInput {
                 name: "x".into(),
@@ -962,10 +997,17 @@ mod tests {
                     assumption: invariant.clone(),
                 }],
             },
+            Statement::BoundConditionalInput {
+                name: "optional_amount".into(),
+                ty: KaniPrimitiveType::I64,
+                domain: (1, 5),
+                condition: expression("present"),
+                assumption: optional_range.clone(),
+            },
         ];
         assert_eq!(
             assumption_list(&body).unwrap(),
-            KaniAssumptionList::Entries(vec![range, invariant])
+            KaniAssumptionList::Entries(vec![range, invariant, optional_range])
         );
         assert!(assumption_list(&[input("unattributed")]).is_err());
         assert!(

@@ -258,6 +258,27 @@ fn render_statements(
                     binding(&mut source, item);
                 }
             }
+            Statement::BoundConditionalInput {
+                name,
+                ty,
+                domain: (minimum, maximum),
+                condition,
+                ..
+            } => {
+                line(
+                    &mut source,
+                    &format!("        let {name}: {} = kani::any();", ty.source_name()),
+                );
+                line(
+                    &mut source,
+                    &format!(
+                        "if {} {{ kani::assume({name} >= {} && {name} <= {}); }}",
+                        condition.as_str(),
+                        literal(*ty, *minimum)?,
+                        literal(*ty, *maximum)?
+                    ),
+                );
+            }
             Statement::Assume { condition } => line(
                 &mut source,
                 &format!("kani::assume({});", condition.as_str()),
@@ -554,6 +575,39 @@ pub(super) mod tests {
         let source = render(&spec).unwrap().contents;
         assert!(source.contains("let predicate: bool = kani::any();"));
         assert!(!source.contains("kani::assume(predicate"));
+    }
+
+    #[test]
+    fn optional_payload_range_is_assumed_only_when_present() {
+        let assumption = crate::kani::identity::KaniAssumption::EffectiveRange {
+            operation_identity: "checked-operation".to_owned(),
+            parameter_ordinal: Some(0),
+            declaring_node_id: None,
+            member_path: vec!["amount".to_owned()],
+            lower: 1,
+            upper: 5,
+        };
+        let spec = make_spec(
+            oracle(),
+            vec![
+                Statement::Input {
+                    name: "present".into(),
+                    ty: KaniPrimitiveType::Boolean,
+                    domain: (0, 1),
+                    then: Vec::new(),
+                },
+                Statement::BoundConditionalInput {
+                    name: "x".into(),
+                    ty: KaniPrimitiveType::I64,
+                    domain: (1, 5),
+                    condition: expression("present"),
+                    assumption,
+                },
+                call(),
+            ],
+        );
+        let source = render(&spec).unwrap().contents;
+        assert!(source.contains("if present { kani::assume(x >= 1_i64 && x <= 5_i64); }"));
     }
 
     #[test]

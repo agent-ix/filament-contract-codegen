@@ -98,7 +98,9 @@ pub(super) struct HarnessView<'a> {
 }
 
 impl<'a> KaniExecutableHarness<'a> {
-    pub(super) fn stop_assertion_markers(self) -> &'a [crate::kani::identity::KaniPremiseStopMarker] {
+    pub(super) fn stop_assertion_markers(
+        self,
+    ) -> &'a [crate::kani::identity::KaniPremiseStopMarker] {
         match self {
             Self::V2Clause(harness) => harness.stop_assertion_markers(),
             Self::Constrained(_)
@@ -552,6 +554,17 @@ mod tests {
             minimum: -3,
             maximum: 7,
         }];
+        harness.identity.assumption_list =
+            crate::kani::identity::KaniAssumptionList::Entries(vec![
+                crate::kani::identity::KaniAssumption::EffectiveRange {
+                    operation_identity: harness.identity.scope.operation.clone(),
+                    parameter_ordinal: None,
+                    declaring_node_id: Some(harness.identity.scope.object.clone()),
+                    member_path: vec!["input".to_owned()],
+                    lower: -3,
+                    upper: 7,
+                },
+            ]);
         assert_eq!(
             KaniExecutableHarness::from(&harness).symbolic_arguments(),
             vec![

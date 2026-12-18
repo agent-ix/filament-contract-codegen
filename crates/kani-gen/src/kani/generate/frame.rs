@@ -32,12 +32,12 @@ use std::{num::NonZeroU64, time::Duration};
 
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
-    compare_checked_node_ids, ApplicationOperator, CheckedBorrowedModelObjectFields,
-    CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
-    CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
-    CheckedNodeTag, CheckedPackageV2, CheckedTerm, CheckedTraversalFootprint,
-    CompleteLoweringProfileV2, CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm,
-    NativeJoinLocus, NativeJoinLocusSource, StateForm, ValueForm,
+    ApplicationOperator, CheckedBorrowedModelObjectFields, CheckedFrameModification,
+    CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError, CheckedModelFieldsError,
+    CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedPackageV2,
+    CheckedTerm, CheckedTraversalFootprint, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
+    CompositeTypeForm, LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, StateForm,
+    ValueForm, compare_checked_node_ids,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -51,22 +51,23 @@ use crate::{
     core::ir::checked_term::{aggregate_members, application, bound_members, literal, reference},
     core::ir::clause::ClauseGraphView,
     core::ir::frame::{
-        application_identity, clause_kind, parameter_references, projected_field, Located,
+        Located, application_identity, clause_kind, parameter_references, projected_field,
     },
     kani::abi::KaniSolver,
     kani::generate::clause::invariant::{self, InvariantFacts},
     kani::generate::outcome::{
-        BoundNotResolvedCause, StateFrameLoweringRefusal, StateFrameRefusal, StateFrameRole,
-        TypeInvariantRefusal, TypeInvariantSlot, UnsupportedFrameEffect, MAX_OBLIGATION_UNWIND,
+        BoundNotResolvedCause, MAX_OBLIGATION_UNWIND, StateFrameLoweringRefusal, StateFrameRefusal,
+        StateFrameRole, TypeInvariantRefusal, TypeInvariantSlot, UnsupportedFrameEffect,
     },
     kani::generate::render::render as render_spec,
     kani::generate::rule_function::{
-        check_receiver_object, crate_path, fits_width, link_error, RuleFunctionLink,
+        RuleFunctionLink, check_receiver_object, crate_path, fits_width, link_error,
     },
     kani::generate::spec::{FrameAssertion, FrameField, FrameSpec, HarnessSpec},
     kani::identity::{
-        StateComparison, StateFieldDomain, StateFrameHarness, StateFrameIdentity,
-        StateFrameProperty, StateFrameScope, StateUnrangedField, StateUnrangedReason,
+        KaniAssumption, KaniAssumptionList, StateComparison, StateFieldDomain, StateFrameHarness,
+        StateFrameIdentity, StateFrameProperty, StateFrameScope, StateUnrangedField,
+        StateUnrangedReason,
     },
 };
 
@@ -1199,6 +1200,15 @@ struct ModelStateField {
     range: FieldRange,
 }
 
+fn signed_width_bounds(width: u32) -> (i64, i64) {
+    if width >= 64 {
+        (i64::MIN, i64::MAX)
+    } else {
+        let high_bit = 1_i64 << (width - 1);
+        (-high_bit, high_bit - 1)
+    }
+}
+
 impl ModelStateField {
     fn new(name: &str, range: FieldRange) -> Result<Self, StateFrameRefusal> {
         if !is_identifier(name) {
@@ -1375,13 +1385,13 @@ fn read_model_fields<'p>(
             }),
         ) => return Err(KaniObligationError::CheckedSelectionAllocation { requested }),
         Err(CheckedModelFieldReadError::Object(error)) => {
-            return Ok(Err(model_fields_refusal(object, error)))
+            return Ok(Err(model_fields_refusal(object, error)));
         }
         Err(CheckedModelFieldReadError::Record(_)) => {
             return Ok(Err(model_fields_refusal(
                 object,
                 CheckedModelFieldsError::NotModelObjectType,
-            )))
+            )));
         }
     }
 }
@@ -1477,10 +1487,10 @@ fn frame_implementation(
                 .ok_or_else(|| refuse(ResolveCode::InvalidField, name.clone()))?;
             // Existing state playback stores i64 draws. Narrow draws cover the whole
             // Rust field range, and a wider Rust field must have an admitted i64 range.
-            if field
-                .model_range
-                .map_or(width > 64, |range| !fits_width(range, width))
-            {
+            if field.model_range.map_or(width > 64, |range| {
+                let (minimum, maximum) = signed_width_bounds(width);
+                range.upper < minimum || range.lower > maximum
+            }) {
                 return Err(refuse(ResolveCode::InvalidDomain, name.clone()));
             }
             Ok((
@@ -1523,6 +1533,32 @@ fn render(
         module: ModuleSymbol::try_from(module).map_err(invalid_symbol)?,
         harness: HarnessSymbol::try_from(HARNESS).map_err(invalid_symbol)?,
     };
+    let effective_domains = domains
+        .iter()
+        .map(|domain| {
+            let width = implementation
+                .fields
+                .iter()
+                .find(|(model, _)| model == &domain.field)
+                .map(|(_, rust)| rust.width)
+                .ok_or_else(|| StateFrameRefusal::UnknownStateField {
+                    field: domain.field.clone(),
+                })?;
+            let (minimum, maximum) = signed_width_bounds(width);
+            let minimum = domain.minimum.max(minimum);
+            let maximum = domain.maximum.min(maximum);
+            if minimum > maximum {
+                return Err(StateFrameRefusal::RuleFunction {
+                    source: link_error(ResolveCode::InvalidDomain, &domain.field),
+                });
+            }
+            Ok(StateFieldDomain {
+                field: domain.field.clone(),
+                minimum,
+                maximum,
+            })
+        })
+        .collect::<Result<Vec<_>, StateFrameRefusal>>()?;
     let rust_field = |name: &str| {
         implementation
             .fields
@@ -1587,7 +1623,7 @@ fn render(
                 .iter()
                 .map(|(_, rust)| rust.clone())
                 .collect(),
-            domains: domains
+            domains: effective_domains
                 .iter()
                 .map(|domain| {
                     Ok(StateFieldDomain {
@@ -1636,7 +1672,20 @@ fn render(
             .iter()
             .map(|(model, _)| model.clone())
             .collect(),
-        domains: domains.to_vec(),
+        domains: effective_domains.clone(),
+        assumption_list: KaniAssumptionList::Entries(
+            effective_domains
+                .iter()
+                .map(|domain| KaniAssumption::EffectiveRange {
+                    operation_identity: scope.operation.clone(),
+                    parameter_ordinal: None,
+                    declaring_node_id: Some(scope.object.clone()),
+                    member_path: vec![domain.field.clone()],
+                    lower: domain.minimum,
+                    upper: domain.maximum,
+                })
+                .collect(),
+        ),
         unranged: unranged.to_vec(),
         state_path: implementation.state_path.clone(),
         subject_path: implementation.subject_path.clone(),
@@ -1880,16 +1929,18 @@ mod tests {
     #[test]
     #[trace("FR-038-AC-4")]
     fn frame_declines_a_comparison_without_a_row() {
-        assert!(try_render_test(
-            "withdraw",
-            FrameAssertion::Postcondition {
-                field: "balance".to_owned(),
-                operator: "integer.unproved",
-                left_is_pre: true,
-                message: "comparison".to_owned(),
-            }
-        )
-        .is_err());
+        assert!(
+            try_render_test(
+                "withdraw",
+                FrameAssertion::Postcondition {
+                    field: "balance".to_owned(),
+                    operator: "integer.unproved",
+                    left_is_pre: true,
+                    message: "comparison".to_owned(),
+                }
+            )
+            .is_err()
+        );
     }
 
     fn try_render_test(

@@ -38,7 +38,7 @@ use crate::kani::{
         diagnostics::{KaniNoVerdictDiagnostics, KnownDirectories, ProcessOutput},
         playback::{
             counterexample_from_blocks, playback_blocks, preservation_counterexample,
-            select_counterexample,
+            premise_stop_counterexample, select_counterexample,
         },
         report::{
             members_in_request_order, KaniCheckClass, KaniCheckLocation, KaniCheckResult,
@@ -908,6 +908,7 @@ fn require_stop_assertions_in_crate(
             line,
             cause: marker.cause,
             payload_kind: marker.payload_kind,
+            assertion_message: marker.assertion_message.clone(),
             locus: marker.locus.clone(),
             harness_path: marker.harness_path.clone(),
             generation_facts: marker.generation_facts.clone(),
@@ -1448,13 +1449,18 @@ fn failed_properties(checks: &[KaniCheckResult]) -> Vec<(&KaniCheckClass, &KaniC
 /// Whether the proof phase `proof` reported a failed non-unwinding check that only a witness
 /// phase may settle. An exhausted unwind bound classifies on its own and so is never held.
 fn wants_witness(proof: &KaniExecutionEvidence) -> bool {
+    wants_witness_for(&proof.outcome, &proof.checks)
+}
+
+fn wants_witness_for(outcome: &KaniRunOutcome, checks: &[KaniCheckResult]) -> bool {
     matches!(
-        proof.outcome,
+        outcome,
         KaniRunOutcome::Falsified { .. }
             | KaniRunOutcome::Inconclusive {
                 reason: KaniInconclusiveReason::FailedWithoutCounterexample
+                    | KaniInconclusiveReason::PremiseStopped { .. }
             }
-    ) && !failed_properties(&proof.checks).is_empty()
+    ) && !failed_properties(checks).is_empty()
 }
 
 /// The run's evidence once its witness phase has concluded (FR-017-AC-5, FR-017-AC-63): the
@@ -2299,10 +2305,21 @@ fn finish_group(
             .zip(&views)
             .zip(group)
             .map(|((member, view), (request_position, _))| {
-                let run = crate::kani::classify::classify_member_with_assertion_markers(
+                let run = crate::kani::classify::classify_member_with_property_playback(
                     process_succeeded,
                     member,
-                    || counterexample_from_blocks(&blocks, Some(&view.selection)),
+                    |_, marker| {
+                        marker.map_or_else(
+                            || counterexample_from_blocks(&blocks, Some(&view.selection)),
+                            |marker| {
+                                premise_stop_counterexample(
+                                    &blocks,
+                                    &view.selection,
+                                    &marker.assertion_message,
+                                )
+                            },
+                        )
+                    },
                     view.kind,
                     &stop_assertion_line_sets[*request_position],
                     &undefined_evaluation_marker_sets[*request_position],
@@ -2498,25 +2515,31 @@ fn launch_evidence_with_preservation(
             exited_successfully,
             exit_code,
             streams,
-        } => Ok((
-            crate::kani::classify::classify_kani_run_with_assertion_markers(
+        } => {
+            let text = streams.merged_text();
+            let blocks = playback_blocks(&text);
+            let run = crate::kani::classify::classify_kani_run_with_property_playback(
                 exited_successfully,
                 report,
-                match preservation {
-                    Some((harness, assertion)) => preservation_counterexample(
-                        &playback_blocks(&streams.merged_text()),
-                        harness,
-                        assertion,
+                |_, marker| match marker {
+                    Some(marker) => premise_stop_counterexample(
+                        &blocks,
+                        marker.harness_path.as_deref()?,
+                        &marker.assertion_message,
                     ),
-                    None => select_counterexample(&streams.merged_text(), None),
+                    None => match preservation {
+                        Some((harness, assertion)) => {
+                            preservation_counterexample(&blocks, harness, assertion)
+                        }
+                        None => select_counterexample(&text, None),
+                    },
                 },
                 kind,
                 stop_assertion_lines,
                 undefined_evaluation_markers,
-            )?,
-            exit_code,
-            Some(streams),
-        )),
+            )?;
+            Ok((run, exit_code, Some(streams)))
+        }
         Concluded::Cancelled { source } => Ok((
             ClassifiedRun {
                 outcome: KaniRunOutcome::Cancelled { source },
@@ -2663,6 +2686,49 @@ mod tests {
 
     const TEST_VERSION_OUTPUT: &str =
         "printf 'Kani Rust Verifier 9.8.7 (cargo plugin)\\nCBMC 6.5.4\\n'\nexit 0";
+
+    #[trace("FR-017-AC-63", "TC-027")]
+    #[test]
+    fn failed_premise_stop_with_missing_playback_is_scheduled_for_witness() {
+        let failure = KaniCheckResult {
+            id: 1,
+            class: KaniCheckClass::from("assertion".to_owned()),
+            location: crate::kani::output::report::KaniCheckLocation {
+                file: "src/lib.rs".to_owned(),
+                line: Some(12),
+            },
+            status: KaniCheckStatus::Failure,
+        };
+        let stopped = KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::PremiseStopped {
+                evidence: crate::kani::classify::KaniPremiseStopEvidence {
+                    marker: crate::kani::identity::KaniPremiseStopMarker {
+                        line: 12,
+                        cause: crate::kani::identity::KaniPremiseStopCause::Capacity,
+                        payload_kind: crate::kani::identity::KaniPremiseStopPayloadKind::Refused,
+                        assertion_message: "kani-inconclusive-stop:capacity:site-1".to_owned(),
+                        locus: None,
+                        harness_path: Some("m::h".to_owned()),
+                        generation_facts: None,
+                        draw_count: Some(1),
+                    },
+                    playback: crate::kani::classify::KaniPremiseStopPlayback::Refused {
+                        code: crate::kani::output::playback::PlaybackRefusalCode::ConcreteValuesMissing,
+                        source_id: "m::h".to_owned(),
+                        context: "missing playback control".to_owned(),
+                    },
+                },
+            },
+        };
+        assert!(wants_witness_for(&stopped, &[failure.clone()]));
+        assert!(!wants_witness_for(&stopped, &[]));
+        assert!(!wants_witness_for(
+            &KaniRunOutcome::Inconclusive {
+                reason: KaniInconclusiveReason::UnwindBoundExhausted,
+            },
+            &[failure]
+        ));
+    }
 
     #[derive(Debug, Default)]
     struct CountingLaunchObserver(AtomicUsize);

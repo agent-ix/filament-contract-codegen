@@ -386,7 +386,7 @@ pub struct InvariantPreservationConstraint {
 }
 
 /// One user-program fact assumed by a bounded-code proof, keyed to checked provenance.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum KaniAssumption {
     /// FR-331 effective range for one checked operation input slot.
@@ -442,7 +442,7 @@ pub enum KaniAssumption {
 }
 
 /// Assumptions available to a linked proof consumer.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "availability", content = "entries", rename_all = "snake_case")]
 pub enum KaniAssumptionList {
     /// Every rendered assumption has exactly one typed entry in emitter order.
@@ -1004,6 +1004,8 @@ pub struct KaniPremiseStopMarker {
     pub cause: KaniPremiseStopCause,
     /// Original generated evaluator outcome family, without fabricated runtime detail.
     pub payload_kind: KaniPremiseStopPayloadKind,
+    /// Exact generated assertion message used to join the failed report check to its playback.
+    pub assertion_message: String,
     /// Checked clause whose premise evaluation emitted this stop assertion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locus: Option<CheckedNodeId>,
@@ -1065,15 +1067,24 @@ fn premise_stop_markers(source: &str) -> Vec<KaniPremiseStopMarker> {
             } else {
                 KaniPremiseStopPayloadKind::Unspecified
             };
-            u32::try_from(index + 1).ok().map(|line| KaniPremiseStopMarker {
-                line,
-                cause,
-                payload_kind,
-                locus: None,
-                harness_path: None,
-                generation_facts: None,
-                draw_count: None,
-            })
+            let assertion_message = line
+                .split_once("kani-inconclusive-stop:")?
+                .1
+                .split('"')
+                .next()
+                .map(|tail| format!("kani-inconclusive-stop:{tail}"))?;
+            u32::try_from(index + 1)
+                .ok()
+                .map(|line| KaniPremiseStopMarker {
+                    line,
+                    cause,
+                    payload_kind,
+                    assertion_message,
+                    locus: None,
+                    harness_path: None,
+                    generation_facts: None,
+                    draw_count: None,
+                })
         })
         .collect()
 }
@@ -1975,6 +1986,8 @@ pub struct StateFrameIdentity {
     pub domains: Vec<StateFieldDomain>,
     /// Present state fields without an `i64` range, in `state_fields` order.
     pub unranged: Vec<StateUnrangedField>,
+    /// Typed effective range premises emitted for the drawn state fields.
+    pub assumption_list: KaniAssumptionList,
     /// Rust path of the state struct.
     pub state_path: String,
     /// Rust path of the operation subject.
@@ -2023,6 +2036,8 @@ pub enum StateFrameRecordError {
         /// The repeated field.
         field: String,
     },
+    /// The typed assumptions do not match the state-field domains.
+    AssumptionListMismatch,
 }
 
 impl std::fmt::Display for StateFrameRecordError {
@@ -2038,6 +2053,12 @@ impl std::fmt::Display for StateFrameRecordError {
                     "the record lists the state field `{field}` twice"
                 )
             }
+            Self::AssumptionListMismatch => {
+                write!(
+                    formatter,
+                    "the state-frame assumption list does not match its domains"
+                )
+            }
         }
     }
 }
@@ -2047,6 +2068,7 @@ impl std::error::Error for StateFrameRecordError {
         match self {
             Self::Json(cause) => Some(cause),
             Self::RepeatedField { .. } => None,
+            Self::AssumptionListMismatch => None,
         }
     }
 }
@@ -2102,6 +2124,23 @@ impl StateFrameIdentity {
             return Err(StateFrameRecordError::RepeatedField {
                 field: field.field.clone(),
             });
+        }
+        let expected_assumptions = KaniAssumptionList::Entries(
+            identity
+                .domains
+                .iter()
+                .map(|domain| KaniAssumption::EffectiveRange {
+                    operation_identity: identity.scope.operation.clone(),
+                    parameter_ordinal: None,
+                    declaring_node_id: Some(identity.scope.object.clone()),
+                    member_path: vec![domain.field.clone()],
+                    lower: domain.minimum,
+                    upper: domain.maximum,
+                })
+                .collect(),
+        );
+        if identity.assumption_list != expected_assumptions {
+            return Err(StateFrameRecordError::AssumptionListMismatch);
         }
         Ok(identity)
     }
