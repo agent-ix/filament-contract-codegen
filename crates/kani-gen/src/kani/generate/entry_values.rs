@@ -1232,7 +1232,26 @@ fn resolve_declaration_occurrence<'a>(
     }))?;
     let mut selected_occurrence = None;
     match &node.owner {
-        Some(CheckedNodeOwner::Source { .. }) => {
+        Some(CheckedNodeOwner::Model { .. }) => {
+            if node.occurrences.len() != 1 {
+                return Err(EntryValueCheckError::Difference(EntryValueMismatch {
+                    difference: EntryValueDifference::Declaration,
+                    fsl_projection: format!("declaration={declaration:?}"),
+                    codegen_projection: "model-owned declaration does not have one generated occurrence".to_owned(),
+                }));
+            }
+            for occurrence in &node.occurrences {
+                context
+                    .work(request_index, "resolve generated declaration occurrence", 1)
+                    .map_err(EntryValueCheckError::Stopped)?;
+                if occurrence.role == filament_contract_model::CheckedOccurrenceRole::Generated
+                    && occurrence.ordinal == 0
+                {
+                    selected_occurrence = Some(occurrence.clone());
+                }
+            }
+        }
+        _ => {
             for occurrence in &node.occurrences {
                 context
                     .work(request_index, "resolve source declaration occurrence", 1)
@@ -1265,26 +1284,6 @@ fn resolve_declaration_occurrence<'a>(
                 }
             }
         }
-        Some(CheckedNodeOwner::Model { .. }) => {
-            if node.occurrences.len() != 1 {
-                return Err(EntryValueCheckError::Difference(EntryValueMismatch {
-                    difference: EntryValueDifference::Declaration,
-                    fsl_projection: format!("declaration={declaration:?}"),
-                    codegen_projection: "model-owned declaration does not have one generated occurrence".to_owned(),
-                }));
-            }
-            for occurrence in &node.occurrences {
-                context
-                    .work(request_index, "resolve generated declaration occurrence", 1)
-                    .map_err(EntryValueCheckError::Stopped)?;
-                if occurrence.role == filament_contract_model::CheckedOccurrenceRole::Generated
-                    && occurrence.ordinal == 0
-                {
-                    selected_occurrence = Some(occurrence.clone());
-                }
-            }
-        }
-        _ => {}
     }
     let Some(occurrence) = selected_occurrence else {
         let owner_kind = match &node.owner {
