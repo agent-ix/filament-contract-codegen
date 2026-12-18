@@ -1520,7 +1520,7 @@ fn frame_implementation(
                 name.clone(),
                 FrameField {
                     model_name: name.clone(),
-                    declaring_node_id: field.declaring_node_id.clone(),
+                    declaring_node_id: member.declaring_node_id.clone(),
                     name: field.rust_name.clone(),
                     width,
                 },
