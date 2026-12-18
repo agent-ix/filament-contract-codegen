@@ -534,6 +534,27 @@ fn scalar_type(kind: CheckedNodeKind) -> bool {
     )
 }
 
+fn integer_type(kind: CheckedNodeKind) -> bool {
+    matches!(
+        kind,
+        CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)
+            | CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange)
+    )
+}
+
+fn argument_type<'a>(
+    argument: &'a CheckedTerm,
+    members: &BTreeMap<&CheckedNodeId, &'a ContractReachedNodeV1<'a>>,
+) -> Option<CheckedNodeKind> {
+    let type_id = match argument {
+        CheckedTerm::Literal { type_id, .. } => type_id,
+        CheckedTerm::Application { result_type, .. } => result_type,
+        CheckedTerm::Reference { target } => &members.get(target)?.node.semantic_type,
+        _ => return None,
+    };
+    Some(members.get(type_id)?.kind)
+}
+
 fn qualify<'a>(
     reached: &'a ContractReachedNodeV1<'a>,
     term: &CheckedTerm,
@@ -586,6 +607,15 @@ fn qualify<'a>(
         }
         CheckedNodeKind::Expression(ExpressionForm::Unary) => {
             scalar && operation == Some("filament.op.boolean.not")
+        }
+        CheckedNodeKind::Expression(ExpressionForm::Conversion) => {
+            semantic_type.is_some_and(|node| integer_type(node.kind))
+                && matches!(
+                    operation,
+                    Some("filament.op.numeric.convert" | "filament.op.numeric.narrow")
+                )
+                && matches!(term, CheckedTerm::Application { arguments, .. }
+                    if arguments.first().and_then(|arg| argument_type(arg, members)).is_some_and(integer_type))
         }
         _ => false,
     };
@@ -702,6 +732,11 @@ struct CollectedNode {
     tuple: CapabilityTuple,
 }
 
+enum PendingRoot {
+    Local { closure: usize, root: CheckedNodeId },
+    Dependency { index: usize, root: CheckedNodeId },
+}
+
 fn prepare_one(
     request: &PreparationRequest<'_>,
     packages: &PackageClosure<'_>,
@@ -720,11 +755,37 @@ fn prepare_one(
     let entry = initial.root_structural_key.structural_key().clone();
     let initial_root = initial.root.node_id.clone();
     let mut closures = vec![(0, initial)];
-    let mut pending = VecDeque::from([(0, initial_root)]);
+    let mut pending = VecDeque::from([PendingRoot::Local {
+        closure: 0,
+        root: initial_root,
+    }]);
     let mut visited = BTreeSet::new();
+    let mut visited_dependencies = BTreeSet::new();
     let mut emitted = BTreeSet::new();
     let mut qualified = Vec::new();
-    while let Some((closure_index, root)) = pending.pop_front() {
+    while let Some(next) = pending.pop_front() {
+        let (closure_index, root) = match next {
+            PendingRoot::Local { closure, root } => (closure, root),
+            PendingRoot::Dependency { index, root } => {
+                if !visited_dependencies.insert((index, root.clone())) {
+                    continue;
+                }
+                match packages.reached(index, &root)? {
+                    ContractRootViewV1::Lowered(closure) => {
+                        let root = closure.root.node_id.clone();
+                        let next = closures.len();
+                        closures.push((index, closure));
+                        (next, root)
+                    }
+                    ContractRootViewV1::NonLowered(record) => {
+                        return Ok(EntryOutcome::LoweringRefused(Box::new(record.clone())))
+                    }
+                    ContractRootViewV1::Absent => {
+                        return Err(PreparationError::MissingLoweredEntry(root))
+                    }
+                }
+            }
+        };
         let (index, closure) = &closures[closure_index];
         let index = *index;
         if !visited.insert((index, root.clone())) {
@@ -760,28 +821,19 @@ fn prepare_one(
         }
         for callee in local.callees {
             match callee {
-                CallTarget::Local(node) => pending.push_back((closure_index, node)),
+                CallTarget::Local(node) => pending.push_back(PendingRoot::Local {
+                    closure: closure_index,
+                    root: node,
+                }),
                 CallTarget::Dependency { package, node } => {
                     let target_index = *packages
                         .dependency_indices
                         .get(&(index, package))
                         .ok_or(PreparationError::PackageCorrespondence)?;
-                    match packages.reached(target_index, &node)? {
-                        ContractRootViewV1::Lowered(closure) => {
-                            let root = closure.root.node_id.clone();
-                            if !visited.contains(&(target_index, root.clone())) {
-                                let next = closures.len();
-                                closures.push((target_index, closure));
-                                pending.push_back((next, root));
-                            }
-                        }
-                        ContractRootViewV1::NonLowered(record) => {
-                            return Ok(EntryOutcome::LoweringRefused(Box::new(record.clone())))
-                        }
-                        ContractRootViewV1::Absent => {
-                            return Err(PreparationError::MissingLoweredEntry(node))
-                        }
-                    }
+                    pending.push_back(PendingRoot::Dependency {
+                        index: target_index,
+                        root: node,
+                    });
                 }
             }
         }
