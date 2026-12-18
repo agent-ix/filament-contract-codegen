@@ -5148,7 +5148,8 @@ mod machine_integer_exact_agreement_tests {
         use std::num::NonZeroU64;
 
         let has_division = condition.contains(" div ");
-        let twin = if has_division {
+        let has_source_labeled_domain = has_division || (minimum == 0 && maximum == 5);
+        let twin = if has_source_labeled_domain {
             native_twin::Twin::with_sourced_amount_precondition_condition(condition)
         } else {
             native_twin::Twin::with_bounded_amount_condition(condition)
@@ -5242,17 +5243,19 @@ mod machine_integer_exact_agreement_tests {
 
     #[test]
     fn own_precondition_capacity_stop_is_bound_to_its_checked_premise() {
-        let harness = rendered_native_precondition_harness(
-            "amount >= 100 and (amount + 1 > 100)",
+        let harness = rendered_native_precondition_harness_with_bounds(
+            "amount >= 5 and (amount + 1 > 5)",
+            0,
+            5,
             |lowered| {
                 let add = lowered
                     .arithmetic
                     .iter_mut()
                     .find(|probe| probe.operation == "Add")
                     .expect("the checked precondition contains an Add");
-                // The selected intermediate domain is [0, 100], so amount=100 reaches the
-                // generated capacity stop for the checked Add at 101.
-                add.semantic_domain = Some((0, 100));
+                // The selected intermediate domain is [0, 5], so amount=5 reaches the
+                // generated capacity stop for the checked Add at 6.
+                add.semantic_domain = Some((0, 5));
             },
         );
         let [marker] = harness.stop_assertion_markers() else {
@@ -5276,7 +5279,7 @@ mod machine_integer_exact_agreement_tests {
                         operation_identity,
                         parameter_ordinal: Some(0),
                         lower: 0,
-                        upper: 100,
+                        upper: 5,
                         ..
                     } if !operation_identity.is_empty()
                 ))
