@@ -74,23 +74,40 @@ fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
     v2_clause_harnesses.remove(0)
 }
 
-fn withdraw_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
-    super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
-        twin,
-        "Debited",
-        r#"
+const WITHDRAW_BINDING: &str = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
     type Bank::Account to "subject::Account" { balance to "balance"; };
     population Bank::accounts to "accounts";
     operation Bank::Account::withdraw to "subject::Account::check" receiver "self" (amount to "amount");
 }
-"#,
-        std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/it/kani_profile_user_crate"
-        )),
+"#;
+
+fn profile_user() -> std::sync::Arc<filament_codegen_user_source::UserSourceSnapshot> {
+    std::sync::Arc::new(
+        filament_codegen_user_source::UserSourceSnapshot::capture(std::path::Path::new(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/it/kani_profile_user_crate/Cargo.toml"
+            ),
+        ))
+        .expect("the profile user source is admitted"),
     )
+}
+
+fn generate_profile_clause(twin: &Twin, clause: &str) -> (KaniObligationOutcome, CheckedNodeId) {
+    let bound_twin = twin
+        .clone()
+        .with_model_profile_declaration(WITHDRAW_BINDING);
+    let (package, node) = bound_twin.emitted_source_package(clause);
+    let outcome = crate::common::v2_claim::generate_with_user(
+        &package,
+        &node,
+        &profile_user(),
+        CEILINGS,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
+    );
+    (outcome, node)
 }
 
 /// A customer subject of `withdraw` that is both compiled into the test (`$name`) and handed to
@@ -131,38 +148,17 @@ fn debited(pre: i64, post: i64, amount: i64) -> bool {
 
 /// The profile negotiated with `CanAfford` and `Debited` requested together; the postcondition
 /// is the second item.
-fn negotiate_postcondition(twin: &Twin) -> (KaniObligationOutcome, CheckedNodeId) {
-    let (package, post) = twin.emitted_package("Debited");
-    let (_, pre) = twin.emitted_package("CanAfford");
-    let nodes = [pre, post.clone()];
-    let claims = crate::common::v2_claim::claims_for(&package, &nodes);
-    let link = withdraw_link(twin);
-    let items = nodes
-        .iter()
-        .zip(&claims)
-        .map(|(clause, claim)| ObligationItem::V2Clause {
-            package: &package,
-            clause,
-            claim,
-            link: (clause == &post).then(|| link.as_link()),
-            dependencies: None,
-        })
-        .collect::<Vec<_>>();
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: CEILINGS,
-            items: &items,
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
-        },
-    )
-    .expect("the clauses negotiate");
-    (outcome, post)
+fn negotiate_postcondition(
+    twin: &Twin,
+) -> (KaniObligationOutcome, KaniObligationOutcome, CheckedNodeId) {
+    let (pre, _) = generate_profile_clause(twin, "CanAfford");
+    let (post, node) = generate_profile_clause(twin, "Debited");
+    (pre, post, node)
 }
 
 /// The postcondition `Debited` requested with its same-anchor precondition `CanAfford`.
 fn postcondition_harness(twin: &Twin) -> KaniV2ClauseObligationHarness {
-    let (outcome, post) = negotiate_postcondition(twin);
+    let (_, outcome, post) = negotiate_postcondition(twin);
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         records,
@@ -276,30 +272,29 @@ fn an_unadmitted_modulo_sibling_refuses_before_oracle_rendering() {
         INVARIANT,
     )
     .with_model_profile_declaration(UNDER_ONE_PREDICATE);
-    let (outcome, post) = negotiate_postcondition(&twin);
-    let records = outcome.records();
+    let (pre_outcome, post_outcome, _) = negotiate_postcondition(&twin);
+    let pre_records = pre_outcome.records();
+    let post_records = post_outcome.records();
     assert!(matches!(
-        &records[0].disposition,
+        &pre_records[0].disposition,
         ObligationDisposition::Unsupported {
             reason: UnsupportedObligation::V2ClauseOperatorNotSupported {
                 operation_identity,
                 ..
             }
         } if operation_identity == "filament.op.integer.mod"
-    ), "{:?}", records[0].disposition);
-    assert_eq!(records[1].kind, Some(ObligationKind::Postcondition));
+    ), "{:?}", pre_records[0].disposition);
+    assert_eq!(post_records[0].kind, Some(ObligationKind::Postcondition));
     assert!(matches!(
-        &records[1].disposition,
+        &post_records[0].disposition,
         ObligationDisposition::Unsupported {
             reason: UnsupportedObligation::V2ClauseSiblingRequiresNotRendered { .. }
         }
-    ), "{:?}", records[1].disposition);
-    let KaniObligationOutcome::Emitted { v2_clause_harnesses, .. } = outcome else {
-        panic!("the request is emitted");
+    ), "{:?}", post_records[0].disposition);
+    let KaniObligationOutcome::Emitted { v2_clause_harnesses, .. } = post_outcome else {
+        panic!("the postcondition request is emitted");
     };
-    assert!(v2_clause_harnesses
-        .iter()
-        .all(|harness| harness.identity.clause != post));
+    assert!(v2_clause_harnesses.is_empty());
 }
 
 #[trace("FR-038-AC-4", "TC-025")]
@@ -376,8 +371,8 @@ fn the_postcondition_subject_receives_a_mut_copy_and_the_pre_state_survives() {
 /// FR-015-AC-43: a sibling precondition the state-reading postcondition cannot assume refuses the
 /// postcondition naming that precondition, with no harness for it.
 fn assert_sibling_refused(twin: &Twin) {
-    let (outcome, post) = negotiate_postcondition(twin);
-    let record = &outcome.records()[1];
+    let (_, outcome, post) = negotiate_postcondition(twin);
+    let record = &outcome.records()[0];
     assert_eq!(record.kind, Some(ObligationKind::Postcondition));
     assert!(
         matches!(
@@ -501,56 +496,25 @@ fn the_profile_package_yields_a_harness_per_kind_with_distinct_identities() {
 #[test]
 fn the_postcondition_renders_and_fsl_admits_the_specified_equality_text() {
     let twin = healthy();
-    let located = ["CanAfford", "Debited", "NonNegative"].map(|name| twin.emitted_package(name));
-    let package = &located[0].0;
-    let nodes = located.iter().map(|l| l.1.clone()).collect::<Vec<_>>();
-    let claims = crate::common::v2_claim::claims_for(package, &nodes);
-    let link = withdraw_link(&twin);
-    let items = nodes
-        .iter()
-        .zip(&claims)
-        .map(|(clause, claim)| ObligationItem::V2Clause {
-            package,
-            clause,
-            claim,
-            link: (clause == &nodes[1]).then(|| link.as_link()),
-            dependencies: None,
-        })
-        .collect::<Vec<_>>();
-    let outcome = negotiate_kani_native_obligations(
-        crate::generation_context::generation_context!(),
-        &KaniObligationRequest {
-            ceilings: CEILINGS,
-            items: &items,
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(UNWIND),
-        },
-    )
-    .expect("the request negotiates");
-    let dispositions = outcome
-        .records()
-        .iter()
-        .map(|record| (record.kind, &record.disposition))
-        .collect::<Vec<_>>();
-    assert!(
-        matches!(
-            dispositions[..],
-            [
-                (
-                    Some(ObligationKind::Precondition),
-                    ObligationDisposition::Supported { .. }
-                ),
-                (
-                    Some(ObligationKind::Postcondition),
-                    ObligationDisposition::Supported { .. }
-                ),
-                (
-                    Some(ObligationKind::Invariant),
-                    ObligationDisposition::Supported { .. }
-                ),
-            ]
-        ),
-        "{dispositions:?}"
-    );
+    for (clause, expected_kind) in [
+        ("CanAfford", ObligationKind::Precondition),
+        ("Debited", ObligationKind::Postcondition),
+        ("NonNegative", ObligationKind::Invariant),
+    ] {
+        let (outcome, _) = generate_profile_clause(&twin, clause);
+        let [record] = outcome.records() else {
+            panic!("one selected ProofJob for {clause}: {:?}", outcome.records());
+        };
+        assert_eq!(record.kind, Some(expected_kind));
+        assert!(
+            matches!(
+                &record.disposition,
+                ObligationDisposition::Supported { .. }
+            ),
+            "{clause}: {:?}",
+            record.disposition
+        );
+    }
 
     let equality = exact_debit_profile();
     if let Err(refusal) = equality.clause_site("Debited") {
