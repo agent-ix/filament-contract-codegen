@@ -3464,7 +3464,6 @@ pub(in crate::kani::generate) fn render_clause(
                     symbolic,
                 })
                 .collect::<Vec<_>>();
-            }
             let mut arithmetic = Vec::new();
             let expectation = native_term(
                 &plan.condition.term,
