@@ -516,8 +516,26 @@ impl HarnessSpec {
                 return Err(HarnessSpecError::InvalidDomain);
             }
         }
-        for domain in &frame.domains {
-            if !fields.contains(&domain.field) || domain.minimum > domain.maximum {
+        for assumption in &frame.assumptions {
+            let KaniAssumption::EffectiveRange {
+                member_path,
+                lower,
+                upper,
+                declaring_node_id: Some(_),
+                ..
+            } = assumption
+            else {
+                return Err(HarnessSpecError::InvalidDomain);
+            };
+            let [model_name] = member_path.as_slice() else {
+                return Err(HarnessSpecError::InvalidDomain);
+            };
+            if !frame
+                .state_fields
+                .iter()
+                .any(|field| &field.model_name == model_name)
+                || lower > upper
+            {
                 return Err(HarnessSpecError::InvalidDomain);
             }
         }

@@ -1636,19 +1636,21 @@ fn render(
     );
     let frame_assumptions = effective_domains
         .iter()
-        .map(|domain| KaniAssumption::EffectiveRange {
-            operation_identity: scope.operation.clone(),
-            parameter_ordinal: None,
-            declaring_node_id: Some(domain.declaring_node_id.clone().ok_or_else(|| {
-                StateFrameRefusal::UnknownStateField {
-                    field: domain.field.clone(),
-                }
-            })?),
-            member_path: vec![domain.field.clone()],
-            lower: domain.minimum,
-            upper: domain.maximum,
+        .map(|domain| {
+            Ok(KaniAssumption::EffectiveRange {
+                operation_identity: scope.operation.clone(),
+                parameter_ordinal: None,
+                declaring_node_id: Some(domain.declaring_node_id.clone().ok_or_else(|| {
+                    StateFrameRefusal::UnknownStateField {
+                        field: domain.field.clone(),
+                    }
+                })?),
+                member_path: vec![domain.field.clone()],
+                lower: domain.minimum,
+                upper: domain.maximum,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, StateFrameRefusal>>()?;
     let spec = HarnessSpec::new_frame(
         path,
         FrameSpec {
