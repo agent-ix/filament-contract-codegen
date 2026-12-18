@@ -63,6 +63,7 @@ impl ExprText {
         };
         check.visit_expr(&expression);
         if check.forbidden {
+            eprintln!("temporary expression diagnostic: {}", text.chars().take(256).collect::<String>());
             return Err(HarnessSpecError::ForbiddenExpression);
         }
         Ok(Self(text))
