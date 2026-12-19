@@ -13,14 +13,14 @@ use filament_exact::{Integer, IntegerInterval, NodeKey, PathSegment, RoundingMod
 
 fn integer(value: &Integer) -> String {
     format!(
-        "{:?}.parse::<filament_exact::Integer>().ok()?",
+        "filament_exact::Integer::parse_canonical({:?}, &execution.bounds, &execution.storage)?",
         value.to_string()
     )
 }
 
 fn interval(value: &IntegerInterval) -> String {
     format!(
-        "filament_exact::IntegerInterval::new({}, {}).ok()?",
+        "filament_exact::IntegerInterval::construct({}, {}, &execution.bounds, &execution.storage)?",
         integer(value.lower()),
         integer(value.upper())
     )
@@ -28,14 +28,14 @@ fn interval(value: &IntegerInterval) -> String {
 
 fn rational_domain(domain: &filament_exact::RationalDomain) -> String {
     format!(
-        "filament_exact::RationalDomain::new({}, {}).ok()?",
+        "filament_exact::RationalDomain::construct({}, {}, &execution.bounds, &execution.storage)?",
         interval(domain.numerator()),
         interval(domain.denominator())
     )
 }
 
 fn decimal_domain(domain: &filament_exact::DecimalType) -> String {
-    format!("filament_exact::DecimalType::new({}, {}, {}, {}, filament_exact::RoundingMode::{:?}).ok()?", integer(domain.lower()), integer(domain.upper()), domain.min_scale(), domain.max_scale(), domain.rounding())
+    format!("filament_exact::DecimalType::from_bounds({}, {}, {}, {}, filament_exact::RoundingMode::{:?}, &execution.bounds, &execution.storage)?.map_err(|_| invalid_value())?", integer(domain.lower()), integer(domain.upper()), domain.min_scale(), domain.max_scale(), domain.rounding())
 }
 
 pub(super) fn value_type(form: &str, base: &str, members: &[CheckedTerm]) -> Option<String> {
@@ -81,7 +81,7 @@ pub(super) fn declared_unit(package: &CheckedPackageV2, node: &CheckedNodeId) ->
     }
     let key = fsl_package::wire_id::structural_key(package.structural_key(node)?).ok()?;
     Some(format!(
-        "filament_exact::UnitId::declared({})",
+        "filament_exact::UnitId::Declared({})",
         node_key(&key, 64)?
     ))
 }
@@ -103,7 +103,7 @@ fn node_key(key: &NodeKey, depth: usize) -> Option<String> {
         .collect::<Option<Vec<_>>>()?
         .join(", ");
     Some(format!(
-        "filament_exact::NodeKey::new({:?}, vec![{segments}], {}).ok()?",
+        "filament_exact::NodeKey::construct({:?}.to_owned(), vec![{segments}], {}, &execution.bounds, &execution.storage)?",
         key.package(),
         key.ordinal()
     ))
@@ -142,7 +142,7 @@ pub(super) fn rational(spelling: &str) -> Option<String> {
     let numerator = integer(&numerator.parse().ok()?);
     let denominator = integer(&denominator.parse().ok()?);
     Some(format!(
-        "filament_exact::Rational::new({numerator}, {denominator}).ok()?"
+        "filament_exact::Rational::from_parts(&({numerator}), &({denominator}), &execution.bounds, &execution.storage)?"
     ))
 }
 

@@ -2,7 +2,7 @@
 
 use std::{fmt, fs, io, path::Path, process::Command, time::Instant};
 
-use filament_codegen_user_source::{PrivateTree, SnapshotCode, SnapshotError, verify_files};
+use filament_codegen_user_source::{verify_files, PrivateTree, SnapshotCode, SnapshotError};
 use filament_exact::Cancel;
 use filament_exact::{
     Bounds, CancelCause, Integer, IntegerInterval, LimitKind, Needed, Outcome, PhysicalStop,
@@ -22,11 +22,11 @@ use crate::{
         output::report::{KaniCheckClass, KaniCheckStatus, KaniFailureCause},
         run::{
             execute::{
-                KaniExecutionEvidence, KaniExecutionRefusal, KaniExecutionRequest,
-                execute_kani_obligation_library,
+                execute_kani_obligation_library, KaniExecutionEvidence, KaniExecutionRefusal,
+                KaniExecutionRequest,
             },
             harness::KaniExecutableHarness,
-            launch::{LaunchOutcome, run_bounded_launcher},
+            launch::{run_bounded_launcher, LaunchOutcome},
             tool::KaniInstallation,
         },
     },
@@ -846,6 +846,9 @@ fn write_stop(stop: rt::Stop) {{
    rt::Undefined::IeeeNotFinite => "ieee_not_finite",
    rt::Undefined::EmptyReduction => "empty_reduction",
    rt::Undefined::NoneValue => "none_value",
+   rt::Undefined::NoElement => "no_element",
+   rt::Undefined::SumOutOfDomain => "sum_out_of_domain",
+   rt::Undefined::MalformedNumber => "malformed_number",
   }}),
   rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }})) => println!("IR791_NATIVE_V2\trefused\tinteger_out_of_domain\t{{}}\t{{}}", target.lower(), target.upper()),
   rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::DivisionOutOfDomain {{ domain, member }})) => println!("IR791_NATIVE_V2\trefused\tdivision_out_of_domain\t{{}}\t{{}}\t{{}}", domain.lower(), domain.upper(), match member {{ rt::DivisionMember::Quotient => "quotient", rt::DivisionMember::Remainder => "remainder" }}),
@@ -883,7 +886,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
  Ok(())
 }}
 "#,
-        oracle_symbol, parameters,
+        oracle_symbol,
+        parameters,
         storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
     );
     write_private(&root.join("src/bin/ir791_native.rs"), helper.as_bytes())?;
@@ -972,53 +976,113 @@ fn decode_native_output(
     let result = single_record(text, "IR791_NATIVE_V2")?;
     let fields = result.split('\t').collect::<Vec<_>>();
     let bounds = Bounds::new(expected_limits, Cancel::new());
-    let storage = StorageBudget::new(StorageClass::Workspace, crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES);
-    let parse_integer = |value: &str| Integer::parse_canonical(value, &bounds, &storage).map_err(|_| KaniScalarNativeError::NativeResult("invalid or over-bound native integer".into()));
+    let storage = StorageBudget::new(
+        StorageClass::Workspace,
+        crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    let parse_integer = |value: &str| {
+        Integer::parse_canonical(value, &bounds, &storage).map_err(|_| {
+            KaniScalarNativeError::NativeResult("invalid or over-bound native integer".into())
+        })
+    };
     let parse_domain = |lower: &str, upper: &str| {
-        let interval = IntegerInterval::construct(parse_integer(lower)?, parse_integer(upper)?, &bounds, &storage).map_err(|_| KaniScalarNativeError::NativeResult("invalid native domain interval".into()))?;
-        StorageBox::admitted(interval, &bounds, &storage).map_err(|_| KaniScalarNativeError::NativeResult("native domain interval storage".into()))
+        let interval = IntegerInterval::construct(
+            parse_integer(lower)?,
+            parse_integer(upper)?,
+            &bounds,
+            &storage,
+        )
+        .map_err(|_| {
+            KaniScalarNativeError::NativeResult("invalid native domain interval".into())
+        })?;
+        StorageBox::admitted(interval, &bounds, &storage).map_err(|_| {
+            KaniScalarNativeError::NativeResult("native domain interval storage".into())
+        })
     };
     let native = match fields.as_slice() {
         ["IR791_NATIVE_V2", "completed", value] => Outcome::Completed(parse_integer(value)?),
-        ["IR791_NATIVE_V2", "refused", "integer_out_of_domain", lower, upper] => Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::IntegerOutOfDomain { target: parse_domain(lower, upper)? }))),
+        ["IR791_NATIVE_V2", "refused", "integer_out_of_domain", lower, upper] => Outcome::Stopped(
+            Stop::Semantic(SemanticStop::Refused(Refusal::IntegerOutOfDomain {
+                target: parse_domain(lower, upper)?,
+            })),
+        ),
         ["IR791_NATIVE_V2", "refused", "division_out_of_domain", lower, upper, member] => {
             let member = match *member {
                 "quotient" => filament_exact::DivisionMember::Quotient,
                 "remainder" => filament_exact::DivisionMember::Remainder,
-                _ => return Err(KaniScalarNativeError::NativeResult("unknown division member".into())),
+                _ => {
+                    return Err(KaniScalarNativeError::NativeResult(
+                        "unknown division member".into(),
+                    ))
+                }
             };
-            Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::DivisionOutOfDomain { domain: parse_domain(lower, upper)?, member })))
+            Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
+                Refusal::DivisionOutOfDomain {
+                    domain: parse_domain(lower, upper)?,
+                    member,
+                },
+            )))
         }
-        ["IR791_NATIVE_V2", "refused", "modulo_out_of_domain", lower, upper] => Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::ModuloOutOfDomain { domain: parse_domain(lower, upper)? }))),
-        ["IR791_NATIVE_V2", "undefined", reason] => Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(parse_undefined(reason)?))),
-        ["IR791_NATIVE_V2", "value_limit", kind, bound, needed_kind, amount] => Outcome::Stopped(Stop::ValueLimit {
-            limit: LimitKind::from_code(kind).ok_or_else(|| KaniScalarNativeError::NativeResult("unknown value limit".into()))?,
-            bound: parse_u64(bound)?,
-            needed: parse_needed(needed_kind, amount)?,
-        }),
+        ["IR791_NATIVE_V2", "refused", "modulo_out_of_domain", lower, upper] => Outcome::Stopped(
+            Stop::Semantic(SemanticStop::Refused(Refusal::ModuloOutOfDomain {
+                domain: parse_domain(lower, upper)?,
+            })),
+        ),
+        ["IR791_NATIVE_V2", "undefined", reason] => Outcome::Stopped(Stop::Semantic(
+            SemanticStop::Undefined(parse_undefined(reason)?),
+        )),
+        ["IR791_NATIVE_V2", "value_limit", kind, bound, needed_kind, amount] => {
+            Outcome::Stopped(Stop::ValueLimit {
+                limit: LimitKind::from_code(kind).ok_or_else(|| {
+                    KaniScalarNativeError::NativeResult("unknown value limit".into())
+                })?,
+                bound: parse_u64(bound)?,
+                needed: parse_needed(needed_kind, amount)?,
+            })
+        }
         ["IR791_NATIVE_V2", "cancelled", cause] => Outcome::Stopped(Stop::Cancelled {
             cause: match *cause {
                 "requested" => CancelCause::Requested,
                 "deadline" => CancelCause::Deadline,
-                _ => return Err(KaniScalarNativeError::NativeResult("unknown cancellation cause".into())),
+                _ => {
+                    return Err(KaniScalarNativeError::NativeResult(
+                        "unknown cancellation cause".into(),
+                    ))
+                }
             },
         }),
-        ["IR791_NATIVE_V2", "workspace_limit", class, bound, kind, amount] => Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
-            class: match *class {
-                "workspace" => StorageClass::Workspace,
-                "builder" => StorageClass::Builder,
-                "pending" => StorageClass::Pending,
-                "retained" => StorageClass::Retained,
-                "cache" => StorageClass::Cache,
-                _ => return Err(KaniScalarNativeError::NativeResult("unknown storage class".into())),
-            },
-            bound: parse_u64(bound)?,
-            requested: parse_needed(kind, amount)?,
-        })),
-        ["IR791_NATIVE_V2", "allocation", bytes] => Outcome::Stopped(Stop::Physical(PhysicalStop::Allocation {
-            requested_bytes: usize::try_from(parse_u64(bytes)?).map_err(|_| KaniScalarNativeError::NativeResult("allocation size exceeds native usize".into()))?,
-        })),
-        ["IR791_NATIVE_V2", "capacity", kind, amount] => Outcome::Stopped(Stop::Physical(PhysicalStop::Capacity { requested: parse_needed(kind, amount)? })),
+        ["IR791_NATIVE_V2", "workspace_limit", class, bound, kind, amount] => {
+            Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: match *class {
+                    "workspace" => StorageClass::Workspace,
+                    "builder" => StorageClass::Builder,
+                    "pending" => StorageClass::Pending,
+                    "retained" => StorageClass::Retained,
+                    "cache" => StorageClass::Cache,
+                    _ => {
+                        return Err(KaniScalarNativeError::NativeResult(
+                            "unknown storage class".into(),
+                        ))
+                    }
+                },
+                bound: parse_u64(bound)?,
+                requested: parse_needed(kind, amount)?,
+            }))
+        }
+        ["IR791_NATIVE_V2", "allocation", bytes] => {
+            Outcome::Stopped(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: usize::try_from(parse_u64(bytes)?).map_err(|_| {
+                    KaniScalarNativeError::NativeResult(
+                        "allocation size exceeds native usize".into(),
+                    )
+                })?,
+            }))
+        }
+        ["IR791_NATIVE_V2", "capacity", kind, amount] => {
+            Outcome::Stopped(Stop::Physical(PhysicalStop::Capacity {
+                requested: parse_needed(kind, amount)?,
+            }))
+        }
         ["IR791_NATIVE_V2", "oracle_stop", "ill_typed"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::IllTyped,
@@ -1061,9 +1125,9 @@ fn decode_native_output(
         .skip(1)
         .map(parse_u64)
         .collect::<Result<Vec<_>, _>>()?;
-    let values: [u64; 9] = values
-        .try_into()
-        .map_err(|_| KaniScalarNativeError::NativeResult("native bounds have wrong arity".into()))?;
+    let values: [u64; 9] = values.try_into().map_err(|_| {
+        KaniScalarNativeError::NativeResult("native bounds have wrong arity".into())
+    })?;
     let limits = ValueLimits {
         integer_bits: values[0],
         decimal_digits: values[1],
@@ -1075,12 +1139,19 @@ fn decode_native_output(
         value_occurrences: values[7],
     };
     let storage_bytes = values[8];
-    if limits != expected_limits || storage_bytes != crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES {
+    if limits != expected_limits || storage_bytes != crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
+    {
         return Err(KaniScalarNativeError::NativeResult(
             "native bounds differ from request".into(),
         ));
     }
-    Ok((native, NativeBoundsObservation { limits, storage_bytes }))
+    Ok((
+        native,
+        NativeBoundsObservation {
+            limits,
+            storage_bytes,
+        },
+    ))
 }
 
 fn parse_needed(kind: &str, amount: &str) -> Result<Needed, KaniScalarNativeError> {
@@ -1089,7 +1160,9 @@ fn parse_needed(kind: &str, amount: &str) -> Result<Needed, KaniScalarNativeErro
         ("exact", amount) => Ok(Needed::Exact(amount)),
         ("at_least", amount) => Ok(Needed::AtLeast(amount)),
         ("unrepresentable", 0) => Ok(Needed::Unrepresentable),
-        _ => Err(KaniScalarNativeError::NativeResult("invalid needed size".into())),
+        _ => Err(KaniScalarNativeError::NativeResult(
+            "invalid needed size".into(),
+        )),
     }
 }
 
@@ -1120,6 +1193,9 @@ fn parse_undefined(value: &str) -> Result<Undefined, KaniScalarNativeError> {
         "ieee_not_finite" => Ok(Undefined::IeeeNotFinite),
         "empty_reduction" => Ok(Undefined::EmptyReduction),
         "none_value" => Ok(Undefined::NoneValue),
+        "no_element" => Ok(Undefined::NoElement),
+        "sum_out_of_domain" => Ok(Undefined::SumOutOfDomain),
+        "malformed_number" => Ok(Undefined::MalformedNumber),
         _ => Err(KaniScalarNativeError::NativeResult(
             "unknown typed undefined reason".into(),
         )),
@@ -1356,22 +1432,20 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
             .success()
     );
     ensure_snapshot_matches(root, &entries).unwrap();
-    assert!(
-        run(
-            root,
-            &args(&[
-                "build",
-                "--offline",
-                "--locked",
-                "--manifest-path",
-                "observer/Cargo.toml",
-                "--example",
-                "ir791_native"
-            ])
-        )
-        .status
-        .success()
-    );
+    assert!(run(
+        root,
+        &args(&[
+            "build",
+            "--offline",
+            "--locked",
+            "--manifest-path",
+            "observer/Cargo.toml",
+            "--example",
+            "ir791_native"
+        ])
+    )
+    .status
+    .success());
     ensure_snapshot_matches(root, &entries).unwrap();
     let output = run(
         root,
@@ -1385,14 +1459,9 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     .unwrap();
     assert_eq!(outcome, Outcome::Completed(Integer::from(5_i64)));
     assert_eq!(observation.limits(), &request.scalar_limits);
-    assert!(observation.consumed().iter().any(|value| *value > 0));
     assert_eq!(
-        observation.admitted_charges(),
-        &[
-            ChargePoint::IntegerArithmeticOperands,
-            ChargePoint::IntegerArithmeticArithmetic,
-            ChargePoint::IntegerArithmeticResultRetain,
-        ]
+        observation.storage_bytes(),
+        crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
     );
     ensure_snapshot_matches(root, &entries).unwrap();
     let (bounded_outcome, bounded_observation) = execute_native(request, root).unwrap();
@@ -1400,60 +1469,10 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     assert_eq!(bounded_observation, observation);
     ensure_snapshot_matches(root, &entries).unwrap();
     eprintln!(
-        "sealed direct and bounded native outcome {outcome:?}; limits {:?}; counters {:?}; ordered charges {:?}",
+        "sealed direct and bounded native outcome {outcome:?}; limits {:?}; storage {}",
         observation.limits(),
-        observation.consumed(),
-        observation.admitted_charges()
+        observation.storage_bytes()
     );
-
-    // An independent negative package changes only the dev feature and resolves its own locks.
-    let negative = create_snapshot().unwrap();
-    stage_package(request, negative.path()).unwrap();
-    write_observer(
-        &request.harness.identity.oracle_symbol,
-        request.operands.len(),
-        request.harness.identity.integer_representation,
-        negative.path(),
-    )
-    .unwrap();
-    let manifest = scalar_observer_manifest().replace(", features = [\"test-support\"]", "");
-    assert!(!manifest.contains("test-support"));
-    write_private(
-        &negative.path().join("observer/Cargo.toml"),
-        manifest.as_bytes(),
-    )
-    .unwrap();
-    for directory in [negative.path().to_owned(), negative.path().join("observer")] {
-        assert!(!directory.join("Cargo.lock").exists());
-        generate_lockfile(request, &directory).unwrap();
-    }
-    assert_eq!(
-        fs::read(negative.path().join("src/bin/ir791_native.rs")).unwrap(),
-        fs::read(root.join("src/bin/ir791_native.rs")).unwrap()
-    );
-    let output = run(
-        negative.path(),
-        &args(&[
-            "build",
-            "--offline",
-            "--locked",
-            "--manifest-path",
-            "observer/Cargo.toml",
-            "--example",
-            "ir791_native",
-        ]),
-    );
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
-    assert!(
-        errors.contains("E0599") && errors.contains("admitted_charges"),
-        "{errors}"
-    );
-    assert!(
-        !errors.contains("E0080"),
-        "negative control must fail for the missing dev-only API"
-    );
-    ensure_snapshot_matches(root, &entries).unwrap();
 
     let mut proof_arguments = vec!["kani".to_owned()];
     proof_arguments.extend(request.harness.identity.options.clone());
@@ -1465,7 +1484,7 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
         "production proof-target compilation failed; no verification was requested"
     );
     eprintln!(
-        "production library and proof target compiled without observer test-support; no backend proof or paired receipt"
+        "production library and proof target compiled with bounded observation; no backend proof or paired receipt"
     );
 }
 
@@ -1579,7 +1598,7 @@ mod tests {
         fs::write(
             root.join("src/lib.rs"),
             "pub enum OracleStop { IllTyped(String), InvalidConstant, OperandWidth }\n\
-             pub fn oracle(value: &filament_exact::Integer, _meter: &mut filament_exact::Meter)\n\
+             pub fn oracle(value: &filament_exact::Integer, _bounds: &filament_exact::Bounds, _storage: &filament_exact::StorageBudget)\n\
              -> Result<filament_exact::Outcome<filament_exact::Integer>, OracleStop> {\n\
              Ok(filament_exact::Outcome::Completed(value.clone())) }\n",
         )
@@ -1838,20 +1857,18 @@ mod tests {
             normalized_scalars: 106,
             unit_edges: 107,
             value_occurrences: 108,
-            work_units: 109,
-            result_units: 110,
-            projection_bytes: 111,
         }
     }
 
     fn helper_output(values: &[u64]) -> String {
         format!(
-            "IR791_NATIVE_V2\tcompleted\t5\nIR791_BOUNDS_V2\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\tinteger-arithmetic.result-retain\n",
+            "IR791_NATIVE_V2\tcompleted\t5\nIR791_BOUNDS_V2\t{}\t{}\n",
             values
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
-                .join("\t")
+                .join("\t"),
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
         )
     }
 
@@ -1861,20 +1878,19 @@ mod tests {
         let expected = unequal_limits();
         let values = limits_array(expected);
         let text = helper_output(&values);
-        let (native, meter) = decode_native_output(&text, expected).unwrap();
+        let (native, observation) = decode_native_output(&text, expected).unwrap();
         assert_eq!(native, Outcome::Completed(5_i64.into()));
-        assert_eq!(*meter.limits(), expected);
-        assert_eq!(meter.consumed(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(*observation.limits(), expected);
         assert_eq!(
-            meter.admitted_charges(),
-            &[ChargePoint::IntegerArithmeticResultRetain]
+            observation.storage_bytes(),
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
         );
-        for index in 0..11 {
+        for index in 0..8 {
             let mut changed = values;
             changed[index] += 1;
             assert_native_result(decode_native_output(&helper_output(&changed), expected));
             let mut swapped = values;
-            swapped.swap(index, (index + 1) % 11);
+            swapped.swap(index, (index + 1) % 8);
             assert_native_result(decode_native_output(&helper_output(&swapped), expected));
         }
         for malformed in [
@@ -1883,16 +1899,19 @@ mod tests {
             text.replace("\t101\t", "\t18446744073709551616\t"),
             text.replace("IR791_BOUNDS_V2\t", "IR791_BOUNDS_V2"),
             text.replace("\t101\t", "\t-1\t"),
-            text.replace("\t111\n", "\n"),
-            text.replace("\t110\t111\n", "\t110\t111\t112\n"),
+            text.replace("\t108\t", "\t"),
+            text.replace("\t108\t", "\t108\t109\t"),
             format!("{text}IR791_BOUNDS_V2\t101\n"),
-            format!("{text}IR791_METER_V1\t0\n"),
+            format!("{text}IR791_UNRECOGNIZED\t0\n"),
             format!("{text}IR791_NATIVE_V2\tcompleted\t6\n"),
             text.replace("completed\t5", "unsupported"),
             text.replace("completed\t5", "completed\tbogus"),
             text.replace("completed\t5", "unknown\t5"),
-            text.replace("IR791_METER_V1", "IR791_METER_V2"),
-            text.replace("integer-arithmetic.result-retain", "unknown_charge"),
+            text.replace("IR791_BOUNDS_V2", "IR791_BOUNDS_V1"),
+            text.replace(
+                &crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES.to_string(),
+                "0",
+            ),
             "".into(),
         ] {
             assert_native_result(decode_native_output(&malformed, expected));
@@ -2699,11 +2718,9 @@ mod tests {
             args[10..],
             limits_array(limits).map(|value| value.to_string())
         );
-        assert!(
-            !args
-                .iter()
-                .any(|arg| arg.contains("features") || arg.contains("test-support"))
-        );
+        assert!(!args
+            .iter()
+            .any(|arg| arg.contains("features") || arg.contains("test-support")));
     }
 
     #[cfg(unix)]
