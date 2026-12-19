@@ -20,6 +20,15 @@ relationships:
 ---
 # FR-017: Run bounded Kani obligations, singly or in a batch, and retain their evidence
 
+The bounded execution contract in FR-014 also governs the native invocation
+and its receipt. The request and receipt retain the exact eight `ValueLimits`
+and the configured live storage maximum. The native invocation reports the
+limits actually read from its `Bounds` and storage owner, together with its
+typed outcome. The former cumulative counter and charge-sequence observations
+are retired; they have no part in receipt admission. A limit, cancellation or
+physical storage stop must retain its cause and the applicable size or byte
+amounts and cannot serve as a successful proof verdict.
+
 ## Description
 
 When a caller runs an FR-015, FR-022/FR-014 or FR-035 harness, the code generator shall invoke the
