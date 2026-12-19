@@ -5,8 +5,9 @@
 use filament_contract_model::{
     CheckedModelFieldsError, CheckedNodeId, CheckedNodeTag, CheckedOccurrence,
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageV2,
-    CheckedSourceMapEntry, CheckedTraversalBudgetError, ContractPackageV1, TypeInvariantFormRow,
+    CheckedSourceMapEntry, ContractPackageV1, TypeInvariantFormRow,
 };
+use filament_exact::Stop;
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
@@ -237,7 +238,7 @@ pub struct KaniObligationRequest<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KaniObligationError {
     /// Generation stopped at the caller's original traversal denial or cancellation.
-    Stopped(CheckedTraversalBudgetError),
+    Stopped(Stop),
     /// The exact checked-node comparison could not allocate its traversal stack.
     CheckedSelectionAllocation {
         /// Bytes in the failed allocation request.
@@ -379,9 +380,9 @@ pub enum TypeInvariantRefusal {
     Unavailable,
     /// The caller's original traversal stopped before a complete read.
     Budget {
-        /// Original exhausted charge or cancellation, with its locus and paid prefix.
+        /// The owner's stop: a limit, storage refusal or cancellation.
         #[serde(serialize_with = "serialize_traversal_budget")]
-        source: Box<CheckedTraversalBudgetError>,
+        source: Box<Stop>,
     },
     /// An admitted allocation could not be made.
     Allocation {
@@ -394,50 +395,15 @@ pub enum TypeInvariantRefusal {
     Unsupported(Box<TypeInvariantAttribution>),
 }
 
-/// Serialize the original typed traversal stop without reducing it to a diagnostic string.
+/// Serialize the original typed stop: its code and the owner's typed cause.
 pub fn serialize_traversal_budget<S: Serializer>(
-    error: &CheckedTraversalBudgetError,
+    error: &Stop,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use CheckedTraversalBudgetError::{Cancelled, Exhausted, ReadStorageExhausted};
     use serde::ser::SerializeStruct;
 
-    let mut held = serializer.serialize_struct("CheckedTraversalBudgetError", 6)?;
-    match error {
-        Exhausted {
-            denied,
-            bound,
-            paid,
-            locus,
-        } => {
-            held.serialize_field("code", "exhausted")?;
-            held.serialize_field("resource", &format!("{:?}", denied.kind))?;
-            held.serialize_field("requested", &denied.amount.to_string())?;
-            held.serialize_field("bound", bound)?;
-            held.serialize_field("paid", &(paid.work, paid.storage))?;
-            held.serialize_field("locus", &format!("{locus:?}"))?;
-        }
-        ReadStorageExhausted {
-            requested,
-            bound,
-            paid,
-            read_storage_paid,
-            locus,
-        } => {
-            held.serialize_field("code", "read_storage_exhausted")?;
-            held.serialize_field("requested", &requested.to_string())?;
-            held.serialize_field("bound", bound)?;
-            held.serialize_field("paid", &(paid.work, paid.storage))?;
-            held.serialize_field("read_storage_paid", read_storage_paid)?;
-            held.serialize_field("locus", &format!("{locus:?}"))?;
-        }
-        Cancelled { cause, paid, locus } => {
-            held.serialize_field("code", "cancelled")?;
-            held.serialize_field("cause", &format!("{cause:?}"))?;
-            held.serialize_field("paid", &(paid.work, paid.storage))?;
-            held.serialize_field("locus", &format!("{locus:?}"))?;
-        }
-    }
+    let mut held = serializer.serialize_struct("Stop", 1)?;
+    held.serialize_field("cause", &format!("{error:?}"))?;
     held.end()
 }
 

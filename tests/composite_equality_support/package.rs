@@ -1847,7 +1847,8 @@ pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedN
         matches!(read, CheckedPackageV2ReadResult::Admitted(_)),
         "FSL package strict reader: {read:?}"
     );
-    let wire = serde_json::from_slice(compiled.package().bytes()).expect("FSL checked package JSON");
+    let wire =
+        serde_json::from_slice(compiled.package().bytes()).expect("FSL checked package JSON");
     recursive_items_package_from_wire(wire)
 }
 

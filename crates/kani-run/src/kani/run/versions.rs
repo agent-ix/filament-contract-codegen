@@ -14,14 +14,14 @@ use std::{
 
 use filament_exact::Cancel;
 use filament_process_runner::version::{
-    ToolVersion, ToolVersionSet, VersionCheckError, VersionProbePoint, VersionSelection,
-    confirm_selected_version, select_supported_version,
+    confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
+    VersionCheckError, VersionProbePoint, VersionSelection,
 };
 use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::{
-    launch::{BoundedLaunch, LaunchOutcome, run_bounded_launcher},
+    launch::{run_bounded_launcher, BoundedLaunch, LaunchOutcome},
     memory::MemoryObservation,
     tool::KaniInstallation,
 };
@@ -299,8 +299,7 @@ fn select_probe_deadline(
 #[cfg(test)]
 mod deadline_tests {
     use super::{
-        map_check_error, select_probe_deadline, KaniVersionCheckFailure,
-        KaniVersionProbeFailure,
+        map_check_error, select_probe_deadline, KaniVersionCheckFailure, KaniVersionProbeFailure,
     };
     use filament_process_runner::version::{VersionCheckError, VersionProbePoint};
     use ix_trace_rs::trace;

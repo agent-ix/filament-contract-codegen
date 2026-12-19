@@ -1,8 +1,9 @@
 //! Consume the public replay facade's checker-issued nominal identities.
 
 use super::{CompositeEqualityRefusal, ItemCheckError, OracleGenerationError, TypeClosure};
+use crate::core::ir::checked_term::reader_context;
 use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm};
-use filament_exact::{EnumShape, NodeKey, ValueType};
+use filament_exact::{EnumShape, NodeKey, Stop, ValueType};
 use filament_semantic_value::enumeration::EnumDeclaration;
 use fsl_replay_spine::admitted::{AdmittedCompositeForm, AdmittedContext, AdmittedLookupRefusal};
 
@@ -93,6 +94,8 @@ pub(super) fn resolve_enum<Body>(
     {
         return Err(mismatch().into());
     }
+    let (bounds, storage) = reader_context();
+    let exceeded = |_: Stop| OracleGenerationError::ReaderBoundsExceeded;
     let declaration = EnumDeclaration::new(
         actual.key().clone(),
         actual.is_ordered(),
@@ -101,7 +104,10 @@ pub(super) fn resolve_enum<Body>(
             .iter()
             .map(|case| case.case().as_str().to_owned())
             .collect(),
+        &bounds,
+        &storage,
     )
+    .map_err(exceeded)?
     .map_err(OracleGenerationError::EnumReconstruction)?;
     let mut variants = Vec::with_capacity(actual.cases().len());
     for case in actual.cases() {
@@ -109,12 +115,22 @@ pub(super) fn resolve_enum<Body>(
             .enum_case(&key, case.case())
             .map_err(lookup_refusal)?;
         let value = declaration
-            .member(selected.case().as_str(), selected.key().clone())
+            .member(
+                selected.case().as_str(),
+                selected.key().clone(),
+                &bounds,
+                &storage,
+            )
+            .map_err(exceeded)?
             .map_err(OracleGenerationError::EnumReconstruction)?;
         variants.push(value.variant());
-        closure.enum_members.record(value);
+        closure
+            .enum_members
+            .record(value, &bounds, &storage)
+            .map_err(exceeded)?;
     }
-    let shape = EnumShape::new(actual.is_ordered(), variants);
+    let shape =
+        EnumShape::construct(actual.is_ordered(), variants, &bounds, &storage).map_err(exceeded)?;
     if !closure
         .enums
         .iter()
@@ -343,6 +359,8 @@ pub fn owner_enum(
     let actual = context
         .enum_declaration(&key)
         .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
+    let (bounds, storage) = reader_context();
+    let stopped = |stop: Stop| OwnerEnumRefusal::NotAdmitted(format!("{stop:?}"));
     let owner_declaration = EnumDeclaration::new(
         actual.key().clone(),
         actual.is_ordered(),
@@ -351,7 +369,10 @@ pub fn owner_enum(
             .iter()
             .map(|case| case.case().as_str().to_owned())
             .collect(),
+        &bounds,
+        &storage,
     )
+    .map_err(stopped)?
     .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
     let mut members = Vec::with_capacity(actual.cases().len());
     for (position, case) in actual.cases().iter().enumerate() {
@@ -359,11 +380,20 @@ pub fn owner_enum(
             .enum_case(&key, case.case())
             .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
         let value = owner_declaration
-            .member(selected.case().as_str(), selected.key().clone())
+            .member(
+                selected.case().as_str(),
+                selected.key().clone(),
+                &bounds,
+                &storage,
+            )
+            .map_err(stopped)?
             .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
         let rank = u32::try_from(position)
             .map_err(|_| OwnerEnumRefusal::NotAdmitted("member rank exceeds u32".to_owned()))?;
-        members.push(filament_exact::EnumMember::new(value.variant(), rank));
+        members.push(
+            filament_exact::EnumMember::construct(value.variant(), rank, &bounds, &storage)
+                .map_err(stopped)?,
+        );
     }
     Ok(OwnerEnum {
         node: node.clone(),

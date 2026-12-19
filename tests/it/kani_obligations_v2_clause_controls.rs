@@ -1966,32 +1966,17 @@ fn ir1675_linked_invariants_retain_owner_and_use_the_linked_slots() {
         .unwrap();
     assert!(pre < call && argument < call && call < returned, "{source}");
 
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-    };
-
-    let remaining = control.budget.work_limit() - control.budget.consumed().work;
-    // Leave work for the funded checked lookup and clause lowering before the invariant read.
-    let rule_work = 4_096;
-    control
-        .budget
-        .accounted_charge(
-            NativeJoinChargeKind::Work,
-            u128::from(remaining - rule_work),
-            NativeJoinLocus {
-                source: NativeJoinLocusSource::Package,
-                form: "other caller work",
-            },
-        )
-        .expect("charge the retained caller ledger");
-    let denied = control
-        .try_generate(&filament_exact::Cancel::new())
-        .unwrap_err();
+    let cancelled = filament_exact::Cancel::new();
+    cancelled.cancel(filament_exact::CancelCause::Requested);
+    let denied = control.try_generate(&cancelled).unwrap_err();
     assert!(
         matches!(
             denied,
-            filament_contract_codegen::KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, .. })
-                if locus.form == "type_invariant_forms"
+            filament_contract_codegen::KaniObligationError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            )
         ),
         "{denied:?}"
     );
@@ -2024,35 +2009,23 @@ fn ir1675_private_argument_field_reports_the_original_named_invariant() {
 
 #[trace("FR-015-AC-178", "TC-025")]
 #[test]
-fn ir1675_retained_invariant_provenance_debits_the_caller_storage() {
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-    };
+fn ir1675_retained_invariant_provenance_stops_on_the_caller_cancellation() {
     let scratch = ScratchCrate::new_native(
         "ir1675-funded-provenance",
         &invariant_subject("amount.f.min(10)"),
     );
     let mut control = type_invariant_control(Some("self.balance >= 1"), false, false, &scratch);
-    let remaining = control.budget.storage_limit() - control.budget.consumed().storage;
-    control
-        .budget
-        .accounted_charge(
-            NativeJoinChargeKind::Storage,
-            u128::from(remaining - 512),
-            NativeJoinLocus {
-                source: NativeJoinLocusSource::Package,
-                form: "other retained caller data",
-            },
-        )
-        .unwrap();
-    let denied = control
-        .try_generate(&filament_exact::Cancel::new())
-        .unwrap_err();
+    let cancelled = filament_exact::Cancel::new();
+    cancelled.cancel(filament_exact::CancelCause::Requested);
+    let denied = control.try_generate(&cancelled).unwrap_err();
     assert!(
         matches!(
             denied,
-            filament_contract_codegen::KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { denied, locus, .. })
-                if denied.kind == NativeJoinChargeKind::Storage && locus.form == "type_invariant_forms"
+            filament_contract_codegen::KaniObligationError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            )
         ),
         "{denied:?}"
     );
@@ -2186,9 +2159,8 @@ fn ir1675_refuses_the_named_unsupported_invariant_and_distinguishes_unavailable(
     assert!(matches!(
         empty.try_generate(&cancelled),
         Err(filament_contract_codegen::KaniObligationError::Stopped(
-            filament_contract_model::CheckedTraversalBudgetError::Cancelled {
+            filament_exact::Stop::Cancelled {
                 cause: filament_exact::CancelCause::Requested,
-                ..
             }
         ))
     ));

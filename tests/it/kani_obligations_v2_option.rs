@@ -1269,9 +1269,10 @@ fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_abs
     let foreign_tuple = foreign_model_tuple(&foreign_package, &foreign_selected_tuple);
     assert_ne!(foreign_tuple, expected_tuple);
     let mut native_budget = filament_contract_model::NativeJoinBudget::new(100_000, 100_000);
-    let cancel = filament_exact::Cancel::new();
-    let mut traversal =
-        filament_contract_model::CheckedNativeTraversalBudget::new(&mut native_budget, &cancel);
+    let mut traversal = filament_contract_model::CheckedNativeTraversalBudget::new(
+        native_budget.bounds(),
+        native_budget.storage(),
+    );
     let locus = filament_contract_model::NativeJoinLocus {
         source: filament_contract_model::NativeJoinLocusSource::Package,
         form: "tuple_option_foreign_control",

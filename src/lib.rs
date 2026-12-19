@@ -473,7 +473,7 @@ pub use core::requirement::{
     RequirementGuard, RequirementOccurrence, RequirementRecordInput, RequirementRecordMismatch,
     RequirementRecords, RoutedRequirement,
 };
-pub use filament_exact::ScalarLimits;
+pub use filament_exact::ValueLimits;
 pub use kani::abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType, KaniSolver};
 pub use kani::census::{
     ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
@@ -537,8 +537,8 @@ pub use kani::run::harness::KaniExecutableHarness;
 pub use kani::run::launch::CaptureStream;
 pub use kani::run::scalar::{
     execute_kani_scalar_native, KaniScalarNativeError, KaniScalarNativeErrorClass,
-    KaniScalarNativeReceipt, KaniScalarNativeRequest, NativeMeterObservation, ScalarOracleStopKind,
-    SCALAR_NATIVE_CODE_ARTIFACT_PACKAGE, SCALAR_NATIVE_CODE_DEPENDENCY_LOCK,
+    KaniScalarNativeReceipt, KaniScalarNativeRequest, NativeBoundsObservation,
+    ScalarOracleStopKind, SCALAR_NATIVE_CODE_ARTIFACT_PACKAGE, SCALAR_NATIVE_CODE_DEPENDENCY_LOCK,
     SCALAR_NATIVE_CODE_INVALID_REQUEST, SCALAR_NATIVE_CODE_KANI_EXECUTION,
     SCALAR_NATIVE_CODE_NATIVE_LAUNCH, SCALAR_NATIVE_CODE_NATIVE_RESULT,
     SCALAR_NATIVE_CODE_ORACLE_STOP, SCALAR_NATIVE_CODE_PROOF_NOT_VERIFIED,

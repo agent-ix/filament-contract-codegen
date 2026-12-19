@@ -2,35 +2,24 @@
 #![cfg(kani)]
 #![allow(unused_parens)]
 use filament_exact::*;
-fn meter() -> filament_exact::Meter {
-    filament_exact::Meter::new(filament_exact::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+fn value_bounds() -> Bounds {
+    Bounds::new(
+        ValueLimits {
+            integer_bits: 128,
+            decimal_digits: 64,
+            scale_expansion: 64,
+            text_input_bytes: 64,
+            text_scalars: 64,
+            normalized_scalars: 64,
+            unit_edges: 64,
+            value_occurrences: 64,
+        },
+        Cancel::new(),
+    )
 }
-fn composite_meter() -> filament_exact::Meter {
-    filament_exact::Meter::new(filament_exact::ScalarLimits {
-        integer_bits: 64,
-        decimal_digits: 64,
-        scale_expansion: 64,
-        text_input_bytes: 64,
-        text_scalars: 64,
-        normalized_scalars: 64,
-        unit_edges: 64,
-        value_occurrences: 64,
-        work_units: 64,
-        result_units: 64,
-        projection_bytes: 64,
-    })
+
+fn storage() -> StorageBudget {
+    StorageBudget::new(StorageClass::Workspace, 16 * 1024 * 1024)
 }
 fn bounds() -> (i128, i128, NativeIntegerInterval) {
     let lo: i128 = kani::any();
@@ -43,7 +32,9 @@ fn check(exact: Outcome<NativeInteger>, plain: i128, lo: i128, hi: i128) {
     let admitted = lo <= plain && plain <= hi;
     let agrees = match &*exact {
         Outcome::Completed(n) => admitted && n.value() == plain,
-        Outcome::Refused(Refusal::IntegerOutOfDomain { .. }) => !admitted,
+        Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::IntegerOutOfDomain {
+            ..
+        }))) => !admitted,
         _ => false,
     };
     assert!(agrees, "machine agrees with Exact");

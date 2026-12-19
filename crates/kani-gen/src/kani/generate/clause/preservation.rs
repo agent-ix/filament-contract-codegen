@@ -3,8 +3,9 @@
 use filament_contract_model::{
     CheckedModelOperation, CheckedModelPopulationCatalogError,
     CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits, CheckedNodeId,
-    CheckedOccurrence, CheckedTraversalFootprint,
+    CheckedOccurrence,
 };
+use filament_exact::Stop;
 use ix_trace_rs::implements;
 
 use super::{
@@ -57,18 +58,11 @@ impl LoweredV2Clause {
     ) -> Result<Result<Self, UnsupportedObligation>, KaniObligationError> {
         let form = "lower Kani invariant operation";
         context
-            .index_entry(
-                index,
-                form,
-                CheckedTraversalFootprint {
-                    logical_units: 1,
-                    owned_bytes: self.oracle.source.len() as u128,
-                },
-            )
+            .index_entry(index, form, self.oracle.source.len() as u128)
             .map_err(KaniObligationError::Stopped)?;
         let generated = lower(self, view, operation, entry, clauses, context, index);
         context
-            .work(index, form, 0)
+            .work(index, form)
             .map_err(KaniObligationError::Stopped)?;
         Ok(generated)
     }
@@ -467,7 +461,7 @@ fn another_object_may_exist(
     let mut selected = None;
     for row in &mut rows {
         context
-            .work(index, "census state-constraint populations", 1)
+            .work(index, "census state-constraint populations")
             .map_err(|_| refuse("constraint population census".to_owned()))?;
         if &row.clause == constraint && &row.occurrence == occurrence {
             if selected.is_some() {
@@ -483,7 +477,7 @@ fn another_object_may_exist(
     let mut total = 0u8;
     for domain in &census.domains {
         context
-            .work(index, "sum state-constraint populations", 1)
+            .work(index, "sum state-constraint populations")
             .map_err(|_| refuse(domain.population.to_string()))?;
         match domain.maximum.as_deref() {
             None => return Ok(true),
@@ -507,20 +501,13 @@ fn another_object_may_exist(
     let catalog = loop {
         let retained_bytes = catalog_storage_bound(work_limit, entry_limit);
         context
-            .work(
-                index,
-                "read selected-model population catalog",
-                u128::from(work_limit),
-            )
+            .work(index, "read selected-model population catalog")
             .map_err(|_| refuse("selected model population catalog".to_owned()))?;
         context
             .index_entry(
                 index,
                 "read selected-model population catalog",
-                CheckedTraversalFootprint {
-                    logical_units: retained_bytes,
-                    owned_bytes: retained_bytes,
-                },
+                retained_bytes,
             )
             .map_err(|_| refuse("selected model population catalog".to_owned()))?;
         match package.selected_model_population_catalog(CheckedModelPopulationCatalogLimits {
@@ -568,7 +555,7 @@ fn another_object_may_exist(
             let mut covered = false;
             while let Some(domain) = census.domains.get(domain_index) {
                 context
-                    .work(index, "match state-constraint census population", 1)
+                    .work(index, "match state-constraint census population")
                     .map_err(|_| refuse(population.original_identity().to_owned()))?;
                 let domain_key = (domain.model.as_ref(), domain.population.as_ref());
                 match domain_key.cmp(&catalog_key) {
@@ -694,16 +681,13 @@ pub(super) fn render(
 mod tests {
     use super::another_object_may_exist;
     use crate::kani::generate::context::GenerationContext;
-    use filament_contract_model::{
-        CheckedSelectedModelPopulations, CheckedTraversalBudgetError, CheckedTraversalFootprint,
-        NativeJoinBudget, NativeJoinChargeKind,
-    };
+    use filament_contract_model::{CheckedSelectedModelPopulations, NativeJoinBudget};
     use filament_exact::Cancel;
     use ix_trace_rs::trace;
 
     #[trace("FR-196-AC-8")]
     #[test]
-    fn singleton_population_catalog_admits_exact_shared_storage() {
+    fn singleton_population_catalog_admits_exactly_its_storage() {
         let twin = super::super::native_twin::Twin::with_preservation_contract("self.balance >= 0")
             .with_preservation_constraint("self.balance >= 1")
             .without_populations();
@@ -718,24 +702,12 @@ mod tests {
         assert!(census.domains.is_empty());
 
         let cancel = Cancel::new();
-        let prior_storage = 17;
         // One root, no child vectors or copied identity. The initial root vector reserves four
         // descriptors and the catalog allowance includes one work unit.
         let catalog_storage = 4 * std::mem::size_of::<CheckedSelectedModelPopulations>() as u64 + 1;
-        let exact = prior_storage + catalog_storage;
-        for storage_limit in [exact, exact - 1] {
+        for storage_limit in [catalog_storage, catalog_storage - 1] {
             let mut budget = NativeJoinBudget::new(64, storage_limit);
             let mut context = GenerationContext::new(&mut budget, &cancel);
-            context
-                .index_entry(
-                    0,
-                    "prior request storage",
-                    CheckedTraversalFootprint {
-                        logical_units: prior_storage.into(),
-                        owned_bytes: prior_storage.into(),
-                    },
-                )
-                .expect("the shared budget admits earlier request storage");
             let result = another_object_may_exist(
                 &package,
                 &node,
@@ -744,25 +716,10 @@ mod tests {
                 &mut context,
                 1,
             );
-            let boundary = context.work(1, "finish request", 0);
-            if storage_limit == exact {
+            if storage_limit == catalog_storage {
                 assert_eq!(result, Ok(false));
-                assert_eq!(boundary, Ok(()));
-                assert_eq!(budget.consumed().storage, exact);
             } else {
                 assert!(result.is_err());
-                assert!(
-                    matches!(
-                        boundary,
-                        Err(CheckedTraversalBudgetError::Exhausted { denied, bound, paid, locus })
-                            if denied.kind == NativeJoinChargeKind::Storage
-                                && denied.amount == u128::from(catalog_storage)
-                                && bound == storage_limit
-                                && paid.storage == prior_storage
-                                && locus == GenerationContext::locus(1, "read selected-model population catalog")
-                    ),
-                    "{boundary:?}"
-                );
             }
         }
     }

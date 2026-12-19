@@ -1136,15 +1136,9 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
                     if matches!(error.as_ref(), CompositeBuildError::ContextMismatch)
             )
         } else {
-            matches!(
-                &settlement,
-                Err(CompositeShadowError::ArtifactMismatch)
-            )
+            matches!(&settlement, Err(CompositeShadowError::ArtifactMismatch))
         };
-        assert!(
-            expected_refusal,
-            "{name}: {settlement:?}"
-        );
+        assert!(expected_refusal, "{name}: {settlement:?}");
     }
 }
 

@@ -296,9 +296,9 @@ pub fn scalar_source_fixture(
             "print".into(),
         ],
     };
-    let source = "pub fn oracle(left: i64, right: i64, meter: &mut ()) -> i64 { let _ = meter; left + right }\n";
+    let source = "pub fn oracle(left: i64, right: i64, context: &mut ()) -> i64 { let _ = context; left + right }\n";
     let harness_source = format!(
-        "{source}pub fn check() {{ let mut meter = (); assert_eq!(oracle(4, 1, &mut meter), 5); }}\n"
+        "{source}pub fn check() {{ let mut context = (); assert_eq!(oracle(4, 1, &mut context), 5); }}\n"
     );
     let rust = Artifact::new("src/generated/host_scalar.rs", harness_source);
     let record = Artifact::new(

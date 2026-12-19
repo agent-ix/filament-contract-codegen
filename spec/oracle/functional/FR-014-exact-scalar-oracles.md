@@ -20,6 +20,29 @@ relationships:
 
 ## Description
 
+### Bounded execution contract
+
+Every emitted scalar operation receives the caller's immutable `Bounds` and,
+where its owner requires it, the caller's `StorageBudget`. Generated operations
+propagate the owning kernel's `Outcome::Stopped(Stop)` with its complete typed
+cause. The oracle shall preserve semantic execution order, operand and result
+limits, cancellation and live storage admission. A lazy Boolean connective
+polls cancellation before deciding or invoking the right operand. If the right
+operand stops, the complete stop propagates without publishing a result.
+
+This contract replaces the cumulative resource-accounting observations in this
+requirement: comparisons of resource charge sequences, counters and denied
+charge prefixes are retired. Agreement compares completed values and typed
+semantic, value-limit, physical and cancellation stops at the corresponding
+semantic operation boundary. The same contract applies to the scalar, clause,
+function and composite oracle requirements and their Kani proof harnesses.
+
+The generator has no caller execution context, so it reads admitted literal bound
+spellings and copies requested operations under a fixed set of generation-time
+value limits and a fixed storage budget, with no cancellation source. A
+spelling or operation payload beyond those limits is unreadable and refuses the
+item or generation; a limit stop never becomes a verdict of a generated oracle.
+
 When a caller supplies an admitted `filament.checked-package/v2` package and a set
 of scalar expression nodes, the code generator shall emit a deterministic Rust
 oracle crate whose functions evaluate each node by calling the

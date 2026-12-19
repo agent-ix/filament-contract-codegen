@@ -3,6 +3,7 @@
 //! [`CompositeDeclaration`]s the item's environment constructor is emitted from.
 
 use super::admitted::CompositeBinding;
+use crate::core::ir::checked_term::{reader_context, KeySpelled, Spelled};
 use filament_contract_model::CheckedNodeId;
 use filament_exact::{CollectionKind, NodeKey, Presence, ValueType};
 use filament_semantic_value::declaration::{CompositeDeclaration, CompositeShape};
@@ -106,14 +107,14 @@ pub(super) fn recorded_type(value: &ValueType) -> RecordedType {
         ValueType::Boolean => RecordedType::Boolean,
         ValueType::Integer => RecordedType::Integer,
         ValueType::Int(interval) => RecordedType::Int {
-            lower: interval.lower().to_string(),
-            upper: interval.upper().to_string(),
+            lower: Spelled(interval.lower()).to_string(),
+            upper: Spelled(interval.upper()).to_string(),
         },
         ValueType::Option(payload) => RecordedType::Option {
             payload: Box::new(recorded_type(payload)),
         },
         ValueType::Composite(key) => RecordedType::Composite {
-            key: key.to_string(),
+            key: KeySpelled(key).to_string(),
         },
         ValueType::Rational(_) => RecordedType::Other { name: "rational" },
         ValueType::Decimal(_) => RecordedType::Other { name: "decimal" },
@@ -190,7 +191,7 @@ pub(super) fn recorded_declarations(
             };
             Some(RecordedDeclaration {
                 node_id: node_id(&binding.node),
-                key: declaration.key().to_string(),
+                key: KeySpelled(declaration.key()).to_string(),
                 form,
                 members,
             })
@@ -206,6 +207,11 @@ mod tests {
     use filament_exact::{CardinalityBound, CollectionType};
     use ix_trace_rs::trace;
 
+    fn collection_type(collection: CollectionType) -> ValueType {
+        let (bounds, storage) = reader_context();
+        ValueType::collection(collection, &bounds, &storage).unwrap()
+    }
+
     /// Every collection kind is recorded under its own family name, so the shadow's
     /// unsupported-shape rows name the kind (FR-015-AC-73).
     #[trace("FR-018-AC-21", "TC-029")]
@@ -214,7 +220,7 @@ mod tests {
         let name = |kind| {
             let bound = CardinalityBound::new(0, 2).unwrap();
             let collection = CollectionType::new(kind, ValueType::Boolean, Some(bound));
-            match recorded_type(&ValueType::collection(collection)) {
+            match recorded_type(&collection_type(collection)) {
                 RecordedType::Other { name } => name,
                 other => panic!("{other:?}"),
             }

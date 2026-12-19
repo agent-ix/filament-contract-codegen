@@ -159,7 +159,8 @@ pub(super) fn lower_with_budget(
     cancel: &Cancel,
 ) -> Result<LoweredConstrainedMethod, ConstrainedMethodRefusal> {
     use ConstrainedMethodRefusal as R;
-    let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
+    let caller_bounds = filament_exact::Bounds::new(*budget.bounds().limits(), cancel.clone());
+    let budget = &mut CheckedNativeTraversalBudget::new(&caller_bounds, budget.storage());
     let package = request.safety.package;
     if let Some(constraint) = request.constraint {
         if !std::ptr::eq(package, constraint.package) {
@@ -549,9 +550,6 @@ pub(super) fn lower_with_budget(
             l.normalized_scalars,
             l.unit_edges,
             l.value_occurrences,
-            l.work_units,
-            l.result_units,
-            l.projection_bytes,
         ],
         oracles: std::iter::once(&prepared.safety)
             .chain(prepared.constraint.iter())

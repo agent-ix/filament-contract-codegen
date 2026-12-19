@@ -1344,7 +1344,7 @@ impl KaniCollectionObligationHarness {
 /// Why the original scalar renderer limits cannot be read from a retained harness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarOriginalLimitsError {
-    /// This harness was not produced with a retained scalar meter context.
+    /// This harness was not produced with a retained scalar bounds context.
     Unavailable,
     /// The retained identity, source or record differs from the generator-origin seal.
     GeneratedArtifactChanged,
@@ -1378,7 +1378,7 @@ pub struct KaniScalarObligationHarness {
     generated_rust: Artifact,
     generated_record: Artifact,
     generated_artifacts: Option<Vec<Artifact>>,
-    original_scalar_limits: Option<filament_exact::ScalarLimits>,
+    original_scalar_limits: Option<filament_exact::ValueLimits>,
     original_scalar_package: Option<std::sync::Arc<filament_contract_model::CheckedPackageV2>>,
     scalar_replay_body: Result<
         crate::core::scalar_authority::ScalarReplayBody,
@@ -1437,12 +1437,12 @@ impl KaniScalarObligationHarness {
         }
     }
 
-    /// Seal the actual meter limits supplied by the scalar renderer beside its generated source.
+    /// Seal the actual value limits supplied by the scalar renderer beside its generated source.
     pub fn generated_with_scalar_limits(
         identity: ScalarObligationIdentity,
         rust: Artifact,
         record: Artifact,
-        limits: filament_exact::ScalarLimits,
+        limits: filament_exact::ValueLimits,
     ) -> Self {
         let mut harness = Self::generated(identity, rust, record);
         harness.original_scalar_limits = Some(limits);
@@ -1509,7 +1509,7 @@ impl KaniScalarObligationHarness {
         self.scalar_replay_body = body;
     }
 
-    /// The original accounting limits supplied to the meter in this generated scalar source.
+    /// The original accounting limits supplied to the bounds in this generated scalar source.
     ///
     /// These limits come from generation, independently of any later native or replay budget.
     /// The private generator seal retains them beside the exact source and identity that the
@@ -1519,10 +1519,10 @@ impl KaniScalarObligationHarness {
     /// # Errors
     /// Returns [`ScalarOriginalLimitsError::GeneratedArtifactChanged`] if any public retained
     /// field changed, or [`ScalarOriginalLimitsError::Unavailable`] for a harness without a
-    /// retained scalar meter context.
+    /// retained scalar bounds context.
     pub fn original_scalar_limits(
         &self,
-    ) -> Result<filament_exact::ScalarLimits, ScalarOriginalLimitsError> {
+    ) -> Result<filament_exact::ValueLimits, ScalarOriginalLimitsError> {
         if !self.has_valid_provenance() {
             return Err(ScalarOriginalLimitsError::GeneratedArtifactChanged);
         }

@@ -1389,7 +1389,10 @@ fn a_timeout_and_a_missing_verdict_settle_the_enum_harness_inconclusive() {
         run_terminal_value(&silent, None).unwrap(),
         fsl_replay::TerminalValue::Failed
     );
-    assert_eq!(silent.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1));
+    assert_eq!(
+        silent.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1)
+    );
     assert_eq!(
         silent.solver,
         filament_contract_codegen::KaniSolver::Cadical

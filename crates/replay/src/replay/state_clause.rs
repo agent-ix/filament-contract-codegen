@@ -36,9 +36,9 @@ use filament_semantic_value::catalog::InternalFault;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
 use fsl_foundation::{InvalidQualifiedName, QualifiedName};
 use fsl_model_intake::ModelPackageInput;
-use fsl_replay::{DerivationRefusal, ReplayRefusal, ReplayRequestWire};
 #[cfg(any(test, feature = "test-support"))]
-use fsl_replay::{StateClauseReplayResult, derive_state_clause_witness, replay_state_clause};
+use fsl_replay::{derive_state_clause_witness, replay_state_clause, StateClauseReplayResult};
+use fsl_replay::{DerivationRefusal, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     identity::DeclaredDomain,
     outcome::call_site_refusal::{CallSiteRefusal, ClauseName, OperationName},
@@ -54,12 +54,12 @@ use fsl_semantics::model::observation::{ClauseSelectionInput, DocumentRef};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    core::canonical::{DigestError, content_bytes},
+    core::canonical::{content_bytes, DigestError},
     core::ir::clause::ClauseGraphView,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         generate::{
-            frame::{ClauseShape, field_range, postcondition_check_text},
+            frame::{field_range, postcondition_check_text, ClauseShape},
             outcome::{BoundNotResolvedCause, StateFrameRefusal},
         },
         identity::{ObligationBinding, StateFrameIdentity, StateFrameProperty},
@@ -68,8 +68,8 @@ use crate::{
     },
     replay::{
         e9::StateClauseReplayRequest,
-        function::{DependencyLockError, ProvidedDocument, ReplayInputs, render_witness},
-        witness::{DecodeFailure, decode_playback},
+        function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
+        witness::{decode_playback, DecodeFailure},
     },
 };
 

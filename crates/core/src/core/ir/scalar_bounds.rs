@@ -3,14 +3,19 @@
 
 //! Shared bound readers over admitted checked terms.
 
-use super::checked_term::{bound_members, literal, literal_count, literal_integer};
+use super::checked_term::{
+    bound_members, literal, literal_count, literal_integer, with_reader_bounds,
+};
 use filament_contract_model::{CheckedTerm, LiteralKind};
 use filament_exact::{
     DecimalType, IntegerInterval, RationalDomain, RoundingMode, TextProfile, TextType,
 };
 
 fn literal_interval(lower: &CheckedTerm, upper: &CheckedTerm) -> Option<IntegerInterval> {
-    IntegerInterval::new(literal_integer(lower)?, literal_integer(upper)?).ok()
+    let (lower, upper) = (literal_integer(lower)?, literal_integer(upper)?);
+    with_reader_bounds(|bounds, storage| {
+        IntegerInterval::construct(lower, upper, bounds, storage).ok()
+    })
 }
 
 /// The `integer_range` member names (FSpec `positive-operation-identities.json`).
@@ -45,24 +50,29 @@ pub fn read_integer_range(members: &[CheckedTerm]) -> Option<IntegerInterval> {
 pub fn read_rational_range(members: &[CheckedTerm]) -> Option<RationalDomain> {
     let [numerator_lower, numerator_upper, denominator_lower, denominator_upper] =
         bound_members(members, RATIONAL_RANGE_MEMBERS)?;
-    RationalDomain::new(
-        literal_interval(numerator_lower, numerator_upper)?,
-        literal_interval(denominator_lower, denominator_upper)?,
-    )
-    .ok()
+    let numerator = literal_interval(numerator_lower, numerator_upper)?;
+    let denominator = literal_interval(denominator_lower, denominator_upper)?;
+    with_reader_bounds(|bounds, storage| {
+        RationalDomain::construct(numerator, denominator, bounds, storage).ok()
+    })
 }
 
 pub fn read_decimal_range(members: &[CheckedTerm]) -> Option<DecimalType> {
     let [lower, upper, min_scale, max_scale, rounding] =
         bound_members(members, DECIMAL_RANGE_MEMBERS)?;
-    DecimalType::new(
-        literal_integer(lower)?,
-        literal_integer(upper)?,
-        literal_count(min_scale)?,
-        literal_count(max_scale)?,
-        RoundingMode::from_code(literal(rounding, LiteralKind::Text)?)?,
-    )
-    .ok()
+    with_reader_bounds(|bounds, storage| {
+        DecimalType::from_bounds(
+            literal_integer(lower)?,
+            literal_integer(upper)?,
+            literal_count(min_scale)?,
+            literal_count(max_scale)?,
+            RoundingMode::from_code(literal(rounding, LiteralKind::Text)?)?,
+            bounds,
+            storage,
+        )
+        .ok()?
+        .ok()
+    })
 }
 
 pub fn read_float_rounding(members: &[CheckedTerm]) -> Option<RoundingMode> {

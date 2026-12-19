@@ -122,32 +122,32 @@ impl std::fmt::Display for KaniUnwind {
 // Construct and destructure the Exact type exhaustively so an added field must be rendered.
 macro_rules! scalar_harness_limits {
     ($($field:ident: $value:expr),+ $(,)?) => {
-        /// The accounting limits supplied to every generated scalar harness meter.
-        pub const SCALAR_HARNESS_LIMITS: filament_exact::ScalarLimits =
-            filament_exact::ScalarLimits { $($field: $value),+ };
+        /// The finite value limits supplied to generated scalar harnesses.
+        pub const SCALAR_HARNESS_LIMITS: filament_exact::ValueLimits =
+            filament_exact::ValueLimits { $($field: $value),+ };
 
         pub(crate) fn scalar_limit_fields(
-            limits: &filament_exact::ScalarLimits,
+            limits: &filament_exact::ValueLimits,
         ) -> impl Iterator<Item = (&'static str, u64)> {
-            let filament_exact::ScalarLimits { $($field),+ } = *limits;
+            let filament_exact::ValueLimits { $($field),+ } = *limits;
             [$( (stringify!($field), $field) ),+].into_iter()
         }
     };
 }
 
 scalar_harness_limits! {
-    integer_bits: u64::MAX,
-    decimal_digits: u64::MAX,
-    scale_expansion: u64::MAX,
-    text_input_bytes: u64::MAX,
-    text_scalars: u64::MAX,
-    normalized_scalars: u64::MAX,
-    unit_edges: u64::MAX,
-    value_occurrences: u64::MAX,
-    work_units: u64::MAX,
-    result_units: u64::MAX,
-    projection_bytes: u64::MAX,
+    integer_bits: 65_536,
+    decimal_digits: 16_384,
+    scale_expansion: 4_096,
+    text_input_bytes: 1_048_576,
+    text_scalars: 1_048_576,
+    normalized_scalars: 4_194_304,
+    unit_edges: 1_024,
+    value_occurrences: 1_048_576,
 }
+
+/// Maximum temporary and retained operation bytes for a generated scalar harness.
+pub const SCALAR_HARNESS_STORAGE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Operand count for the catalog's integer scalar Kani profile.
 ///
@@ -251,7 +251,11 @@ pub fn adapter_options(
     if uses_stubbing {
         options.extend(["-Z".to_owned(), "stubbing".to_owned()]);
     }
-    options.extend(["--harness".to_owned(), harness.to_owned(), "--exact".to_owned()]);
+    options.extend([
+        "--harness".to_owned(),
+        harness.to_owned(),
+        "--exact".to_owned(),
+    ]);
     if let KaniUnwind::Explicit(bound) = unwind {
         options.extend(["--unwind".to_owned(), bound.to_string()]);
     }
@@ -305,7 +309,9 @@ mod tests {
             false,
         );
         assert!(!default.iter().any(|argument| argument == "--unwind"));
-        assert!(!default.iter().any(|argument| argument == "--default-unwind"));
+        assert!(!default
+            .iter()
+            .any(|argument| argument == "--default-unwind"));
     }
 
     #[trace("FR-022-AC-31", "FR-833-AC-29")]

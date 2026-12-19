@@ -173,7 +173,8 @@ pub(super) enum LetType {
 #[derive(Clone, Debug)]
 pub(super) enum Init {
     Expression(ExprText),
-    ScalarMeter(filament_exact::ScalarLimits),
+    ScalarBounds(filament_exact::ValueLimits),
+    ScalarStorage,
 }
 #[derive(Clone, Debug)]
 pub(super) struct LetBinding {
@@ -1582,9 +1583,7 @@ impl HarnessSpec {
             }
             KaniUnwind::ToolchainDefault => true,
         };
-        if !unwind_valid
-            || conditions.preconditions.len() != identity.operations.len()
-        {
+        if !unwind_valid || conditions.preconditions.len() != identity.operations.len() {
             return Err(HarnessSpecError::InvalidDomain);
         }
         let path = HarnessPath {

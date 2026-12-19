@@ -10,23 +10,23 @@ use ix_trace_rs::trace;
 use std::collections::BTreeMap;
 
 use filament_contract_codegen::{
-    DependencyLock, DependencyLockError, EmbeddedOracle, EvidenceFailureCause, FunctionPacketError,
-    HarnessSymbol, KaniBindingRole, KaniIntegerBounds, KaniObligationHarness,
-    KaniObligationIdentity, KaniPrimitiveType, KaniSolver, LockedSource, ModuleSymbol,
-    ObligationBinding, ObligationKind, Playback, ReplayE9Result, ReplayInputs, ReplayPackage,
-    ReplayPackageError, ReplayParameter, ReplaySettlement, ReplayVerdict, SpineReplayError,
-    WitnessDecodeLimits, parse_assertion_playback, replay_counterexample,
-    replay_counterexample_through, replay_falsification, replay_settlement, run_terminal_value,
+    parse_assertion_playback, replay_counterexample, replay_counterexample_through,
+    replay_falsification, replay_settlement, run_terminal_value, DependencyLock,
+    DependencyLockError, EmbeddedOracle, EvidenceFailureCause, FunctionPacketError, HarnessSymbol,
+    KaniBindingRole, KaniIntegerBounds, KaniObligationHarness, KaniObligationIdentity,
+    KaniPrimitiveType, KaniSolver, LockedSource, ModuleSymbol, ObligationBinding, ObligationKind,
+    Playback, ReplayE9Result, ReplayInputs, ReplayPackage, ReplayPackageError, ReplayParameter,
+    ReplaySettlement, ReplayVerdict, SpineReplayError, WitnessDecodeLimits,
 };
 use filament_contract_model::{
     ClauseId, ClauseRef, IntegerDomain, OverflowPolicy, RequirementRef, SourceSpan,
 };
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
-    CallSiteRefusal, CanonicalAssignment, Code, DEFAULT_REPLAY_INPUT_BYTES, DeclaredDomain,
-    DependencyInputRefusal, DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind,
-    FiniteBound, Integer, ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal,
-    ReplayResultVerdict as Verdict, ReplaySource, ScalarLimits, WitnessSettlement,
+    CallSiteRefusal, CanonicalAssignment, Code, DeclaredDomain, DependencyInputRefusal,
+    DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind, FiniteBound, Integer,
+    ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal, ReplayResultVerdict as Verdict,
+    ReplaySource, ScalarLimits, WitnessSettlement, DEFAULT_REPLAY_INPUT_BYTES,
 };
 use fsl_replay::{Witness, WitnessValue};
 use serde_json::json;

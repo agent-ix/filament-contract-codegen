@@ -40,7 +40,9 @@ use crate::core::contract_package::{
     ContractDriverResultSelection, ContractRequestPosition, PackageItem, PackageItems,
     PackageRequestError,
 };
-use crate::core::ir::checked_term::{aggregate_members, literal_integer};
+use crate::core::ir::checked_term::{
+    aggregate_members, literal_integer, with_reader_bounds, Spelled,
+};
 use crate::core::ir::scalar as scalar_ir;
 use crate::core::ir::scalar_bounds::{
     read_decimal_range, read_float_rounding, read_integer_range, read_rational_range,
@@ -825,11 +827,12 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                     expected: ScalarForm::Integer,
                     found: graph.term(&node.node_id).and_then(literal_form),
                 })?;
-            let value = literal.to_string().parse::<BigInt>().map_err(|_| {
-                ExactScalarRefusal::InvalidBody {
+            let value = Spelled(&literal)
+                .to_string()
+                .parse::<BigInt>()
+                .map_err(|_| ExactScalarRefusal::InvalidBody {
                     body_node_id: node_id.clone(),
-                }
-            })?;
+                })?;
             (value.clone(), value)
         } else if let Some(typing) = graph.node(&node.semantic_type) {
             if is_bounded_domain(typing) {
@@ -843,12 +846,12 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                         body_node_id: typing.node_id.clone(),
                     })?;
                 (
-                    range.lower().to_string().parse().map_err(|_| {
+                    Spelled(range.lower()).to_string().parse().map_err(|_| {
                         ExactScalarRefusal::InvalidBody {
                             body_node_id: typing.node_id.clone(),
                         }
                     })?,
-                    range.upper().to_string().parse().map_err(|_| {
+                    Spelled(range.upper()).to_string().parse().map_err(|_| {
                         ExactScalarRefusal::InvalidBody {
                             body_node_id: typing.node_id.clone(),
                         }
@@ -906,11 +909,13 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                                 found: literal_form(arg),
                             }
                         })?;
-                        let value = literal.to_string().parse::<BigInt>().map_err(|_| {
-                            ExactScalarRefusal::InvalidBody {
-                                body_node_id: node_id.clone(),
-                            }
-                        })?;
+                        let value =
+                            Spelled(&literal)
+                                .to_string()
+                                .parse::<BigInt>()
+                                .map_err(|_| ExactScalarRefusal::InvalidBody {
+                                    body_node_id: node_id.clone(),
+                                })?;
                         check_operand_endpoint_bits(node_id, &value, &value)?;
                         ranges.push((value.clone(), value));
                         continue;
@@ -1241,7 +1246,7 @@ impl<Body: GraphBody, NodeBody> Bounds<'_, '_, Body, NodeBody> {
             });
         };
         let mut checked = Vec::new();
-        let mut interval = |argument| {
+        let mut interval = |argument| -> Result<(BigInt, BigInt), ExactScalarRefusal> {
             if let Some(bound) = operand_own_bound(self.graph, argument) {
                 if &*bound.semantic_form != BoundForm::IntegerRange.wire() {
                     return Err(missing());
@@ -1254,11 +1259,19 @@ impl<Body: GraphBody, NodeBody> Bounds<'_, '_, Body, NodeBody> {
                 if !checked.contains(&bound.node_id) {
                     checked.push(bound.node_id.clone());
                 }
-                Ok(range)
-            } else if let Some(value) =
-                operand_literal(self.graph, argument).and_then(literal_integer)
+                let unreadable = || ExactScalarRefusal::UnreadableBound {
+                    bound: bound.node_id.clone(),
+                };
+                Ok((
+                    big_integer(range.lower()).ok_or_else(unreadable)?,
+                    big_integer(range.upper()).ok_or_else(unreadable)?,
+                ))
+            } else if let Some(value) = operand_literal(self.graph, argument)
+                .and_then(literal_integer)
+                .as_ref()
+                .and_then(big_integer)
             {
-                Ok(IntegerInterval::spanning(value.clone(), value))
+                Ok((value.clone(), value))
             } else {
                 Err(missing())
             }
@@ -1270,28 +1283,30 @@ impl<Body: GraphBody, NodeBody> Bounds<'_, '_, Body, NodeBody> {
         } else {
             divisor
         };
-        let magnitude = source.lower().abs().max(source.upper().abs());
+        let magnitude = source.0.magnitude().max(source.1.magnitude());
+        let magnitude = BigInt::from(magnitude.clone());
         let window_upper = || {
-            if magnitude.is_zero() {
+            if magnitude == BigInt::from(0) {
                 magnitude.clone()
             } else {
-                magnitude.sub(&filament_exact::Integer::one())
+                &magnitude - BigInt::from(1)
             }
         };
-        let domain = match member {
-            DivisionBounds::Quotient => IntegerInterval::spanning(magnitude.neg(), magnitude),
+        let (low, high) = match member {
+            DivisionBounds::Quotient => (-magnitude.clone(), magnitude.clone()),
             DivisionBounds::Modulo
             | DivisionBounds::Remainder(filament_exact::DivisionProfile::Euclidean) => {
-                IntegerInterval::spanning(filament_exact::Integer::zero(), window_upper())
+                (BigInt::from(0), window_upper())
             }
             DivisionBounds::Remainder(
                 filament_exact::DivisionProfile::Truncating
                 | filament_exact::DivisionProfile::Floor,
             ) => {
                 let upper = window_upper();
-                IntegerInterval::spanning(upper.neg(), upper)
+                (-upper.clone(), upper)
             }
         };
+        let domain = integer_interval(&low, &high).ok_or_else(missing)?;
         Ok((domain, checked))
     }
 
@@ -2313,8 +2328,8 @@ pub(super) fn operation_identity(
             };
             format!(
                 "decimal.{name} target=[{},{}] scale=[{},{}] rounding={}",
-                target.lower(),
-                target.upper(),
+                Spelled(target.lower()),
+                Spelled(target.upper()),
                 target.min_scale(),
                 target.max_scale(),
                 target.rounding().as_str()
@@ -2411,7 +2426,11 @@ fn integer_domain_identity(domain: &IntegerDomain) -> Result<String, OracleGener
 }
 
 fn interval_identity(interval: &IntegerInterval) -> String {
-    format!("[{},{}]", interval.lower(), interval.upper())
+    format!(
+        "[{},{}]",
+        Spelled(interval.lower()),
+        Spelled(interval.upper())
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2820,7 +2839,14 @@ pub(super) fn plan_contract_scalar_oracles(
                                 .collect::<Result<Vec<_>, _>>()?;
                             pending.push((
                                 claims.len(),
-                                operation.clone(),
+                                with_reader_bounds(|bounds, storage| {
+                                    operation.checked_copy(bounds, storage)
+                                })
+                                .map_err(|_| {
+                                    super::ContractScalarError::Oracle(
+                                        OracleGenerationError::ReaderBoundsExceeded,
+                                    )
+                                })?,
                                 node_implication_count(&graph, closure.root),
                             ));
                             (
@@ -2972,7 +2998,10 @@ pub(super) fn plan_exact_scalar_oracles(
                                 claim: claims.len(),
                                 identity: identity.clone(),
                                 confirmed,
-                                operation: (*operation).clone(),
+                                operation: with_reader_bounds(|bounds, storage| {
+                                    operation.checked_copy(bounds, storage)
+                                })
+                                .map_err(|_| OracleGenerationError::ReaderBoundsExceeded)?,
                                 expected_consequents: node_implication_count(&graph, &node.node),
                             });
                             (
@@ -3142,3 +3171,19 @@ pub(in crate::oracle::scalar) mod tests;
 
 #[cfg(test)]
 mod opaque_metadata_tests;
+
+/// An exact integer as the arbitrary-precision value the bound arithmetic here works in.
+fn big_integer(value: &filament_exact::Integer) -> Option<BigInt> {
+    Spelled(value).to_string().parse().ok()
+}
+
+/// The interval `[low, high]` admitted under the generation-time reader bounds.
+fn integer_interval(low: &BigInt, high: &BigInt) -> Option<IntegerInterval> {
+    with_reader_bounds(|bounds, storage| {
+        let lower =
+            filament_exact::Integer::parse_canonical(&low.to_string(), bounds, storage).ok()?;
+        let upper =
+            filament_exact::Integer::parse_canonical(&high.to_string(), bounds, storage).ok()?;
+        IntegerInterval::construct(lower, upper, bounds, storage).ok()
+    })
+}

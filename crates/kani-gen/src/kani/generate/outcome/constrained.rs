@@ -41,7 +41,7 @@ pub struct ConstrainedMethodRequest<'a> {
     /// Inclusive transition horizon; zero still checks the initial state.
     pub maximum_steps: u32,
     /// Caller-owned evaluator provisions, separate from the state constraint.
-    pub evaluator_limits: filament_exact::ScalarLimits,
+    pub evaluator_limits: filament_exact::ValueLimits,
     /// Work available for the complete operation census.
     pub census_work: u64,
 }

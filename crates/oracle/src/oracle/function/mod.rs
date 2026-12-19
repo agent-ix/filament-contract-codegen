@@ -1190,7 +1190,7 @@ pub struct ExactFunctionDeclaration {
     /// any capability at all, so a non-empty list always negotiates
     /// `unsupported` (AC-6) -- mirroring FR-273-AC-4's pre-application
     /// negotiation, decided at generation time, before any item naming the
-    /// function is applied and before any `Meter` is touched.
+    /// function is applied and before any execution context is used.
     ///
     /// Unlike `capability_requirements`, this request type carries no field
     /// at all for the underlying `IeeeItemRequirement`/`IntegerDivisionConsumer`
@@ -1301,7 +1301,7 @@ pub enum ExactFunctionRefusal {
     },
     /// The function's declared operator requirements name a capability no
     /// registered backend can discharge (AC-6). Decided at generation time,
-    /// before any item naming the function is applied; no `Meter` is
+    /// before any item naming the function is applied; no execution context is
     /// touched to reach this disposition.
     UnsupportedCapability {
         /// The first named, undischargeable capability.
@@ -2202,7 +2202,7 @@ pub enum FunctionPackageReadFailure {
     Refused(Box<CheckedPackageRefusal>),
     Incomplete(CheckedPackageIncomplete),
     CatalogUnavailable(filament_contract_model::CatalogReadError),
-    HostAllocationFailed(filament_contract_model::CheckedPackageHostAllocationFailed),
+    Stopped(filament_exact::Stop),
 }
 
 /// Classify a function item using the request's shared admitted-graph view.
@@ -2354,8 +2354,8 @@ pub fn checked_integer_function_application_is_supported_with_graph(
                 ContractPackageReadResult::Incomplete(incomplete) => {
                     return Err(FunctionPackageReadFailure::Incomplete(incomplete));
                 }
-                ContractPackageReadResult::HostAllocationFailed(failure) => {
-                    return Err(FunctionPackageReadFailure::HostAllocationFailed(failure));
+                ContractPackageReadResult::Stopped(stop) => {
+                    return Err(FunctionPackageReadFailure::Stopped(stop));
                 }
             };
             owned_positions = requested_ids.map(|node_id| ContractRequestPosition::DriverItem {

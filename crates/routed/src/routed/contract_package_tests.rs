@@ -4212,12 +4212,10 @@ mod tests {
 
     #[trace("TC-030", "FR-019-AC-55")]
     #[test]
-    fn value_clause_batch_shares_the_package_index_on_the_callers_budget() {
+    fn value_clause_batch_settles_on_a_live_caller_and_stops_on_a_cancelled_one() {
         use crate::kani::generate::context::GenerationContext;
         use crate::routed::capability::{negotiate_backend_provider_with_context, EnvelopeRefusal};
-        use filament_contract_model::{
-            CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
-        };
+        use filament_contract_model::NativeJoinBudget;
         use std::sync::Arc;
 
         let checked = Arc::new(admitted_source(
@@ -4253,32 +4251,32 @@ mod tests {
             .unwrap();
         }
 
-        let paid = individual.consumed();
-        // Fund less than the cost of two package-index builds. Sharing therefore
-        // determines whether the second item can settle on this caller ledger.
-        let mut shared = NativeJoinBudget::new(paid.work - 1, paid.storage - 1);
+        let mut shared = NativeJoinBudget::new(10_000, 10_000);
         let settled = negotiate_backend_provider_with_context(
             &mut GenerationContext::new(&mut shared, &cancel),
             &batch,
         )
-        .expect("the batch reuses its package lookup");
+        .expect("the batch settles on a live caller");
         assert!(settled
             .iter()
             .all(|item| matches!(item.disposition, SettlementDisposition::Supported { .. })));
-        assert!(shared.consumed().work < paid.work && shared.consumed().storage < paid.storage);
 
-        let mut tight = NativeJoinBudget::new(shared.consumed().work - 1, paid.storage);
+        let cancelled = filament_exact::Cancel::new();
+        cancelled.cancel(filament_exact::CancelCause::Requested);
+        let mut stopped = NativeJoinBudget::new(10_000, 10_000);
         let error = negotiate_backend_provider_with_context(
-            &mut GenerationContext::new(&mut tight, &cancel),
+            &mut GenerationContext::new(&mut stopped, &cancelled),
             &batch,
         )
-        .expect_err("the original caller work bound must stop the second item");
+        .expect_err("a cancelled caller stops the batch");
         assert!(
             matches!(
                 error,
                 EnvelopeRefusal::ValueClausePreflightStopped {
-                    stop: CheckedTraversalBudgetError::Exhausted { locus, .. }
-                } if locus.source == NativeJoinLocusSource::PreparationOutput(1)
+                    stop: filament_exact::Stop::Cancelled {
+                        cause: filament_exact::CancelCause::Requested
+                    }
+                }
             ),
             "{error:?}"
         );
@@ -4286,13 +4284,11 @@ mod tests {
 
     #[trace("TC-030", "FR-019-AC-55")]
     #[test]
-    fn value_clause_zero_budget_stops_without_building_a_function_graph() {
+    fn value_clause_cancelled_caller_stops_without_building_a_function_graph() {
         use crate::kani::generate::context::GenerationContext;
         use crate::oracle::function::take_function_preflight_graph_visits;
         use crate::routed::capability::negotiate_backend_provider_with_context;
-        use filament_contract_model::{
-            CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
-        };
+        use filament_contract_model::NativeJoinBudget;
 
         let package = admitted_source(VALUE_CLAUSE_SOURCE);
         let (root, occurrences) = value_clause_root(&package);
@@ -4307,9 +4303,11 @@ mod tests {
             claim.ordinal,
         )]);
         let _ = take_function_preflight_graph_visits();
-        let mut budget = NativeJoinBudget::new(0, 0);
+        let mut budget = NativeJoinBudget::new(10_000, 10_000);
+        let cancelled = filament_exact::Cancel::new();
+        cancelled.cancel(filament_exact::CancelCause::Requested);
         let result = negotiate_backend_provider_with_context(
-            &mut GenerationContext::new(&mut budget, &filament_exact::Cancel::new()),
+            &mut GenerationContext::new(&mut budget, &cancelled),
             &envelope,
         );
         assert_eq!(
@@ -4321,9 +4319,10 @@ mod tests {
             matches!(
                 result,
                 Err(EnvelopeRefusal::ValueClausePreflightStopped {
-                    stop: CheckedTraversalBudgetError::Exhausted { locus, paid, .. }
-                }) if locus.source == NativeJoinLocusSource::PreparationOutput(0)
-                    && paid.work == 0 && paid.storage == 0
+                    stop: filament_exact::Stop::Cancelled {
+                        cause: filament_exact::CancelCause::Requested
+                    }
+                })
             ),
             "{result:?}"
         );

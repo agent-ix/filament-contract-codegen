@@ -10,7 +10,7 @@
 
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
 use filament_exact::{
-    compare_native_enum, ComparisonOperator, EnumMember, EnumShape, IllTypedCause, Meter,
+    compare_native_enum, Bounds, Cancel, ComparisonOperator, EnumMember, EnumShape, IllTypedCause,
     NativeEnum, NativeEnumRefusal, Outcome,
 };
 use fsl_replay_spine::admitted::AdmittedContext;
@@ -370,8 +370,8 @@ fn check_typed(
             carrier(other, 1, other_count)?
         }
     };
-    let mut meter = Meter::new(SCALAR_HARNESS_LIMITS);
-    match compare_native_enum(operator, &left_carrier, &right_carrier, &mut meter) {
+    let bounds = Bounds::new(SCALAR_HARNESS_LIMITS, Cancel::new());
+    match compare_native_enum(operator, &left_carrier, &right_carrier, &bounds) {
         Err(error) => Err(EnumScalarRefusal::IllTyped { cause: error.cause }),
         Ok(Outcome::Completed(_)) => Ok(()),
         Ok(_) => Err(EnumScalarRefusal::Unsupported {
@@ -440,10 +440,10 @@ fn render_text(
         });
     }
     body.push(Statement::Let(LetBinding {
-        name: "meter".to_owned(),
+        name: "bounds".to_owned(),
         ty: None,
-        mutable: true,
-        init: Init::ScalarMeter(SCALAR_HARNESS_LIMITS),
+        mutable: false,
+        init: Init::ScalarBounds(SCALAR_HARNESS_LIMITS),
     }));
     body.push(Statement::Let(LetBinding {
         name: "operator".to_owned(),
@@ -458,7 +458,7 @@ fn render_text(
             Argument::Value("operator".to_owned()),
             Argument::Borrow("left_carrier".to_owned()),
             Argument::Borrow("right_carrier".to_owned()),
-            Argument::BorrowMut("meter".to_owned()),
+            Argument::Borrow("bounds".to_owned()),
         ],
     });
     body.push(Statement::Let(LetBinding {
@@ -468,13 +468,13 @@ fn render_text(
         init: Init::Expression(expr(format!("left {native} right"))?),
     }));
     // Each way the comparison can stop short of `Completed` gets its own assertion, so the
-    // failing check names the typed outcome (Incomplete, or the ill-typed cause) instead of
+    // failing check names the typed stop or ill-typed cause instead of
     // folding it into a disagreement.
     for (name, pattern, message) in [
         (
-            "incomplete",
-            "Ok(rt::Outcome::Incomplete(_))",
-            "the comparison stopped Incomplete, which is never a verified agreement",
+            "stopped",
+            "Ok(rt::Outcome::Stopped(_))",
+            "the comparison returned a stop, which is never a verified agreement",
         ),
         (
             "unordered",
@@ -521,7 +521,7 @@ fn render_text(
             "matches!(outcome, Ok(rt::Outcome::Completed(_)))".to_owned(),
         )?),
     }));
-    body.push(Statement::Forget("meter".to_owned()));
+    body.push(Statement::Forget("bounds".to_owned()));
     body.push(Statement::Forget("outcome".to_owned()));
     let oracle_source =
         "use filament_exact as rt;\nuse filament_exact::compare_native_enum;\n".to_owned();

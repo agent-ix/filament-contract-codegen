@@ -5,8 +5,9 @@ use super::{
     read_reference, resolve_scalar, CardinalityBound, CheckedNodeId, CheckedNodeTag,
     CheckedSemanticNodeV2, CollectionKind, CollectionType, CompositeDeclaration,
     CompositeEqualityRefusal, CompositeShape, FieldDeclaration, Graph, GraphBody, ItemCheckError,
-    NodeKey, Presence, TypeClosure, ValueType, COLLECTION_BOUNDS_MEMBERS,
+    NodeKey, OracleGenerationError, Presence, TypeClosure, ValueType, COLLECTION_BOUNDS_MEMBERS,
 };
+use crate::core::ir::checked_term::{reader_context, KeySpelled};
 use filament_contract_model::CheckedTerm;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -142,6 +143,8 @@ pub(super) fn resolve_type<Body: GraphBody>(
     closure: &mut TypeClosure,
     type_id: &CheckedNodeId,
 ) -> Result<ValueType, ItemCheckError> {
+    let (bounds, storage) = reader_context();
+    let exceeded = |_: filament_exact::Stop| OracleGenerationError::ReaderBoundsExceeded;
     let mut frames = vec![Frame::Enter {
         id: type_id.clone(),
         external_bound: None,
@@ -396,7 +399,7 @@ pub(super) fn resolve_type<Body: GraphBody>(
                         .ok_or_else(|| CompositeEqualityRefusal::MalformedComposite {
                             composite: id.clone(),
                         })?;
-                values.push(ValueType::option(payload));
+                values.push(ValueType::option(payload, &bounds, &storage).map_err(exceeded)?);
                 active.remove(&id);
             }
             Frame::FinishCollection {
@@ -410,11 +413,14 @@ pub(super) fn resolve_type<Body: GraphBody>(
                         .ok_or_else(|| CompositeEqualityRefusal::MalformedComposite {
                             composite: id.clone(),
                         })?;
-                values.push(ValueType::collection(CollectionType::new(
-                    kind,
-                    element,
-                    Some(cardinality),
-                )));
+                values.push(
+                    ValueType::collection(
+                        CollectionType::new(kind, element, Some(cardinality)),
+                        &bounds,
+                        &storage,
+                    )
+                    .map_err(exceeded)?,
+                );
                 active.remove(&id);
             }
             Frame::FinishRecord { id, key, fields } => {
@@ -432,9 +438,14 @@ pub(super) fn resolve_type<Body: GraphBody>(
                             }
                             .into());
                         };
-                        // The kernel owns iterative Clone and Drop. Clone the child's type
-                        // without mutating the shared Arc or another descriptor's payload.
-                        (payload.as_ref().clone(), Presence::Optional)
+                        // Copy the child's type under the reader bounds without mutating the shared link.
+                        (
+                            payload
+                                .payload()
+                                .checked_copy(&bounds, &storage)
+                                .map_err(exceeded)?,
+                            Presence::Optional,
+                        )
                     } else {
                         (value, Presence::Required)
                     };
@@ -446,7 +457,7 @@ pub(super) fn resolve_type<Body: GraphBody>(
                     key.clone(),
                     CompositeDeclaration::new(
                         key.clone(),
-                        key.to_string(),
+                        KeySpelled(&key).to_string(),
                         CompositeShape::Record(built),
                     ),
                 );
@@ -474,8 +485,12 @@ pub(super) fn resolve_type<Body: GraphBody>(
                     }
                     built.push(
                         filament_semantic_value::declaration::UnionMemberDeclaration::resolved(
-                            filament_exact::Identifier::new(member.identifier())
-                                .map_err(|_| mismatch())?,
+                            filament_exact::Identifier::construct(
+                                member.identifier().to_owned(),
+                                &bounds,
+                                &storage,
+                            )
+                            .map_err(|_| mismatch())?,
                             payload,
                         ),
                     );
@@ -485,7 +500,7 @@ pub(super) fn resolve_type<Body: GraphBody>(
                     key.clone(),
                     CompositeDeclaration::new(
                         key.clone(),
-                        key.to_string(),
+                        KeySpelled(&key).to_string(),
                         CompositeShape::Union(built),
                     ),
                 );
@@ -507,7 +522,7 @@ pub(super) fn resolve_type<Body: GraphBody>(
                     key.clone(),
                     CompositeDeclaration::new(
                         key.clone(),
-                        key.to_string(),
+                        KeySpelled(&key).to_string(),
                         CompositeShape::Tuple(built),
                     ),
                 );

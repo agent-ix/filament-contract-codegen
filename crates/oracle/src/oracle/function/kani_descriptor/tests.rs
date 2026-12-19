@@ -199,8 +199,9 @@ fn rebuilt_debug(name: &str, expressions: &[String]) -> String {
     std::fs::write(
         directory.join("src/main.rs"),
         format!(
-            "use filament_exact as exact;\nfn rebuilt<T, E>(result: Result<T, E>) -> T {{ match result {{ Ok(value) => value, Err(_) => panic!(\"rebuild failed\") }} }}\nfn main() {{\n    let values: Vec<exact::ValueType> = vec![{}];\n    for value in &values {{ print!(\"{{value:?}}\\u{{1f}}\"); }}\n}}\n",
-            expressions.join(",\n        ")
+            "use filament_exact as exact;\nfn rebuilt<T, E>(result: Result<T, E>) -> T {{ match result {{ Ok(value) => value, Err(_) => panic!(\"rebuild failed\") }} }}\nfn main() {{\n    let bounds = &exact::Bounds::new(exact::ValueLimits {{ {limits} }}, exact::Cancel::new());\n    let storage = &exact::StorageBudget::new(exact::StorageClass::Workspace, 1 << 28);\n    let values: Vec<exact::ValueType> = vec![{}];\n    for value in &values {{ print!(\"{{value:?}}\\u{{1f}}\"); }}\n}}\n",
+            expressions.join(",\n        "),
+            limits = crate::oracle::function::kani_harness::body_limit_fields()
         ),
     )
     .expect("scratch main");

@@ -3,17 +3,17 @@
 //! every other launch (the proof phase).
 
 use crate::kani::run::versions::{
-    KaniVersionCheckFailure, PINNED_CBMC_VERSION, PINNED_KANI_VERSION, select_version,
+    select_version, KaniVersionCheckFailure, PINNED_CBMC_VERSION, PINNED_KANI_VERSION,
 };
 use ix_trace_rs::trace;
 
 use super::{
-    batch_tests::{FAILED, StandIn, T, block, entry, member, memory_member},
+    batch_tests::{block, entry, member, memory_member, StandIn, FAILED, T},
     *,
 };
 use crate::kani::{
     identity::StateFrameHarness,
-    test_support::{COVER_OK, PASSED, batch_report, write_launcher},
+    test_support::{batch_report, write_launcher, COVER_OK, PASSED},
 };
 
 const UNWIND: (&str, &str, &str) = ("Failure", "unwind", "10");
@@ -677,11 +677,9 @@ fn a_batch_relaunches_only_the_failed_member_as_a_single_witness_run() {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].members, [0, 2]);
     let outer = runs[0].evidence.as_ref().unwrap();
-    assert!(
-        outer
-            .iter()
-            .all(|evidence| evidence.outcome == KaniRunOutcome::Verified)
-    );
+    assert!(outer
+        .iter()
+        .all(|evidence| evidence.outcome == KaniRunOutcome::Verified));
     assert!(outer.iter().all(|evidence| evidence.proof_phase.is_none()));
     assert_eq!(runs[1].members, [1]);
     let middle = runs[1].evidence.as_ref().unwrap();
@@ -815,10 +813,9 @@ fn held_members_with_different_ceilings_form_separate_witness_runs() {
     assert!(has_playback(&calls[2]) && has_playback(&calls[3]));
     for run in &runs {
         let held = run.evidence.as_ref().unwrap();
-        assert!(
-            held.iter()
-                .all(|evidence| matches!(evidence.outcome, KaniRunOutcome::Falsified { .. }))
-        );
+        assert!(held
+            .iter()
+            .all(|evidence| matches!(evidence.outcome, KaniRunOutcome::Falsified { .. })));
     }
 }
 
@@ -1094,17 +1091,18 @@ fn tc_039_a_clone_with_another_launcher_reports_that_launchers_versions() {
     moved.installation.launcher = second.installation.launcher.clone();
     let selection = select_version(&moved.installation, &moved.cancel, None)
         .unwrap_or_else(|_| panic!("the launcher has a parseable reported version"));
-    let result = admit_version_then(
-        selection,
-        &moved.installation,
-        &moved.cancel,
-        None,
-        |_| Ok(()),
-    );
-    assert!(matches!(result, Err(KaniExecutionRefusal::ToolVersionMismatch { observed, .. })
+    let result = admit_version_then(selection, &moved.installation, &moved.cancel, None, |_| {
+        Ok(())
+    });
+    assert!(
+        matches!(result, Err(KaniExecutionRefusal::ToolVersionMismatch { observed, .. })
         if observed.iter().any(|version| matches!(version,
-            KaniToolVersionObservation::Reported { kani, .. } if kani == "1.1.1"))));
-    assert!(moved.calls().is_empty(), "unsupported launchers never reach proof");
+            KaniToolVersionObservation::Reported { kani, .. } if kani == "1.1.1")))
+    );
+    assert!(
+        moved.calls().is_empty(),
+        "unsupported launchers never reach proof"
+    );
 }
 
 /// FR-028-AC-23: the probe never writes into the caller's working directory.

@@ -20,6 +20,12 @@ relationships:
 ---
 # FR-015: Generate separate bounded Kani obligations for complete-V1 oracles
 
+The bounded execution contract in FR-014 governs generated oracle calls and
+their proof clients. Each proof invocation supplies finite limits and a live
+storage budget for the admitted proof domain. Every generated size-dependent
+loop polls the shared cancellation handle, including during collection
+formation and traversal. Stops are distinct from an agreement verdict.
+
 ## Description
 
 When a caller selects Kani generation for complete-V1 contracts whose scalar

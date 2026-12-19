@@ -1,12 +1,12 @@
 //! Caller-owned traversal and cancellation for Kani generation.
 
 use super::outcome::{KaniObligationError, UnsupportedObligation};
+use filament_codegen_core::core::ir::traversal;
 use filament_contract_model::{
     CheckedModelOperations, CheckedNativeTraversalBudget, CheckedNodeId, CheckedOperationReadError,
-    CheckedPackageV2, CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalCharge,
-    CheckedTraversalFootprint, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
+    CheckedPackageV2, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
-use filament_exact::Cancel;
+use filament_exact::{Bounds, Cancel, Stop};
 
 /// The existing allowance and cancellation handle shared by all items in a generation request.
 pub struct GenerationContext<'a> {
@@ -14,50 +14,42 @@ pub struct GenerationContext<'a> {
     pub budget: &'a mut NativeJoinBudget,
     /// Cancellation of the original generation request.
     pub cancel: &'a Cancel,
+    bounds: Bounds,
 }
 
 impl<'a> GenerationContext<'a> {
     /// Borrow the caller's existing ledger and cancellation handle.
     pub fn new(budget: &'a mut NativeJoinBudget, cancel: &'a Cancel) -> Self {
-        Self { budget, cancel }
+        let bounds = Bounds::new(*budget.bounds().limits(), cancel.clone());
+        Self {
+            budget,
+            cancel,
+            bounds,
+        }
     }
 
     /// Adapt the same ledger for the checked package's typed traversal APIs.
     pub fn traversal(&mut self) -> CheckedNativeTraversalBudget<'_> {
-        CheckedNativeTraversalBudget::new(self.budget, self.cancel)
+        CheckedNativeTraversalBudget::new(&self.bounds, self.budget.storage())
     }
 
-    pub(crate) fn charge(
-        &mut self,
-        index: usize,
-        form: &'static str,
-    ) -> Result<(), CheckedTraversalBudgetError> {
-        self.work(index, form, 1)
+    pub(crate) fn charge(&mut self, index: usize, form: &'static str) -> Result<(), Stop> {
+        self.work(index, form)
     }
 
-    pub(super) fn work(
-        &mut self,
-        index: usize,
-        form: &'static str,
-        units: u128,
-    ) -> Result<(), CheckedTraversalBudgetError> {
-        self.traversal().charge(CheckedTraversalCharge::Work {
-            units,
-            locus: Self::locus(index, form),
-        })
+    /// Poll the caller's cancellation handle for one unit of generation work.
+    pub(super) fn work(&mut self, _index: usize, _form: &'static str) -> Result<(), Stop> {
+        traversal::poll(&self.traversal())
     }
 
     pub(super) fn index_entry(
         &mut self,
         index: usize,
         form: &'static str,
-        footprint: CheckedTraversalFootprint,
-    ) -> Result<(), CheckedTraversalBudgetError> {
+        owned_bytes: u128,
+    ) -> Result<(), Stop> {
         self.charge(index, form)?;
-        self.traversal().charge(CheckedTraversalCharge::Storage {
-            footprint,
-            locus: Self::locus(index, form),
-        })
+        traversal::admit_bytes(&self.traversal(), owned_bytes)
     }
 
     pub(super) fn locus(index: usize, form: &'static str) -> NativeJoinLocus {
@@ -77,18 +69,15 @@ impl<'a> GenerationContext<'a> {
         index: usize,
         package: &'p CheckedPackageV2,
         object: &CheckedNodeId,
-    ) -> Result<
-        Result<CheckedModelOperations<'p>, CheckedOperationReadError>,
-        CheckedTraversalBudgetError,
-    > {
+    ) -> Result<Result<CheckedModelOperations<'p>, CheckedOperationReadError>, Stop> {
         let form = "read Kani clause model operations";
-        self.work(index, form, 0)?;
-        let remaining = self.budget.work_limit() - self.budget.consumed().work;
+        self.work(index, form)?;
+        let remaining = self
+            .budget
+            .visit_limit()
+            .saturating_sub(self.budget.visits());
         let census = package.model_operations(object, remaining);
-        let work = census
-            .as_ref()
-            .map_or_else(|refusal| refusal.work, CheckedModelOperations::work);
-        self.work(index, form, work.into())?;
+        self.work(index, form)?;
         Ok(census)
     }
 
@@ -101,7 +90,7 @@ impl<'a> GenerationContext<'a> {
         self.charge(index, form)
             .map_err(KaniObligationError::Stopped)?;
         let outcome = generate();
-        self.work(index, form, 0)
+        self.work(index, form)
             .map_err(KaniObligationError::Stopped)?;
         Ok(outcome)
     }

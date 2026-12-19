@@ -95,7 +95,8 @@ impl LoweredV2Clause {
         if self.kind != ObligationKind::Postcondition {
             return Ok(());
         }
-        let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
+        let caller_bounds = filament_exact::Bounds::new(*budget.bounds().limits(), cancel.clone());
+        let budget = &mut CheckedNativeTraversalBudget::new(&caller_bounds, budget.storage());
         let signature = self.result_postcondition.as_ref().ok_or_else(|| {
             refuse(
                 ResolveCode::InvalidFunction,
@@ -1568,12 +1569,7 @@ fn aggregate_fields(
         };
         let mut selected = None;
         for field in &rust.fields {
-            budget
-                .charge(filament_contract_model::CheckedTraversalCharge::Work {
-                    units: 1 + name.len() as u128 + field.rust_name.len() as u128,
-                    locus,
-                })
-                .map_err(invariant::budget_refusal)?;
+            invariant::work(budget)?;
             if field.rust_name == name {
                 selected = Some(field);
                 break;
@@ -1617,7 +1613,7 @@ fn aggregate_fields(
 }
 
 fn field_read_refusal<T>(
-    error: CheckedModelFieldReadError<filament_contract_model::CheckedTraversalBudgetError>,
+    error: CheckedModelFieldReadError<filament_exact::Stop>,
 ) -> Result<Option<T>, TypeInvariantRefusal> {
     match error {
         CheckedModelFieldReadError::Budget(source) => Err(invariant::budget_refusal(source)),

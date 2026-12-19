@@ -176,9 +176,11 @@ fn constrained_method_request_preserves_explicit_and_default_unwind() {
     let default = emit_method_with_policy(&request, KaniUnwind::ToolchainDefault).unwrap();
     assert_eq!(default.identity().unwind, KaniUnwind::ToolchainDefault);
     assert_eq!(default.identity().maximum_steps, 8);
-    assert!(!default.identity().options.iter().any(|argument| {
-        argument == "--unwind" || argument == "--default-unwind"
-    }));
+    assert!(!default
+        .identity()
+        .options
+        .iter()
+        .any(|argument| { argument == "--unwind" || argument == "--default-unwind" }));
     assert_eq!(
         serde_json::to_value(default.identity()).unwrap()["unwind"],
         serde_json::json!("toolchain_default")
