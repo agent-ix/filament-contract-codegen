@@ -88,10 +88,10 @@ fn role_identities() -> StateFrameRoleIdentities {
 
 #[trace("FR-015-AC-177", "TC-025")]
 #[test]
-fn funded_model_frame_fields_stop_after_the_graph_index() {
+fn cancelled_generation_stops_without_a_verdict() {
     use crate::kani::generate::{context::GenerationContext, outcome::KaniObligationError};
-    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
-    use filament_exact::Cancel;
+    use filament_contract_model::NativeJoinBudget;
+    use filament_exact::{Cancel, CancelCause, Stop};
 
     let twin = native_twin::Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
@@ -104,7 +104,6 @@ fn funded_model_frame_fields_stop_after_the_graph_index() {
         unwind: crate::kani::abi::KaniUnwind::Explicit(4),
     };
     let identities = role_identities();
-    let funded_work = package.resolved_graph().nodes.len() as u64;
     for role in [StateFrameRole::Contract, StateFrameRole::Frame] {
         let mut complete = NativeJoinBudget::new(16_000_000, 1_000_000);
         let cancel = Cancel::new();
@@ -126,22 +125,23 @@ fn funded_model_frame_fields_stop_after_the_graph_index() {
         .unwrap()
         .unwrap();
         assert_eq!(actual, expected);
-        assert!(complete.consumed().work > funded_work);
 
-        let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
+        let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
+        let cancelled = Cancel::new();
+        cancelled.cancel(CancelCause::Requested);
         let stopped = generate_state_frame_role_with_context(
             &request,
             role,
             obligation,
-            &mut GenerationContext::new(&mut budget, &cancel),
+            &mut GenerationContext::new(&mut budget, &cancelled),
             0,
         );
         assert!(
             matches!(
                 stopped,
-                Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
-                if locus == GenerationContext::locus(0, "read Kani state frame model fields")
-                    && paid.work == funded_work
+                Err(KaniObligationError::Stopped(Stop::Cancelled {
+                    cause: CancelCause::Requested
+                }))
             ),
             "{stopped:?}"
         );

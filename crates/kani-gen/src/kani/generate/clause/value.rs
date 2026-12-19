@@ -42,9 +42,10 @@ use crate::{
 use filament_contract_model::{
     BoundedDomainForm, CheckedBindingNameKind, CheckedBodyLocationOrigin, CheckedCallable,
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
-    CheckedTraversalFootprint, ContractSourceV1, ScalarTypeForm,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractSourceV1, ScalarTypeForm,
+    Stop,
 };
+use filament_exact::Stop;
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
@@ -201,7 +202,7 @@ impl<'a> PackageLookup<'a> {
         package: &'a CheckedPackageV2,
         context: &mut GenerationContext<'_>,
         index: usize,
-    ) -> Result<Self, CheckedTraversalBudgetError> {
+    ) -> Result<Self, Stop> {
         let view = ClauseGraphView::try_new(package, || {
             index_entry::<(&CheckedNodeId, &CheckedSemanticNodeV2, CheckedNodeKind)>(context, index)
         })?;
@@ -272,8 +273,7 @@ impl<'a> PackageLookup<'a> {
         occurrence: &CheckedOccurrence,
         context: &mut GenerationContext<'_>,
         index: usize,
-    ) -> Result<Result<&'a CheckedSourceMapEntry, InvalidObligationItem>, CheckedTraversalBudgetError>
-    {
+    ) -> Result<Result<&'a CheckedSourceMapEntry, InvalidObligationItem>, Stop> {
         context.charge(index, WORK)?;
         if let Err(refusal) = check_form(&self.view, root, &occurrence.role) {
             return Ok(Err(refusal));
@@ -294,7 +294,7 @@ impl<'a> PackageLookup<'a> {
         source: &CheckedSourceMapEntry,
         context: &mut GenerationContext<'_>,
         index: usize,
-    ) -> Result<Option<CheckedCallable>, CheckedTraversalBudgetError> {
+    ) -> Result<Option<CheckedCallable>, Stop> {
         let root = &source.node_id;
         context.charge(index, WORK)?;
         let mut found = None;
@@ -317,11 +317,7 @@ impl<'a> PackageLookup<'a> {
                 if **role != CheckedOccurrenceRole::Expression {
                     continue;
                 }
-                context.work(
-                    index,
-                    WORK,
-                    entry.regions.len().min(source.regions.len()) as u128,
-                )?;
+                context.work(index, WORK)?;
                 if entry.regions != source.regions {
                     continue;
                 }
@@ -341,35 +337,28 @@ impl<'a> PackageLookup<'a> {
         let Some(found) = found else {
             return Ok(None);
         };
-        let work_limit = context.budget.work_limit() - context.budget.consumed().work;
+        let work_limit = context
+            .budget
+            .visit_limit()
+            .saturating_sub(context.budget.visits());
         match self.view.package().source_callable(found, work_limit) {
             Ok(read) => {
-                context.work(index, WORK, read.work().into())?;
+                context.work(index, WORK)?;
                 Ok(read
                     .callable()
                     .filter(|callable| callable.body == *root)
                     .cloned())
             }
             Err(refusal) => {
-                context.work(index, WORK, refusal.work.into())?;
+                context.work(index, WORK)?;
                 Ok(None)
             }
         }
     }
 }
 
-fn index_entry<T>(
-    context: &mut GenerationContext<'_>,
-    index: usize,
-) -> Result<(), CheckedTraversalBudgetError> {
-    context.index_entry(
-        index,
-        INDEX,
-        CheckedTraversalFootprint {
-            logical_units: 2,
-            owned_bytes: std::mem::size_of::<T>() as u128,
-        },
-    )
+fn index_entry<T>(context: &mut GenerationContext<'_>, index: usize) -> Result<(), Stop> {
+    context.index_entry(index, INDEX, std::mem::size_of::<T>() as u128)
 }
 
 fn contains_regions(
@@ -377,7 +366,7 @@ fn contains_regions(
     source: &CheckedSourceMapEntry,
     context: &mut GenerationContext<'_>,
     index: usize,
-) -> Result<bool, CheckedTraversalBudgetError> {
+) -> Result<bool, Stop> {
     for body in &source.regions {
         let mut contains = false;
         for region in &declaration.regions {
@@ -582,7 +571,7 @@ pub(in crate::kani::generate) fn preflight(
     source: &CheckedSourceMapEntry,
     context: &mut GenerationContext<'_>,
     index: usize,
-) -> Result<Result<(), UnsupportedObligation>, CheckedTraversalBudgetError> {
+) -> Result<Result<(), UnsupportedObligation>, Stop> {
     let root = &source.node_id;
     let Some(callable) = lookup.callable(source, context, index)? else {
         return Ok(Err(not_rendered(root)));
@@ -668,7 +657,7 @@ pub(in crate::kani::generate) fn render_with_context(
         + lowered.plan.oracle.descriptor.inputs.len()
         + lowered.plan.arithmetic.len();
     context
-        .work(index, "render value-clause proof", units as u128)
+        .work(index, "render value-clause proof")
         .map_err(KaniObligationError::Stopped)?;
     context.render(index, "render value-clause proof", || {
         render_proof(request, lowered)

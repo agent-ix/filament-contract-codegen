@@ -12,16 +12,16 @@
 //! computes it under FR-290's candidate-set rule; this module is the consumer
 //! on the far side of the FR-331 envelope.
 
+use filament_exact::Stop;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use filament_contract_model::{ApplicationOperator, CheckedTerm};
 use filament_contract_model::{
-    CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageHostAllocationFailed,
-    CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageRefusalLocation,
-    CheckedProtocolRefusalDetail, CheckedTraversalBudgetError, ContractPackageV1, NativeJoinBudget,
-    NativeJoinLocusSource, PackageReadStage,
+    CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit,
+    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageRefusalLocation, CheckedProtocolRefusalDetail,
+    ContractPackageV1, NativeJoinBudget, PackageReadStage,
 };
 use serde::Serialize;
 
@@ -787,11 +787,11 @@ impl KaniForm {
                                 },
                             ));
                         }
-                        Err(crate::oracle::function::FunctionPackageReadFailure::HostAllocationFailed(
-                            failure,
-                        )) => return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
-                            project_host_allocation_failure(failure),
-                        )),
+                        Err(crate::oracle::function::FunctionPackageReadFailure::Stopped(stop)) => {
+                            return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                                EnvelopeRefusal::ContractPackageReadStopped { stop },
+                            ));
+                        }
                     };
                 if supported {
                     Ok(KaniFormPreflightOutcome::Ready)
@@ -831,16 +831,6 @@ impl KaniForm {
                 }
             }
         }
-    }
-}
-
-fn project_host_allocation_failure(failure: CheckedPackageHostAllocationFailed) -> EnvelopeRefusal {
-    EnvelopeRefusal::ContractPackageHostAllocationFailed {
-        stage: package_read_stage_name(failure.stage),
-        locus: native_join_locus_source_name(failure.locus.source),
-        form: failure.locus.form.to_owned(),
-        requested: failure.requested,
-        consumed: failure.consumed,
     }
 }
 
@@ -901,9 +891,9 @@ pub struct BackendProviderEnvelope {
 pub enum EnvelopeRefusal {
     /// The original caller budget or cancellation stopped value-clause preflight.
     ValueClausePreflightStopped {
-        /// Exact denial or cancellation, including the index and paid prefix.
+        /// The owner's stop: a limit, storage refusal or cancellation.
         #[serde(serialize_with = "crate::kani::generate::outcome::serialize_traversal_budget")]
-        stop: CheckedTraversalBudgetError,
+        stop: Stop,
     },
     /// The owner operation catalog could not be read; this is not a package defect.
     ContractPackageCatalogUnavailable {
@@ -942,19 +932,12 @@ pub enum EnvelopeRefusal {
         /// The reader's public limit fields.
         incomplete: ContractPackageIncompleteProjection,
     },
-    /// The host allocator could not provide a block after the Contract IR
-    /// reader had admitted and charged it. This is not a package refusal.
-    ContractPackageHostAllocationFailed {
-        /// The original reader stage.
-        stage: &'static str,
-        /// The original native join location, including any row index.
-        locus: String,
-        /// The native operation that requested the block.
-        form: String,
-        /// The exact original allocation request.
-        requested: u64,
-        /// The reader's original cumulative charged storage.
-        consumed: u64,
+    /// The Contract IR read stopped on a limit, storage refusal or cancellation.
+    /// This is not a package refusal.
+    ContractPackageReadStopped {
+        /// The owner's stop.
+        #[serde(serialize_with = "crate::kani::generate::outcome::serialize_traversal_budget")]
+        stop: Stop,
     },
 }
 
@@ -978,85 +961,6 @@ fn package_read_stage_name(stage: PackageReadStage) -> &'static str {
         PackageReadStage::CheckedTermData => "checked_term_data",
         PackageReadStage::TypeInvariantForms => "type_invariant_forms",
         PackageReadStage::Retained => "retained",
-    }
-}
-
-fn native_join_locus_source_name(source: NativeJoinLocusSource) -> String {
-    match source {
-        NativeJoinLocusSource::Package => "package".to_owned(),
-        NativeJoinLocusSource::MonitorSeed(index) => format!("monitor_seed:{index}"),
-        NativeJoinLocusSource::ReachedRow(index) => format!("reached_row:{index}"),
-        NativeJoinLocusSource::GraphNode(index) => format!("graph_node:{index}"),
-        NativeJoinLocusSource::SelectedDeclaration(index) => {
-            format!("selected_declaration:{index}")
-        }
-        NativeJoinLocusSource::IdentityDeclaration(index) => {
-            format!("identity_declaration:{index}")
-        }
-        NativeJoinLocusSource::TupleRow(index) => format!("tuple_row:{index}"),
-        NativeJoinLocusSource::ModelTupleRow(index) => format!("model_tuple_row:{index}"),
-        NativeJoinLocusSource::ModelUnionRow(index) => format!("model_union_row:{index}"),
-        NativeJoinLocusSource::SourceUnitRow(index) => format!("source_unit_row:{index}"),
-        NativeJoinLocusSource::AdapterRow(index) => format!("adapter_row:{index}"),
-        NativeJoinLocusSource::AuthorityRow => "authority_row".to_owned(),
-        NativeJoinLocusSource::PreparationSelection(index) => {
-            format!("preparation_selection:{index}")
-        }
-        NativeJoinLocusSource::PreparationOutput(index) => {
-            format!("preparation_output:{index}")
-        }
-        NativeJoinLocusSource::MonitorAuthority => "monitor_authority".to_owned(),
-        NativeJoinLocusSource::PackageRead(stage, index) => {
-            format!("package_read:{}:{index}", package_read_stage_name(stage))
-        }
-    }
-}
-
-#[cfg(test)]
-mod host_allocation_projection_tests {
-    use super::{
-        project_host_allocation_failure, EnvelopeRefusal, NativeJoinLocusSource, PackageReadStage,
-    };
-    use filament_contract_model::{CheckedPackageHostAllocationFailed, NativeJoinLocus};
-    use ix_trace_rs::trace;
-
-    #[trace("TC-030")]
-    #[test]
-    fn host_allocation_failure_projection_preserves_reader_details() {
-        let failure = CheckedPackageHostAllocationFailed {
-            stage: PackageReadStage::Graph,
-            locus: NativeJoinLocus {
-                source: NativeJoinLocusSource::ReachedRow(7),
-                form: "graph-node-index",
-            },
-            requested: 113,
-            consumed: 701,
-        };
-
-        let projected = project_host_allocation_failure(failure);
-        assert_eq!(
-            serde_json::to_value(projected).expect("serialize projected host failure"),
-            serde_json::json!({
-                "code": "contract_package_host_allocation_failed",
-                "cause": {
-                    "stage": "graph",
-                    "locus": "reached_row:7",
-                    "form": "graph-node-index",
-                    "requested": 113,
-                    "consumed": 701
-                }
-            })
-        );
-        assert!(matches!(
-            project_host_allocation_failure(failure),
-            EnvelopeRefusal::ContractPackageHostAllocationFailed {
-                stage: "graph",
-                locus,
-                form,
-                requested: 113,
-                consumed: 701,
-            } if locus == "reached_row:7" && form == "graph-node-index"
-        ));
     }
 }
 

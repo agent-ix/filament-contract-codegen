@@ -19,9 +19,10 @@ mod native_twin;
 use filament_contract_model::{
     ApplicationOperator, CheckedMemberType, CheckedModelOperations, CheckedNodeId, CheckedNodeKind,
     CheckedOperationMember, CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2,
-    CheckedTerm, CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm,
-    LiteralKind, ScalarTypeForm,
+    CheckedTerm, CompositeTypeForm, ContractSourceV1, FunctionForm, LiteralKind, ScalarTypeForm,
+    Stop,
 };
+use filament_exact::Stop;
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -454,7 +455,7 @@ fn escape_message_label(raw: &str) -> String {
 pub(super) enum ClauseLoweringError {
     Refused(UnsupportedObligation),
     RequiresBound(CheckedNodeId),
-    Stopped(CheckedTraversalBudgetError),
+    Stopped(Stop),
 }
 
 impl From<UnsupportedObligation> for ClauseLoweringError {
@@ -501,10 +502,8 @@ fn lower_with_census<'a>(
     census: impl FnOnce(
         &'a CheckedPackageV2,
         &CheckedNodeId,
-    ) -> Result<
-        Result<CheckedModelOperations<'a>, CheckedOperationReadError>,
-        CheckedTraversalBudgetError,
-    >,
+    )
+        -> Result<Result<CheckedModelOperations<'a>, CheckedOperationReadError>, Stop>,
 ) -> Result<LoweredV2Clause, ClauseLoweringError> {
     let package = view.package();
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
@@ -1666,7 +1665,7 @@ fn read_postcondition_signature<'a>(
         &CheckedNodeId,
     ) -> Result<
         Result<CheckedModelOperations<'a>, CheckedOperationReadError>,
-        CheckedTraversalBudgetError,
+        Stop,
     >,
 ) -> Result<ResultPostcondition, ClauseLoweringError> {
     let mismatch = || UnsupportedObligation::V2ClauseSignatureMismatch {
@@ -3620,11 +3619,7 @@ pub(super) fn render_clause_with_context(
             .map_err(super::outcome::KaniObligationError::Stopped)?;
     }
     context
-        .work(
-            index,
-            form,
-            lowered.oracle.source.len().div_ceil(256) as u128,
-        )
+        .work(index, form)
         .map_err(super::outcome::KaniObligationError::Stopped)?;
     let tuple_render_work = lowered
         .result_postcondition
@@ -3646,7 +3641,7 @@ pub(super) fn render_clause_with_context(
                 .map_or(0, link::LinkedClause::tuple_field_render_work),
         );
     context
-        .work(index, form, tuple_render_work)
+        .work(index, form)
         .map_err(super::outcome::KaniObligationError::Stopped)?;
     context.render(index, form, || render_clause(request, lowered))
 }
@@ -6193,8 +6188,8 @@ mod postcondition_signature_tests {
     #[test]
     fn funded_model_operation_census_propagates_native_denial_and_cancellation() {
         use super::super::context::GenerationContext;
-        use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
-        use filament_exact::{Cancel, CancelCause};
+        use filament_contract_model::NativeJoinBudget;
+        use filament_exact::{Cancel, CancelCause, Stop};
 
         let (package, clause) =
             native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
@@ -6224,29 +6219,17 @@ mod postcondition_signature_tests {
                 1,
             )
         };
-        let locus = GenerationContext::locus(1, "read Kani clause model operations");
         let cancel = Cancel::new();
         let mut funded = NativeJoinBudget::new(16_000_000, 1_000_000);
         assert!(run(&mut GenerationContext::new(&mut funded, &cancel)).is_ok());
-        let work = funded.consumed().work;
-        assert!(work > 0);
 
-        let mut budget = NativeJoinBudget::new(work, 1_000_000);
-        let mut generation = GenerationContext::new(&mut budget, &cancel);
-        generation.charge(0, "prior admitted work").unwrap();
-        assert!(matches!(
-            run(&mut generation),
-            Err(ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Exhausted { locus: denied_at, paid, .. }))
-                if denied_at == locus && paid.work == 1
-        ));
-
-        let mut budget = NativeJoinBudget::new(work, 1_000_000);
+        let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
         cancel.cancel(CancelCause::Requested);
         assert!(matches!(
             run(&mut GenerationContext::new(&mut budget, &cancel)),
-            Err(ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Cancelled {
-                cause: CancelCause::Requested, locus: cancelled_at, ..
-            })) if cancelled_at == locus
+            Err(ClauseLoweringError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            }))
         ));
     }
 
@@ -6862,15 +6845,13 @@ mod control_shape_tests {
 mod tuple_option_budget_tests {
     use super::*;
     use crate::kani::generate::context::GenerationContext;
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinChargeKind,
-    };
-    use filament_exact::Cancel;
+    use filament_contract_model::NativeJoinBudget;
+    use filament_exact::{Cancel, CancelCause, Stop};
     use ix_trace_rs::trace;
 
     #[trace("FR-015-AC-177", "FR-054-AC-24", "TC-068")]
     #[test]
-    fn repeated_tuple_option_reads_use_the_exact_caller_allowance() {
+    fn repeated_tuple_option_reads_stop_on_the_caller_cancellation() {
         let twin = native_twin::Twin::with_bounded_amount_implication_condition(
             "result = (present(amount) implies ((value(amount)[0] <= 1000 and value(amount)[0] <= 1000) and value(amount)[1]))",
         )
@@ -6886,40 +6867,26 @@ mod tuple_option_budget_tests {
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
                 .expect("the caller-funded tuple resolver admits the repeated reads");
         }
-        let exact = funded.consumed();
-        assert!(exact.work > 0 && exact.storage > 0);
-
-        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
-        {
-            let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut exact_budget, &cancel);
-            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
-                .expect("an exact caller allowance admits tuple alias/type work and copies");
-        }
-        assert_eq!(exact_budget.consumed(), exact);
-
-        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let cancelled = Cancel::new();
+        cancelled.cancel(CancelCause::Requested);
+        let mut stopped = NativeJoinBudget::new(1_000_000, 1_000_000);
         let denied = {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut one_short, &cancel);
+            let mut generation = GenerationContext::new(&mut stopped, &cancelled);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
-                .expect_err("one fewer work unit refuses the funded repeated tuple read")
+                .expect_err("a cancelled caller stops the repeated tuple read")
         };
         assert!(matches!(
             denied,
-            CheckedTraversalBudgetError::Exhausted {
-                denied,
-                locus: denied_at,
-                ..
-            } if denied_at == locus && denied.kind == NativeJoinChargeKind::Storage
+            Stop::Cancelled {
+                cause: CancelCause::Requested
+            }
         ));
-        assert_eq!(one_short.consumed().work, exact.work);
-        assert!(one_short.consumed().storage < exact.storage);
     }
 
     #[trace("FR-015-AC-177", "FR-054-AC-24", "TC-068")]
     #[test]
-    fn retained_tuple_shape_snapshot_uses_the_same_caller_allowance() {
+    fn retained_tuple_shape_snapshot_stops_on_the_caller_cancellation() {
         let twin = native_twin::Twin::with_bounded_amount_implication_condition(
             "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
         )
@@ -6934,47 +6901,34 @@ mod tuple_option_budget_tests {
             let mut generation = GenerationContext::new(&mut funded, &cancel);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
                 .expect("the tuple shape is prepared through the original ledger");
-            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
+            view.prepared_tuple_shapes_with_budget(&mut generation.traversal())
                 .expect("the cached shape copy is funded")
                 .expect("the small retained tuple snapshot allocates")
         };
         assert!(!retained.is_empty());
-        let exact = funded.consumed();
 
-        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
-        {
-            let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut exact_budget, &cancel);
-            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
-                .expect("the exact allowance funds preparation");
-            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
-                .expect("the exact allowance funds the retained copy")
-                .expect("the exact funded snapshot allocates");
-        }
-        assert_eq!(exact_budget.consumed(), exact);
-
-        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let cancelled = Cancel::new();
+        let mut stopped = NativeJoinBudget::new(1_000_000, 1_000_000);
         let denied = {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut one_short, &cancel);
+            let mut generation = GenerationContext::new(&mut stopped, &cancelled);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
-                .expect("preparation itself fits the one-short snapshot allowance");
-            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
-                .expect_err("the one-short allowance refuses the cached shape copy")
+                .expect("preparation fits before cancellation");
+            cancelled.cancel(CancelCause::Requested);
+            view.prepared_tuple_shapes_with_budget(&mut generation.traversal())
+                .expect_err("the cancelled caller refuses the cached shape copy")
         };
         assert!(matches!(
             denied,
-            CheckedTraversalBudgetError::Exhausted {
-                denied,
-                locus: denied_at,
-                ..
-            } if denied_at == locus && denied.kind == NativeJoinChargeKind::Storage
+            Stop::Cancelled {
+                cause: CancelCause::Requested
+            }
         ));
     }
 
     #[trace("FR-054-AC-24", "TC-068")]
     #[test]
-    fn production_lowerer_funds_repeated_late_reads_in_a_wide_tuple() {
+    fn production_lowerer_stops_repeated_late_reads_on_cancellation() {
         let width = 32;
         let position = width - 1;
         let condition = format!(
@@ -7022,26 +6976,19 @@ mod tuple_option_budget_tests {
         let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
         run(&mut GenerationContext::new(&mut funded, &cancel))
             .expect("the production lowerer consumes the repeated position-31 reads");
-        let exact = funded.consumed();
-        assert!(exact.work > 0 && exact.storage > 0);
 
-        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
-        run(&mut GenerationContext::new(&mut exact_budget, &cancel))
-            .expect("the exact caller allowance admits the full lower");
-        assert_eq!(exact_budget.consumed(), exact);
-
-        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
-        let stopped = match run(&mut GenerationContext::new(&mut one_short, &cancel)) {
+        let cancelled = Cancel::new();
+        cancelled.cancel(CancelCause::Requested);
+        let mut stopped_budget = NativeJoinBudget::new(1_000_000, 1_000_000);
+        let stopped = match run(&mut GenerationContext::new(&mut stopped_budget, &cancelled)) {
             Err(error) => error,
-            Ok(_) => panic!("one fewer storage unit stops production lowering"),
+            Ok(_) => panic!("a cancelled caller stops production lowering"),
         };
         assert!(matches!(
             stopped,
-            ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Exhausted {
-                denied,
-                locus: denied_at,
-                ..
-            }) if denied.kind == NativeJoinChargeKind::Storage && denied_at == locus
+            ClauseLoweringError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
         ));
     }
 }

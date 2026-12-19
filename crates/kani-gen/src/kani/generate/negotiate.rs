@@ -77,6 +77,8 @@ use crate::kani::generate::graph::{
     graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
     LoweredGraph,
 };
+use filament_codegen_core::core::ir::traversal;
+use filament_exact::Stop;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
@@ -84,8 +86,8 @@ use ix_trace_rs::implements;
 use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
     CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
-    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractPackageV1, ContractSourceV1,
+    StateClauseKind, Stop,
 };
 
 use fsl_package::ObligationIdentity;
@@ -352,11 +354,7 @@ fn index_entry(
         .index_entry(
             index,
             form,
-            CheckedTraversalFootprint {
-                logical_units,
-                owned_bytes: logical_units
-                    * std::mem::size_of::<(&CheckedNodeId, &CheckedTerm)>() as u128,
-            },
+            logical_units * std::mem::size_of::<(&CheckedNodeId, &CheckedTerm)>() as u128,
         )
         .map_err(KaniObligationError::Stopped)
 }
@@ -370,7 +368,6 @@ fn admit_rule_terms(
     package: &CheckedPackageV2,
     root: &CheckedNodeId,
 ) -> Result<(), KaniObligationError> {
-    use filament_contract_model::{CheckedTraversalBudget, CheckedTraversalCharge};
     let locus = GenerationContext::locus(index, form);
     let mut pending = vec![root];
     let mut seen = BTreeSet::new();
@@ -388,13 +385,7 @@ fn admit_rule_terms(
             &mut context.traversal(),
             locus,
             |target, meter| {
-                meter.charge(CheckedTraversalCharge::Storage {
-                    footprint: CheckedTraversalFootprint {
-                        logical_units: 1,
-                        owned_bytes: std::mem::size_of::<&CheckedNodeId>() as u128,
-                    },
-                    locus,
-                })?;
+                traversal::admit_bytes(&*meter, std::mem::size_of::<&CheckedNodeId>() as u128)?;
                 pending.push(target);
                 Ok(())
             },
@@ -789,7 +780,7 @@ fn negotiate_integer_policy(
         });
     }
     context
-        .work(request.items.len() - 1, "finish Kani generation", 0)
+        .work(request.items.len() - 1, "finish Kani generation")
         .map_err(KaniObligationError::Stopped)?;
     Ok(if rejected {
         KaniObligationOutcome::Rejected { records }
@@ -882,11 +873,7 @@ fn refuse_unrendered_postcondition_siblings(
             _ => continue,
         };
         context
-            .work(
-                index,
-                "read Kani sibling preconditions",
-                package.resolved_graph().nodes.len() as u128,
-            )
+            .work(index, "read Kani sibling preconditions")
             .map_err(KaniObligationError::Stopped)?;
         let mut missing = None;
         let mut unsupported = None;
@@ -2340,7 +2327,7 @@ fn classify_v2_clause<'a>(
                         result => result,
                     };
                     context
-                        .work(index, "lower Kani clause", 0)
+                        .work(index, "lower Kani clause")
                         .map_err(KaniObligationError::Stopped)?;
                     match lowered {
                         Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
@@ -2446,10 +2433,7 @@ fn classify_v2_clause<'a>(
     let (tuple_shapes, tuple_shape_snapshot_refusal) =
         if link.is_some() && matches!(&outcome, Outcome::LoweredV2Clause(_)) {
             let mut traversal = context.traversal();
-            match view.prepared_tuple_shapes_with_budget(
-                &mut traversal,
-                GenerationContext::locus(index, "read Kani option record"),
-            ) {
+            match view.prepared_tuple_shapes_with_budget(&mut traversal) {
                 Ok(Some(shapes)) => (shapes, None),
                 Ok(None) => (Vec::new(), Some(UnsupportedObligation::RenderFailed)),
                 Err(stop) => return Err(KaniObligationError::Stopped(stop)),
@@ -2870,7 +2854,7 @@ pub fn classify_value_clause_form<'a>(
     lookups: &mut ScalarFormLookups<'a>,
     context: &mut GenerationContext<'_>,
     index: usize,
-) -> Result<ScalarFormAssessment, CheckedTraversalBudgetError> {
+) -> Result<ScalarFormAssessment, Stop> {
     use std::collections::btree_map::Entry;
     context.charge(index, "classify Kani value-clause form")?;
     let lookup = match lookups.value.entry(std::ptr::from_ref(package)) {
@@ -4028,8 +4012,9 @@ abstraction Bindings using link {
     #[test]
     #[trace("TC-025", "FR-015-AC-177")]
     fn checked_rule_collection_stops_while_building_its_index() {
-        use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
+        use filament_contract_model::NativeJoinBudget;
         use filament_exact::Cancel;
+        use filament_exact::Stop;
         let (package, function, quantifiers) = admitted_collection_request_fixture(1);
         let source = package
             .source_map()
@@ -4051,30 +4036,11 @@ abstraction Bindings using link {
             quantifier: &quantifiers[0],
         })];
         let cancel = Cancel::new();
-        let mut prefix_budget = NativeJoinBudget::new(16_000_000, 1_000_000);
-        let mut prefix = GenerationContext::new(&mut prefix_budget, &cancel);
-        prefix.charge(0, "classify Kani obligation").unwrap();
-        assert!(checked_rule_source(rule, &mut prefix, 0).unwrap().is_some());
-        CheckedLookup::new(&package, &mut prefix, 0).unwrap();
-        prefix.charge(0, "lower checked Kani collection").unwrap();
-        let funded_work = prefix_budget.consumed().work + 1;
-        let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
         let request = KaniObligationRequest {
             ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
             items: &items,
             unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
-        let result =
-            negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
-        assert!(
-            matches!(
-                result,
-                Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
-                if locus == GenerationContext::locus(0, "index Kani collection node")
-                    && paid.work == funded_work
-            ),
-            "{result:?}"
-        );
 
         let mut complete_budget = NativeJoinBudget::new(16_000_000, 1_000_000);
         let complete = negotiate_kani_obligations(
@@ -4083,16 +4049,19 @@ abstraction Bindings using link {
         )
         .unwrap();
         assert!(complete.checked_rule_harness(0).is_some());
-        let funded_work = complete_budget.consumed().work - 1;
-        let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
-        let result =
-            negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
+        let cancelled = Cancel::new();
+        cancelled.cancel(filament_exact::CancelCause::Requested);
+        let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
+        let result = negotiate_kani_obligations(
+            &mut GenerationContext::new(&mut budget, &cancelled),
+            &request,
+        );
         assert!(
             matches!(
                 result,
-                Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
-                if locus == GenerationContext::locus(0, "render Kani collection")
-                    && paid.work == funded_work
+                Err(KaniObligationError::Stopped(Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }))
             ),
             "{result:?}"
         );

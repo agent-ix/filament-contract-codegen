@@ -70,7 +70,8 @@ impl LoweredCollectionClaim {
             .find(|operation| operation.name() == name)
             .ok_or_else(invalid_anchor)?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, name))?;
-        let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
+        let caller_bounds = filament_exact::Bounds::new(*budget.bounds().limits(), cancel.clone());
+        let budget = &mut CheckedNativeTraversalBudget::new(&caller_bounds, budget.storage());
         let invariant_refusal = |reason| UnsupportedObligation::TypeInvariant {
             operation: name.to_owned(),
             reason,

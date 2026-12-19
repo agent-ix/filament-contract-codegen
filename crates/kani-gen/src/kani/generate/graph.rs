@@ -43,7 +43,7 @@ use crate::{
 pub enum GraphRefusal {
     Unsupported(Reason),
     RequiresBound(CheckedNodeId),
-    Stopped(filament_contract_model::CheckedTraversalBudgetError),
+    Stopped(filament_exact::Stop),
 }
 
 impl From<Reason> for GraphRefusal {
@@ -201,9 +201,7 @@ pub(super) fn lower_graph(
     clause: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
     path: &[usize],
-    mut admit: impl FnMut(
-        &'static str,
-    ) -> Result<(), filament_contract_model::CheckedTraversalBudgetError>,
+    mut admit: impl FnMut(&'static str) -> Result<(), filament_exact::Stop>,
 ) -> Result<LoweredGraph, GraphRefusal> {
     let missing = || GraphRefusal::Unsupported(Reason::MissingClaim);
     // The claim is keyed by the document-held node id (the form the source map and every report

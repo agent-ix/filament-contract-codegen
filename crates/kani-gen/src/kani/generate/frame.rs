@@ -35,9 +35,9 @@ use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, CheckedBorrowedModelObjectFields,
     CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
     CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
-    CheckedNodeTag, CheckedPackageV2, CheckedTerm, CheckedTraversalFootprint,
-    CompleteLoweringProfileV2, CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm,
-    NativeJoinLocus, NativeJoinLocusSource, StateForm, ValueForm,
+    CheckedNodeTag, CheckedPackageV2, CheckedTerm, CompleteLoweringProfileV2,
+    CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm, NativeJoinLocus,
+    NativeJoinLocusSource, StateForm, ValueForm,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -360,16 +360,11 @@ pub(super) fn generate_state_frame_role_with_context(
         context.index_entry(
             index,
             "index Kani state frame node",
-            CheckedTraversalFootprint {
-                logical_units: 2,
-                owned_bytes: (std::mem::size_of::<(
-                    &CheckedNodeId,
-                    &filament_contract_model::CheckedSemanticNodeV2,
-                )>() + std::mem::size_of::<(
-                    &CheckedNodeId,
-                    filament_contract_model::CheckedNodeKind,
-                )>()) as u128,
-            },
+            (std::mem::size_of::<(
+                &CheckedNodeId,
+                &filament_contract_model::CheckedSemanticNodeV2,
+            )>() + std::mem::size_of::<(&CheckedNodeId, filament_contract_model::CheckedNodeKind)>(
+            )) as u128,
         )
     })
     .map_err(KaniObligationError::Stopped)?;
@@ -420,7 +415,7 @@ pub(super) fn generate_state_frame_role_with_context(
     };
     let plan = plan_prepared_state_frame_role(request, role, &prepared, &fields);
     context
-        .work(index, "plan Kani state frame", 0)
+        .work(index, "plan Kani state frame")
         .map_err(KaniObligationError::Stopped)?;
     let plan = match plan {
         Ok(plan) => plan,
@@ -442,7 +437,7 @@ pub(super) fn generate_state_frame_role_with_context(
     }
     let outcome = render_role(request, obligation, plan);
     context
-        .work(index, form, 0)
+        .work(index, form)
         .map_err(KaniObligationError::Stopped)?;
     Ok(outcome)
 }
@@ -1311,11 +1306,7 @@ fn inherited_frame_owner(
 ) -> Result<bool, KaniObligationError> {
     for field in fields.fields() {
         context
-            .work(
-                index,
-                FRAME_OWNER,
-                1 + name.len().min(field.name().len()) as u128,
-            )
+            .work(index, FRAME_OWNER)
             .map_err(KaniObligationError::Stopped)?;
         if field.name() == name {
             return compare_checked_node_ids(
@@ -1399,11 +1390,7 @@ fn model_state_fields_with_context(
             .index_entry(
                 index,
                 form,
-                CheckedTraversalFootprint {
-                    logical_units: 1,
-                    owned_bytes: (std::mem::size_of::<ModelStateField>() + field.name().len())
-                        as u128,
-                },
+                (std::mem::size_of::<ModelStateField>() + field.name().len()) as u128,
             )
             .map_err(KaniObligationError::Stopped)?;
         let member = field

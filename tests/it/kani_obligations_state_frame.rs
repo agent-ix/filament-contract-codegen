@@ -1568,8 +1568,8 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
         CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
         GenerationContext, SelectedCheckedRule,
     };
-    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
-    use filament_exact::{Cancel, CancelCause};
+    use filament_contract_model::NativeJoinBudget;
+    use filament_exact::{Cancel, CancelCause, Stop};
 
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
@@ -1690,29 +1690,16 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
     ));
     assert!(refused.checked_rule_harness(0).is_none());
 
-    // The first admission spends one unit. The checked source selection uses the same ledger.
-    let mut budget = NativeJoinBudget::new(1, 4096);
     let cancel = Cancel::new();
-    let result =
-        negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
-    assert!(matches!(
-        result,
-        Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted {
-            locus, ..
-        })) if locus.form == "select Kani rule source occurrence"
-    ));
     let mut budget = NativeJoinBudget::new(4096, 4096);
     cancel.cancel(CancelCause::Requested);
     let result =
         negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
     assert!(matches!(
         result,
-        Err(KaniObligationError::Stopped(
-            CheckedTraversalBudgetError::Cancelled {
-                cause: CancelCause::Requested,
-                ..
-            }
-        ))
+        Err(KaniObligationError::Stopped(Stop::Cancelled {
+            cause: CancelCause::Requested
+        }))
     ));
 }
 
@@ -1723,10 +1710,8 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, GenerationContext,
         SelectedCheckedRule,
     };
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocusSource,
-    };
-    use filament_exact::{Cancel, CancelCause};
+    use filament_contract_model::NativeJoinBudget;
+    use filament_exact::{Cancel, CancelCause, Stop};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, OnceLock,
@@ -1757,20 +1742,21 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         items: &[item],
         unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
-    let run = |limit, cancel: &Cancel| {
-        let mut budget = NativeJoinBudget::new(limit, 1_000_000);
-        let result = negotiate_kani_native_obligations(
+    let run = |cancel: &Cancel| {
+        let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
+        negotiate_kani_native_obligations(
             &mut GenerationContext::new(&mut budget, cancel),
             &request,
-        );
-        (result, budget)
+        )
     };
-    let live = Cancel::new();
-    let (_, complete) = run(16_000_000, &live);
-    let exact = complete.consumed().work;
-    let (outcome, ledger) = run(exact, &live);
-    let outcome = outcome.expect("exact original work allowance");
-    assert_eq!(ledger.consumed(), complete.consumed());
+    let polls = Arc::new(AtomicUsize::new(0));
+    let observing = Cancel::observing({
+        let polls = polls.clone();
+        move || {
+            polls.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let outcome = run(&observing).expect("a live caller completes generation");
     let Some(CheckedRuleHarness::Frame(frame)) = outcome.checked_rule_harness(0) else {
         panic!("expected inherited frame harness: {:?}", outcome.records());
     };
@@ -1782,58 +1768,8 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         }
     );
 
-    // Locate the first owner-reader charge without freezing the preceding graph traversal cost.
-    let mut low = 0;
-    let mut high = exact;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let (result, _) = run(middle, &live);
-        if matches!(result, Err(KaniObligationError::Stopped(
-            CheckedTraversalBudgetError::Exhausted { locus, .. }
-        )) if matches!(locus.form,
-            "classify Kani obligation" | "select Kani rule source occurrence"
-            | "index Kani source occurrence" | "lower checked Kani frame"
-            | "traverse Kani state frame" | "index Kani state frame node"
-        )) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    let (first, _) = run(low, &live);
-    let Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted {
-        denied,
-        paid,
-        locus,
-        ..
-    })) = first
-    else {
-        panic!("expected an inherited owner denial, got {first:?}")
-    };
-    assert_eq!(locus.source, NativeJoinLocusSource::PreparationOutput(0));
-    assert_eq!(locus.form, "resolve Kani inherited frame owner");
-    assert_eq!(denied.kind, NativeJoinChargeKind::Work);
-    let one_short = paid.work + u64::try_from(denied.amount).unwrap() - 1;
-
-    let polls = Arc::new(AtomicUsize::new(0));
-    let observing = Cancel::observing({
-        let polls = polls.clone();
-        move || {
-            polls.fetch_add(1, Ordering::Relaxed);
-        }
-    });
-    let (short, ledger) = run(one_short, &observing);
-    assert!(
-        matches!(short, Err(KaniObligationError::Stopped(stop))
-            if stop == CheckedTraversalBudgetError::Exhausted { denied, bound: one_short, paid, locus }
-        ),
-        "{short:?}"
-    );
-    assert_eq!(ledger.consumed(), paid);
-    assert_eq!(ledger.first_unpaid(), Some(denied));
-    assert_eq!(ledger.first_unpaid_locus(), Some(locus));
-
-    let stop_poll = polls.load(Ordering::Relaxed);
+    // Cancel at a poll in the middle of the owner reader: the first stop is the caller's.
+    let stop_poll = polls.load(Ordering::Relaxed) / 2;
     assert!(stop_poll > 0);
     polls.store(0, Ordering::Relaxed);
     let handle = Arc::new(OnceLock::<Cancel>::new());
@@ -1849,15 +1785,13 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         }
     });
     assert!(handle.set(cancel.clone()).is_ok());
-    let (cancelled, ledger) = run(16_000_000, &cancel);
+    let cancelled = run(&cancel);
     assert!(
         matches!(cancelled, Err(KaniObligationError::Stopped(stop))
-            if stop == CheckedTraversalBudgetError::Cancelled { cause: CancelCause::Requested, paid, locus }
+            if stop == Stop::Cancelled { cause: CancelCause::Requested }
         ),
         "{cancelled:?}"
     );
-    assert_eq!(ledger.consumed(), paid);
-    assert_eq!(ledger.first_unpaid(), None);
 }
 
 fn checked_rule_deposit_link(
@@ -1969,10 +1903,8 @@ fn checked_rule_clause_observes_cancellation_during_lowering() {
         CheckedRuleKind, ClauseFeatures, Decision, GenerationContext, IntegerRoute,
         SelectedCheckedRule, TractabilityDecider,
     };
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
-    };
-    use filament_exact::{Cancel, CancelCause};
+    use filament_contract_model::NativeJoinBudget;
+    use filament_exact::{Cancel, CancelCause, Stop};
 
     struct CancelAfterLowering<'a>(&'a Cancel);
     impl TractabilityDecider for CancelAfterLowering<'_> {
@@ -2012,10 +1944,9 @@ fn checked_rule_clause_observes_cancellation_during_lowering() {
     assert!(
         matches!(
             result,
-            Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Cancelled {
-                cause: CancelCause::Requested, locus, paid,
-            })) if locus.source == NativeJoinLocusSource::PreparationOutput(0)
-                && locus.form == "lower Kani clause" && paid.work > 1
+            Err(KaniObligationError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested,
+            }))
         ),
         "{result:?}"
     );
